@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import uuid
+from collections import Counter
+import re
 from pathlib import Path
 from typing import Optional
 
@@ -237,6 +239,112 @@ def list_channels(
     return {
         "items": [{"name": str(r["channel"]), "count": int(r["cnt"])} for r in rows]
     }
+
+
+_HASHTAG_RE = re.compile(r"#([0-9A-Za-z_\uAC00-\uD7A3\u3131-\u318E]{2,32})")
+_WORD_RE = re.compile(r"[0-9A-Za-z\uAC00-\uD7A3]{2,24}")
+_KEYWORD_STOPWORDS = frozenset({
+    "the", "and", "for", "with", "from", "this", "that", "your", "you", "are",
+    "was", "were", "have", "has", "not", "but", "all", "can", "out", "new",
+    "how", "why", "what", "when", "who", "into", "over", "just", "more",
+    "mp4", "webm", "mkv", "mov", "avi", "m4v", "video", "clip", "full",
+    "official", "hd", "4k", "1080p", "720p", "2024", "2025", "2026",
+    "영상", "동영상", "편집", "사본", "원본", "클립", "전체", "최신",
+})
+
+
+@router.get("/keywords")
+def list_keywords(
+    request: Request,
+    response: Response,
+    limit: int = Query(default=24, ge=1, le=60),
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict:
+    """Return top #hashtags, explicit tags, and frequent title keywords for library filter chips."""
+    db_path: Path = request.app.state.settings.db_path
+    with db_conn(db_path) as con:
+        media_rows = con.execute(
+            "SELECT title, description FROM media_items "
+            "WHERE owner_id = ? AND deleted_at IS NULL",
+            (user.id,),
+        ).fetchall()
+        tag_rows = con.execute(
+            "SELECT t.name, COUNT(m.id) AS cnt "
+            "FROM tags t "
+            "JOIN media_tags mt ON mt.tag_id = t.id "
+            "JOIN media_items m ON m.id = mt.media_id AND m.deleted_at IS NULL "
+            "WHERE t.owner_id = ? "
+            "GROUP BY t.id HAVING cnt > 0 "
+            "ORDER BY cnt DESC, t.name ASC",
+            (user.id,),
+        ).fetchall()
+
+    hashtag_counts: Counter[str] = Counter()
+    hashtag_display: dict[str, str] = {}
+    word_counts: Counter[str] = Counter()
+    word_display: dict[str, str] = {}
+
+    for row in media_rows:
+        title = str(row["title"] or "")
+        desc = str(row["description"] or "")
+        text_for_hash = f"{title} {desc}"
+        seen_in_item_hash: set[str] = set()
+        for m in _HASHTAG_RE.finditer(text_for_hash):
+            raw = m.group(1)
+            key = raw.lower()
+            if key in seen_in_item_hash:
+                continue
+            seen_in_item_hash.add(key)
+            hashtag_counts[key] += 1
+            hashtag_display.setdefault(key, f"#{raw}")
+
+        seen_in_item_word: set[str] = set()
+        for m in _WORD_RE.finditer(title):
+            raw = m.group(0)
+            key = raw.lower()
+            if key.isdigit() or key in _KEYWORD_STOPWORDS or key in seen_in_item_word:
+                continue
+            seen_in_item_word.add(key)
+            word_counts[key] += 1
+            word_display.setdefault(key, raw)
+
+    items: list[dict] = []
+    seen_keys: set[str] = set()
+
+    # 1. Explicit user tags
+    for tr in tag_rows:
+        name = str(tr["name"]).strip()
+        if not name:
+            continue
+        k = name.lstrip("#").lower()
+        if k in seen_keys:
+            continue
+        seen_keys.add(k)
+        label = name if name.startswith("#") else f"#{name}"
+        items.append({"label": label, "query": name, "kind": "tag", "count": int(tr["cnt"])})
+
+    # 2. Extracted #hashtags from titles/descriptions
+    for key, cnt in hashtag_counts.most_common(limit):
+        if key in seen_keys:
+            continue
+        seen_keys.add(key)
+        lbl = hashtag_display[key]
+        items.append({"label": lbl, "query": lbl, "kind": "hashtag", "count": int(cnt)})
+
+    # 3. Frequent meaningful title keywords (prefer words appearing >= 2 times, fallback >= 1)
+    min_freq = 2 if len(media_rows) >= 3 else 1
+    for key, cnt in word_counts.most_common(limit * 2):
+        if len(items) >= limit:
+            break
+        if cnt < min_freq or key in seen_keys:
+            continue
+        seen_keys.add(key)
+        lbl = word_display[key]
+        items.append({"label": lbl, "query": lbl, "kind": "keyword", "count": int(cnt)})
+
+    items = items[:limit]
+    response.headers.update(NO_STORE_HEADERS)
+    return {"items": items}
 
 
 @router.get("/tags")

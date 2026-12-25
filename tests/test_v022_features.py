@@ -248,7 +248,8 @@ def test_head_root_and_session_attribute(vp_env) -> None:
     r = client.head("/")
     assert r.status_code == 200
     assert r.headers["cache-control"] == "private, no-store"
-    assert client.get("/healthz").json()["version"] == "0.2.2"
+    from app import __version__
+    assert client.get("/healthz").json()["version"] == __version__
     login_client(client)
     assert 'data-has-session="1"' in client.get("/").text.split("<body", 1)[1][:80]
 

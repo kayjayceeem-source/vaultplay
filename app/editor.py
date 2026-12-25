@@ -17,6 +17,7 @@ import subprocess
 import threading
 import uuid
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -237,6 +238,19 @@ _NVENC_PROBE_LOCK = threading.Lock()
 _NVENC_AVAILABLE: bool | None = None
 
 
+NVENC_PROBE_WIDTH = 256
+NVENC_PROBE_HEIGHT = 256
+
+
+def _nvenc_probe_cmd() -> list[str]:
+    """Return ffmpeg probe command using >=256x256 frame (NVIDIA NVENC rejects <145px)."""
+    return [
+        "ffmpeg", "-y", "-v", "error",
+        "-f", "lavfi", "-i", f"color=c=black:s={NVENC_PROBE_WIDTH}x{NVENC_PROBE_HEIGHT}:d=0.1",
+        "-c:v", "h264_nvenc", "-preset", "p4", "-f", "null", "-",
+    ]
+
+
 def detect_nvenc_available() -> bool:
     """Probe once whether h264_nvenc actually works on this host GPU."""
     global _NVENC_AVAILABLE
@@ -245,11 +259,7 @@ def detect_nvenc_available() -> bool:
             return _NVENC_AVAILABLE
         try:
             proc = subprocess.run(
-                [
-                    "ffmpeg", "-y", "-v", "error",
-                    "-f", "lavfi", "-i", "color=c=black:s=64x64:d=0.1",
-                    "-c:v", "h264_nvenc", "-preset", "p4", "-f", "null", "-",
-                ],
+                _nvenc_probe_cmd(),
                 capture_output=True,
                 text=True,
                 timeout=10,
@@ -444,25 +454,77 @@ def extract_and_replace_poster(
     }
 
 
+def _fmt_sec_short(sec: float) -> str:
+    s = max(0, int(round(sec)))
+    m, r = divmod(s, 60)
+    h, m = divmod(m, 60)
+    return f"{h}:{m:02d}:{r:02d}" if h else f"{m}:{r:02d}"
+
+
+def _build_edit_summary(params: dict[str, Any], save_mode: str) -> str:
+    parts: list[str] = []
+    ts = params.get("trim_start")
+    te = params.get("trim_end")
+    if ts is not None and te is not None:
+        parts.append(f"구간 {_fmt_sec_short(float(ts))}–{_fmt_sec_short(float(te))}")
+    rot = int(params.get("rotate") or 0) % 360
+    if rot:
+        parts.append(f"{rot}° 회전")
+    if params.get("flip_h"):
+        parts.append("좌우 반전")
+    if params.get("flip_v"):
+        parts.append("상하 반전")
+    if params.get("crop"):
+        parts.append("크롭")
+    if params.get("mute"):
+        parts.append("음소거")
+    q = str(params.get("quality") or "original")
+    if q == "high":
+        parts.append("고화질")
+    elif q == "balanced":
+        parts.append("균형 화질")
+    else:
+        parts.append("원본 화질")
+    parts.append("덮어쓰기" if save_mode == "replace" else "사본 저장")
+    return " · ".join(parts)
+
+
+def _compute_duration_ms(created_at: str, updated_at: str, status: str) -> int | None:
+    if status not in ("done", "failed", "canceled"):
+        return None
+    try:
+        t0 = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
+        t1 = datetime.fromisoformat(updated_at.replace("Z", "+00:00"))
+        return max(0, int((t1 - t0).total_seconds() * 1000))
+    except Exception:
+        return None
+
+
 def serialize_edit_job(row: Any) -> dict[str, Any]:
     """Serialize an edit_jobs DB row into a safe API dictionary."""
     try:
         params = json.loads(str(row["params_json"] or "{}"))
     except json.JSONDecodeError:
         params = {}
+    save_mode = str(row["save_mode"])
+    status = str(row["status"])
+    created_at = str(row["created_at"])
+    updated_at = str(row["updated_at"])
     return {
         "id": str(row["id"]),
         "source_media_id": row["source_media_id"],
         "result_media_id": row["result_media_id"],
-        "save_mode": str(row["save_mode"]),
+        "save_mode": save_mode,
         "params": params,
-        "status": str(row["status"]),
+        "summary": _build_edit_summary(params, save_mode),
+        "status": status,
         "progress": int(row["progress"] or 0),
         "error": sanitize_ingest_error(str(row["error"] or "")),
         "source_title": str(row["source_title"]) if "source_title" in row.keys() and row["source_title"] else "",
         "result_title": str(row["result_title"]) if "result_title" in row.keys() and row["result_title"] else "",
-        "created_at": str(row["created_at"]),
-        "updated_at": str(row["updated_at"]),
+        "created_at": created_at,
+        "updated_at": updated_at,
+        "duration_ms": _compute_duration_ms(created_at, updated_at, status),
     }
 
 

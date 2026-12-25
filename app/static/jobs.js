@@ -1,516 +1,496 @@
-/* VaultPlay floating bottom-right tray for Edit Jobs & Direct Uploads.
- * Styled like log-freely's collapsible upload tray; zero idle polling/SSE. */
+/* VaultPlay v0.2.3 Jobs Tab (timestamps, click detail summary, 임시저장 overflow drafts) & Upload/Edit SSE Tray. */
 (function () {
   "use strict";
 
-  function createJobsTray(hooks) {
-    const trayEl = document.getElementById("jobsTray");
-    const headBtn = document.getElementById("jobsTrayToggle");
-    const titleEl = document.getElementById("jobsTrayTitle");
-    const spinnerEl = document.getElementById("jobsTraySpinner");
-    const clearBtn = document.getElementById("jobsTrayClear");
-    const openViewBtn = document.getElementById("jobsTrayOpenView");
-    const viewList = document.getElementById("jobsViewList");
-    const viewEmpty = document.getElementById("jobsEmpty");
-    const retryAllBtn = document.getElementById("jobsRetryAllBtn");
-    const navCount = document.getElementById("jobsCount");
-    let viewFilter = "all";
-    const listEl = document.getElementById("jobsTrayList");
+  var DRAFTS_KEY = "vp_edit_drafts_v1";
 
-    let collapsed = false;
-    let sse = null;
-    const uploads = new Map(); // id -> { id, kind:'upload', title, status, progress, detail, mediaId, xhr }
-    const editJobs = new Map(); // id -> { id, kind:'edit', title, status, progress, detail, mediaId, updatedAt }
-    const dismissedEditIds = new Set();
+  function loadDrafts() {
+    try {
+      var raw = localStorage.getItem(DRAFTS_KEY);
+      var parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (_e) {
+      return [];
+    }
+  }
 
-    function allItems() {
-      const list = [];
-      uploads.forEach(function (u) {
-        list.push(u);
+  function saveDrafts(list) {
+    try {
+      localStorage.setItem(DRAFTS_KEY, JSON.stringify(list));
+    } catch (_e) {}
+  }
+
+  function fmtTime(iso) {
+    if (!iso) return "";
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return String(iso);
+    var now = new Date();
+    var sameDay = d.toDateString() === now.toDateString();
+    var hh = String(d.getHours()).padStart(2, "0");
+    var mm = String(d.getMinutes()).padStart(2, "0");
+    if (sameDay) return "오늘 " + hh + ":" + mm;
+    return (d.getMonth() + 1) + "/" + d.getDate() + " " + hh + ":" + mm;
+  }
+
+  function fmtDurationMs(ms) {
+    if (ms === null || ms === undefined || !isFinite(ms)) return "";
+    if (ms < 1000) return ms + "ms";
+    var s = ms / 1000;
+    if (s < 60) return s.toFixed(1) + "초";
+    var m = Math.floor(s / 60);
+    var r = Math.round(s % 60);
+    return m + "분 " + r + "초";
+  }
+
+  function isActive(st) {
+    return st === "queued" || st === "running" || st === "uploading" || st === "encrypting";
+  }
+
+  function statusText(item) {
+    if (item.kind === "draft") return "임시저장";
+    if (item.status === "uploading") return "업로드 중 " + item.progress + "%";
+    if (item.status === "encrypting") return "암호화 중…";
+    if (item.status === "queued") return "대기 중";
+    if (item.status === "running") return "편집 중 " + item.progress + "%";
+    if (item.status === "done") return "완료";
+    if (item.status === "duplicate") return "중복 원본";
+    if (item.status === "canceled") return "취소됨";
+    return "실패";
+  }
+
+  function createJobsManager(hooks) {
+    var trayEl = document.getElementById("jobsTray");
+    var trayToggle = document.getElementById("jobsTrayToggle");
+    var trayTitle = document.getElementById("jobsTrayTitle");
+    var traySpinner = document.getElementById("jobsTraySpinner");
+    var trayClear = document.getElementById("jobsTrayClear");
+    var trayOpenView = document.getElementById("jobsTrayOpenView");
+    var trayList = document.getElementById("jobsTrayList");
+
+    var viewList = document.getElementById("jobsViewList");
+    var viewEmpty = document.getElementById("jobsEmpty");
+    var retryAllBtn = document.getElementById("jobsRetryAllBtn");
+
+    var filter = "all";
+    var collapsed = false;
+    var sse = null;
+    var uploads = new Map();
+    var editJobs = new Map();
+    var dismissedTrayIds = new Set();
+    var expandedJobIds = new Set();
+
+    function getDrafts() {
+      return loadDrafts();
+    }
+
+    function addDraft(draft) {
+      var list = loadDrafts().filter(function (d) { return d.mediaId !== draft.mediaId; });
+      list.unshift(draft);
+      saveDrafts(list);
+      renderView();
+    }
+
+    function removeDraft(mediaId) {
+      var list = loadDrafts().filter(function (d) { return d.mediaId !== mediaId; });
+      saveDrafts(list);
+      renderView();
+    }
+
+    function allJobs() {
+      var arr = [];
+      getDrafts().forEach(function (d) {
+        arr.push({
+          id: "draft-" + d.mediaId,
+          kind: "draft",
+          mediaId: d.mediaId,
+          title: d.title || "편집 중인 영상",
+          status: "draft",
+          progress: 0,
+          summary: d.summary || "편집 상태 임시저장됨",
+          createdAt: d.savedAt,
+          updatedAt: d.savedAt,
+          durationMs: null,
+          draft: d,
+          sortTs: new Date(d.savedAt || 0).getTime() || Date.now(),
+        });
       });
-      editJobs.forEach(function (j) {
-        if (!dismissedEditIds.has(j.id)) {
-          list.push(j);
-        }
-      });
-      list.sort(function (a, b) {
-        const aAct = isActiveStatus(a.status) ? 0 : 1;
-        const bAct = isActiveStatus(b.status) ? 0 : 1;
+      uploads.forEach(function (u) { arr.push(u); });
+      editJobs.forEach(function (j) { arr.push(j); });
+      arr.sort(function (a, b) {
+        var aAct = isActive(a.status) ? 0 : (a.kind === "draft" ? 1 : 2);
+        var bAct = isActive(b.status) ? 0 : (b.kind === "draft" ? 1 : 2);
         if (aAct !== bAct) return aAct - bAct;
         return (b.sortTs || 0) - (a.sortTs || 0);
       });
-      return list;
+      return arr;
     }
 
-    function isActiveStatus(st) {
-      return st === "queued" || st === "running" || st === "uploading" || st === "encrypting";
-    }
-
-    function statusLabel(item) {
-      if (item.status === "uploading") return "업로드 중 " + item.progress + "%";
-      if (item.status === "encrypting") return "암호화 중…";
-      if (item.status === "queued") return "대기 중";
-      if (item.status === "running") return "편집 중 " + item.progress + "%";
-      if (item.status === "done") return item.detail || "완료";
-      if (item.status === "duplicate") return "중복 원본 (이미 보관됨)";
-      if (item.status === "canceled") return "취소됨";
-      return item.detail || "실패";
-    }
-
-    function render() {
-      const items = allItems();
-      if (items.length === 0) {
+    function renderTray() {
+      if (!trayEl) return;
+      var items = allJobs().filter(function (it) {
+        return it.kind !== "draft" && !dismissedTrayIds.has(it.id);
+      });
+      var hasActive = items.some(function (it) { return isActive(it.status); });
+      if (items.length === 0 || (!hasActive && uploads.size === 0)) {
         trayEl.hidden = true;
         return;
       }
       trayEl.hidden = false;
-      trayEl.classList.toggle("collapsed", collapsed);
-
-      const activeCount = items.filter(function (x) {
-        return isActiveStatus(x.status);
-      }).length;
-
-      spinnerEl.hidden = activeCount === 0;
-      if (activeCount > 0) {
-        titleEl.textContent = "진행 중 " + activeCount + "건";
-      } else {
-        titleEl.textContent = "최근 작업 " + items.length + "건";
+      var activeCount = items.filter(function (it) { return isActive(it.status); }).length;
+      if (traySpinner) traySpinner.hidden = activeCount === 0;
+      if (trayTitle) trayTitle.textContent = activeCount > 0 ? ("진행 중 " + activeCount + "건") : ("최근 작업 " + items.length + "건");
+      if (trayClear) trayClear.hidden = activeCount > 0;
+      if (trayList) {
+        trayList.hidden = collapsed;
+        trayList.textContent = "";
+        items.slice(0, 6).forEach(function (it) {
+          var row = document.createElement("div");
+          row.className = "tray-item";
+          var top = document.createElement("div");
+          top.className = "tray-item-top";
+          var title = document.createElement("span");
+          title.className = "tray-item-title";
+          title.textContent = it.title;
+          top.appendChild(title);
+          var st = document.createElement("span");
+          st.textContent = statusText(it);
+          top.appendChild(st);
+          row.appendChild(top);
+          if (isActive(it.status)) {
+            var bar = document.createElement("div");
+            bar.className = "job-progress-bar";
+            var fill = document.createElement("div");
+            fill.className = "job-progress-fill";
+            fill.style.width = Math.max(4, it.progress || 0) + "%";
+            bar.appendChild(fill);
+            row.appendChild(bar);
+          }
+          trayList.appendChild(row);
+        });
       }
-      clearBtn.hidden = activeCount > 0;
-      listEl.hidden = collapsed;
-      listEl.textContent = "";
+    }
 
-      items.forEach(function (item) {
-        const row = document.createElement("div");
-        row.className = "tray-item status-" + item.status;
+    function renderView() {
+      if (!viewList) return;
+      var items = allJobs();
+      var failedCount = items.filter(function (it) { return it.kind === "edit" && it.status === "failed"; }).length;
+      if (retryAllBtn) retryAllBtn.hidden = failedCount === 0;
 
-        const top = document.createElement("div");
-        top.className = "tray-item-top";
+      var filtered = items.filter(function (it) {
+        if (filter === "active") return isActive(it.status) || it.kind === "draft";
+        if (filter === "done") return it.status === "done" || it.status === "duplicate";
+        if (filter === "failed") return it.status === "failed" || it.status === "canceled";
+        return true;
+      });
 
-        const badge = document.createElement("span");
-        badge.className = "tray-kind";
-        badge.textContent = item.kind === "upload" ? "업로드" : "편집";
-        top.appendChild(badge);
+      if (typeof hooks.onCountChange === "function") {
+        hooks.onCountChange(filtered.length);
+      }
 
-        const name = document.createElement("strong");
-        name.className = "tray-item-title";
-        name.textContent = item.title;
-        name.title = item.title;
-        top.appendChild(name);
+      viewList.textContent = "";
+      if (viewEmpty) viewEmpty.hidden = filtered.length > 0;
 
-        if (isActiveStatus(item.status)) {
-          const cancelBtn = document.createElement("button");
-          cancelBtn.type = "button";
-          cancelBtn.className = "tray-action";
-          cancelBtn.textContent = "취소";
-          cancelBtn.addEventListener("click", function () {
-            if (item.kind === "upload" && item.xhr) {
-              item.xhr.abort();
-            } else if (item.kind === "edit") {
-              window.VP_API.cancelEditJob(item.id).catch(function () {});
-            }
-          });
-          top.appendChild(cancelBtn);
-        } else if (item.kind === "edit" && item.status === "failed") {
-          const retryBtn = document.createElement("button");
-          retryBtn.type = "button";
-          retryBtn.className = "tray-action primary";
-          retryBtn.textContent = "재시도";
-          retryBtn.addEventListener("click", function () {
-            retryJob(item.id);
-          });
-          top.appendChild(retryBtn);
-        } else if (item.mediaId && (item.status === "done" || item.status === "duplicate")) {
-          const openBtn = document.createElement("button");
-          openBtn.type = "button";
-          openBtn.className = "tray-action primary";
-          openBtn.textContent = "열기";
-          openBtn.addEventListener("click", function () {
-            if (typeof hooks.onOpenMedia === "function") {
-              hooks.onOpenMedia(item.mediaId);
-            }
-          });
-          top.appendChild(openBtn);
-        }
+      filtered.forEach(function (item) {
+        var row = document.createElement("div");
+        row.className = "job-row" + (expandedJobIds.has(item.id) ? " expanded" : "");
+        row.setAttribute("data-job-id", item.id);
+        row.setAttribute("data-job-kind", item.kind);
+
+        var top = document.createElement("div");
+        top.className = "job-row-top";
+
+        var kindPill = document.createElement("span");
+        kindPill.className = "job-kind-pill" + (item.kind === "draft" ? " draft" : "");
+        kindPill.textContent = item.kind === "draft" ? "임시저장" : (item.kind === "upload" ? "업로드" : "편집");
+        top.appendChild(kindPill);
+
+        var titleEl = document.createElement("span");
+        titleEl.className = "job-title";
+        titleEl.textContent = item.title;
+        top.appendChild(titleEl);
+
+        var statusPill = document.createElement("span");
+        statusPill.className = "job-status-pill " + item.status;
+        statusPill.textContent = statusText(item);
+        top.appendChild(statusPill);
         row.appendChild(top);
 
-        const meta = document.createElement("div");
-        meta.className = "tray-item-meta";
-        meta.textContent = statusLabel(item);
-        row.appendChild(meta);
+        var sub = document.createElement("div");
+        sub.className = "job-row-sub";
+        var ts = document.createElement("span");
+        ts.className = "job-timestamp";
+        var runTime = fmtTime(item.createdAt);
+        var doneTime = (item.updatedAt && item.updatedAt !== item.createdAt) ? fmtTime(item.updatedAt) : "";
+        ts.textContent = item.kind === "draft"
+          ? ("저장 시각: " + runTime)
+          : (doneTime ? ("실행 " + runTime + " · 완료 " + doneTime) : ("실행 " + runTime));
+        sub.appendChild(ts);
 
-        const bar = document.createElement("div");
-        bar.className = "tray-bar";
-        const fill = document.createElement("div");
-        fill.className = "tray-bar-fill";
-        const pct = item.status === "done" || item.status === "duplicate"
-          ? 100
-          : Math.max(0, Math.min(100, Number(item.progress || 0)));
-        fill.style.width = pct + "%";
-        bar.appendChild(fill);
-        row.appendChild(bar);
-
-        listEl.appendChild(row);
-      });
-
-      const failedEdits = items.filter(function (x) {
-        return x.kind === "edit" && x.status === "failed";
-      });
-      if (failedEdits.length > 1) {
-        const allBtn = document.createElement("button");
-        allBtn.type = "button";
-        allBtn.className = "tray-action primary tray-retry-all";
-        allBtn.textContent = "실패 항목 모두 재시도";
-        allBtn.addEventListener("click", retryAllFailed);
-        listEl.appendChild(allBtn);
-      }
-      updateNavBadge();
-      renderJobsView();
-    }
-
-    function retryJob(jobId) {
-      return window.VP_API.retryEditJob(jobId)
-        .then(function (job) {
-          if (job && job.id) {
-            dismissedEditIds.delete(job.id);
-            upsertEditJob(job, false);
-            ensureStream();
-          }
-        })
-        .catch(function (err) {
-          if (typeof hooks.onToast === "function") {
-            hooks.onToast("재시도 실패: " + ((err && err.message) || "오류"));
-          }
-        });
-    }
-
-    function failedEditJobs() {
-      const out = [];
-      editJobs.forEach(function (j) {
-        if (j.status === "failed") out.push(j);
-      });
-      return out;
-    }
-
-    function retryAllFailed() {
-      // Sequential so the per-user queue cap returns a clear error instead of a burst.
-      return failedEditJobs().reduce(function (chain, j) {
-        return chain.then(function () {
-          return retryJob(j.id);
-        });
-      }, Promise.resolve());
-    }
-
-    function updateNavBadge() {
-      if (!navCount) return;
-      let active = 0;
-      let failed = 0;
-      allItems().forEach(function (x) {
-        if (isActiveStatus(x.status)) active += 1;
-        else if (x.status === "failed") failed += 1;
-      });
-      const n = active > 0 ? active : failed;
-      navCount.hidden = n === 0;
-      navCount.textContent = String(n);
-      navCount.classList.toggle("failed", active === 0 && failed > 0);
-    }
-
-    function matchesFilter(item) {
-      if (viewFilter === "all") return true;
-      if (viewFilter === "active") return isActiveStatus(item.status);
-      if (viewFilter === "done") return item.status === "done" || item.status === "duplicate";
-      if (viewFilter === "failed") return item.status === "failed" || item.status === "canceled";
-      return true;
-    }
-
-    function renderJobsView() {
-      if (!viewList) return;
-      const items = allItems().filter(matchesFilter);
-      viewList.textContent = "";
-      if (viewEmpty) viewEmpty.hidden = items.length > 0;
-      if (retryAllBtn) retryAllBtn.hidden = failedEditJobs().length === 0;
-      items.forEach(function (item) {
-        const row = document.createElement("div");
-        row.className = "job-row status-" + item.status;
-        const kind = document.createElement("span");
-        kind.className = "tray-kind";
-        kind.textContent = item.kind === "upload" ? "업로드" : "편집";
-        row.appendChild(kind);
-        const title = document.createElement("strong");
-        title.className = "job-title";
-        title.textContent = item.title;
-        row.appendChild(title);
-        const actions = document.createElement("div");
-        actions.className = "job-actions";
-        if (item.kind === "edit" && (item.status === "failed" || item.status === "canceled")) {
-          const b = document.createElement("button");
-          b.type = "button";
-          b.className = "pill-btn primary sm";
-          b.textContent = "재시도";
-          b.addEventListener("click", function () {
-            retryJob(item.id);
-          });
-          actions.appendChild(b);
-        } else if (item.status === "done" && item.mediaId && typeof hooks.onOpenMedia === "function") {
-          const b = document.createElement("button");
-          b.type = "button";
-          b.className = "pill-btn sm";
-          b.textContent = "열기";
-          b.addEventListener("click", function () {
-            hooks.onOpenMedia(item.mediaId);
-          });
-          actions.appendChild(b);
+        if (item.durationMs !== null && item.durationMs !== undefined) {
+          var dur = document.createElement("span");
+          dur.textContent = "소요 " + fmtDurationMs(item.durationMs);
+          sub.appendChild(dur);
         }
-        row.appendChild(actions);
-        const meta = document.createElement("div");
-        meta.className = "job-meta";
-        meta.textContent = statusLabel(item);
-        row.appendChild(meta);
-        const bar = document.createElement("div");
-        bar.className = "tray-bar";
-        const fill = document.createElement("div");
-        fill.className = "tray-bar-fill";
-        const pct = item.status === "done" || item.status === "duplicate"
-          ? 100
-          : Math.max(0, Math.min(100, Number(item.progress || 0)));
-        fill.style.width = pct + "%";
-        bar.appendChild(fill);
-        row.appendChild(bar);
-        if (item.status === "done" && item.mediaId) {
-          row.style.cursor = "pointer";
-          row.addEventListener("click", function (ev) {
-            if (ev.target.closest("button")) return;
-            if (typeof hooks.onOpenMedia === "function") hooks.onOpenMedia(item.mediaId);
-          });
+        row.appendChild(sub);
+
+        if (isActive(item.status)) {
+          var bar = document.createElement("div");
+          bar.className = "job-progress-bar";
+          var fill = document.createElement("div");
+          fill.className = "job-progress-fill";
+          fill.style.width = Math.max(4, item.progress || 0) + "%";
+          bar.appendChild(fill);
+          row.appendChild(bar);
         }
+
+        // Expandable detail panel (or direct restore for 임시저장!)
+        if (expandedJobIds.has(item.id)) {
+          var detail = document.createElement("div");
+          detail.className = "job-detail";
+
+          var sumLine = document.createElement("div");
+          sumLine.textContent = "작업 내용: " + (item.summary || (item.kind === "upload" ? "암호화 보관함 직접 업로드" : "영상 편집 작업"));
+          detail.appendChild(sumLine);
+
+          if (item.error) {
+            var errLine = document.createElement("div");
+            errLine.style.color = "var(--danger)";
+            errLine.textContent = "오류: " + item.error;
+            detail.appendChild(errLine);
+          }
+
+          var acts = document.createElement("div");
+          acts.className = "job-detail-actions";
+
+          if (item.kind === "draft") {
+            var resumeBtn = document.createElement("button");
+            resumeBtn.type = "button";
+            resumeBtn.className = "btn-accent tiny";
+            resumeBtn.textContent = "이어서 편집";
+            resumeBtn.addEventListener("click", function (ev) {
+              ev.stopPropagation();
+              if (typeof hooks.onRestoreDraft === "function") hooks.onRestoreDraft(item.draft);
+            });
+            acts.appendChild(resumeBtn);
+
+            var dropBtn = document.createElement("button");
+            dropBtn.type = "button";
+            dropBtn.className = "btn-danger-ghost";
+            dropBtn.textContent = "임시저장 삭제";
+            dropBtn.addEventListener("click", function (ev) {
+              ev.stopPropagation();
+              removeDraft(item.mediaId);
+            });
+            acts.appendChild(dropBtn);
+          } else if (item.kind === "edit" && isActive(item.status)) {
+            var cancelBtn = document.createElement("button");
+            cancelBtn.type = "button";
+            cancelBtn.className = "btn-danger-ghost";
+            cancelBtn.textContent = "작업 취소";
+            cancelBtn.addEventListener("click", function (ev) {
+              ev.stopPropagation();
+              window.VP_API.cancelEditJob(item.id).then(syncEditJobs).catch(function () {});
+            });
+            acts.appendChild(cancelBtn);
+          } else if (item.kind === "edit" && item.status === "failed") {
+            var retryBtn = document.createElement("button");
+            retryBtn.type = "button";
+            retryBtn.className = "btn-accent tiny";
+            retryBtn.textContent = "재시도";
+            retryBtn.addEventListener("click", function (ev) {
+              ev.stopPropagation();
+              retryJob(item.id);
+            });
+            acts.appendChild(retryBtn);
+          } else if (item.mediaId && (item.status === "done" || item.status === "duplicate")) {
+            var openBtn = document.createElement("button");
+            openBtn.type = "button";
+            openBtn.className = "btn-accent tiny";
+            openBtn.textContent = "영상 열기";
+            openBtn.addEventListener("click", function (ev) {
+              ev.stopPropagation();
+              if (typeof hooks.onOpenMedia === "function") hooks.onOpenMedia(item.mediaId);
+            });
+            acts.appendChild(openBtn);
+          }
+
+          if (acts.children.length > 0) detail.appendChild(acts);
+          row.appendChild(detail);
+        }
+
+        row.addEventListener("click", function () {
+          if (item.kind === "draft") {
+            // Clicking an 임시저장 row immediately re-opens that video in the Quick Look Editor!
+            if (typeof hooks.onRestoreDraft === "function") {
+              hooks.onRestoreDraft(item.draft);
+              return;
+            }
+          }
+          if (expandedJobIds.has(item.id)) expandedJobIds.delete(item.id);
+          else expandedJobIds.add(item.id);
+          renderView();
+        });
+
         viewList.appendChild(row);
       });
     }
 
-    function upsertEditJob(job, notifyIfDone) {
-      const prev = editJobs.get(job.id);
-      const prevActive = prev ? isActiveStatus(prev.status) : false;
-      const entry = {
-        id: job.id,
+    function upsertEditJob(raw) {
+      if (!raw || !raw.id) return;
+      var prev = editJobs.get(raw.id);
+      var item = {
+        id: raw.id,
         kind: "edit",
-        title: job.result_title || job.source_title || "영상 편집",
-        status: job.status,
-        progress: job.progress || 0,
-        detail: job.error || (job.save_mode === "replace" ? "원본 덮어쓰기 완료" : "편집 사본 저장 완료"),
-        mediaId: job.result_media_id || job.source_media_id || null,
-        sortTs: Date.parse(job.updated_at || "") || Date.now(),
+        title: raw.result_title || raw.source_title || "영상 편집",
+        status: raw.status || "queued",
+        progress: Number(raw.progress || 0),
+        summary: raw.summary || "",
+        error: raw.error || "",
+        mediaId: raw.result_media_id || raw.source_media_id || null,
+        createdAt: raw.created_at || "",
+        updatedAt: raw.updated_at || "",
+        durationMs: raw.duration_ms !== undefined ? raw.duration_ms : null,
+        sortTs: new Date(raw.updated_at || raw.created_at || 0).getTime() || Date.now(),
       };
-      editJobs.set(job.id, entry);
-      if (isActiveStatus(job.status)) {
-        dismissedEditIds.delete(job.id);
+      editJobs.set(raw.id, item);
+      if (prev && isActive(prev.status) && item.status === "done") {
+        if (typeof hooks.onJobDone === "function") hooks.onJobDone(item);
       }
-      render();
-      if (notifyIfDone && prevActive && job.status === "done") {
-        if (typeof hooks.onMediaChanged === "function") {
-          hooks.onMediaChanged();
-        }
-        if (typeof hooks.onToast === "function") {
-          hooks.onToast("편집 완료: " + entry.title);
-        }
-      }
+      renderTray();
+      renderView();
     }
 
-    function closeStream() {
-      if (sse) {
-        sse.close();
-        sse = null;
+    function ensureSse() {
+      var hasAct = false;
+      editJobs.forEach(function (j) { if (isActive(j.status)) hasAct = true; });
+      if (!hasAct) {
+        if (sse) { sse.close(); sse = null; }
+        return;
       }
-    }
-
-    function ensureStream() {
       if (sse) return;
-      if (typeof EventSource !== "function") return;
-      sse = new EventSource("/api/v1/jobs/edit/stream", { withCredentials: true });
-      sse.addEventListener("snapshot", function (ev) {
-        try {
-          const data = JSON.parse(ev.data || "{}");
-          (data.items || []).forEach(function (j) {
-            if (isActiveStatus(j.status) || editJobs.has(j.id)) {
-              upsertEditJob(j, true);
-            }
-          });
-        } catch (_err) {}
-      });
-      sse.addEventListener("job", function (ev) {
-        try {
-          const job = JSON.parse(ev.data || "{}");
-          if (job && job.id) {
-            upsertEditJob(job, true);
-          }
-        } catch (_err) {}
-      });
-      sse.addEventListener("idle", function () {
-        closeStream();
-      });
-      sse.onerror = function () {
-        closeStream();
-      };
-    }
-
-    function trackEditJob(job) {
-      collapsed = false;
-      dismissedEditIds.delete(job.id);
-      upsertEditJob(job, false);
-      ensureStream();
-    }
-
-    function syncJobsFromServer(includeFinished) {
-      // One lightweight fetch; opens SSE only if an edit job is currently running.
-      return window.VP_API.listEditJobs()
-        .then(function (res) {
-          const items = (res && res.items) || [];
-          let hasActive = false;
-          items.forEach(function (j) {
-            if (isActiveStatus(j.status)) {
-              hasActive = true;
-              upsertEditJob(j, false);
-            } else if (j.status === "failed") {
-              // Keep earlier failures (including restart-interrupted jobs) retryable.
-              upsertEditJob(j, false);
-            } else if (includeFinished) {
-              upsertEditJob(j, false);
-            }
-          });
-          if (hasActive) {
-            ensureStream();
-          }
-        })
-        .catch(function () {});
-    }
-
-    function syncActiveOnLogin() {
-      return syncJobsFromServer(false);
-    }
-
-    function enqueueUploads(fileList) {
-      const files = Array.from(fileList || []).filter(function (f) {
-        return f && f.size > 0;
-      });
-      if (files.length === 0) return;
-      collapsed = false;
-
-      files.forEach(function (file) {
-        const uid = "up_" + Date.now() + "_" + Math.random().toString(36).slice(2, 8);
-        const entry = {
-          id: uid,
-          kind: "upload",
-          title: file.name,
-          status: "uploading",
-          progress: 2,
-          detail: "",
-          mediaId: null,
-          xhr: null,
-          sortTs: Date.now(),
-        };
-        uploads.set(uid, entry);
-        render();
-
-        const req = window.VP_API.uploadMedia(file, function (loaded, total) {
-          if (total > 0) {
-            const pct = Math.min(85, Math.max(2, Math.round((loaded / total) * 85)));
-            entry.progress = pct;
-            if (loaded >= total) {
-              entry.status = "encrypting";
-              entry.progress = 90;
-            }
-            render();
-          }
+      try {
+        sse = new EventSource("/api/v1/jobs/edit/stream");
+        sse.addEventListener("job", function (ev) {
+          try { upsertEditJob(JSON.parse(ev.data)); } catch (_e) {}
         });
-        entry.xhr = req.xhr;
+        sse.addEventListener("idle", function () {
+          if (sse) { sse.close(); sse = null; }
+        });
+        sse.onerror = function () {
+          if (sse) { sse.close(); sse = null; }
+        };
+      } catch (_e) {}
+    }
 
-        req.promise
-          .then(function (res) {
-            entry.xhr = null;
-            if (res && res.duplicate) {
-              entry.status = "duplicate";
-              entry.progress = 100;
-              entry.mediaId = res.media_id || null;
-              entry.detail = "중복 원본 건너뜀";
-            } else {
-              entry.status = "done";
-              entry.progress = 100;
-              entry.mediaId = res && res.item ? res.item.id : null;
-              entry.detail = "암호화 완료";
-              if (typeof hooks.onMediaChanged === "function") {
-                hooks.onMediaChanged();
-              }
-            }
-            render();
-          })
-          .catch(function (err) {
-            entry.xhr = null;
-            if (err && err.aborted) {
-              entry.status = "canceled";
-              entry.detail = "취소됨";
-            } else {
-              entry.status = "failed";
-              entry.detail = (err && err.message) || "업로드 실패";
-            }
-            render();
-          });
+    function syncEditJobs() {
+      return window.VP_API.listEditJobs(50).then(function (data) {
+        (data.items || []).forEach(upsertEditJob);
+        ensureSse();
+        renderView();
+      }).catch(function () {});
+    }
+
+    function retryJob(jobId) {
+      return window.VP_API.retryEditJob(jobId).then(function (job) {
+        upsertEditJob(job);
+        ensureSse();
+      }).catch(function (err) {
+        if (typeof hooks.onError === "function") hooks.onError(err.message || "재시도 실패");
       });
     }
 
-    function reset() {
-      closeStream();
-      uploads.forEach(function (u) {
-        if (u.xhr) u.xhr.abort();
+    function trackUpload(file) {
+      var id = "up-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6);
+      var entry = {
+        id: id,
+        kind: "upload",
+        title: file.name,
+        status: "uploading",
+        progress: 0,
+        summary: "암호화 보관함 직접 업로드 (" + Math.max(1, Math.round(file.size / 1048576)) + " MB)",
+        createdAt: new Date().toISOString(),
+        updatedAt: "",
+        durationMs: null,
+        mediaId: null,
+        sortTs: Date.now(),
+      };
+      uploads.set(id, entry);
+      renderTray();
+      renderView();
+
+      var startMs = Date.now();
+      return window.VP_API.uploadMedia(file, function (pct) {
+        entry.progress = pct;
+        if (pct >= 100) entry.status = "encrypting";
+        renderTray();
+        renderView();
+      }).then(function (res) {
+        entry.status = res.duplicate ? "duplicate" : "done";
+        entry.progress = 100;
+        entry.mediaId = res.media ? res.media.id : (res.id || null);
+        entry.updatedAt = new Date().toISOString();
+        entry.durationMs = Date.now() - startMs;
+        renderTray();
+        renderView();
+        if (typeof hooks.onUploadDone === "function") hooks.onUploadDone(res);
+      }).catch(function (err) {
+        entry.status = "failed";
+        entry.error = err.message || "업로드 실패";
+        entry.updatedAt = new Date().toISOString();
+        entry.durationMs = Date.now() - startMs;
+        renderTray();
+        renderView();
       });
-      uploads.clear();
-      editJobs.clear();
-      dismissedEditIds.clear();
-      render();
     }
 
-    headBtn.addEventListener("click", function () {
-      collapsed = !collapsed;
-      render();
-    });
-
-    clearBtn.addEventListener("click", function (ev) {
-      ev.stopPropagation();
-      uploads.forEach(function (u, id) {
-        if (!isActiveStatus(u.status)) uploads.delete(id);
-      });
-      editJobs.forEach(function (j, id) {
-        if (!isActiveStatus(j.status)) dismissedEditIds.add(id);
-      });
-      render();
-    });
-
-    if (openViewBtn) {
-      openViewBtn.addEventListener("click", function (ev) {
-        ev.stopPropagation();
-        if (typeof hooks.onOpenJobsView === "function") hooks.onOpenJobsView();
-      });
-    }
-    if (retryAllBtn) retryAllBtn.addEventListener("click", retryAllFailed);
+    // Bind filter chips
     document.querySelectorAll("[data-job-filter]").forEach(function (btn) {
       btn.addEventListener("click", function () {
-        viewFilter = btn.dataset.jobFilter;
+        filter = btn.getAttribute("data-job-filter") || "all";
         document.querySelectorAll("[data-job-filter]").forEach(function (b) {
-          b.setAttribute("aria-pressed", b === btn ? "true" : "false");
+          b.classList.toggle("active", b === btn);
         });
-        renderJobsView();
+        renderView();
       });
     });
 
+    if (trayToggle) {
+      trayToggle.addEventListener("click", function () {
+        collapsed = !collapsed;
+        renderTray();
+      });
+    }
+    if (trayClear) {
+      trayClear.addEventListener("click", function () {
+        editJobs.forEach(function (j) { if (!isActive(j.status)) dismissedTrayIds.add(j.id); });
+        uploads.forEach(function (u, k) { if (!isActive(u.status)) uploads.delete(k); });
+        renderTray();
+      });
+    }
+    if (trayOpenView) {
+      trayOpenView.addEventListener("click", function () {
+        if (typeof hooks.onSwitchToJobs === "function") hooks.onSwitchToJobs();
+      });
+    }
+    if (retryAllBtn) {
+      retryAllBtn.addEventListener("click", function () {
+        editJobs.forEach(function (j) {
+          if (j.status === "failed") retryJob(j.id);
+        });
+      });
+    }
+
     return {
-      renderJobsView: function () {
-        syncJobsFromServer(true);
-        renderJobsView();
-      },
-      trackEditJob: trackEditJob,
-      enqueueUploads: enqueueUploads,
-      syncActiveOnLogin: syncActiveOnLogin,
-      reset: reset,
+      syncEditJobs: syncEditJobs,
+      onJobCreated: function (job) { upsertEditJob(job); ensureSse(); },
+      trackUpload: trackUpload,
+      addDraft: addDraft,
+      removeDraft: removeDraft,
+      getDrafts: getDrafts,
+      renderView: renderView,
+      destroy: function () { if (sse) { sse.close(); sse = null; } },
     };
   }
 
-  window.VP_JOBS = { createJobsTray: createJobsTray };
+  window.VP_JOBS = { create: createJobsManager };
 })();

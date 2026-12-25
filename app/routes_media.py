@@ -260,6 +260,7 @@ def list_media(
     tag: Optional[str] = Query(default=None, max_length=40),
     collection_id: Optional[str] = Query(default=None, max_length=64),
     favorite: Optional[bool] = Query(default=None),
+    aspect: Optional[str] = Query(default=None, max_length=20),
     filter: str = Query(default="all"),
     trashed: bool = Query(default=False),
     sort: str = Query(default="newest"),
@@ -302,6 +303,13 @@ def list_media(
     if favorite is not None:
         where.append("m.favorite = ?")
         params.append(1 if favorite else 0)
+
+    if aspect:
+        a = aspect.strip().lower()
+        if a in ("portrait", "9:16", "vertical"):
+            where.append("(m.height > m.width AND m.width > 0)")
+        elif a in ("landscape", "16:9", "horizontal"):
+            where.append("(m.width >= m.height AND m.width > 0)")
 
     if q and q.strip():
         like = f"%{q.strip()}%"

@@ -1,1402 +1,759 @@
-/* VaultPlay main controller — auth lifecycle, optimistic updates, upload, edit, ZIP, trash. */
+/* VaultPlay v0.2.3 Persistent App Shell, LF Color Themes, Optimistic UI & View Coordinator. */
 (function () {
   "use strict";
 
-  const state = {
-    user: null,
-    view: "library",
-    scope: "all", // all | originals | edited
+  var loginView = document.getElementById("loginView");
+  var loginForm = document.getElementById("loginForm");
+  var loginUsername = document.getElementById("loginUsername");
+  var loginPassword = document.getElementById("loginPassword");
+  var loginError = document.getElementById("loginError");
+  var appShell = document.getElementById("appShell");
+
+  var sidebarCollapseBtn = document.getElementById("sidebarCollapseBtn");
+  var mobileMenuBtn = document.getElementById("mobileMenuBtn");
+  var sidebarBackdrop = document.getElementById("sidebarBackdrop");
+  var themePickerBtn = document.getElementById("themePickerBtn");
+  var themePopover = document.getElementById("themePopover");
+  var logoutBtn = document.getElementById("logoutBtn");
+
+  var searchInput = document.getElementById("searchInput");
+  var searchClearBtn = document.getElementById("searchClearBtn");
+  var sortSelect = document.getElementById("sortSelect");
+  var uploadBtn = document.getElementById("uploadBtn");
+  var uploadFileInput = document.getElementById("uploadFileInput");
+
+  var viewTitle = document.getElementById("viewTitle");
+  var viewCount = document.getElementById("viewCount");
+  var collectionBackBtn = document.getElementById("collectionBackBtn");
+  var newCollectionBtn = document.getElementById("newCollectionBtn");
+  var emptyTrashBtn = document.getElementById("emptyTrashBtn");
+  var jobsRetryAllBtn = document.getElementById("jobsRetryAllBtn");
+
+  var filterBar = document.getElementById("filterBar");
+  var keywordChips = document.getElementById("keywordChips");
+
+  var libraryView = document.getElementById("libraryView");
+  var mediaGrid = document.getElementById("mediaGrid");
+  var libraryEmpty = document.getElementById("libraryEmpty");
+
+  var collectionsView = document.getElementById("collectionsView");
+  var collectionsGrid = document.getElementById("collectionsGrid");
+  var collectionMediaGrid = document.getElementById("collectionMediaGrid");
+  var framesGalleryGrid = document.getElementById("framesGalleryGrid");
+  var collectionsEmpty = document.getElementById("collectionsEmpty");
+
+  var jobsView = document.getElementById("jobsView");
+  var trashView = document.getElementById("trashView");
+  var trashGrid = document.getElementById("trashGrid");
+  var trashEmpty = document.getElementById("trashEmpty");
+
+  var bulkBar = document.getElementById("bulkBar");
+  var bulkCount = document.getElementById("bulkCount");
+  var bulkCollectionBtn = document.getElementById("bulkCollectionBtn");
+  var bulkDownloadBtn = document.getElementById("bulkDownloadBtn");
+  var bulkTrashBtn = document.getElementById("bulkTrashBtn");
+  var bulkClearBtn = document.getElementById("bulkClearBtn");
+
+  var modalLayer = document.getElementById("modalLayer");
+  var modalCard = document.getElementById("modalCard");
+  var toastStack = document.getElementById("toastStack");
+
+  // App state
+  var state = {
+    view: "library", // library | edited | collections | jobs | trash
+    filterKind: "all", // all | portrait | favorite
+    keywordQuery: "",
+    search: "",
     sort: "newest",
-    editedSort: "edited_recent",
-    query: "",
-    favoriteOnly: false,
-    channel: "",
-    tag: "",
-    collectionId: "",
-    selectMode: false,
-    selectedIds: new Set(),
-    media: [],
-    editedMedia: [],
-    trashMedia: [],
+    items: [],
+    trashItems: [],
     collections: [],
-    channels: [],
-    tags: [],
-    history: [],
-    trashCount: 0,
-    editedCount: 0,
+    activeCollection: null, // null | { id, name } | "__frames__"
+    frames: [],
+    selectedIds: new Set(),
+    lastSelectedIdx: -1,
   };
 
-  const SORT_LABELS = {
-    newest: "최신순",
-    recent: "최근 시청순",
-    duration: "긴 영상순",
-    size: "용량순",
-    title: "제목순",
-    oldest: "오래된순",
-  };
+  // ===== TOASTS =====
+  function showToast(text, isError) {
+    var el = document.createElement("div");
+    el.className = "toast" + (isError ? " error" : "");
+    el.textContent = text;
+    toastStack.appendChild(el);
+    setTimeout(function () { el.remove(); }, isError ? 3600 : 2400);
+  }
 
-  const loginGate = document.getElementById("loginGate");
-  const appShell = document.getElementById("appShell");
-  const loginForm = document.getElementById("loginForm");
-  const loginUsername = document.getElementById("loginUsername");
-  const loginPassword = document.getElementById("loginPassword");
-  const loginError = document.getElementById("loginError");
-  const logoutBtn = document.getElementById("logoutBtn");
-  const themeToggle = document.getElementById("themeToggle");
-  const loginThemeToggle = document.getElementById("loginThemeToggle");
-  const searchInput = document.getElementById("searchInput");
-  const searchClear = document.getElementById("searchClear");
-  const sortBtn = document.getElementById("sortBtn");
-  const sortLabel = document.getElementById("sortLabel");
-  const sortMenu = document.getElementById("sortMenu");
-  const filterRow = document.getElementById("filterRow");
-  const grid = document.getElementById("grid");
-  const librarySub = document.getElementById("librarySub");
-  const libraryEmpty = document.getElementById("libraryEmpty");
-  const resetFiltersBtn = document.getElementById("resetFiltersBtn");
-  const collectionBanner = document.getElementById("collectionBanner");
-  const collectionBannerName = document.getElementById("collectionBannerName");
-  const collectionBannerDesc = document.getElementById("collectionBannerDesc");
-  const collectionBannerZip = document.getElementById("collectionBannerZip");
-  const collectionBannerClear = document.getElementById("collectionBannerClear");
-  const collectionsGrid = document.getElementById("collectionsGrid");
-  const collectionsEmpty = document.getElementById("collectionsEmpty");
-  const newCollectionForm = document.getElementById("newCollectionForm");
-  const newCollectionName = document.getElementById("newCollectionName");
-  const historyList = document.getElementById("historyList");
-  const historyEmpty = document.getElementById("historyEmpty");
-  const clearHistoryBtn = document.getElementById("clearHistoryBtn");
-  const editedCountEl = document.getElementById("editedCount");
-  const trashCountEl = document.getElementById("trashCount");
-  const editedGrid = document.getElementById("editedGrid");
-  const editedEmpty = document.getElementById("editedEmpty");
-  const editedSelectBtn = document.getElementById("editedSelectBtn");
-  const downloadEditedZipBtn = document.getElementById("downloadEditedZipBtn");
-  const trashGrid = document.getElementById("trashGrid");
-  const trashEmpty = document.getElementById("trashEmpty");
-  const emptyTrashBtn = document.getElementById("emptyTrashBtn");
-  const uploadBtn = document.getElementById("uploadBtn");
-  const uploadInput = document.getElementById("uploadInput");
-  const dropOverlay = document.getElementById("dropOverlay");
-  const selectModeBtn = document.getElementById("selectModeBtn");
-  const selectBar = document.getElementById("selectBar");
-  const selectCountEl = document.getElementById("selectCount");
-  const selectZipBtn = document.getElementById("selectZipBtn");
-  const selectTrashBtn = document.getElementById("selectTrashBtn");
-  const selectCancelBtn = document.getElementById("selectCancelBtn");
-  const collectionPicker = document.getElementById("collectionPicker");
-  const toastEl = document.getElementById("toast");
-
-  let toastTimer = null;
-  function showToast(msg, action) {
-    toastEl.textContent = "";
-    const span = document.createElement("span");
-    span.textContent = msg;
-    toastEl.appendChild(span);
-    if (action && action.label && typeof action.onClick === "function") {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "toast-action";
-      btn.textContent = action.label;
-      btn.addEventListener("click", function () {
-        hideToast();
-        action.onClick();
-      });
-      toastEl.appendChild(btn);
+  function showCaptureToast(text, thumbUrl) {
+    var el = document.createElement("div");
+    el.className = "toast";
+    if (thumbUrl) {
+      var img = document.createElement("img");
+      img.className = "toast-thumb";
+      img.src = thumbUrl;
+      img.alt = "";
+      el.appendChild(img);
     }
-    toastEl.hidden = false;
-    if (toastTimer) clearTimeout(toastTimer);
-    toastTimer = setTimeout(function () {
-      toastEl.hidden = true;
-    }, action ? 4800 : 2800);
+    var span = document.createElement("span");
+    span.textContent = text;
+    el.appendChild(span);
+    toastStack.appendChild(el);
+    setTimeout(function () { el.remove(); }, 2800);
   }
 
-  function hideToast() {
-    if (toastTimer) {
-      clearTimeout(toastTimer);
-      toastTimer = null;
-    }
-    toastEl.hidden = true;
-    toastEl.textContent = "";
-  }
-
-  function applyTheme(theme) {
-    document.documentElement.dataset.theme = theme === "dark" ? "dark" : "light";
-    try {
-      localStorage.setItem("vp_theme", document.documentElement.dataset.theme);
-    } catch (_err) {}
-  }
-
-  function toggleTheme() {
-    const cur = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
-    applyTheme(cur);
-  }
-
-  function updateBadges() {
-    editedCountEl.textContent = String(state.editedCount || 0);
-    trashCountEl.textContent = String(state.trashCount || 0);
-    trashCountEl.hidden = (state.trashCount || 0) <= 0;
-  }
-
-  function syncSelectBar() {
-    const n = state.selectedIds.size;
-    selectModeBtn.setAttribute("aria-pressed", state.selectMode ? "true" : "false");
-    editedSelectBtn.setAttribute("aria-pressed", state.selectMode ? "true" : "false");
-    selectCountEl.textContent = n + "개 선택";
-    selectZipBtn.disabled = n === 0;
-    selectTrashBtn.disabled = n === 0;
-    selectBar.hidden = !state.selectMode && n === 0;
-  }
-
-  function exitSelectMode() {
-    state.selectMode = false;
-    state.selectedIds.clear();
-    syncSelectBar();
-    renderActiveGrid();
-  }
-
-  function toggleSelectId(mediaId) {
-    if (state.selectedIds.has(mediaId)) {
-      state.selectedIds.delete(mediaId);
-    } else {
-      state.selectedIds.add(mediaId);
-      state.selectMode = true;
-    }
-    syncSelectBar();
-    renderActiveGrid();
-  }
-
-  function showLoginGate() {
-    state.user = null;
-    state.media = [];
-    state.editedMedia = [];
-    state.trashMedia = [];
-    exitSelectMode();
-    jobsTray.reset();
-    grid.textContent = "";
-    editedGrid.textContent = "";
-    trashGrid.textContent = "";
-    collectionsGrid.textContent = "";
-    historyList.textContent = "";
-    appShell.hidden = true;
-    loginGate.hidden = false;
-    document.body.dataset.hasSession = "0";
-    document.documentElement.dataset.hasSession = "0";
-    loginPassword.value = "";
-  }
-
-  function isAdmin() {
-    return !!(state.user && state.user.is_admin);
-  }
-
-  function applyAdminNav() {
-    const admin = isAdmin();
-    document.querySelectorAll("[data-view='ingest']").forEach(function (btn) {
-      btn.hidden = !admin;
+  // ===== THEME & LF 10 COLOR ACCENTS =====
+  function syncThemeUi() {
+    var mode = document.documentElement.getAttribute("data-theme") || "light";
+    var accent = document.documentElement.getAttribute("data-accent") || "blue";
+    document.querySelectorAll("[data-theme-mode]").forEach(function (b) {
+      b.classList.toggle("active", b.getAttribute("data-theme-mode") === mode);
+    });
+    document.querySelectorAll("[data-accent-pick]").forEach(function (b) {
+      b.classList.toggle("active", b.getAttribute("data-accent-pick") === accent);
     });
   }
 
-  function showAppShell(user) {
-    state.user = user;
-    loginGate.hidden = true;
-    appShell.hidden = false;
-    document.body.dataset.hasSession = "1";
-    document.documentElement.dataset.hasSession = "1";
-    applyAdminNav();
-    applyHashView();
-    jobsTray.syncActiveOnLogin();
+  function setThemeMode(mode) {
+    document.documentElement.setAttribute("data-theme", mode);
+    try { localStorage.setItem("vp_theme", mode); } catch (_e) {}
+    syncThemeUi();
   }
 
-  function applyHashView() {
-    const name = (location.hash || "").replace(/^#/, "");
-    if (name) switchView(name);
+  function setAccent(accent) {
+    document.documentElement.setAttribute("data-accent", accent);
+    try { localStorage.setItem("vp_accent", accent); } catch (_e) {}
+    syncThemeUi();
   }
 
-  let editor = null;
-  let extrasDrawer = null;
-  const player = window.VP_PLAYER.createPlayer({
-    isEditing: function () {
-      return editor ? editor.isActive() : false;
-    },
-    onBeforeLoad: function () {
-      if (editor) editor.close();
-    },
-    onBeforeClose: function () {
-      if (editor) editor.close();
-      if (extrasDrawer) extrasDrawer.close();
-    },
-    onItemLoaded: function (item) {
-      if (extrasDrawer) extrasDrawer.setMedia(item ? item.id : null);
-    },
-    onToggleFavorite: function (mediaId, cb) {
-      toggleFavoriteOptimistic(mediaId, cb);
-    },
-    onProgressSaved: function (mediaId, pos) {
-      const m = state.media.find(function (x) {
-        return x.id === mediaId;
-      });
-      if (m) m.position_sec = pos;
-    },
-    onClose: function (opts) {
-      if (!opts || !opts.keepToast) {
-        hideToast();
-      }
-      // Keep the grid DOM (and cached thumbnails) intact; only refresh progress bars.
-      renderActiveGrid();
-    },
-    onToast: showToast,
+  if (themePickerBtn) {
+    themePickerBtn.addEventListener("click", function (e) {
+      e.stopPropagation();
+      themePopover.hidden = !themePopover.hidden;
+      syncThemeUi();
+    });
+  }
+  if (themePopover) {
+    themePopover.addEventListener("click", function (e) {
+      if (e.target === themePopover) themePopover.hidden = true;
+    });
+  }
+  document.querySelectorAll("[data-theme-mode]").forEach(function (btn) {
+    btn.addEventListener("click", function () { setThemeMode(btn.getAttribute("data-theme-mode")); });
+  });
+  document.querySelectorAll("[data-accent-pick]").forEach(function (btn) {
+    btn.addEventListener("click", function () { setAccent(btn.getAttribute("data-accent-pick")); });
   });
 
-  const jobsTray = window.VP_JOBS.createJobsTray({
-    onMediaChanged: function () {
-      refreshAfterMutation();
+  // ===== SIDEBAR COLLAPSE & MOBILE DRAWER =====
+  function initSidebar() {
+    var collapsed = false;
+    try { collapsed = localStorage.getItem("vp_sidebar_collapsed") === "1"; } catch (_e) {}
+    appShell.classList.toggle("sidebar-collapsed", collapsed);
+    document.documentElement.classList.remove("sidebar-collapsed-init");
+  }
+
+  if (sidebarCollapseBtn) {
+    sidebarCollapseBtn.addEventListener("click", function () {
+      if (window.innerWidth <= 860) {
+        closeMobileSidebar();
+        return;
+      }
+      var next = !appShell.classList.contains("sidebar-collapsed");
+      appShell.classList.toggle("sidebar-collapsed", next);
+      try { localStorage.setItem("vp_sidebar_collapsed", next ? "1" : "0"); } catch (_e) {}
+      if (window.VP_GALLERY_ZOOM) setTimeout(window.VP_GALLERY_ZOOM.layoutAll, 220);
+    });
+  }
+
+  function openMobileSidebar() {
+    appShell.classList.add("mobile-sidebar-open");
+    sidebarBackdrop.hidden = false;
+  }
+  function closeMobileSidebar() {
+    appShell.classList.remove("mobile-sidebar-open");
+    sidebarBackdrop.hidden = true;
+  }
+  if (mobileMenuBtn) mobileMenuBtn.addEventListener("click", openMobileSidebar);
+  if (sidebarBackdrop) sidebarBackdrop.addEventListener("click", closeMobileSidebar);
+
+  // ===== CLICK-OUTSIDE MODAL HELPER =====
+  function closeModal() {
+    modalLayer.hidden = true;
+    modalCard.textContent = "";
+  }
+  if (modalLayer) {
+    modalLayer.addEventListener("click", function (e) {
+      if (e.target === modalLayer) closeModal();
+    });
+  }
+
+  // ===== JOBS & QUICK LOOK INSTANCES =====
+  var jobsMgr = window.VP_JOBS.create({
+    onCountChange: function (cnt) {
+      if (state.view === "jobs") viewCount.textContent = cnt + "건";
+    },
+    onJobDone: function () {
+      showToast("편집 작업이 완료되었습니다");
+      if (state.view === "library" || state.view === "edited") loadMediaView();
+    },
+    onUploadDone: function () {
+      showToast("업로드가 완료되었습니다");
+      loadKeywords();
+      if (state.view === "library") loadMediaView();
     },
     onOpenMedia: function (mediaId) {
-      openMediaById(mediaId);
+      window.VP_API.getMedia(mediaId).then(function (m) { quickLook.openVideo(m); }).catch(function () {});
     },
-    onOpenJobsView: function () {
-      switchView("jobs");
+    onRestoreDraft: function (draft) {
+      jobsMgr.removeDraft(draft.mediaId);
+      quickLook.restoreDraft(draft);
     },
-    onToast: showToast,
+    onSwitchToJobs: function () { switchView("jobs"); },
+    onError: function (msg) { showToast(msg, true); },
   });
 
-  extrasDrawer = window.VP_EXTRAS.createExtrasDrawer({ onToast: showToast });
-
-  editor = window.VP_EDITOR.createEditor({
-    getCurrentItem: function () {
-      return player.currentItem();
-    },
-    onPosterUpdated: function (mediaId) {
-      const stamp = String(Date.now());
-      [state.media, state.editedMedia].forEach(function (arr) {
-        const hit = arr.find(function (x) {
-          return x.id === mediaId;
-        });
-        if (hit) hit._thumbBust = stamp;
-      });
-      renderActiveGrid();
-    },
-    onJobQueued: function (job) {
-      jobsTray.trackEditJob(job);
-      // Immediately close Player Overlay so user returns straight to the main library grid!
-      player.close({ keepToast: true });
-      showToast("편집 작업을 시작했어요. 다른 영상을 자유롭게 보세요.");
-    },
+  var quickLook = window.VP_QUICKLOOK.create({
     onToast: showToast,
+    onCaptureToast: showCaptureToast,
+    onEditSubmitted: function (job) { jobsMgr.onJobCreated(job); },
+    onOverflowDraft: function (snap) { jobsMgr.addDraft(snap); },
+    onClearDraft: function (mediaId) { jobsMgr.removeDraft(mediaId); },
+    onOpenMediaById: function (mediaId) {
+      window.VP_API.getMedia(mediaId).then(function (m) { quickLook.openVideo(m); }).catch(function () {});
+    },
+    onMediaMutated: function () {
+      if (state.view === "library" || state.view === "edited") loadMediaView();
+    },
+    onFramesChanged: function () {
+      if (state.view === "collections" && state.activeCollection === "__frames__") openFramesCollection();
+    },
+    onEditMeta: openMetaModal,
+    onPickCollections: openCollectionPickerModal,
+    onTrashMedia: optimisticTrashMedia,
   });
 
-  async function openMediaById(mediaId) {
-    let idx = state.media.findIndex(function (m) {
-      return m.id === mediaId;
+  // ===== MULTI-SELECT (Shift+Click range select) =====
+  function syncBulkBar() {
+    var cnt = state.selectedIds.size;
+    appShell.classList.toggle("selection-mode", cnt > 0);
+    bulkBar.hidden = cnt === 0;
+    if (cnt > 0) bulkCount.textContent = cnt + "개 선택";
+    document.querySelectorAll(".media-card").forEach(function (card) {
+      card.classList.toggle("selected", state.selectedIds.has(card.getAttribute("data-media-id")));
     });
-    if (idx >= 0) {
-      player.open(state.media, idx);
-      return;
-    }
-    await loadMedia();
-    idx = state.media.findIndex(function (m) {
-      return m.id === mediaId;
-    });
-    if (idx >= 0) {
-      player.open(state.media, idx);
-    }
   }
 
-  function switchView(viewName) {
-    const views = ["library", "edited", "collections", "history", "jobs", "trash"];
-    if (views.indexOf(viewName) < 0) {
-      viewName = "library";
-    }
-    state.view = viewName;
-    views.forEach(function (v) {
-      const sec = document.getElementById("view-" + v);
-      if (sec) sec.hidden = v !== viewName;
-    });
-    document.querySelectorAll("[data-view]").forEach(function (btn) {
-      btn.setAttribute("aria-pressed", btn.dataset.view === viewName ? "true" : "false");
-    });
-    if (viewName === "library") loadMedia();
-    if (viewName === "edited") loadEditedMedia();
-    if (viewName === "collections") loadCollections();
-    if (viewName === "history") loadHistory();
-    if (viewName === "trash") loadTrashMedia();
-    if (viewName === "jobs") jobsTray.renderJobsView();
+  function clearSelection() {
+    state.selectedIds.clear();
+    state.lastSelectedIdx = -1;
+    syncBulkBar();
   }
 
-  function renderActiveGrid() {
-    if (state.view === "edited") {
-      renderEditedView();
-    } else if (state.view === "trash") {
-      renderTrashView();
+  function toggleSelect(mediaId, idx, shiftKey) {
+    if (shiftKey && state.lastSelectedIdx >= 0 && state.items.length > 0) {
+      var lo = Math.min(state.lastSelectedIdx, idx);
+      var hi = Math.max(state.lastSelectedIdx, idx);
+      for (var i = lo; i <= hi; i++) {
+        if (state.items[i]) state.selectedIds.add(state.items[i].id);
+      }
     } else {
-      renderCurrentLibrary();
+      if (state.selectedIds.has(mediaId)) state.selectedIds.delete(mediaId);
+      else state.selectedIds.add(mediaId);
+      state.lastSelectedIdx = idx;
     }
+    syncBulkBar();
   }
 
-  function renderCurrentLibrary() {
-    window.VP_VIEWS.renderFilters(filterRow, state, {
-      onSelectFilter: function (chip) {
-        state.favoriteOnly = chip.type === "favorite";
-        state.channel = chip.type === "channel" ? chip.value : "";
-        state.tag = chip.type === "tag" ? chip.value : "";
-        grid._vpGrid = null;
-        grid.textContent = "";
-        showGridSkeleton(grid);
-        loadMedia();
-      },
+  if (bulkClearBtn) bulkClearBtn.addEventListener("click", clearSelection);
+  if (bulkCollectionBtn) bulkCollectionBtn.addEventListener("click", function () {
+    openCollectionPickerModal(Array.from(state.selectedIds));
+  });
+  if (bulkDownloadBtn) bulkDownloadBtn.addEventListener("click", function () {
+    var ids = Array.from(state.selectedIds);
+    if (!ids.length) return;
+    window.VP_API.downloadZip(ids).catch(function (err) { showToast(err.message || "다운로드 실패", true); });
+  });
+  if (bulkTrashBtn) bulkTrashBtn.addEventListener("click", function () {
+    var ids = Array.from(state.selectedIds);
+    clearSelection();
+    ids.forEach(function (id) {
+      var found = state.items.find(function (m) { return m.id === id; });
+      if (found) optimisticTrashMedia(found);
     });
+  });
 
-    if (state.collectionId) {
-      const col = state.collections.find(function (c) {
-        return c.id === state.collectionId;
+  // ===== OPTIMISTIC UI MUTATIONS (instant UI update + clean rollback on server error!) =====
+  function optimisticToggleFavorite(item) {
+    var prev = !!item.favorite;
+    item.favorite = !prev;
+    renderCurrentMediaGrid();
+    window.VP_API.patchMedia(item.id, { favorite: item.favorite }).catch(function (err) {
+      item.favorite = prev;
+      renderCurrentMediaGrid();
+      showToast(err.message || "즐겨찾기 변경 실패", true);
+    });
+  }
+
+  function optimisticTrashMedia(item) {
+    var prevItems = state.items.slice();
+    state.items = state.items.filter(function (m) { return m.id !== item.id; });
+    renderCurrentMediaGrid();
+    showToast("휴지통으로 이동했습니다");
+    window.VP_API.deleteMedia(item.id, false).catch(function (err) {
+      state.items = prevItems;
+      renderCurrentMediaGrid();
+      showToast(err.message || "휴지통 이동 실패", true);
+    });
+  }
+
+  function optimisticRestoreMedia(item) {
+    var prevTrash = state.trashItems.slice();
+    state.trashItems = state.trashItems.filter(function (m) { return m.id !== item.id; });
+    renderTrashGrid();
+    showToast("복원했습니다");
+    window.VP_API.restoreMedia(item.id).catch(function (err) {
+      state.trashItems = prevTrash;
+      renderTrashGrid();
+      showToast(err.message || "복원 실패", true);
+    });
+  }
+
+  function optimisticPermanentDelete(item) {
+    var prevTrash = state.trashItems.slice();
+    state.trashItems = state.trashItems.filter(function (m) { return m.id !== item.id; });
+    renderTrashGrid();
+    window.VP_API.deleteMedia(item.id, true).catch(function (err) {
+      state.trashItems = prevTrash;
+      renderTrashGrid();
+      showToast(err.message || "영구 삭제 실패", true);
+    });
+  }
+
+  function openMetaModal(media) {
+    modalCard.textContent = "";
+    var h = document.createElement("h2");
+    h.className = "modal-title";
+    h.textContent = "영상 정보 수정";
+    modalCard.appendChild(h);
+
+    var form = document.createElement("form");
+    form.className = "login-form";
+    form.innerHTML =
+      '<label class="field"><span>제목</span><input id="metaTitleIn" type="text" required maxlength="240" /></label>' +
+      '<label class="field"><span>태그 (쉼표 구분)</span><input id="metaTagsIn" type="text" placeholder="예: 브이로그, 여행" /></label>' +
+      '<div class="modal-actions"><button type="submit" class="btn-accent compact">저장</button></div>';
+    modalCard.appendChild(form);
+    var titleIn = form.querySelector("#metaTitleIn");
+    var tagsIn = form.querySelector("#metaTagsIn");
+    titleIn.value = media.title || "";
+    tagsIn.value = (media.tags || []).join(", ");
+
+    form.addEventListener("submit", function (e) {
+      e.preventDefault();
+      var nextTitle = titleIn.value.trim();
+      if (!nextTitle) return;
+      var nextTags = tagsIn.value.split(",").map(function (s) { return s.trim(); }).filter(Boolean);
+      var prevTitle = media.title;
+      var prevTags = (media.tags || []).slice();
+      media.title = nextTitle;
+      media.tags = nextTags;
+      renderCurrentMediaGrid();
+      closeModal();
+      window.VP_API.patchMedia(media.id, { title: nextTitle, tags: nextTags }).then(function () {
+        loadKeywords();
+      }).catch(function (err) {
+        media.title = prevTitle;
+        media.tags = prevTags;
+        renderCurrentMediaGrid();
+        showToast(err.message || "정보 수정 실패", true);
       });
-      collectionBannerName.textContent = col ? col.name : "컬렉션";
-      collectionBannerDesc.textContent = col && col.description ? "· " + col.description : "";
-      collectionBanner.hidden = false;
-    } else {
-      collectionBanner.hidden = true;
-    }
-
-    window.VP_VIEWS.renderLibraryGrid(grid, state.media, {
-      selectMode: state.selectMode,
-      selectedIds: state.selectedIds,
-      onToggleSelect: toggleSelectId,
-      onPlay: function (idx) {
-        player.open(state.media, idx);
-      },
-      onToggleFavorite: function (mediaId) {
-        toggleFavoriteOptimistic(mediaId);
-      },
-      onOpenCollectionPicker: function (item, anchorBtn) {
-        openCollectionPicker(item, anchorBtn);
-      },
-      onTrashItem: function (item) {
-        trashMediaOptimistic([item]);
-      },
     });
 
-    libraryEmpty.hidden = state.media.length > 0;
-    librarySub.textContent =
-      "암호화된 영상 " + state.media.length + "개 · LFMEv2 스트리밍 재생";
+    modalLayer.hidden = false;
+    titleIn.focus();
   }
 
-  function renderEditedView() {
-    window.VP_VIEWS.renderLibraryGrid(editedGrid, state.editedMedia, {
-      selectMode: state.selectMode,
-      selectedIds: state.selectedIds,
-      showEditedMeta: true,
-      onToggleSelect: toggleSelectId,
-      onPlay: function (idx) {
-        player.open(state.editedMedia, idx);
-      },
-      onToggleFavorite: function (mediaId) {
-        toggleFavoriteOptimistic(mediaId);
-      },
-      onOpenCollectionPicker: function (item, anchorBtn) {
-        openCollectionPicker(item, anchorBtn);
-      },
-      onTrashItem: function (item) {
-        trashMediaOptimistic([item]);
-      },
-    });
-    editedEmpty.hidden = state.editedMedia.length > 0;
-    downloadEditedZipBtn.disabled = state.editedMedia.length === 0;
-  }
+  function openCollectionPickerModal(mediaIds) {
+    if (!mediaIds || !mediaIds.length) return;
+    window.VP_API.listCollections().then(function (res) {
+      var cols = res.items || [];
+      modalCard.textContent = "";
+      var h = document.createElement("h2");
+      h.className = "modal-title";
+      h.textContent = "컬렉션에 추가";
+      modalCard.appendChild(h);
 
-  function renderTrashView() {
-    window.VP_VIEWS.renderTrashGrid(trashGrid, state.trashMedia, {
-      onRestore: async function (item) {
-        const prev = state.trashMedia.slice();
-        state.trashMedia = prev.filter(function (x) {
-          return x.id !== item.id;
+      var list = document.createElement("div");
+      list.className = "col-pick-list";
+      if (!cols.length) {
+        var empty = document.createElement("p");
+        empty.className = "empty-sub";
+        empty.textContent = "생성된 컬렉션이 없습니다.";
+        list.appendChild(empty);
+      }
+      cols.forEach(function (col) {
+        var row = document.createElement("button");
+        row.type = "button";
+        row.className = "col-pick-row";
+        row.textContent = col.name;
+        row.addEventListener("click", function () {
+          closeModal();
+          Promise.all(mediaIds.map(function (mid) {
+            return window.VP_API.addToCollection(col.id, mid);
+          })).then(function () {
+            showToast("'" + col.name + "'에 추가했습니다");
+          }).catch(function (err) {
+            showToast(err.message || "컬렉션 추가 실패", true);
+          });
         });
-        state.trashCount = Math.max(0, state.trashCount - 1);
-        updateBadges();
-        renderTrashView();
-        try {
-          await window.VP_API.restoreMedia(item.id);
-          showToast("'" + item.title + "'을 복구했어요.");
-          await loadMedia();
-        } catch (err) {
-          state.trashMedia = prev;
-          state.trashCount = prev.length;
-          updateBadges();
-          renderTrashView();
-          showToast("복구 실패: " + err.message);
-        }
-      },
-      onPermanentDelete: async function (item) {
-        const prev = state.trashMedia.slice();
-        state.trashMedia = prev.filter(function (x) {
-          return x.id !== item.id;
-        });
-        state.trashCount = Math.max(0, state.trashCount - 1);
-        updateBadges();
-        renderTrashView();
-        try {
-          await window.VP_API.deleteMedia(item.id, true);
-          showToast("영구 삭제했어요.");
-        } catch (err) {
-          state.trashMedia = prev;
-          state.trashCount = prev.length;
-          updateBadges();
-          renderTrashView();
-          showToast("삭제 실패: " + err.message);
-        }
-      },
-    });
-    trashEmpty.hidden = state.trashMedia.length > 0;
-    emptyTrashBtn.disabled = state.trashMedia.length === 0;
+        list.appendChild(row);
+      });
+      modalCard.appendChild(list);
+      modalLayer.hidden = false;
+    }).catch(function () {});
   }
 
-  async function trashMediaOptimistic(items) {
-    if (!items || items.length === 0) return;
-    const ids = new Set(items.map(function (x) { return x.id; }));
-    const prevMedia = state.media.slice();
-    const prevEdited = state.editedMedia.slice();
-    state.media = state.media.filter(function (x) { return !ids.has(x.id); });
-    state.editedMedia = state.editedMedia.filter(function (x) { return !ids.has(x.id); });
-    ids.forEach(function (id) { state.selectedIds.delete(id); });
-    state.trashCount += items.length;
-    updateBadges();
-    syncSelectBar();
-    renderActiveGrid();
+  function openNewCollectionModal() {
+    modalCard.textContent = "";
+    var h = document.createElement("h2");
+    h.className = "modal-title";
+    h.textContent = "새 컬렉션";
+    modalCard.appendChild(h);
 
-    try {
-      await Promise.all(items.map(function (x) {
-        return window.VP_API.deleteMedia(x.id, false);
-      }));
-      const msg = items.length === 1
-        ? "'" + items[0].title + "'을 휴지통으로 옮겼어요."
-        : items.length + "개 영상을 휴지통으로 옮겼어요.";
-      showToast(msg, {
-        label: "실행 취소",
-        onClick: async function () {
-          await Promise.all(items.map(function (x) {
-            return window.VP_API.restoreMedia(x.id);
-          }));
-          showToast("복구했어요.");
-          await refreshAfterMutation();
+    var form = document.createElement("form");
+    form.className = "login-form";
+    form.innerHTML =
+      '<label class="field"><span>컬렉션 이름</span><input id="newColNameIn" type="text" required maxlength="80" placeholder="예: 하이라이트" /></label>' +
+      '<div class="modal-actions"><button type="submit" class="btn-accent compact">만들기</button></div>';
+    modalCard.appendChild(form);
+    var nameIn = form.querySelector("#newColNameIn");
+
+    form.addEventListener("submit", function (e) {
+      e.preventDefault();
+      var name = nameIn.value.trim();
+      if (!name) return;
+      closeModal();
+      window.VP_API.createCollection(name).then(function () {
+        showToast("컬렉션을 만들었습니다");
+        loadCollectionsView();
+      }).catch(function (err) {
+        showToast(err.message || "컬렉션 생성 실패", true);
+      });
+    });
+
+    modalLayer.hidden = false;
+    nameIn.focus();
+  }
+
+  // ===== DATA LOADERS & PERSISTENT SHELL TAB ROUTING =====
+  function loadKeywords() {
+    return window.VP_API.listKeywords(24).then(function (res) {
+      keywordChips.textContent = "";
+      (res.items || []).forEach(function (kw) {
+        var btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "chip" + (state.keywordQuery === kw.query ? " active" : "");
+        btn.setAttribute("data-keyword", kw.query);
+        // ZERO numeric count badges on filter chips!
+        btn.textContent = kw.label;
+        btn.addEventListener("click", function () {
+          state.keywordQuery = state.keywordQuery === kw.query ? "" : kw.query;
+          syncFilterChipStates();
+          loadMediaView();
+        });
+        keywordChips.appendChild(btn);
+      });
+    }).catch(function () {});
+  }
+
+  function syncFilterChipStates() {
+    document.querySelectorAll("[data-filter-kind]").forEach(function (b) {
+      b.classList.toggle("active", b.getAttribute("data-filter-kind") === state.filterKind && !state.keywordQuery);
+    });
+    keywordChips.querySelectorAll("[data-keyword]").forEach(function (b) {
+      b.classList.toggle("active", b.getAttribute("data-keyword") === state.keywordQuery);
+    });
+  }
+
+  function renderCurrentMediaGrid() {
+    var grid = state.view === "collections" ? collectionMediaGrid : mediaGrid;
+    var empty = state.view === "collections" ? collectionsEmpty : libraryEmpty;
+    viewCount.textContent = state.items.length + "개";
+    if (empty) empty.hidden = state.items.length > 0;
+    window.VP_VIEWS.renderMediaGrid(grid, state.items, {
+      selectedIds: state.selectedIds,
+      onToggleSelect: toggleSelect,
+      onOpenMedia: function (item) { quickLook.openVideo(item); },
+      onOpenEdit: function (item) { quickLook.openVideo(item, { enterEdit: true }); },
+      onToggleFavorite: optimisticToggleFavorite,
+    });
+  }
+
+  function loadMediaView() {
+    var params = {
+      sort: state.sort,
+      filter: state.view === "edited" ? "edited" : "all",
+    };
+    if (state.filterKind === "portrait") params.aspect = "portrait";
+    if (state.filterKind === "favorite") params.favorite = true;
+    var q = [state.search, state.keywordQuery].filter(Boolean).join(" ").trim();
+    if (q) params.q = q;
+
+    return window.VP_API.listMedia(params).then(function (res) {
+      state.items = res.items || [];
+      renderCurrentMediaGrid();
+    }).catch(function (err) {
+      showToast(err.message || "목록을 불러오지 못했습니다", true);
+    });
+  }
+
+  function loadCollectionsView() {
+    state.activeCollection = null;
+    collectionBackBtn.hidden = true;
+    newCollectionBtn.hidden = false;
+    viewTitle.textContent = "컬렉션";
+    collectionsGrid.hidden = false;
+    collectionMediaGrid.hidden = true;
+    framesGalleryGrid.hidden = true;
+    collectionsEmpty.hidden = true;
+
+    Promise.all([
+      window.VP_API.listCollections(),
+      window.VP_API.listAllFrames().catch(function () { return { items: [] }; }),
+    ]).then(function (results) {
+      state.collections = results[0].items || [];
+      state.frames = results[1].items || [];
+      viewCount.textContent = (state.collections.length + 1) + "개";
+      window.VP_VIEWS.renderCollectionsGrid(collectionsGrid, state.collections, state.frames.length, {
+        onOpenFramesCollection: openFramesCollection,
+        onOpenCollection: openCollectionDetail,
+        onDeleteCollection: function (col) {
+          var prev = state.collections.slice();
+          state.collections = state.collections.filter(function (c) { return c.id !== col.id; });
+          window.VP_VIEWS.renderCollectionsGrid(collectionsGrid, state.collections, state.frames.length, {
+            onOpenFramesCollection: openFramesCollection,
+            onOpenCollection: openCollectionDetail,
+            onDeleteCollection: function () {},
+          });
+          window.VP_API.deleteCollection(col.id).then(loadCollectionsView).catch(function (err) {
+            state.collections = prev;
+            loadCollectionsView();
+            showToast(err.message || "컬렉션 삭제 실패", true);
+          });
         },
       });
-    } catch (err) {
-      state.media = prevMedia;
-      state.editedMedia = prevEdited;
-      state.trashCount = Math.max(0, state.trashCount - items.length);
-      updateBadges();
-      renderActiveGrid();
-      showToast("이동 실패: " + err.message);
-    }
+    }).catch(function () {});
   }
 
-  async function toggleFavoriteOptimistic(mediaId, onDone) {
-    const item = state.media.find(function (m) { return m.id === mediaId; })
-      || state.editedMedia.find(function (m) { return m.id === mediaId; });
-    if (!item) return;
-    const prev = Boolean(item.favorite);
-    const next = !prev;
-    item.favorite = next;
-    renderActiveGrid();
-    if (typeof onDone === "function") onDone(next);
+  function openFramesCollection() {
+    state.activeCollection = "__frames__";
+    collectionBackBtn.hidden = false;
+    newCollectionBtn.hidden = true;
+    viewTitle.textContent = "추출한 프레임";
+    collectionsGrid.hidden = true;
+    collectionMediaGrid.hidden = true;
+    framesGalleryGrid.hidden = false;
 
-    try {
-      await window.VP_API.patchMedia(mediaId, { favorite: next });
-      showToast(next ? "즐겨찾기에 추가했어요." : "즐겨찾기를 해제했어요.");
-    } catch (err) {
-      item.favorite = prev;
-      renderActiveGrid();
-      if (typeof onDone === "function") onDone(prev);
-      showToast("저장 실패: " + err.message);
-    }
-  }
-
-  function openCollectionPicker(item, anchorBtn) {
-    collectionPicker.textContent = "";
-    const title = document.createElement("div");
-    title.className = "menu-title";
-    title.textContent = "컬렉션 선택";
-    collectionPicker.appendChild(title);
-
-    if (state.collections.length === 0) {
-      const empty = document.createElement("div");
-      empty.className = "menu-title";
-      empty.textContent = "먼저 컬렉션을 만들어 주세요.";
-      collectionPicker.appendChild(empty);
-    } else {
-      state.collections.forEach(function (col) {
-        const has = (item.collection_ids || []).includes(col.id);
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "menu-item";
-        btn.setAttribute("aria-checked", has ? "true" : "false");
-        btn.textContent = (has ? "✓ " : "") + col.name;
-        btn.addEventListener("click", async function () {
-          collectionPicker.hidden = true;
-          const prevIds = (item.collection_ids || []).slice();
-          item.collection_ids = has
-            ? prevIds.filter(function (id) { return id !== col.id; })
-            : prevIds.concat([col.id]);
-          try {
-            if (has) {
-              await window.VP_API.removeFromCollection(col.id, item.id);
-              showToast("'" + col.name + "'에서 뺐어요.");
-            } else {
-              await window.VP_API.addToCollection(col.id, item.id);
-              showToast("'" + col.name + "'에 담았어요.");
-            }
-            await loadCollections();
-          } catch (err) {
-            item.collection_ids = prevIds;
-            showToast("컬렉션 변경 실패: " + err.message);
-          }
-        });
-        collectionPicker.appendChild(btn);
+    window.VP_API.listAllFrames().then(function (res) {
+      state.frames = res.items || [];
+      viewCount.textContent = state.frames.length + "장";
+      collectionsEmpty.hidden = state.frames.length > 0;
+      window.VP_VIEWS.renderFramesGallery(framesGalleryGrid, state.frames, {
+        onOpenFrame: function (frames, idx) {
+          quickLook.openPhoto(frames.map(function (f) {
+            return { url: f.url || f.image_url, title: f.media_title || "프레임", at_sec: f.at_sec, id: f.id, media_id: f.media_id };
+          }), idx);
+        },
       });
-    }
-
-    const rect = anchorBtn.getBoundingClientRect();
-    collectionPicker.style.left = Math.max(12, Math.min(rect.left - 140, window.innerWidth - 224)) + "px";
-    collectionPicker.style.top = Math.min(rect.bottom + 6, window.innerHeight - 200) + "px";
-    collectionPicker.hidden = false;
+    }).catch(function () {});
   }
 
-  async function runZipDownload(payload) {
-    showToast("ZIP 스트리밍 다운로드를 시작해요…");
-    try {
-      const fname = await window.VP_API.downloadZip(payload);
-      showToast("다운로드 완료: " + fname);
-    } catch (err) {
-      showToast("ZIP 다운로드 실패: " + err.message);
-    }
+  function openCollectionDetail(col) {
+    state.activeCollection = col;
+    collectionBackBtn.hidden = false;
+    newCollectionBtn.hidden = true;
+    viewTitle.textContent = col.name;
+    collectionsGrid.hidden = true;
+    framesGalleryGrid.hidden = true;
+    collectionMediaGrid.hidden = false;
+
+    window.VP_API.listMedia({ collection_id: col.id, sort: state.sort }).then(function (res) {
+      state.items = res.items || [];
+      renderCurrentMediaGrid();
+    }).catch(function () {});
   }
 
-  function showGridSkeleton(target) {
-    if (target.querySelector(".card:not(.skeleton-card)")) return;
-    if (target.querySelector(".skeleton-card")) return;
-    target._vpGrid = null;
-    for (let i = 0; i < 8; i += 1) {
-      const card = document.createElement("div");
-      card.className = "card skeleton-card";
-      card.setAttribute("aria-hidden", "true");
-      const poster = document.createElement("div");
-      poster.className = "poster skeleton-poster";
-      card.appendChild(poster);
-      target.appendChild(card);
-    }
-  }
-
-  async function loadMedia() {
-    const res = await window.VP_API.listMedia({
-      q: state.query,
-      channel: state.channel,
-      tag: state.tag,
-      collection_id: state.collectionId,
-      favorite: state.favoriteOnly ? "true" : "",
-      filter: state.scope,
-      sort: state.sort,
+  function renderTrashGrid() {
+    viewCount.textContent = state.trashItems.length + "개";
+    trashEmpty.hidden = state.trashItems.length > 0;
+    emptyTrashBtn.hidden = state.trashItems.length === 0;
+    window.VP_VIEWS.renderMediaGrid(trashGrid, state.trashItems, {
+      isTrash: true,
+      onRestore: optimisticRestoreMedia,
+      onPermanentDelete: optimisticPermanentDelete,
     });
-    state.media = res.items || [];
-    state.trashCount = res.trash_count || 0;
-    state.editedCount = res.edited_count || 0;
-    updateBadges();
-    renderCurrentLibrary();
   }
 
-  async function loadEditedMedia() {
-    const res = await window.VP_API.listMedia({
-      filter: "edited",
-      sort: state.editedSort,
+  function loadTrashView() {
+    window.VP_API.listMedia({ trashed: true, sort: "newest" }).then(function (res) {
+      state.trashItems = res.items || [];
+      renderTrashGrid();
+    }).catch(function () {});
+  }
+
+  function switchView(nextView) {
+    state.view = nextView;
+    clearSelection();
+    closeMobileSidebar();
+
+    document.querySelectorAll(".sidebar-nav .nav-item").forEach(function (btn) {
+      var isAct = btn.getAttribute("data-view") === nextView;
+      btn.classList.toggle("active", isAct);
+      if (isAct) btn.setAttribute("aria-current", "page");
+      else btn.removeAttribute("aria-current");
     });
-    state.editedMedia = res.items || [];
-    state.trashCount = res.trash_count || 0;
-    state.editedCount = res.edited_count || 0;
-    updateBadges();
-    renderEditedView();
-  }
 
-  async function loadTrashMedia() {
-    const res = await window.VP_API.listMedia({ trashed: "true", sort: "newest" });
-    state.trashMedia = res.items || [];
-    state.trashCount = res.trash_count || 0;
-    state.editedCount = res.edited_count || 0;
-    updateBadges();
-    renderTrashView();
-  }
+    libraryView.hidden = !(nextView === "library" || nextView === "edited");
+    collectionsView.hidden = nextView !== "collections";
+    jobsView.hidden = nextView !== "jobs";
+    trashView.hidden = nextView !== "trash";
+    filterBar.hidden = !(nextView === "library" || nextView === "edited");
 
-  async function loadMetaFilters() {
-    const [chRes, tgRes] = await Promise.all([
-      window.VP_API.listChannels(),
-      window.VP_API.listTags(),
-    ]);
-    state.channels = chRes.items || [];
-    state.tags = tgRes.items || [];
-  }
+    collectionBackBtn.hidden = true;
+    newCollectionBtn.hidden = nextView !== "collections";
+    emptyTrashBtn.hidden = nextView !== "trash";
+    jobsRetryAllBtn.hidden = true;
 
-  /* ---------- v0.2.2: one-click frame capture + extracted frames gallery ---------- */
-  const captureFrameBtn = document.getElementById("captureFrameBtn");
-  const frameQL = document.getElementById("frameQuickLook");
-  let framesGalleryOpen = false;
-  let framesGroupByVideo = false;
-  let allFrames = [];
-  let quickLookFrame = null;
-  let framesViewOrder = [];
-
-  function frameTimeLabel(sec) {
-    return window.VP_PLAYER.formatTime(sec || 0);
-  }
-
-  let captureBusy = false;
-  async function captureCurrentFrame() {
-    const item = player.currentItem();
-    const videoEl = document.getElementById("videoEl");
-    if (!item || captureBusy) return;
-    captureBusy = true;
-    if (captureFrameBtn) captureFrameBtn.disabled = true;
-    try {
-      await window.VP_API.extractFrame(item.id, Number(videoEl.currentTime || 0));
-      showToast("프레임 캡처 완료");
-    } catch (err) {
-      showToast("프레임 캡처 실패: " + err.message);
-    } finally {
-      captureBusy = false;
-      if (captureFrameBtn) captureFrameBtn.disabled = false;
+    if (nextView === "library") {
+      viewTitle.textContent = "보관함";
+      loadMediaView();
+    } else if (nextView === "edited") {
+      viewTitle.textContent = "편집본";
+      loadMediaView();
+    } else if (nextView === "collections") {
+      loadCollectionsView();
+    } else if (nextView === "jobs") {
+      viewTitle.textContent = "작업";
+      jobsMgr.syncEditJobs();
+      jobsMgr.renderView();
+    } else if (nextView === "trash") {
+      viewTitle.textContent = "휴지통";
+      loadTrashView();
     }
   }
 
-  if (captureFrameBtn) {
-    captureFrameBtn.addEventListener("click", captureCurrentFrame);
-  }
-
-  // Shift+S or Ctrl+S / Cmd+S captures the current frame while the player is open (not editing).
-  document.addEventListener("keydown", function (ev) {
-    const keyS = ev.key.toLowerCase() === "s";
-    const ctrlS = (ev.ctrlKey || ev.metaKey) && !ev.altKey && keyS;
-    const shiftS = ev.shiftKey && !ev.ctrlKey && !ev.metaKey && !ev.altKey && keyS;
-    if (!ctrlS && !shiftS) return;
-    if (!player.isOpen()) return;
-    if (editor && editor.isActive()) return;
-    const t = ev.target;
-    if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
-    ev.preventDefault();
-    captureCurrentFrame();
+  // ===== UI EVENT BINDINGS =====
+  document.querySelectorAll(".sidebar-nav .nav-item").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      switchView(btn.getAttribute("data-view"));
+    });
   });
 
-  function pinnedFramesCard(count, coverUrl) {
-    const card = document.createElement("article");
-    card.className = "col-card frames-collection";
-    card.dataset.framesCollection = "1";
-    const cover = document.createElement("div");
-    cover.className = "col-cover";
-    const inner = document.createElement("div");
-    inner.className = "col-cover-inner";
-    if (coverUrl) {
-      const img = document.createElement("img");
-      img.src = coverUrl;
-      img.alt = "";
-      img.loading = "lazy";
-      img.decoding = "async";
-      inner.appendChild(img);
-    } else {
-      const empty = document.createElement("div");
-      empty.className = "col-cover-empty";
-      empty.textContent = "추출한 프레임";
-      inner.appendChild(empty);
-    }
-    cover.appendChild(inner);
-    card.appendChild(cover);
-    const body = document.createElement("div");
-    body.className = "col-body";
-    const txt = document.createElement("div");
-    const h3 = document.createElement("h3");
-    h3.textContent = "추출한 프레임";
-    const sub = document.createElement("p");
-    sub.textContent = count + "개 프레임";
-    txt.appendChild(h3);
-    txt.appendChild(sub);
-    body.appendChild(txt);
-    card.appendChild(body);
-    card.addEventListener("click", openFramesGallery);
-    return card;
-  }
-
-  async function refreshPinnedFramesCard() {
-    try {
-      const res = await window.VP_API.listAllFrames();
-      allFrames = res.items || [];
-    } catch (_err) {
-      allFrames = [];
-    }
-    const old = collectionsGrid.querySelector('[data-frames-collection="1"]');
-    if (old) old.remove();
-    const cover = allFrames.length ? allFrames[0].image_url : "";
-    if (framesGalleryOpen || state.view !== "collections") return;
-    collectionsGrid.insertBefore(pinnedFramesCard(allFrames.length, cover), collectionsGrid.firstChild);
-    if (collectionsEmpty) collectionsEmpty.hidden = true;
-  }
-
-  function renderFramesGallery() {
-    collectionsGrid.textContent = "";
-    collectionsGrid.classList.add("frames-gallery");
-    const head = document.createElement("div");
-    head.className = "frames-gallery-head";
-    const back = document.createElement("button");
-    back.type = "button";
-    back.className = "pill-btn sm";
-    back.textContent = "← 컬렉션";
-    back.addEventListener("click", function () {
-      framesGalleryOpen = false;
-      collectionsGrid.classList.remove("frames-gallery");
-      loadCollections();
+  document.querySelectorAll("[data-filter-kind]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      state.filterKind = btn.getAttribute("data-filter-kind") || "all";
+      if (state.filterKind === "all") state.keywordQuery = "";
+      syncFilterChipStates();
+      loadMediaView();
     });
-    head.appendChild(back);
-    const title = document.createElement("strong");
-    title.textContent = "추출한 프레임 · " + allFrames.length + "개";
-    head.appendChild(title);
-    const groupBtn = document.createElement("button");
-    groupBtn.type = "button";
-    groupBtn.className = "pill-btn sm";
-    groupBtn.setAttribute("aria-pressed", framesGroupByVideo ? "true" : "false");
-    groupBtn.textContent = framesGroupByVideo ? "영상별 묶음" : "최신순";
-    groupBtn.addEventListener("click", function () {
-      framesGroupByVideo = !framesGroupByVideo;
-      renderFramesGallery();
-    });
-    head.appendChild(groupBtn);
-    collectionsGrid.appendChild(head);
-
-    let list = allFrames.slice();
-    if (framesGroupByVideo) {
-      list.sort(function (a, b) {
-        const t = String(a.media_title).localeCompare(String(b.media_title));
-        if (t !== 0) return t;
-        return (a.at_sec || 0) - (b.at_sec || 0);
-      });
-    }
-    let lastGroup = null;
-    framesViewOrder = list;
-    list.forEach(function (fr) {
-      if (framesGroupByVideo && fr.media_id !== lastGroup) {
-        lastGroup = fr.media_id;
-        const h = document.createElement("div");
-        h.className = "frames-gallery-head";
-        h.textContent = fr.media_title || "영상";
-        collectionsGrid.appendChild(h);
-      }
-      const card = document.createElement("article");
-      card.className = "card frame-card";
-      card.dataset.frameId = fr.id;
-      const poster = document.createElement("div");
-      poster.className = "poster";
-      const img = document.createElement("img");
-      img.src = fr.image_url;
-      img.alt = "";
-      img.loading = "lazy";
-      img.decoding = "async";
-      img.classList.add("thumb-img");
-      img.addEventListener("load", function () { img.classList.add("loaded"); });
-      img.addEventListener("error", function () { img.classList.add("loaded"); });
-      queueMicrotask(function () {
-        if (img.complete && img.naturalWidth > 0) img.classList.add("loaded");
-      });
-      poster.appendChild(img);
-      const badges = document.createElement("div");
-      badges.className = "poster-badges";
-      const b = document.createElement("span");
-      b.className = "badge";
-      b.textContent = fr.kind === "contact_sheet" ? "12컷" : frameTimeLabel(fr.at_sec);
-      badges.appendChild(b);
-      poster.appendChild(badges);
-      poster.addEventListener("click", function () { openFrameQuickLook(fr); });
-      card.appendChild(poster);
-      const body = document.createElement("div");
-      body.className = "card-body";
-      const h3 = document.createElement("h3");
-      h3.className = "card-title";
-      h3.textContent = fr.media_title || "영상";
-      body.appendChild(h3);
-      card.appendChild(body);
-      collectionsGrid.appendChild(card);
-    });
-    if (collectionsEmpty) collectionsEmpty.hidden = allFrames.length > 0;
-  }
-
-  async function openFramesGallery() {
-    framesGalleryOpen = true;
-    try {
-      const res = await window.VP_API.listAllFrames();
-      allFrames = res.items || [];
-    } catch (err) {
-      showToast("프레임 목록을 불러오지 못했어요: " + err.message);
-    }
-    renderFramesGallery();
-  }
-
-  /* Quick Look zoom, same model as the log-freely photo lightbox:
-     transform = translate(tx, ty) scale(ds) with transform-origin 0 0.
-     Wheel up zooms in around the cursor; wheel down zooms out while pulling
-     the offset back toward the centered position, snapping centered at 1x. */
-  const fqStage = document.getElementById("frameQuickLookStage");
-  const fqImg = document.getElementById("frameQuickLookImg");
-  const FQ_MAX = 6;
-  let fqScale = 1; // relative to fitted size (1 = fit)
-  let fqFit = 1;   // fitted display scale
-  let fqTx = 0;
-  let fqTy = 0;
-  let fqNw = 0;
-  let fqNh = 0;
-  let fqPan = null;
-
-  function fqApply() {
-    const ds = fqFit * fqScale;
-    fqImg.style.transform = "translate(" + fqTx + "px," + fqTy + "px) scale(" + ds + ")";
-    fqStage.classList.toggle("zoomed", fqScale > 1 + 1e-6);
-    fqStage.dataset.scale = fqScale.toFixed(4);
-    fqStage.dataset.tx = fqTx.toFixed(2);
-    fqStage.dataset.ty = fqTy.toFixed(2);
-  }
-  function fqCenterAt(scale) {
-    const ds = fqFit * scale;
-    return [(fqStage.clientWidth - fqNw * ds) / 2, (fqStage.clientHeight - fqNh * ds) / 2];
-  }
-  function fqReset() {
-    fqFit = fqNw && fqNh ? Math.min(fqStage.clientWidth / fqNw, fqStage.clientHeight / fqNh) : 1;
-    fqScale = 1;
-    const c = fqCenterAt(1);
-    fqTx = c[0];
-    fqTy = c[1];
-    fqApply();
-  }
-  function fqClampPan() {
-    const ds = fqFit * fqScale;
-    const w = fqNw * ds;
-    const h = fqNh * ds;
-    const sw = fqStage.clientWidth;
-    const sh = fqStage.clientHeight;
-    fqTx = w <= sw ? (sw - w) / 2 : Math.max(sw - w, Math.min(0, fqTx));
-    fqTy = h <= sh ? (sh - h) / 2 : Math.max(sh - h, Math.min(0, fqTy));
-  }
-  function fqZoomAt(cx, cy, next) {
-    next = Math.max(1, Math.min(FQ_MAX, next));
-    if (Math.abs(next - fqScale) < 1e-9) return;
-    const oldDs = fqFit * fqScale;
-    const ix = (cx - fqTx) / oldDs;
-    const iy = (cy - fqTy) / oldDs;
-    fqScale = next;
-    const ds = fqFit * fqScale;
-    fqTx = cx - ix * ds;
-    fqTy = cy - iy * ds;
-    fqClampPan();
-    fqApply();
-  }
-  function fqZoomOut(next) {
-    next = Math.max(1, Math.min(FQ_MAX, next));
-    if (fqScale <= 1 + 1e-6) { fqReset(); return; }
-    const f = (next - 1) / (fqScale - 1);
-    const c0 = fqCenterAt(fqScale);
-    const c1 = fqCenterAt(next);
-    fqTx = c1[0] + (fqTx - c0[0]) * f;
-    fqTy = c1[1] + (fqTy - c0[1]) * f;
-    fqScale = next;
-    if (fqScale <= 1 + 1e-6) {
-      fqScale = 1;
-      const c = fqCenterAt(1);
-      fqTx = c[0];
-      fqTy = c[1];
-    } else {
-      fqClampPan();
-    }
-    fqApply();
-  }
-  function fqStagePoint(ev) {
-    const r = fqStage.getBoundingClientRect();
-    return [ev.clientX - r.left, ev.clientY - r.top];
-  }
-  function fqCenterPoint() {
-    return [fqStage.clientWidth / 2, fqStage.clientHeight / 2];
-  }
-
-  function fqShowFrame(fr) {
-    quickLookFrame = fr;
-    fqImg.src = fr.image_url;
-    document.getElementById("frameQuickLookTitle").textContent = fr.media_title || "영상";
-    document.getElementById("frameQuickLookTime").textContent =
-      fr.kind === "contact_sheet" ? "컨택트 시트" : frameTimeLabel(fr.at_sec);
-    document.getElementById("frameQuickLookDownload").href = fr.download_url;
-    const order = framesViewOrder.length ? framesViewOrder : allFrames;
-    const idx = order.findIndex(function (x) { return x.id === fr.id; });
-    document.getElementById("frameQuickLookCount").textContent =
-      order.length > 1 && idx >= 0 ? (idx + 1) + " / " + order.length : "";
-    const many = order.length > 1;
-    document.getElementById("frameQuickLookPrev").hidden = !many;
-    document.getElementById("frameQuickLookNext").hidden = !many;
-    if (fqImg.complete && fqImg.naturalWidth) {
-      fqNw = fqImg.naturalWidth;
-      fqNh = fqImg.naturalHeight;
-      fqReset();
-    }
-  }
-
-  function fqStep(dir) {
-    if (!quickLookFrame) return;
-    const order = framesViewOrder.length ? framesViewOrder : allFrames;
-    if (order.length < 2) return;
-    const idx = order.findIndex(function (x) { return x.id === quickLookFrame.id; });
-    const next = order[(idx + dir + order.length) % order.length];
-    fqShowFrame(next); // frame change resets zoom to 1x centered (load -> fqReset)
-  }
-
-  function openFrameQuickLook(fr) {
-    frameQL.hidden = false;
-    fqShowFrame(fr);
-  }
-
-  function closeFrameQuickLook() {
-    frameQL.hidden = true;
-    quickLookFrame = null;
-  }
-
-  fqImg.addEventListener("load", function () {
-    fqNw = fqImg.naturalWidth;
-    fqNh = fqImg.naturalHeight;
-    fqReset();
   });
 
-  if (frameQL) {
-    document.getElementById("frameQuickLookClose").addEventListener("click", closeFrameQuickLook);
-    fqStage.addEventListener("wheel", function (ev) {
-      ev.preventDefault();
-      const pt = fqStagePoint(ev);
-      if (ev.deltaY < 0) fqZoomAt(pt[0], pt[1], fqScale * 1.12);
-      else fqZoomOut(fqScale / 1.12);
-    }, { passive: false });
-    fqStage.addEventListener("dblclick", function (ev) {
-      ev.preventDefault();
-      if (fqScale > 1 + 1e-6) fqReset();
-      else { const pt = fqStagePoint(ev); fqZoomAt(pt[0], pt[1], 2.5); }
+  var searchTimer = 0;
+  if (searchInput) {
+    searchInput.addEventListener("input", function () {
+      state.search = searchInput.value.trim();
+      searchClearBtn.hidden = !state.search;
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(function () {
+        if (state.view === "library" || state.view === "edited") loadMediaView();
+      }, 180);
     });
-    fqStage.addEventListener("pointerdown", function (ev) {
-      if (ev.pointerType === "touch" || fqScale <= 1 + 1e-6) return;
-      fqPan = { x: ev.clientX - fqTx, y: ev.clientY - fqTy };
-      fqStage.classList.add("panning");
-      try { fqStage.setPointerCapture(ev.pointerId); } catch (_e) {}
+  }
+  if (searchClearBtn) {
+    searchClearBtn.addEventListener("click", function () {
+      searchInput.value = "";
+      state.search = "";
+      searchClearBtn.hidden = true;
+      loadMediaView();
     });
-    fqStage.addEventListener("pointermove", function (ev) {
-      if (!fqPan) return;
-      fqTx = ev.clientX - fqPan.x;
-      fqTy = ev.clientY - fqPan.y;
-      fqClampPan();
-      fqApply();
-    });
-    function fqEndPan() { fqPan = null; fqStage.classList.remove("panning"); }
-    fqStage.addEventListener("pointerup", fqEndPan);
-    fqStage.addEventListener("pointercancel", fqEndPan);
-    document.getElementById("frameQuickLookZoomIn").addEventListener("click", function () {
-      const c = fqCenterPoint(); fqZoomAt(c[0], c[1], fqScale * 1.4);
-    });
-    document.getElementById("frameQuickLookZoomOut").addEventListener("click", function () {
-      fqZoomOut(fqScale / 1.4);
-    });
-    document.getElementById("frameQuickLookPrev").addEventListener("click", function () { fqStep(-1); });
-    document.getElementById("frameQuickLookNext").addEventListener("click", function () { fqStep(1); });
-    document.addEventListener("keydown", function (ev) {
-      if (frameQL.hidden) return;
-      const t = ev.target;
-      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA")) return;
-      if (ev.key === "ArrowLeft") { ev.preventDefault(); ev.stopPropagation(); fqStep(-1); }
-      else if (ev.key === "ArrowRight") { ev.preventDefault(); ev.stopPropagation(); fqStep(1); }
-      else if (ev.key === "0" || ev.key === "r" || ev.key === "R") { ev.preventDefault(); fqReset(); }
-      else if (ev.key === "+" || ev.key === "=") { ev.preventDefault(); const c = fqCenterPoint(); fqZoomAt(c[0], c[1], fqScale * 1.4); }
-      else if (ev.key === "-" || ev.key === "_") { ev.preventDefault(); fqZoomOut(fqScale / 1.4); }
-    }, true);
-    frameQL.addEventListener("click", function (ev) {
-      if (ev.target === frameQL) closeFrameQuickLook();
-    });
-    document.addEventListener("keydown", function (ev) {
-      if (ev.key === "Escape" && !frameQL.hidden) {
-        ev.stopPropagation();
-        closeFrameQuickLook();
-      }
-    }, true);
-    document.getElementById("frameQuickLookOpen").addEventListener("click", async function () {
-      const fr = quickLookFrame;
-      if (!fr) return;
-      closeFrameQuickLook();
-      await openMediaById(fr.media_id);
-      if (fr.at_sec !== null && fr.at_sec !== undefined && player.seekWhenReady) {
-        player.seekWhenReady(Number(fr.at_sec));
-      }
-    });
-    document.getElementById("frameQuickLookDelete").addEventListener("click", async function () {
-      const fr = quickLookFrame;
-      if (!fr) return;
-      const prev = allFrames.slice();
-      allFrames = allFrames.filter(function (x) { return x.id !== fr.id; });
-      closeFrameQuickLook();
-      renderFramesGallery();
-      try {
-        await window.VP_API.deleteFrame(fr.media_id, fr.id);
-        showToast("프레임을 삭제했어요.");
-      } catch (err) {
-        allFrames = prev;
-        renderFramesGallery();
-        showToast("삭제 실패: " + err.message);
+  }
+  if (sortSelect) {
+    sortSelect.addEventListener("change", function () {
+      state.sort = sortSelect.value;
+      if (state.view === "library" || state.view === "edited") loadMediaView();
+      else if (state.view === "collections" && state.activeCollection && state.activeCollection !== "__frames__") {
+        openCollectionDetail(state.activeCollection);
       }
     });
   }
-
-  async function loadCollections() {
-    const res = await window.VP_API.listCollections();
-    state.collections = res.items || [];
-    framesGalleryOpen = false;
-    collectionsGrid.classList.remove("frames-gallery");
-    window.VP_VIEWS.renderCollections(collectionsGrid, state.collections, {
-      onOpenCollection: function (col) {
-        state.collectionId = col.id;
-        switchView("library");
-      },
-      onDownloadCollectionZip: function (col) {
-        runZipDownload({ collection_id: col.id });
-      },
-      onDeleteCollection: async function (col) {
-        const prev = state.collections.slice();
-        state.collections = prev.filter(function (c) { return c.id !== col.id; });
-        window.VP_VIEWS.renderCollections(collectionsGrid, state.collections, {});
-        try {
-          await window.VP_API.deleteCollection(col.id);
-          if (state.collectionId === col.id) state.collectionId = "";
-          showToast("컬렉션을 삭제했어요.");
-          await loadCollections();
-        } catch (err) {
-          state.collections = prev;
-          await loadCollections();
-          showToast("삭제 실패: " + err.message);
-        }
-      },
-    });
-    collectionsEmpty.hidden = state.collections.length > 0;
-    refreshPinnedFramesCard();
-  }
-
-  async function loadHistory() {
-    const res = await window.VP_API.listHistory();
-    state.history = res.items || [];
-    window.VP_VIEWS.renderHistory(historyList, state.history, {
-      onPlayMediaId: function (mediaId) {
-        openMediaById(mediaId);
-      },
-    });
-    historyEmpty.hidden = state.history.length > 0;
-  }
-
-  async function refreshAfterMutation() {
-    await loadMetaFilters();
-    if (state.view === "edited") {
-      await loadEditedMedia();
-    } else if (state.view === "trash") {
-      await loadTrashMedia();
-    } else {
-      await loadMedia();
-    }
-  }
-
-  async function loadAllData() {
-    await Promise.all([loadMetaFilters(), loadCollections()]);
-    await loadMedia();
-  }
-
-  /* ---------- Event Wiring ---------- */
-  loginForm.addEventListener("submit", async function (ev) {
-    ev.preventDefault();
-    loginError.hidden = true;
-    try {
-      const res = await window.VP_API.login(loginUsername.value.trim(), loginPassword.value);
-      window.VP_API.setCsrfToken(res.csrf_token);
-      showAppShell(res.user);
-      await loadAllData();
-    } catch (err) {
-      loginError.textContent = err.message || "로그인에 실패했어요.";
-      loginError.hidden = false;
-    }
-  });
-
-  logoutBtn.addEventListener("click", async function () {
-    try {
-      await window.VP_API.logout();
-    } catch (_err) {}
-    window.VP_API.setCsrfToken("");
-    showLoginGate();
-    showToast("로그아웃되었어요.");
-  });
-
-  themeToggle.addEventListener("click", toggleTheme);
-  loginThemeToggle.addEventListener("click", toggleTheme);
-
-  document.querySelectorAll("[data-view]").forEach(function (btn) {
-    btn.addEventListener("click", function () {
-      switchView(btn.dataset.view);
-    });
-  });
-
-  document.querySelectorAll("[data-scope]").forEach(function (btn) {
-    btn.addEventListener("click", function () {
-      state.scope = btn.dataset.scope;
-      document.querySelectorAll("[data-scope]").forEach(function (b) {
-        b.setAttribute("aria-pressed", b.dataset.scope === state.scope ? "true" : "false");
-      });
-      grid._vpGrid = null;
-      grid.textContent = "";
-      showGridSkeleton(grid);
-      loadMedia();
-    });
-  });
-
-  document.querySelectorAll("[data-edited-sort]").forEach(function (btn) {
-    btn.addEventListener("click", function () {
-      state.editedSort = btn.dataset.editedSort;
-      document.querySelectorAll("[data-edited-sort]").forEach(function (b) {
-        b.setAttribute("aria-pressed", b.dataset.editedSort === state.editedSort ? "true" : "false");
-      });
-      loadEditedMedia();
-    });
-  });
-
-  document.querySelectorAll("[data-density]").forEach(function (btn) {
-    btn.addEventListener("click", function () {
-      const d = btn.dataset.density;
-      grid.dataset.density = d;
-      editedGrid.dataset.density = d;
-      document.querySelectorAll("[data-density]").forEach(function (b) {
-        b.setAttribute("aria-pressed", b.dataset.density === d ? "true" : "false");
+  if (collectionBackBtn) collectionBackBtn.addEventListener("click", loadCollectionsView);
+  if (newCollectionBtn) newCollectionBtn.addEventListener("click", openNewCollectionModal);
+  if (emptyTrashBtn) {
+    emptyTrashBtn.addEventListener("click", function () {
+      var prev = state.trashItems.slice();
+      state.trashItems = [];
+      renderTrashGrid();
+      window.VP_API.emptyTrash().then(function () {
+        showToast("휴지통을 비웠습니다");
+      }).catch(function (err) {
+        state.trashItems = prev;
+        renderTrashGrid();
+        showToast(err.message || "휴지통 비우기 실패", true);
       });
     });
-  });
-
-  // Upload button & drag-and-drop
-  uploadBtn.addEventListener("click", function () {
-    uploadInput.value = "";
-    uploadInput.click();
-  });
-  uploadInput.addEventListener("change", function () {
-    if (uploadInput.files && uploadInput.files.length > 0) {
-      jobsTray.enqueueUploads(uploadInput.files);
-    }
-  });
-
-  let dragDepth = 0;
-  window.addEventListener("dragenter", function (ev) {
-    if (!state.user || player.isOpen()) return;
-    if (ev.dataTransfer && ev.dataTransfer.types && Array.from(ev.dataTransfer.types).includes("Files")) {
-      ev.preventDefault();
-      dragDepth += 1;
-      dropOverlay.hidden = false;
-    }
-  });
-  window.addEventListener("dragover", function (ev) {
-    if (!dropOverlay.hidden) ev.preventDefault();
-  });
-  window.addEventListener("dragleave", function () {
-    if (dragDepth > 0) {
-      dragDepth -= 1;
-      if (dragDepth === 0) dropOverlay.hidden = true;
-    }
-  });
-  window.addEventListener("drop", function (ev) {
-    if (!state.user) return;
-    ev.preventDefault();
-    dragDepth = 0;
-    dropOverlay.hidden = true;
-    if (ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files.length > 0) {
-      jobsTray.enqueueUploads(ev.dataTransfer.files);
-    }
-  });
-
-  // Multi-select mode & floating bar
-  function toggleSelectMode() {
-    if (state.selectMode) {
-      exitSelectMode();
-    } else {
-      state.selectMode = true;
-      syncSelectBar();
-      renderActiveGrid();
-    }
   }
-  selectModeBtn.addEventListener("click", toggleSelectMode);
-  editedSelectBtn.addEventListener("click", toggleSelectMode);
-  selectCancelBtn.addEventListener("click", exitSelectMode);
 
-  selectZipBtn.addEventListener("click", function () {
-    const ids = Array.from(state.selectedIds);
-    if (ids.length > 0) {
-      runZipDownload({ media_ids: ids });
-    }
-  });
-
-  selectTrashBtn.addEventListener("click", function () {
-    const pool = state.view === "edited" ? state.editedMedia : state.media;
-    const picked = pool.filter(function (x) { return state.selectedIds.has(x.id); });
-    if (picked.length > 0) {
-      trashMediaOptimistic(picked);
-      exitSelectMode();
-    }
-  });
-
-  downloadEditedZipBtn.addEventListener("click", function () {
-    runZipDownload({ filter: "edited" });
-  });
-
-  collectionBannerZip.addEventListener("click", function () {
-    if (state.collectionId) {
-      runZipDownload({ collection_id: state.collectionId });
-    }
-  });
-
-  emptyTrashBtn.addEventListener("click", async function () {
-    const prev = state.trashMedia.slice();
-    state.trashMedia = [];
-    state.trashCount = 0;
-    updateBadges();
-    renderTrashView();
-    try {
-      await window.VP_API.emptyTrash();
-      showToast("휴지통을 비웠어요.");
-    } catch (err) {
-      state.trashMedia = prev;
-      state.trashCount = prev.length;
-      updateBadges();
-      renderTrashView();
-      showToast("비우기 실패: " + err.message);
-    }
-  });
-
-  sortBtn.addEventListener("click", function (ev) {
-    ev.stopPropagation();
-    const open = !sortMenu.hidden;
-    sortMenu.hidden = open;
-    sortBtn.setAttribute("aria-expanded", String(!open));
-  });
-
-  sortMenu.querySelectorAll("[data-sort]").forEach(function (opt) {
-    opt.addEventListener("click", function () {
-      state.sort = opt.dataset.sort;
-      sortLabel.textContent = SORT_LABELS[state.sort] || "최신순";
-      sortMenu.querySelectorAll("[data-sort]").forEach(function (o) {
-        o.setAttribute("aria-selected", o.dataset.sort === state.sort ? "true" : "false");
+  if (uploadBtn && uploadFileInput) {
+    uploadBtn.addEventListener("click", function () { uploadFileInput.click(); });
+    uploadFileInput.addEventListener("change", function () {
+      Array.prototype.slice.call(uploadFileInput.files || []).forEach(function (file) {
+        jobsMgr.trackUpload(file);
       });
-      sortMenu.hidden = true;
-      sortBtn.setAttribute("aria-expanded", "false");
-      grid._vpGrid = null;
-      grid.textContent = "";
-      showGridSkeleton(grid);
-      loadMedia();
+      uploadFileInput.value = "";
     });
-  });
-
-  let searchDebounce = null;
-  searchInput.addEventListener("input", function () {
-    state.query = searchInput.value.trim();
-    searchClear.hidden = !state.query;
-    if (searchDebounce) clearTimeout(searchDebounce);
-    searchDebounce = setTimeout(function () {
-      if (state.view !== "library") switchView("library");
-      else loadMedia();
-    }, 180);
-  });
-
-  searchClear.addEventListener("click", function () {
-    searchInput.value = "";
-    state.query = "";
-    searchClear.hidden = true;
-    loadMedia();
-  });
-
-  resetFiltersBtn.addEventListener("click", function () {
-    state.query = "";
-    state.scope = "all";
-    state.favoriteOnly = false;
-    state.channel = "";
-    state.tag = "";
-    state.collectionId = "";
-    searchInput.value = "";
-    searchClear.hidden = true;
-    document.querySelectorAll("[data-scope]").forEach(function (b) {
-      b.setAttribute("aria-pressed", b.dataset.scope === "all" ? "true" : "false");
-    });
-    loadMedia();
-  });
-
-  collectionBannerClear.addEventListener("click", function () {
-    state.collectionId = "";
-    loadMedia();
-  });
-
-  newCollectionForm.addEventListener("submit", async function (ev) {
-    ev.preventDefault();
-    const name = newCollectionName.value.trim();
-    if (!name) return;
-    try {
-      await window.VP_API.createCollection(name, "");
-      newCollectionName.value = "";
-      showToast("컬렉션 '" + name + "'을 만들었어요.");
-      await loadCollections();
-    } catch (err) {
-      showToast("생성 실패: " + err.message);
-    }
-  });
-
-  clearHistoryBtn.addEventListener("click", async function () {
-    const prev = state.history.slice();
-    state.history = [];
-    historyList.textContent = "";
-    historyEmpty.hidden = false;
-    try {
-      await window.VP_API.clearHistory();
-      showToast("시청 기록을 비웠어요.");
-    } catch (err) {
-      state.history = prev;
-      await loadHistory();
-      showToast("비우기 실패: " + err.message);
-    }
-  });
-
-  document.addEventListener("click", function () {
-    sortMenu.hidden = true;
-    sortBtn.setAttribute("aria-expanded", "false");
-    collectionPicker.hidden = true;
-  });
-
-  window.addEventListener("hashchange", function () {
-    if (!appShell.hidden) applyHashView();
-  });
-
-  document.addEventListener("keydown", function (ev) {
-    if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "k") {
-      ev.preventDefault();
-      if (!appShell.hidden) searchInput.focus();
-    }
-  });
-
-  /* ---------- Boot ---------- */
-  window.VP_API.setUnauthorizedHandler(function () {
-    if (player.isOpen()) player.close();
-    showLoginGate();
-  });
-
-  try {
-    const saved = localStorage.getItem("vp_theme");
-    if (saved === "dark" || saved === "light") applyTheme(saved);
-  } catch (_err) {}
-
-  if (document.documentElement.dataset.hasSession === "1") {
-    window.VP_API.me()
-      .then(function (res) {
-        window.VP_API.setCsrfToken(res.csrf_token);
-        showAppShell(res.user);
-        return loadAllData();
-      })
-      .catch(function () {
-        showLoginGate();
-      });
-  } else {
-    showLoginGate();
   }
+
+  // ===== AUTH & BOOT =====
+  function showLogin() {
+    appShell.hidden = true;
+    loginView.hidden = false;
+    quickLook.close();
+  }
+
+  function enterApp() {
+    loginView.hidden = true;
+    appShell.hidden = false;
+    initSidebar();
+    syncThemeUi();
+    loadKeywords();
+    jobsMgr.syncEditJobs();
+    switchView("library");
+  }
+
+  window.VP_API.setUnauthorizedHandler(showLogin);
+
+  if (loginForm) {
+    loginForm.addEventListener("submit", function (e) {
+      e.preventDefault();
+      loginError.hidden = true;
+      window.VP_API.login(loginUsername.value.trim(), loginPassword.value).then(function (data) {
+        if (data && data.csrf_token) window.VP_API.setCsrfToken(data.csrf_token);
+        loginPassword.value = "";
+        enterApp();
+      }).catch(function (err) {
+        loginError.textContent = err.message || "로그인에 실패했습니다.";
+        loginError.hidden = false;
+      });
+    });
+  }
+
+  if (logoutBtn) {
+    logoutBtn.addEventListener("click", function () {
+      window.VP_API.logout().finally(showLogin);
+    });
+  }
+
+  window.VP_API.me().then(function (data) {
+    if (data && data.csrf_token) window.VP_API.setCsrfToken(data.csrf_token);
+    enterApp();
+  }).catch(showLogin);
 })();

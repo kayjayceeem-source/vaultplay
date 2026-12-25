@@ -275,6 +275,10 @@
     listChannels: function () {
       return request("/api/channels");
     },
+    listKeywords: function (limit) {
+      var q = limit ? "?limit=" + encodeURIComponent(String(limit)) : "";
+      return request("/api/keywords" + q);
+    },
     listTags: function () {
       return request("/api/tags");
     },

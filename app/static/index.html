@@ -1,592 +1,527 @@
 <!doctype html>
-<html lang="ko" data-theme="light" data-has-session="__VP_HAS_SESSION__">
+<html lang="ko" data-theme="light" data-accent="blue">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="color-scheme" content="light dark">
-  <title>미디어 볼트 · VaultPlay</title>
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%233b6ef6'/%3E%3Cpath d='M9 7v10l8-5-8-5z' fill='%23fff'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/styles.css">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>VaultPlay</title>
+  <script src="/static/theme-init.js"></script>
+  <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body data-has-session="__VP_HAS_SESSION__">
+  <!-- Crisp 1.55px stroke SF-inspired icon sprite -->
+  <svg width="0" height="0" class="sr-only" aria-hidden="true">
+    <defs>
+      <symbol id="i-sidebar" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="3"/><path d="M9.2 4.5v15"/></symbol>
+      <symbol id="i-library" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="3"/><path d="M10.2 9.4v5.2l4.4-2.6z"/></symbol>
+      <symbol id="i-edited" viewBox="0 0 24 24"><path d="M12 20h8.5"/><path d="M16.5 3.8a2.1 2.1 0 0 1 3 3L7.5 18.8 3.8 20l1.2-3.7Z"/></symbol>
+      <symbol id="i-collections" viewBox="0 0 24 24"><rect x="4" y="7.5" width="16" height="12" rx="2.6"/><path d="M7.5 4.5h9"/></symbol>
+      <symbol id="i-jobs" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 7.8v4.4l2.8 1.8"/></symbol>
+      <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.5 7h15"/><path d="M9 7V5.2h6V7"/><path d="M7 7l.8 12.2h8.4L17 7"/></symbol>
+      <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.2"/><path d="m16 16 4 4"/></symbol>
+      <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5.5v13M5.5 12h13"/></symbol>
+      <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 16V5.5"/><path d="m7.5 9.8 4.5-4.5 4.5 4.5"/><path d="M4.5 18.5h15"/></symbol>
+      <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4.5V15"/><path d="m7.5 10.8 4.5 4.5 4.5-4.5"/><path d="M4.5 19h15"/></symbol>
+      <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.6"/><path d="M12 3.5v2M12 18.5v2M3.5 12h2M18.5 12h2M6 6l1.4 1.4M16.6 16.6 18 18M18 6l-1.4 1.4M7.4 16.6 6 18"/></symbol>
+      <symbol id="i-moon" viewBox="0 0 24 24"><path d="M15.8 4.6a7.4 7.4 0 1 0 3.6 10.2 5.8 5.8 0 0 1-3.6-10.2z"/></symbol>
+      <symbol id="i-palette" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="9.2" cy="9.5" r="1" fill="currentColor" stroke="none"/><circle cx="14.5" cy="9.2" r="1" fill="currentColor" stroke="none"/><circle cx="15.5" cy="14" r="1" fill="currentColor" stroke="none"/><circle cx="9.5" cy="14.5" r="1" fill="currentColor" stroke="none"/></symbol>
+      <symbol id="i-logout" viewBox="0 0 24 24"><path d="M9.5 4.5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h3.5"/><path d="M15 16.5 19.5 12 15 7.5"/><path d="M19.5 12H9.5"/></symbol>
+      <symbol id="i-heart" viewBox="0 0 24 24"><path d="M12 19.2S4.8 14.6 4.8 9.6A3.8 3.8 0 0 1 12 7.6a3.8 3.8 0 0 1 7.2 2c0 5-7.2 9.6-7.2 9.6z"/></symbol>
+      <symbol id="i-check" viewBox="0 0 24 24"><path d="m6 12.4 3.8 3.8 8.2-8.2"/></symbol>
+      <symbol id="i-x" viewBox="0 0 24 24"><path d="m7 7 10 10M17 7 7 17"/></symbol>
+      <symbol id="i-min" viewBox="0 0 24 24"><path d="M6 12h12"/></symbol>
+      <symbol id="i-more" viewBox="0 0 24 24"><circle cx="6" cy="12" r="1.35" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.35" fill="currentColor" stroke="none"/><circle cx="18" cy="12" r="1.35" fill="currentColor" stroke="none"/></symbol>
+      <symbol id="i-note" viewBox="0 0 24 24"><path d="M20.5 14.8a2 2 0 0 1-2 2H7.5l-4 3.7V5.5a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2z"/></symbol>
+      <symbol id="i-frame" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2.6"/><circle cx="8.8" cy="9.4" r="1.3"/><path d="m20 15.8-4.8-4.6L5 19.2"/></symbol>
+      <symbol id="i-cam" viewBox="0 0 24 24"><path d="M4 8.5h3l1.5-2.5h7L17 8.5h3a1.5 1.5 0 0 1 1.5 1.5v8.5A1.5 1.5 0 0 1 20 20H4a1.5 1.5 0 0 1-1.5-1.5V10A1.5 1.5 0 0 1 4 8.5z"/><circle cx="12" cy="13.8" r="3.4"/></symbol>
+      <symbol id="i-play" viewBox="0 0 24 24"><path d="M7.5 5.5v13l11-6.5z" fill="currentColor" stroke="none"/></symbol>
+      <symbol id="i-pause" viewBox="0 0 24 24"><rect x="6.5" y="5.5" width="3.5" height="13" rx="1" fill="currentColor" stroke="none"/><rect x="14" y="5.5" width="3.5" height="13" rx="1" fill="currentColor" stroke="none"/></symbol>
+      <symbol id="i-vol" viewBox="0 0 24 24"><polygon points="11 5.5 6.5 9.2 3 9.2 3 14.8 6.5 14.8 11 18.5 11 5.5"/><path d="M15.2 8.8a4.6 4.6 0 0 1 0 6.4"/><path d="M18 6.5a8 8 0 0 1 0 11"/></symbol>
+      <symbol id="i-mute" viewBox="0 0 24 24"><polygon points="11 5.5 6.5 9.2 3 9.2 3 14.8 6.5 14.8 11 18.5 11 5.5"/><path d="m16 9.5 5 5M21 9.5l-5 5"/></symbol>
+      <symbol id="i-prev" viewBox="0 0 24 24"><path d="m14.8 6-6 6 6 6"/></symbol>
+      <symbol id="i-next" viewBox="0 0 24 24"><path d="m9.2 6 6 6-6 6"/></symbol>
+      <symbol id="i-rotate" viewBox="0 0 24 24"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3"/><path d="M19.5 4.8V9h-4.2"/></symbol>
+      <symbol id="i-trim" viewBox="0 0 24 24"><path d="M6.5 5v14M17.5 5v14"/><path d="M6.5 8.5h11M6.5 15.5h11"/></symbol>
+      <symbol id="i-crop" viewBox="0 0 24 24"><path d="M7 3.5V17h13.5"/><path d="M3.5 7H17v13.5"/></symbol>
+      <symbol id="i-fliph" viewBox="0 0 24 24"><path d="M12 4v16"/><path d="m8.5 8-4.5 4 4.5 4z"/><path d="m15.5 8 4.5 4-4.5 4z"/></symbol>
+      <symbol id="i-flipv" viewBox="0 0 24 24"><path d="M4 12h16"/><path d="m8 8.5 4-4.5 4 4.5z"/><path d="m8 15.5 4 4.5 4-4.5z"/></symbol>
+      <symbol id="i-undo" viewBox="0 0 24 24"><path d="M8.2 8.2H15a4.5 4.5 0 1 1 0 9H9"/><path d="m8.2 8.2-3 3 3 3"/></symbol>
+      <symbol id="i-reset" viewBox="0 0 24 24"><path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3"/><path d="M4.5 4.8V9h4.2"/></symbol>
+      <symbol id="i-restore" viewBox="0 0 24 24"><path d="M4.5 12a7.5 7.5 0 1 1 2.2 5.3"/><path d="M4.5 19.2V15h4.2"/></symbol>
+      <symbol id="i-pip" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="15" rx="2.6"/><rect x="12.5" y="11.5" width="6.5" height="5.5" rx="1.2" fill="currentColor" stroke="none"/></symbol>
+      <symbol id="i-expand" viewBox="0 0 24 24"><path d="M15 4h5v5M9 20H4v-5M20 4l-6 6M4 20l6-6"/></symbol>
+      <symbol id="i-folder-add" viewBox="0 0 24 24"><path d="M3.5 7.5A2 2 0 0 1 5.5 5.5h4.2l2 2H18.5a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/><path d="M12 11v5M9.5 13.5h5"/></symbol>
+    </defs>
+  </svg>
 
-  <!-- ============ Login Gate (unauthenticated) ============ -->
-  <section class="login-gate" id="loginGate" aria-label="로그인">
+  <!-- Login View -->
+  <section id="loginView" class="login-view" hidden>
     <div class="login-card">
-      <div class="login-head">
-        <span class="brand-mark brand-mark-lg" aria-hidden="true">
-          <svg viewBox="0 0 24 24">
-            <path d="M12 3.2 4.5 6.1v5.3c0 4.6 3.1 8.2 7.5 9.4 4.4-1.2 7.5-4.8 7.5-9.4V6.1L12 3.2Z"/>
-            <path class="brand-play" d="M10.2 8.9v6.2l5-3.1-5-3.1Z"/>
-          </svg>
-        </span>
-        <div>
-          <h1>미디어 볼트</h1>
-          <p class="login-sub">VaultPlay · 암호화 개인 미디어 라이브러리</p>
-        </div>
-      </div>
-
-      <form class="login-form" id="loginForm" autocomplete="on">
+      <div class="login-mark">VP</div>
+      <h1 class="login-title">VaultPlay</h1>
+      <p class="login-sub">암호화된 개인 미디어 보관함</p>
+      <form id="loginForm" class="login-form" autocomplete="on">
         <label class="field">
-          <span>아이디</span>
-          <input id="loginUsername" name="username" type="text" required autocomplete="username" placeholder="아이디 입력">
+          <span>사용자 이름</span>
+          <input id="loginUsername" name="username" type="text" autocomplete="username" required />
         </label>
         <label class="field">
           <span>비밀번호</span>
-          <input id="loginPassword" name="password" type="password" required autocomplete="current-password" placeholder="비밀번호 입력">
+          <input id="loginPassword" name="password" type="password" autocomplete="current-password" required />
         </label>
-        <p class="login-error" id="loginError" role="alert" hidden></p>
-        <button class="pill-btn primary login-submit" id="loginSubmit" type="submit">로그인</button>
+        <p id="loginError" class="form-error" hidden></p>
+        <button id="loginSubmit" type="submit" class="btn-accent login-btn">로그인</button>
       </form>
-
-      <div class="login-foot">
-        <span class="login-badge">LFMEv2 · AES-256-GCM</span>
-        <button class="icon-btn" id="loginThemeToggle" type="button" aria-label="테마 전환">
-          <svg class="ico-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z"/></svg>
-          <svg class="ico-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></svg>
-        </button>
-      </div>
     </div>
   </section>
 
-  <!-- ============ Authenticated App Shell ============ -->
-  <div class="app-shell" id="appShell" hidden>
-    <header class="topbar" id="topbar">
-      <div class="brand">
-        <span class="brand-mark" aria-hidden="true">
-          <svg viewBox="0 0 24 24">
-            <path d="M12 3.2 4.5 6.1v5.3c0 4.6 3.1 8.2 7.5 9.4 4.4-1.2 7.5-4.8 7.5-9.4V6.1L12 3.2Z"/>
-            <path class="brand-play" d="M10.2 8.9v6.2l5-3.1-5-3.1Z"/>
-          </svg>
-        </span>
-        <span class="brand-text">
-          <strong>미디어 볼트</strong>
-          <small>VaultPlay</small>
-        </span>
+  <!-- Persistent App Shell (log-freely identical collapsible left sidebar + main content) -->
+  <div id="appShell" class="app-shell" hidden>
+    <div id="sidebarBackdrop" class="sidebar-backdrop" hidden></div>
+
+    <aside id="sidebar" class="sidebar" aria-label="주 탐색">
+      <div class="sidebar-top">
+        <button id="sidebarCollapseBtn" type="button" class="icon-btn sidebar-toggle" title="사이드바 접기/펼치기" aria-label="사이드바 접기/펼치기">
+          <svg><use href="#i-sidebar"/></svg>
+        </button>
+        <span class="brand-name">VaultPlay</span>
       </div>
 
-      <nav class="topnav" aria-label="주요 화면">
-        <button class="nav-pill" type="button" data-view="library" aria-pressed="true">보관함</button>
-        <button class="nav-pill" type="button" data-view="edited" aria-pressed="false">
-          편집본 <span class="nav-count" id="editedCount">0</span>
+      <nav class="sidebar-nav">
+        <button type="button" class="nav-item active" data-view="library" aria-current="page" title="보관함">
+          <svg><use href="#i-library"/></svg>
+          <span class="nav-label">보관함</span>
         </button>
-        <button class="nav-pill" type="button" data-view="collections" aria-pressed="false">컬렉션</button>
-        <button class="nav-pill" type="button" data-view="history" aria-pressed="false">시청 기록</button>
-        <button class="nav-pill" type="button" data-view="jobs" aria-pressed="false">
-          작업 <span class="nav-count" id="jobsCount" hidden>0</span>
+        <button type="button" class="nav-item" data-view="edited" title="편집본">
+          <svg><use href="#i-edited"/></svg>
+          <span class="nav-label">편집본</span>
         </button>
-        <button class="nav-pill" type="button" data-view="trash" aria-pressed="false">
-          휴지통 <span class="nav-count" id="trashCount" hidden>0</span>
+        <button type="button" class="nav-item" data-view="collections" title="컬렉션">
+          <svg><use href="#i-collections"/></svg>
+          <span class="nav-label">컬렉션</span>
+        </button>
+        <button type="button" class="nav-item" data-view="jobs" title="작업">
+          <svg><use href="#i-jobs"/></svg>
+          <span class="nav-label">작업</span>
+        </button>
+        <button type="button" class="nav-item" data-view="trash" title="휴지통">
+          <svg><use href="#i-trash"/></svg>
+          <span class="nav-label">휴지통</span>
         </button>
       </nav>
 
-      <label class="search" id="searchBox">
-        <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true">
-          <circle cx="11" cy="11" r="6.5"/>
-          <path d="m16 16 4.5 4.5"/>
-        </svg>
-        <input id="searchInput" type="search" placeholder="제목, 채널, 태그 검색" autocomplete="off" aria-label="검색">
-        <kbd class="search-kbd" id="searchKbd">⌘K</kbd>
-        <button class="icon-btn search-clear" id="searchClear" type="button" aria-label="검색어 지우기" hidden>
-          <svg viewBox="0 0 24 24"><path d="m7 7 10 10M17 7 7 17"/></svg>
+      <div class="sidebar-footer">
+        <button id="themePickerBtn" type="button" class="nav-item footer-item" title="테마 및 색상">
+          <svg><use href="#i-palette"/></svg>
+          <span class="nav-label">테마</span>
+          <span class="accent-dot" aria-hidden="true"></span>
         </button>
-      </label>
-
-      <div class="top-actions">
-        <input id="uploadInput" type="file" accept="video/*,.mp4,.mkv,.webm,.mov,.m4v" multiple hidden>
-        <button class="pill-btn primary" id="uploadBtn" type="button">+ 영상 업로드</button>
-        <button class="icon-btn" id="themeToggle" type="button" aria-label="테마 전환" title="다크 모드 (D)">
-          <svg class="ico-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z"/></svg>
-          <svg class="ico-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></svg>
+        <button id="logoutBtn" type="button" class="nav-item footer-item" title="로그아웃">
+          <svg><use href="#i-logout"/></svg>
+          <span class="nav-label">로그아웃</span>
         </button>
-        <button class="pill-btn ghost logout-btn" id="logoutBtn" type="button">로그아웃</button>
       </div>
-    </header>
+    </aside>
 
-    <main id="main">
-      <!-- ============ Library View ============ -->
-      <section class="view" id="view-library" aria-label="보관함">
-        <div class="view-head">
-          <div class="view-head-text">
-            <h1 id="libraryTitle">보관함</h1>
-            <p class="view-sub" id="librarySub"></p>
-          </div>
-          <div class="view-tools">
-            <div class="seg scope-seg" id="libraryScopeSeg" role="group" aria-label="항목 필터">
-              <button class="seg-btn scope-btn" type="button" data-scope="all" aria-pressed="true">전체</button>
-              <button class="seg-btn scope-btn" type="button" data-scope="originals" aria-pressed="false">원본</button>
-              <button class="seg-btn scope-btn" type="button" data-scope="edited" aria-pressed="false">편집본</button>
-            </div>
-
-            <button class="pill-btn" id="selectModeBtn" type="button" aria-pressed="false">선택</button>
-
-            <div class="seg" role="group" aria-label="보기 밀도">
-              <button class="seg-btn" type="button" data-density="comfy" aria-pressed="true" aria-label="넓게 보기" title="넓게 보기">
-                <svg viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="2"/><rect x="13" y="4" width="7" height="7" rx="2"/><rect x="4" y="13" width="7" height="7" rx="2"/><rect x="13" y="13" width="7" height="7" rx="2"/></svg>
-              </button>
-              <button class="seg-btn" type="button" data-density="compact" aria-pressed="false" aria-label="촘촘하게 보기" title="촘촘하게 보기">
-                <svg viewBox="0 0 24 24"><rect x="3.5" y="4" width="4.5" height="7" rx="1.4"/><rect x="9.75" y="4" width="4.5" height="7" rx="1.4"/><rect x="16" y="4" width="4.5" height="7" rx="1.4"/><rect x="3.5" y="13" width="4.5" height="7" rx="1.4"/><rect x="9.75" y="13" width="4.5" height="7" rx="1.4"/><rect x="16" y="13" width="4.5" height="7" rx="1.4"/></svg>
-              </button>
-            </div>
-
-            <div class="menu-wrap">
-              <button class="pill-btn" id="sortBtn" type="button" aria-haspopup="listbox" aria-expanded="false">
-                <span id="sortLabel">최신순</span>
-                <svg class="chev" viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"/></svg>
-              </button>
-              <div class="menu" id="sortMenu" role="listbox" hidden>
-                <button class="menu-item" type="button" role="option" data-sort="newest" aria-selected="true">최신순</button>
-                <button class="menu-item" type="button" role="option" data-sort="recent" aria-selected="false">최근 시청순</button>
-                <button class="menu-item" type="button" role="option" data-sort="duration" aria-selected="false">긴 영상순</button>
-                <button class="menu-item" type="button" role="option" data-sort="size" aria-selected="false">용량순</button>
-                <button class="menu-item" type="button" role="option" data-sort="title" aria-selected="false">제목순</button>
-                <button class="menu-item" type="button" role="option" data-sort="oldest" aria-selected="false">오래된순</button>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div class="filter-row" id="filterRow" role="group" aria-label="필터"></div>
-
-        <div class="collection-banner" id="collectionBanner" hidden>
-          <div><strong id="collectionBannerName"></strong> <span id="collectionBannerDesc"></span></div>
-          <div class="banner-actions">
-            <button class="pill-btn primary" id="collectionBannerZip" type="button">컬렉션 ZIP 다운로드</button>
-            <button class="pill-btn ghost" id="collectionBannerClear" type="button">전체 보기</button>
-          </div>
-        </div>
-
-        <div class="grid" id="grid" data-density="comfy">
-          <!-- Skeleton placeholders: visible on first paint for a signed-in session until /api/media resolves. -->
-          <div class="card skeleton-card" aria-hidden="true"><div class="poster skeleton-poster"></div><div class="skeleton-line"></div><div class="skeleton-line short"></div></div>
-          <div class="card skeleton-card" aria-hidden="true"><div class="poster skeleton-poster"></div><div class="skeleton-line"></div><div class="skeleton-line short"></div></div>
-          <div class="card skeleton-card" aria-hidden="true"><div class="poster skeleton-poster"></div><div class="skeleton-line"></div><div class="skeleton-line short"></div></div>
-          <div class="card skeleton-card" aria-hidden="true"><div class="poster skeleton-poster"></div><div class="skeleton-line"></div><div class="skeleton-line short"></div></div>
-          <div class="card skeleton-card" aria-hidden="true"><div class="poster skeleton-poster"></div><div class="skeleton-line"></div><div class="skeleton-line short"></div></div>
-          <div class="card skeleton-card" aria-hidden="true"><div class="poster skeleton-poster"></div><div class="skeleton-line"></div><div class="skeleton-line short"></div></div>
-          <div class="card skeleton-card" aria-hidden="true"><div class="poster skeleton-poster"></div><div class="skeleton-line"></div><div class="skeleton-line short"></div></div>
-          <div class="card skeleton-card" aria-hidden="true"><div class="poster skeleton-poster"></div><div class="skeleton-line"></div><div class="skeleton-line short"></div></div>
-        </div>
-
-        <div class="empty-state" id="libraryEmpty" hidden>
-          <p>표시할 영상이 없어요. 영상을 드래그해서 놓거나 업로드해 보세요.</p>
-          <button class="pill-btn" id="resetFiltersBtn" type="button">필터 초기화</button>
-        </div>
-      </section>
-
-      <!-- ============ Edited Videos View ============ -->
-      <section class="view" id="view-edited" aria-label="편집본" hidden>
-        <div class="view-head">
-          <div class="view-head-text">
-            <h1>편집본</h1>
-            <p class="view-sub" id="editedSub">크롭·트림·회전한 클립을 모아 보고 한 번에 ZIP으로 내려받으세요.</p>
-          </div>
-          <div class="view-tools">
-            <button class="pill-btn" id="editedSelectBtn" type="button" aria-pressed="false">선택</button>
-            <button class="pill-btn primary" id="downloadEditedZipBtn" type="button">편집본 ZIP 다운로드</button>
-          </div>
-        </div>
-
-        <div class="sort-pills-row" id="editedSortBar" role="group" aria-label="편집본 정렬">
-          <button class="chip" type="button" data-edited-sort="edited_recent" aria-pressed="true">최근 편집순</button>
-          <button class="chip" type="button" data-edited-sort="parent" aria-pressed="false">원본별 묶기</button>
-          <button class="chip" type="button" data-edited-sort="aspect" aria-pressed="false">비율별</button>
-          <button class="chip" type="button" data-edited-sort="duration" aria-pressed="false">길이순</button>
-          <button class="chip" type="button" data-edited-sort="size" aria-pressed="false">용량순</button>
-        </div>
-
-        <div class="grid" id="editedGrid" data-density="comfy"></div>
-
-        <div class="empty-state" id="editedEmpty" hidden>
-          <p>아직 편집한 영상이 없어요. 보관함에서 영상을 열고 상단 <strong>편집</strong>을 눌러 보세요.</p>
-        </div>
-      </section>
-
-      <!-- ============ Collections View ============ -->
-      <section class="view" id="view-collections" aria-label="컬렉션" hidden>
-        <div class="view-head">
-          <div class="view-head-text">
-            <h1>컬렉션</h1>
-            <p class="view-sub" id="collectionsSub">재생목록과 주제별 묶음</p>
-          </div>
-          <div class="view-tools">
-            <form class="inline-form" id="newCollectionForm">
-              <input id="newCollectionName" type="text" placeholder="새 컬렉션 이름" maxlength="120" required aria-label="새 컬렉션 이름">
-              <button class="pill-btn primary" type="submit">만들기</button>
-            </form>
-          </div>
-        </div>
-        <div class="col-grid" id="collectionsGrid"></div>
-        <div class="empty-state" id="collectionsEmpty" hidden>
-          <p>아직 만든 컬렉션이 없어요. 위에서 새 컬렉션을 만들어 보세요.</p>
-        </div>
-      </section>
-
-      <!-- ============ Watch History View ============ -->
-      <section class="view" id="view-history" aria-label="시청 기록" hidden>
-        <div class="view-head">
-          <div class="view-head-text">
-            <h1>시청 기록</h1>
-            <p class="view-sub" id="historySub">최근에 본 영상과 이어보기 위치</p>
-          </div>
-          <div class="view-tools">
-            <button class="pill-btn ghost" id="clearHistoryBtn" type="button">기록 비우기</button>
-          </div>
-        </div>
-        <div class="history-list" id="historyList"></div>
-        <div class="empty-state" id="historyEmpty" hidden>
-          <p>아직 시청 기록이 없어요.</p>
-        </div>
-      </section>
-
-      <!-- ============ Trash View ============ -->
-      <!-- ============ Jobs View (edit jobs + direct uploads only) ============ -->
-      <section class="view" id="view-jobs" aria-label="작업" hidden>
-        <div class="view-head jobs-view-head">
-          <div class="seg" role="group" aria-label="작업 상태 필터" id="jobsStatusFilter">
-            <button class="seg-btn" type="button" data-job-filter="all" aria-pressed="true">전체</button>
-            <button class="seg-btn" type="button" data-job-filter="active" aria-pressed="false">진행 중</button>
-            <button class="seg-btn" type="button" data-job-filter="done" aria-pressed="false">완료</button>
-            <button class="seg-btn" type="button" data-job-filter="failed" aria-pressed="false">실패</button>
-          </div>
-          <button class="pill-btn primary sm" id="jobsRetryAllBtn" type="button" hidden>실패 항목 모두 재시도</button>
-        </div>
-        <div class="jobs-list" id="jobsViewList"></div>
-        <div class="empty-state" id="jobsEmpty" hidden>
-          <p>표시할 작업이 없어요.</p>
-        </div>
-      </section>
-
-      <section class="view" id="view-trash" aria-label="휴지통" hidden>
-        <div class="view-head">
-          <div class="view-head-text">
-            <h1>휴지통</h1>
-            <p class="view-sub" id="trashSub">삭제한 영상을 복구하거나 영구 삭제할 수 있어요.</p>
-          </div>
-          <div class="view-tools">
-            <button class="pill-btn danger" id="emptyTrashBtn" type="button">휴지통 비우기</button>
-          </div>
-        </div>
-        <div class="grid" id="trashGrid" data-density="comfy"></div>
-        <div class="empty-state" id="trashEmpty" hidden>
-          <p>휴지통이 비어 있어요.</p>
-        </div>
-      </section>
-    </main>
-
-    <!-- Mobile bottom navigation -->
-    <nav class="mobnav" aria-label="모바일 하단 메뉴">
-      <button class="mobnav-btn" type="button" data-view="library" aria-pressed="true">보관함</button>
-      <button class="mobnav-btn" type="button" data-view="edited" aria-pressed="false">편집본</button>
-      <button class="mobnav-btn" type="button" data-view="collections" aria-pressed="false">컬렉션</button>
-      <button class="mobnav-btn" type="button" data-view="trash" aria-pressed="false">휴지통</button>
-    </nav>
-  </div>
-
-  <!-- ============ Drag-and-Drop Upload Overlay ============ -->
-  <div class="drop-overlay" id="dropOverlay" hidden>
-    <div class="drop-card">
-      <strong>여기에 영상을 놓아 바로 업로드</strong>
-      <p>MP4 · MKV · WEBM · MOV · M4V · 여러 파일 동시 암호화 지원</p>
-    </div>
-  </div>
-
-  <!-- ============ Multi-Select Floating Action Bar ============ -->
-  <div class="select-bar" id="selectBar" hidden>
-    <span class="select-count" id="selectCount">0개 선택</span>
-    <button class="pill-btn primary" id="selectZipBtn" type="button">ZIP 다운로드</button>
-    <button class="pill-btn danger" id="selectTrashBtn" type="button">휴지통으로</button>
-    <button class="pill-btn ghost" id="selectCancelBtn" type="button">취소</button>
-  </div>
-
-  <!-- ============ Floating Background Jobs & Upload Tray ============ -->
-  <aside class="jobs-tray" id="jobsTray" aria-label="작업 및 업로드 진행 상태" hidden>
-    <div class="tray-head" id="jobsTrayToggle" role="button" tabindex="0">
-      <div class="tray-head-left">
-        <span class="tray-spinner" id="jobsTraySpinner" hidden></span>
-        <strong id="jobsTrayTitle">작업 0건</strong>
-      </div>
-      <div class="tray-head-right">
-        <button class="tray-clear-btn" id="jobsTrayClear" type="button" hidden>지우기</button>
-        <button class="tray-clear-btn" id="jobsTrayOpenView" type="button" title="작업 탭 열기">작업 탭</button>
-        <span class="tray-chev" aria-hidden="true">▾</span>
-      </div>
-    </div>
-    <div class="tray-list" id="jobsTrayList"></div>
-  </aside>
-
-  <!-- ============ Cinema Player & Desktop Footage-Style Editor Overlay ============ -->
-  <div class="player-overlay" id="playerOverlay" hidden>
-    <div class="player-stage" id="playerStage">
-      <header class="player-top">
-        <button class="icon-btn glass" id="playerClose" type="button" aria-label="플레이어 닫기">
-          <svg viewBox="0 0 24 24"><path d="m7 7 10 10M17 7 7 17"/></svg>
+    <!-- Main Content Column -->
+    <div id="mainArea" class="main-area">
+      <header class="topbar">
+        <button id="mobileMenuBtn" type="button" class="icon-btn mobile-only" aria-label="메뉴 열기">
+          <svg><use href="#i-sidebar"/></svg>
         </button>
-        <div class="player-titles">
-          <h2 id="playerTitle"></h2>
-          <p id="playerMeta"></p>
-        </div>
-        <div class="player-top-actions">
-          <button class="pill-btn glass" id="playerQualityBtn" type="button" aria-pressed="false" title="재생 화질 전환 (프록시 / 원본)" hidden>프록시</button>
-          <a class="pill-btn glass" id="playerDownloadBtn" href="#" download aria-label="원본 다운로드" title="원본 다운로드">다운로드</a>
-          <button class="pill-btn glass" id="playerEditBtn" type="button" aria-pressed="false">편집</button>
-          <button class="pill-btn glass" id="playerExtrasBtn" type="button" aria-pressed="false">메모·프레임</button>
-          <button class="icon-btn glass" id="playerFav" type="button" aria-label="즐겨찾기" aria-pressed="false">
-            <svg viewBox="0 0 24 24"><path d="M12 20.2s-7-4.4-8.8-8.3C1.9 9 3.5 5.5 7 5.5c2 0 3.6 1.1 5 2.7 1.4-1.6 3-2.7 5-2.7 3.5 0 5.1 3.5 3.8 6.4-1.8 3.9-8.8 8.3-8.8 8.3Z"/></svg>
+
+        <div class="search-pill">
+          <svg class="search-ico"><use href="#i-search"/></svg>
+          <input id="searchInput" type="search" placeholder="제목, #해시태그, 키워드 검색" autocomplete="off" />
+          <button id="searchClearBtn" type="button" class="icon-btn tiny" hidden aria-label="검색 지우기">
+            <svg><use href="#i-x"/></svg>
           </button>
-          <button class="icon-btn glass" id="playerQueueBtn" type="button" aria-label="재생 큐">
-            <svg viewBox="0 0 24 24"><path d="M4 7h12M4 12h12M4 17h8M17 15l4 2.5-4 2.5v-5Z"/></svg>
+        </div>
+
+        <div class="topbar-actions">
+          <select id="sortSelect" class="minimal-select" aria-label="정렬">
+            <option value="newest">최신순</option>
+            <option value="oldest">오래된순</option>
+            <option value="title">제목순</option>
+            <option value="duration">길이순</option>
+            <option value="size">용량순</option>
+          </select>
+          <button id="uploadBtn" type="button" class="btn-accent compact">
+            <svg><use href="#i-plus"/></svg>
+            <span>업로드</span>
           </button>
+          <input id="uploadFileInput" type="file" accept="video/*" multiple hidden />
         </div>
       </header>
 
-      <div class="video-wrap">
-        <video id="videoEl" playsinline preload="metadata"></video>
-
-        <div class="player-buffering" id="playerBuffering" role="status" aria-label="불러오는 중" hidden>
-          <span class="buffer-spinner" aria-hidden="true"></span>
-        </div>
-        <div class="player-error" id="playerError" role="alert" hidden>
-          <p id="playerErrorText">영상을 재생할 수 없어요.</p>
-          <button class="pill-btn primary sm" id="playerRetryBtn" type="button">다시 시도</button>
-        </div>
-
-        <!-- Interactive Crop Overlay (strictly over video frame, pointer-events only on box/handles) -->
-        <div class="crop-overlay" id="cropOverlay" hidden>
-          <div class="crop-box" id="cropBox">
-            <span class="crop-grid-h1"></span>
-            <span class="crop-grid-h2"></span>
-            <span class="crop-grid-v1"></span>
-            <span class="crop-grid-v2"></span>
-            <span class="crop-badge" id="cropBadge"></span>
-            <span class="crop-handle nw" data-crop-handle="nw"></span>
-            <span class="crop-handle ne" data-crop-handle="ne"></span>
-            <span class="crop-handle sw" data-crop-handle="sw"></span>
-            <span class="crop-handle se" data-crop-handle="se"></span>
-          </div>
-        </div>
-
-        <div class="resume-banner" id="resumeBanner" hidden>
-          <span id="resumeText"></span>
-          <button class="pill-btn primary" id="resumeApplyBtn" type="button">이어보기</button>
-          <button class="pill-btn glass" id="resumeDismissBtn" type="button">처음부터</button>
-        </div>
-      </div>
-
-      <!-- Normal Player Footer -->
-      <footer class="player-foot" id="playerFoot">
-        <div class="seek-row">
-          <span class="time-label" id="timeCur">0:00</span>
-          <input class="seek-slider" id="seekSlider" type="range" min="0" max="100" step="0.1" value="0" aria-label="재생 위치">
-          <span class="time-label" id="timeDur">0:00</span>
-        </div>
-
-        <div class="ctrl-row">
-          <div class="ctrl-group">
-            <button class="icon-btn glass" id="skipBackBtn" type="button" aria-label="10초 뒤로" title="10초 뒤로 (J / ←)">
-              <svg viewBox="0 0 24 24"><path d="M12 5a7 7 0 1 1-6.2 3.8"/><path d="M6 4v5h5"/></svg>
-            </button>
-            <button class="icon-btn glass play-main" id="playToggleBtn" type="button" aria-label="재생/일시정지" title="재생/일시정지 (Space)">
-              <svg class="ico-play" viewBox="0 0 24 24"><path d="M8 5.5v13l10.5-6.5L8 5.5Z"/></svg>
-              <svg class="ico-pause" viewBox="0 0 24 24"><path d="M8 5.5h3v13H8zM13 5.5h3v13h-3z"/></svg>
-            </button>
-            <button class="icon-btn glass" id="skipFwdBtn" type="button" aria-label="10초 앞으로" title="10초 앞으로 (L / →)">
-              <svg viewBox="0 0 24 24"><path d="M12 5a7 7 0 1 0 6.2 3.8"/><path d="M18 4v5h-5"/></svg>
-            </button>
-            <button class="icon-btn glass" id="nextBtn" type="button" aria-label="다음 영상" title="다음 영상 (N)">
-              <svg viewBox="0 0 24 24"><path d="M6 6v12l9-6-9-6ZM17 6v12"/></svg>
-            </button>
-          </div>
-
-          <div class="ctrl-group">
-            <button class="pill-btn glass" id="speedBtn" type="button" aria-label="재생 속도">1.0x</button>
-            <button class="icon-btn glass" id="muteBtn" type="button" aria-label="음소거">
-              <svg viewBox="0 0 24 24"><path d="M5 9.5h4l5-4v13l-5-4H5v-5Z"/><path d="M17.5 9a4.5 4.5 0 0 1 0 6"/></svg>
-            </button>
-            <button class="icon-btn glass" id="captureFrameBtn" type="button" aria-label="프레임 캡처" title="현재 프레임 캡처">
-              <svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>
-            </button>
-            <button class="icon-btn glass" id="pipBtn" type="button" aria-label="작은 화면 (PiP)" title="작은 화면">
-              <svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><rect x="12" y="11" width="7" height="5" rx="1"/></svg>
-            </button>
-            <button class="icon-btn glass desktop-only-btn" id="shortcutsBtn" type="button" aria-label="키보드 단축키" title="단축키 (?)">
-              <svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M11 10h.01M15 10h.01M8 14h8"/></svg>
-            </button>
-          </div>
-        </div>
-      </footer>
-
-      <!-- GNOME Footage / iOS Photos Minimal Desktop Edit Dock -->
-      <section class="edit-dock" id="editDock" aria-label="동영상 편집" hidden>
-        <div class="edit-crop-presets" id="cropPresets" hidden>
-          <span class="edit-preset-label">크롭 비율</span>
-          <button class="pill-btn glass sm" type="button" data-aspect="free" aria-pressed="true">자유</button>
-          <button class="pill-btn glass sm" type="button" data-aspect="16:9" aria-pressed="false">16:9</button>
-          <button class="pill-btn glass sm" type="button" data-aspect="9:16" aria-pressed="false">9:16</button>
-          <button class="pill-btn glass sm" type="button" data-aspect="1:1" aria-pressed="false">1:1</button>
-          <button class="pill-btn glass sm" type="button" data-aspect="4:3" aria-pressed="false">4:3</button>
-          <button class="pill-btn glass sm" type="button" data-aspect="reset">초기화</button>
-        </div>
-
-        <!-- Row 1: Play/Pause + Interactive Trim Timeline + I/O + Loop + Lossless/Accurate -->
-        <div class="edit-row edit-trim-row">
-          <button class="icon-btn glass play-main" id="editPlayBtn" type="button" aria-label="재생/일시정지" title="재생/일시정지 (Space)">
-            <svg class="ico-play" viewBox="0 0 24 24"><path d="M8 5.5v13l10.5-6.5L8 5.5Z"/></svg>
-            <svg class="ico-pause" viewBox="0 0 24 24"><path d="M8 5.5h3v13H8zM13 5.5h3v13h-3z"/></svg>
+      <!-- Active Tab Header (ONLY place where item count is shown) -->
+      <div id="viewHeader" class="view-header">
+        <div class="view-header-left">
+          <button id="collectionBackBtn" type="button" class="icon-btn" hidden aria-label="컬렉션 목록으로">
+            <svg><use href="#i-prev"/></svg>
           </button>
+          <h1 id="viewTitle" class="view-title">보관함</h1>
+          <span id="viewCount" class="view-count"></span>
+        </div>
+        <div id="viewHeaderActions" class="view-header-actions">
+          <button id="newCollectionBtn" type="button" class="btn-ghost" hidden>
+            <svg><use href="#i-plus"/></svg>
+            <span>새 컬렉션</span>
+          </button>
+          <button id="emptyTrashBtn" type="button" class="btn-danger-ghost" hidden>휴지통 비우기</button>
+          <button id="jobsRetryAllBtn" type="button" class="btn-ghost" hidden>실패 재시도</button>
+        </div>
+      </div>
 
-          <button class="pill-btn glass sm" id="editSetInBtn" type="button" title="현재 위치를 시작으로 (I)">시작 <kbd>I</kbd></button>
+      <!-- Library / Edited Filter Row (single-line nowrap, NO numeric count badges) -->
+      <div id="filterBar" class="filter-bar">
+        <div id="filterChips" class="filter-chips" role="toolbar" aria-label="필터">
+          <button type="button" class="chip active" data-filter-kind="all">전체</button>
+          <button type="button" class="chip" data-filter-kind="portrait">9:16 세로</button>
+          <button type="button" class="chip" data-filter-kind="favorite">즐겨찾기</button>
+          <span class="chip-sep" aria-hidden="true"></span>
+          <div id="keywordChips" class="keyword-chips"></div>
+        </div>
+      </div>
 
-          <div class="trim-track" id="trimTrack" aria-label="트림 구간">
-            <div class="trim-rail"></div>
-            <div class="trim-range" id="trimRange"></div>
-            <div class="trim-playhead" id="trimPlayhead"></div>
-            <button class="trim-handle start" id="trimHandleStart" type="button" aria-label="시작 핸들"></button>
-            <button class="trim-handle end" id="trimHandleEnd" type="button" aria-label="끝 핸들"></button>
+      <!-- View Containers (Shell stays mounted; only active view displays) -->
+      <main class="view-body">
+        <section id="libraryView" class="tab-view">
+          <div id="mediaGrid" class="media-grid"></div>
+          <div id="libraryEmpty" class="empty-state" hidden>
+            <p class="empty-title">표시할 영상이 없습니다</p>
+            <p class="empty-sub">영상을 업로드하거나 필터를 초기화해 보세요.</p>
           </div>
+        </section>
 
-          <button class="pill-btn glass sm" id="editSetOutBtn" type="button" title="현재 위치를 끝으로 (O)">끝 <kbd>O</kbd></button>
-          <span class="trim-readout" id="trimReadout">0:00.0 → 0:00.0</span>
-          <button class="pill-btn glass sm" id="editLoopBtn" type="button" aria-pressed="true" title="선택 구간 반복 재생">구간 반복</button>
-          <button class="pill-btn glass sm" id="editTrimMode" type="button">정밀 인코딩</button>
+        <section id="collectionsView" class="tab-view" hidden>
+          <div id="collectionsGrid" class="collections-grid"></div>
+          <div id="collectionMediaGrid" class="media-grid" hidden></div>
+          <div id="framesGalleryGrid" class="frames-gallery-grid" hidden></div>
+          <div id="collectionsEmpty" class="empty-state" hidden>
+            <p class="empty-title">컬렉션이 비어 있습니다</p>
+          </div>
+        </section>
+
+        <section id="jobsView" class="tab-view" hidden>
+          <div class="jobs-subbar">
+            <button type="button" class="chip active" data-job-filter="all">전체</button>
+            <button type="button" class="chip" data-job-filter="active">진행 중</button>
+            <button type="button" class="chip" data-job-filter="done">완료</button>
+            <button type="button" class="chip" data-job-filter="failed">실패</button>
+          </div>
+          <div id="jobsViewList" class="jobs-list"></div>
+          <div id="jobsEmpty" class="empty-state" hidden>
+            <p class="empty-title">작업 내역이 없습니다</p>
+            <p class="empty-sub">영상 편집이나 업로드 작업이 여기에 표시됩니다.</p>
+          </div>
+        </section>
+
+        <section id="trashView" class="tab-view" hidden>
+          <div id="trashGrid" class="media-grid"></div>
+          <div id="trashEmpty" class="empty-state" hidden>
+            <p class="empty-title">휴지통이 비어 있습니다</p>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Floating Bottom-Center Bulk Multi-Select Bar -->
+  <div id="bulkBar" class="bulk-bar" hidden>
+    <span id="bulkCount" class="bulk-count">0개 선택</span>
+    <span class="pill-sep"></span>
+    <button id="bulkCollectionBtn" type="button" class="pill-btn">컬렉션</button>
+    <button id="bulkDownloadBtn" type="button" class="pill-btn">ZIP 다운로드</button>
+    <button id="bulkTrashBtn" type="button" class="pill-btn danger">휴지통</button>
+    <button id="bulkClearBtn" type="button" class="icon-btn tiny" aria-label="선택 해제" title="선택 해제">
+      <svg><use href="#i-x"/></svg>
+    </button>
+  </div>
+
+  <!-- Theme & Color Accent Popover (LF exact 10 color themes + Light/Dark, click-outside closes) -->
+  <div id="themePopover" class="popover-layer" hidden>
+    <div class="popover-card theme-popover-card" role="dialog" aria-label="테마 설정">
+      <div class="pop-section">
+        <span class="pop-label">화면 모드</span>
+        <div class="seg-control">
+          <button type="button" class="seg-btn" data-theme-mode="light">
+            <svg><use href="#i-sun"/></svg><span>라이트</span>
+          </button>
+          <button type="button" class="seg-btn" data-theme-mode="dark">
+            <svg><use href="#i-moon"/></svg><span>다크</span>
+          </button>
+        </div>
+      </div>
+      <div class="pop-section">
+        <span class="pop-label">강조 색상</span>
+        <div id="accentSwatches" class="accent-swatches">
+          <button type="button" class="swatch" data-accent-pick="blue" title="파랑"></button>
+          <button type="button" class="swatch" data-accent-pick="teal" title="청록"></button>
+          <button type="button" class="swatch" data-accent-pick="green" title="초록"></button>
+          <button type="button" class="swatch" data-accent-pick="lime" title="라임"></button>
+          <button type="button" class="swatch" data-accent-pick="yellow" title="노랑"></button>
+          <button type="button" class="swatch" data-accent-pick="orange" title="주황"></button>
+          <button type="button" class="swatch" data-accent-pick="pink" title="분홍"></button>
+          <button type="button" class="swatch" data-accent-pick="magenta" title="자홍"></button>
+          <button type="button" class="swatch" data-accent-pick="purple" title="보라"></button>
+          <button type="button" class="swatch" data-accent-pick="black" title="모노"></button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Unified Almost-Fullscreen Quick Look Sheet (Photo + Video + In-Place Editor; ZERO floating X button!) -->
+  <div id="quickLookOverlay" class="ql-overlay" hidden>
+    <div id="quickLookSheet" class="ql-sheet" role="dialog" aria-modal="true">
+
+      <!-- 1. PHOTO / EXTRACTED FRAME QUICK LOOK (log-freely identical) -->
+      <div id="qlPhotoStage" class="ql-stage ql-photo-stage" hidden>
+        <div id="qlPhotoViewport" class="ql-viewport">
+          <img id="qlPhotoImg" class="ql-photo-img" alt="" draggable="false" />
         </div>
 
-        <!-- Row 2: Transform tools + Save Mode + Primary Save -->
-        <div class="edit-row edit-tools-row">
-          <div class="edit-tool-group">
-            <button class="pill-btn glass sm" id="editRotLeft" type="button" title="왼쪽 90° 회전">↺ 90°</button>
-            <button class="pill-btn glass sm" id="editRotRight" type="button" title="오른쪽 90° 회전">↻ 90°</button>
-            <button class="pill-btn glass sm" id="editFlipH" type="button" aria-pressed="false" title="좌우 반전">좌우 반전</button>
-            <button class="pill-btn glass sm" id="editFlipV" type="button" aria-pressed="false" title="상하 반전">상하 반전</button>
-            <button class="pill-btn glass sm" id="editCropToggle" type="button" aria-pressed="false">크롭</button>
-            <button class="pill-btn glass sm" id="editMuteToggle" type="button" aria-pressed="false">음소거</button>
-            <button class="pill-btn glass sm" id="editPosterBtn" type="button" title="현재 프레임을 대표 썸네일로 저장">대표 썸네일</button>
-            <label class="edit-quality" title="편집 결과 화질 (항상 원본 영상에서 출력)">화질
-              <select id="editQuality" aria-label="편집 화질">
-                <option value="original" selected>원본 화질(기본)</option>
-                <option value="high">고화질</option>
-                <option value="balanced">용량 절약</option>
-              </select>
-            </label>
+        <div class="ql-top-left">
+          <div class="glass-pill">
+            <span id="qlPhotoTitle" class="ql-title"></span>
+            <span id="qlPhotoMeta" class="ql-meta"></span>
           </div>
+        </div>
 
-          <div class="edit-save-group">
-            <div class="seg edit-save-seg" role="group" aria-label="저장 방식">
-              <button class="seg-btn" id="editSaveCopy" type="button" aria-pressed="true">새 사본 저장</button>
-              <button class="seg-btn" id="editSaveReplace" type="button" aria-pressed="false">원본 덮어쓰기</button>
+        <div class="ql-top-right">
+          <button id="qlPhotoMoreBtn" type="button" class="glass-circle" title="더보기" aria-label="더보기">
+            <svg><use href="#i-more"/></svg>
+          </button>
+        </div>
+
+        <div class="ql-bottom-center">
+          <div class="glass-pill ql-photo-controls">
+            <button id="qlPhotoPrev" type="button" class="ql-ico" title="이전 (←)" aria-label="이전"><svg><use href="#i-prev"/></svg></button>
+            <span id="qlPhotoCounter" class="ql-counter">1 / 1</span>
+            <button id="qlPhotoNext" type="button" class="ql-ico" title="다음 (→)" aria-label="다음"><svg><use href="#i-next"/></svg></button>
+            <span class="glass-sep"></span>
+            <button id="qlPhotoZoomOut" type="button" class="ql-ico" title="축소" aria-label="축소">−</button>
+            <button id="qlPhotoZoomReset" type="button" class="ql-zoom-readout" title="원래 크기">100%</button>
+            <button id="qlPhotoZoomIn" type="button" class="ql-ico" title="확대" aria-label="확대">+</button>
+            <span class="glass-sep"></span>
+            <button id="qlPhotoRotate" type="button" class="ql-ico" title="90° 회전" aria-label="회전"><svg><use href="#i-rotate"/></svg></button>
+            <a id="qlPhotoDownload" class="ql-ico" title="다운로드" aria-label="다운로드" download><svg><use href="#i-download"/></svg></a>
+          </div>
+        </div>
+      </div>
+
+      <!-- 2. UNIFIED VIDEO QUICK LOOK (Playback + Apple Photos In-Place Edit + Floating Aspect-Locked PiP; ONE <video>) -->
+      <div id="qlVideoStage" class="ql-stage ql-video-stage" hidden>
+        <div id="qlVideoViewport" class="ql-viewport">
+          <video id="qlVideoEl" class="ql-video-el" playsinline preload="metadata"></video>
+          <!-- Interactive Crop Overlay (visible only when Crop tool active in edit mode) -->
+          <div id="edCropOverlay" class="ed-crop-overlay" hidden>
+            <div id="edCropBox" class="ed-crop-box">
+              <span class="crop-h nw" data-handle="nw"></span>
+              <span class="crop-h ne" data-handle="ne"></span>
+              <span class="crop-h sw" data-handle="sw"></span>
+              <span class="crop-h se" data-handle="se"></span>
             </div>
-            <span class="replace-warn" id="editReplaceWarn" hidden>원본 교체</span>
-            <button class="pill-btn glass sm" id="editCancelBtn" type="button">취소</button>
-            <button class="pill-btn primary" id="editSubmitBtn" type="button" disabled>저장 후 목록으로 →</button>
+          </div>
+          <div id="qlVideoBuffering" class="ql-buffering" hidden>
+            <span class="spinner"></span>
+          </div>
+          <!-- Camera shutter flash strictly confined inside the video player viewport -->
+          <div class="ql-shutter-flash" aria-hidden="true"></div>
+        </div>
+
+        <!-- Floating Mini-Player Hover Controls & Aspect-Locked Corner Resize Handles (shown ONLY in floating mode) -->
+        <div id="qlFloatChrome" class="ql-float-chrome" hidden>
+          <div class="ql-float-top">
+            <span id="qlFloatTitle" class="ql-float-title"></span>
+            <div class="ql-float-acts">
+              <button id="qlFloatPlayBtn" type="button" class="ql-ico tiny" title="재생/일시정지"><svg><use href="#i-play"/></svg></button>
+              <button id="qlFloatExpandBtn" type="button" class="ql-ico tiny" title="크게 보기"><svg><use href="#i-expand"/></svg></button>
+              <button id="qlFloatCloseBtn" type="button" class="ql-ico tiny" title="닫기"><svg><use href="#i-x"/></svg></button>
+            </div>
+          </div>
+          <span class="float-resize se" data-resize="se" aria-label="크기 조절"></span>
+          <span class="float-resize sw" data-resize="sw" aria-label="크기 조절"></span>
+          <span class="float-resize ne" data-resize="ne" aria-label="크기 조절"></span>
+          <span class="float-resize nw" data-resize="nw" aria-label="크기 조절"></span>
+        </div>
+
+        <!-- Top-Left Glass Info Pill (morphs seamlessly between Playback & Edit) -->
+        <div class="ql-top-left ql-auto-fade">
+          <div class="glass-pill">
+            <button id="edBackToPlayerBtn" type="button" class="ql-back-btn edit-only" hidden title="플레이어로 돌아가기">
+              <svg><use href="#i-prev"/></svg><span>완료 전 보기</span>
+            </button>
+            <span id="qlVideoTitle" class="ql-title"></span>
+            <span id="qlVideoMeta" class="ql-meta play-only"></span>
+            <span id="edStateBadge" class="ed-badge edit-only" hidden>편집 중</span>
           </div>
         </div>
-      </section>
 
-      <div class="shortcuts-pop" id="shortcutsPop" hidden>
-        <strong>키보드 단축키</strong>
-        <ul>
-          <li><kbd>Space</kbd> / <kbd>K</kbd> 재생·일시정지</li>
-          <li><kbd>←</kbd> / <kbd>→</kbd> 10초 이동 · <kbd>,</kbd> / <kbd>.</kbd> 1프레임</li>
-          <li><kbd>I</kbd> / <kbd>O</kbd> 트림 시작·끝 지정</li>
-          <li><kbd>M</kbd> 음소거 · <kbd>N</kbd> 다음 영상 · <kbd>Esc</kbd> 닫기</li>
-          <li><kbd>Shift+S</kbd> / <kbd>Ctrl+S</kbd> · 현재 프레임 캡처</li>
-        </ul>
-      </div>
-    </div>
-
-    <aside class="extras-drawer" id="extrasDrawer" aria-label="메모 및 프레임" hidden>
-      <div class="queue-head">
-        <div class="seg extras-tabs" role="tablist">
-          <button class="seg-btn" type="button" data-extras-tab="comments" aria-pressed="true">댓글</button>
-          <button class="seg-btn" type="button" data-extras-tab="frames" aria-pressed="false">프레임·시트</button>
+        <!-- Top-Center Borderless Edit Tool Icons (revealed smoothly ONLY in Edit mode — Apple Photos feel) -->
+        <div id="edToolsBar" class="ql-top-center edit-only" hidden>
+          <div class="glass-pill ql-ed-tools" role="toolbar" aria-label="편집 도구">
+            <button id="edToolTrim" type="button" class="ql-ico active" data-tip="구간 자르기 (I / O)"><svg><use href="#i-trim"/></svg></button>
+            <button id="edToolCrop" type="button" class="ql-ico" data-tip="크롭 영역 지정"><svg><use href="#i-crop"/></svg></button>
+            <button id="edToolRotate" type="button" class="ql-ico" data-tip="90° 회전"><svg><use href="#i-rotate"/></svg></button>
+            <button id="edToolFlipH" type="button" class="ql-ico" data-tip="좌우 반전"><svg><use href="#i-fliph"/></svg></button>
+            <button id="edToolFlipV" type="button" class="ql-ico" data-tip="상하 반전"><svg><use href="#i-flipv"/></svg></button>
+            <button id="edToolMute" type="button" class="ql-ico" data-tip="오디오 음소거"><svg><use href="#i-mute"/></svg></button>
+            <button id="edToolCapture" type="button" class="ql-ico" data-tip="현재 프레임 캡처"><svg><use href="#i-cam"/></svg></button>
+            <span class="glass-sep"></span>
+            <button id="edToolUndo" type="button" class="ql-ico" data-tip="실행 취소"><svg><use href="#i-undo"/></svg></button>
+            <button id="edToolReset" type="button" class="ql-ico" data-tip="편집 초기화"><svg><use href="#i-reset"/></svg></button>
+          </div>
         </div>
-        <button class="icon-btn glass" id="extrasClose" type="button" aria-label="메모 패널 닫기">
-          <svg viewBox="0 0 24 24"><path d="m7 7 10 10M17 7 7 17"/></svg>
-        </button>
+
+        <!-- Top-Right Glass Controls (Playback icons OR Edit export + minimize; ZERO X button!) -->
+        <div class="ql-top-right ql-auto-fade">
+          <div class="glass-pill ql-action-bar play-only">
+            <button id="qlQualityBtn" type="button" class="ql-txt-btn" data-tip="화질 전환 (720p / 원본)">원본</button>
+            <span class="glass-sep"></span>
+            <button id="qlFloatBtn" type="button" class="ql-ico" data-tip="미니 플레이어" aria-label="미니 플레이어">
+              <svg><use href="#i-pip"/></svg>
+            </button>
+            <button id="qlEnterEditBtn" type="button" class="ql-ico" data-tip="영상 편집" aria-label="영상 편집">
+              <svg><use href="#i-edited"/></svg>
+            </button>
+            <button id="qlNotesBtn" type="button" class="ql-ico" data-tip="메모" aria-label="메모">
+              <svg><use href="#i-note"/></svg>
+            </button>
+            <button id="qlFramesBtn" type="button" class="ql-ico" data-tip="추출한 프레임" aria-label="추출한 프레임">
+              <svg><use href="#i-frame"/></svg>
+            </button>
+            <button id="qlVideoMoreBtn" type="button" class="ql-ico" data-tip="더보기" aria-label="더보기">
+              <svg><use href="#i-more"/></svg>
+            </button>
+          </div>
+
+          <div class="ql-ed-right edit-only" hidden>
+            <div class="glass-pill ql-ed-opts">
+              <button id="edQualityBtn" type="button" class="ql-txt-btn" data-tip="내보내기 화질">원본</button>
+              <span class="glass-sep"></span>
+              <button id="edSaveModeBtn" type="button" class="ql-txt-btn" data-tip="저장 방식">사본</button>
+              <span class="glass-sep"></span>
+              <button id="edMoreBtn" type="button" class="ql-ico" data-tip="더보기" aria-label="더보기">
+                <svg><use href="#i-more"/></svg>
+              </button>
+            </div>
+            <button id="edMinBtn" type="button" class="glass-circle" data-tip="최소화 (작업 유지)" aria-label="최소화">
+              <svg><use href="#i-min"/></svg>
+            </button>
+            <button id="edExportBtn" type="button" class="btn-accent ed-export-btn">내보내기</button>
+          </div>
+        </div>
+
+        <!-- Bottom-Center Glass Pill: Playback Scrubber OR Apple Photos Trim Timeline -->
+        <div class="ql-bottom-center ql-auto-fade">
+          <div id="qlPlayControls" class="glass-pill ql-video-controls play-only">
+            <button id="qlPlayPauseBtn" type="button" class="ql-ico" data-tip="재생 / 일시정지 (Space)" aria-label="재생 또는 일시정지">
+              <svg><use href="#i-play"/></svg>
+            </button>
+            <span id="qlTimeCur" class="ql-time">0:00</span>
+            <div id="qlSeekTrack" class="ql-track" role="slider" aria-label="재생 위치" tabindex="0">
+              <div id="qlSeekFill" class="ql-track-fill"></div>
+              <div id="qlSeekKnob" class="ql-track-knob"></div>
+            </div>
+            <span id="qlTimeDur" class="ql-time">0:00</span>
+            <span class="glass-sep"></span>
+            <button id="qlSpeedBtn" type="button" class="ql-txt-btn" data-tip="재생 속도">1.0x</button>
+            <button id="qlMuteBtn" type="button" class="ql-ico" data-tip="음소거 (M)" aria-label="음소거">
+              <svg><use href="#i-vol"/></svg>
+            </button>
+            <button id="qlCaptureBtn" type="button" class="ql-ico" data-tip="현재 프레임 캡처 (Shift+S)" aria-label="프레임 캡처">
+              <svg><use href="#i-cam"/></svg>
+            </button>
+            <span class="glass-sep"></span>
+            <button id="qlVideoZoomOut" type="button" class="ql-ico tiny" data-tip="축소" aria-label="축소">−</button>
+            <button id="qlVideoZoomReset" type="button" class="ql-zoom-readout" data-tip="줌 초기화 (100%)">100%</button>
+            <button id="qlVideoZoomIn" type="button" class="ql-ico tiny" data-tip="확대" aria-label="확대">+</button>
+            <a id="qlVideoDownload" class="ql-ico" data-tip="다운로드" aria-label="다운로드" download>
+              <svg><use href="#i-download"/></svg>
+            </a>
+          </div>
+
+          <div id="qlEditTimeline" class="glass-pill ql-ed-timeline edit-only" hidden>
+            <button id="edPlayBtn" type="button" class="ql-ico" aria-label="재생/일시정지"><svg><use href="#i-play"/></svg></button>
+            <span id="edCurTime" class="ql-time">0:00</span>
+            <div id="edTrimTrack" class="ed-trim-track">
+              <div id="edTrimRange" class="ed-trim-range"></div>
+              <div id="edTrimPlayhead" class="ed-trim-playhead"></div>
+              <button id="edTrimStartHandle" type="button" class="ed-handle start" title="시작 지점 (I)" aria-label="시작 지점"></button>
+              <button id="edTrimEndHandle" type="button" class="ed-handle end" title="종료 지점 (O)" aria-label="종료 지점"></button>
+            </div>
+            <span id="edRangeMeta" class="ql-time">0:00 – 0:00</span>
+            <span id="edStateSummary" class="ed-inline-summary"></span>
+          </div>
+        </div>
       </div>
 
-      <div class="extras-pane" id="extrasCommentsPane">
-        <p class="extras-enc-note">AES-256-GCM 암호화 저장</p>
-        <ul class="comments-list" id="commentsList"></ul>
-        <p class="extras-empty" id="commentsEmpty">아직 남긴 댓글이 없어요.</p>
-        <form class="comment-form" id="commentForm">
-          <label class="comment-ts-toggle">
-            <input id="commentAttachTime" type="checkbox" checked>
-            <span>현재 재생 시점 첨부</span>
-          </label>
-          <textarea id="commentInput" rows="2" maxlength="4000" placeholder="영상 메모나 타임스탬프 댓글 입력…"></textarea>
-          <button class="pill-btn primary sm" type="submit">댓글 등록</button>
+      <!-- Separate Slide-Over Drawer: NOTES ONLY (click outside drawer closes it cleanly) -->
+      <div id="qlDrawerBackdrop" class="ql-drawer-backdrop" hidden></div>
+      <aside id="qlNotesDrawer" class="ql-drawer" hidden aria-label="메모">
+        <div class="ql-drawer-head">
+          <h2>메모</h2>
+          <span id="qlNotesCount" class="drawer-count"></span>
+        </div>
+        <form id="qlNoteForm" class="ql-note-form">
+          <textarea id="qlNoteInput" rows="2" placeholder="현재 시점에 메모 추가…" maxlength="2000"></textarea>
+          <div class="ql-note-form-foot">
+            <span id="qlNoteAtBadge" class="note-at-badge">@ 0:00</span>
+            <button type="submit" class="btn-accent tiny">저장</button>
+          </div>
         </form>
-      </div>
+        <div id="qlNotesList" class="ql-notes-list"></div>
+      </aside>
 
-      <div class="extras-pane" id="extrasFramesPane" hidden>
-        <p class="extras-enc-note">LFMEv2 암호화 PNG 저장</p>
-        <div class="frames-toolbar">
-          <button class="pill-btn glass sm" id="extractFrameBtn" type="button">현재 프레임 추출</button>
-          <button class="pill-btn primary sm" id="contactSheetBtn" type="button">컨택트 시트 (12컷)</button>
+      <!-- Separate Slide-Over Drawer: FRAMES ONLY -->
+      <aside id="qlFramesDrawer" class="ql-drawer" hidden aria-label="추출한 프레임">
+        <div class="ql-drawer-head">
+          <h2>프레임</h2>
+          <div class="ql-drawer-actions">
+            <button id="qlDrawerCaptureBtn" type="button" class="btn-ghost tiny">현재 캡처</button>
+            <button id="qlDrawerSheetBtn" type="button" class="btn-ghost tiny">12컷 시트</button>
+          </div>
         </div>
-        <div class="frames-list" id="framesList"></div>
-        <p class="extras-empty" id="framesEmpty">추출한 프레임이나 컨택트 시트가 없어요.</p>
-      </div>
-    </aside>
+        <div id="qlFramesList" class="ql-frames-list"></div>
+      </aside>
 
-    <aside class="queue-drawer" id="queueDrawer" aria-label="다음 재생 큐" hidden>
-      <div class="queue-head">
-        <div>
-          <h3>다음 재생</h3>
-          <p id="queueCount"></p>
-        </div>
-        <label class="autoplay-toggle">
-          <input id="autoplayToggle" type="checkbox" checked>
-          <span>자동 다음</span>
-        </label>
-        <button class="icon-btn glass" id="queueClose" type="button" aria-label="큐 닫기">
-          <svg viewBox="0 0 24 24"><path d="m7 7 10 10M17 7 7 17"/></svg>
-        </button>
-      </div>
-      <ol class="queue-list" id="queueList"></ol>
-    </aside>
+      <!-- Quick Look Overflow Popover (⋯ menu — click outside closes) -->
+      <div id="qlOverflowMenu" class="ql-overflow-menu" hidden></div>
+    </div>
   </div>
 
-  <!-- ============ Collection Picker Popover ============ -->
-  <!-- Quick Look style preview for an extracted frame -->
-  <div class="frame-quicklook" id="frameQuickLook" role="dialog" aria-modal="true" aria-label="추출한 프레임 미리보기" hidden>
-    <button class="fq-nav fq-prev" id="frameQuickLookPrev" type="button" aria-label="이전 프레임">‹</button>
-    <div class="frame-quicklook-card">
-      <div class="frame-quicklook-stage" id="frameQuickLookStage">
-        <img id="frameQuickLookImg" alt="추출한 프레임" draggable="false">
-      </div>
-      <div class="frame-quicklook-meta">
-        <strong id="frameQuickLookTitle"></strong>
-        <span id="frameQuickLookTime"></span>
-      </div>
-      <div class="frame-quicklook-actions">
-        <span class="fq-zoom">
-          <button class="pill-btn sm" id="frameQuickLookZoomOut" type="button" aria-label="축소">−</button>
-          <button class="pill-btn sm" id="frameQuickLookZoomIn" type="button" aria-label="확대">+</button>
-          <span id="frameQuickLookCount" aria-live="polite"></span>
-        </span>
-        <button class="pill-btn primary sm" id="frameQuickLookOpen" type="button">원본 영상 열기</button>
-        <a class="pill-btn sm" id="frameQuickLookDownload" href="#" download>다운로드</a>
-        <button class="pill-btn danger sm" id="frameQuickLookDelete" type="button">삭제</button>
-        <button class="pill-btn glass sm" id="frameQuickLookClose" type="button">닫기</button>
+  <!-- Multitasking Minimize Dock (bottom-right macOS frosted stack; multiple sessions) -->
+  <div id="minDock" class="min-dock" aria-label="최소화된 세션"></div>
+
+  <!-- Background Upload / Edit Tray (bottom-left so it never collides with Minimize Dock) -->
+  <div id="jobsTray" class="jobs-tray" hidden>
+    <div class="jobs-tray-head">
+      <button id="jobsTrayToggle" type="button" class="jobs-tray-toggle">
+        <span id="jobsTraySpinner" class="spinner tiny" hidden></span>
+        <span id="jobsTrayTitle">작업</span>
+      </button>
+      <div class="jobs-tray-actions">
+        <button id="jobsTrayOpenView" type="button" class="tray-link">전체 보기</button>
+        <button id="jobsTrayClear" type="button" class="tray-link" hidden>지우기</button>
       </div>
     </div>
-    <button class="fq-nav fq-next" id="frameQuickLookNext" type="button" aria-label="다음 프레임">›</button>
+    <div id="jobsTrayList" class="jobs-tray-list"></div>
   </div>
 
-  <div class="menu picker" id="collectionPicker" role="menu" aria-label="컬렉션에 추가" hidden></div>
+  <!-- Lightweight Click-Outside Modal Sheets -->
+  <div id="modalLayer" class="modal-layer" hidden>
+    <div id="modalCard" class="modal-card" role="dialog" aria-modal="true"></div>
+  </div>
 
-  <!-- ============ Toast (supports optional Undo action) ============ -->
-  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+  <!-- Toast Stack (text + camera capture mini-thumbnail toasts) -->
+  <div id="toastStack" class="toast-stack" aria-live="polite"></div>
 
-  <script src="/static/api.js"></script>
-  <script src="/static/jobs.js"></script>
-  <script src="/static/editor.js"></script>
-  <script src="/static/extras.js"></script>
-  <script src="/static/player.js"></script>
-  <script src="/static/gallery-zoom.js"></script>
-  <script src="/static/views.js"></script>
-  <script src="/static/app.js"></script>
+  <script defer src="/static/api.js"></script>
+  <script defer src="/static/shutter.js"></script>
+  <script defer src="/static/gallery-zoom.js"></script>
+  <script defer src="/static/jobs.js"></script>
+  <script defer src="/static/quicklook.js"></script>
+  <script defer src="/static/views.js"></script>
+  <script defer src="/static/app.js"></script>
 </body>
 </html>
