@@ -1,9 +1,18 @@
 # Dedicated Cloudflare Tunnel for VaultPlay on accel-agi.
-# Expose ONLY VaultPlay (127.0.0.1:8095) — NEVER expose MeTube (127.0.0.1:8081).
+#
+# WARNING: MeTube (127.0.0.1:8081) has NO built-in login.
+# Cloudflare Access MUST be enabled on metube.kayjaycee.fyi (policy: allow only
+# Kaycee's identity) BEFORE this ingress rule is activated or traffic is routed
+# to it. Without Access, anyone on the internet could use the downloader.
+#
+# VaultPlay (127.0.0.1:8095) has its own Argon2id login; Access in front of it is optional.
 tunnel: <TUNNEL_UUID>
 credentials-file: /etc/cloudflared/<TUNNEL_UUID>.json
 
 ingress:
-  - hostname: <SUBDOMAIN>.kayjaycee.fyi
+  - hostname: vault.kayjaycee.fyi
     service: http://127.0.0.1:8095
+  # Only after Cloudflare Access is enabled on metube.kayjaycee.fyi (see WARNING above).
+  - hostname: metube.kayjaycee.fyi
+    service: http://127.0.0.1:8081
   - service: http_status:404

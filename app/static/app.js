@@ -74,6 +74,15 @@
     }, 2600);
   }
 
+  function hideToast() {
+    if (toastTimer) {
+      clearTimeout(toastTimer);
+      toastTimer = null;
+    }
+    toastEl.hidden = true;
+    toastEl.textContent = "";
+  }
+
   function applyTheme(theme) {
     document.documentElement.dataset.theme = theme === "dark" ? "dark" : "light";
     try {
@@ -115,6 +124,8 @@
       if (m) m.position_sec = pos;
     },
     onClose: function () {
+      // Player feedback (e.g. "재생 속도 1.25x") must not linger over the library.
+      hideToast();
       renderCurrentLibrary();
     },
     onToast: showToast,

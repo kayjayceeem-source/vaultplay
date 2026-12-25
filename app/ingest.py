@@ -11,6 +11,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import subprocess
 import tempfile
 import threading
@@ -46,6 +47,29 @@ class MediaProbe:
     height: int
     fps: float
     codec: str
+
+
+# An absolute path starts at "/", at the beginning of the text or right after a
+# separator (space, quote, bracket, "=" or ":"). Relative paths such as
+# "inbox/clip.mp4" are left alone because their first segment is preceded by a word char.
+_ABS_PATH_RE = re.compile(r"""(?:^|(?<=[\s'"\[\](=:,]))/(?:[^/\n]+/)+""")
+
+# Directory-only absolute paths (no trailing slash), e.g. "Permission denied: '/mnt/x/inbox'".
+_ABS_DIR_RE = re.compile(
+    r"""(?:^|(?<=[\s'"\[\](=:,]))"""
+    r"""/(?:tmp|var|mnt|home|root|srv|opt|media|run|data|Users)(?:/[^/\n\s'"]+)+"""
+)
+
+
+def sanitize_ingest_error(message: str) -> str:
+    """Remove absolute server directories from an ingest error message.
+
+    Keeps the base filename and the failure reason so the UI never exposes
+    server layout such as /tmp/..., /mnt/..., or /home/....
+    """
+    text = _ABS_PATH_RE.sub("", message or "")
+    text = _ABS_DIR_RE.sub("[서버 경로]", text)
+    return text.strip()
 
 
 def _is_candidate_file(inbox_root: Path, entry: os.DirEntry[str]) -> bool:
@@ -422,7 +446,8 @@ class IngestWorker:
                     p.unlink(missing_ok=True)
                 except OSError:
                     pass
-            err_msg = str(exc)[:400]
+            # Store only the filename + reason; never persist absolute server paths.
+            err_msg = sanitize_ingest_error(str(exc))[:400]
             logger.warning("Ingest failed for %s (original preserved): %s", filename, err_msg)
             with db_conn(self.settings.db_path) as con:
                 con.execute(

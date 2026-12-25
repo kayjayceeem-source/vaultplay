@@ -1,13 +1,19 @@
-# Unmodified upstream MeTube sidecar — bound strictly to loopback.
-# VaultPlay watches the shared ./inbox directory, encrypts completed downloads
+# Unmodified upstream MeTube sidecar — bound strictly to loopback (127.0.0.1:8081).
+# Public access, if any, goes only through Cloudflare Tunnel + Cloudflare Access
+# on metube.kayjaycee.fyi, because MeTube has no built-in login.
+#
+# VaultPlay watches the shared inbox directory, encrypts completed downloads
 # into LFMEv2 assets, verifies ciphertext read-back, and then deletes the plaintext.
+#
+# Storage: 2nd NVMe (nvme0n1p1, UUID 54389b2c-c8a9-4156-944f-ac21e9a09e68)
+# mounted at /mnt/vault-nvme. Existing timeshift/ on that disk is preserved;
+# VaultPlay only uses the separate /mnt/vault-nvme/vaultplay/ folder.
 services:
   metube:
     image: ghcr.io/alexta69/metube:latest
     container_name: vaultplay-metube
     restart: unless-stopped
     ports:
-      # Never expose MeTube directly to the public internet or Cloudflare Tunnel.
       - "127.0.0.1:8081:8081"
     environment:
       - UID=1000
@@ -16,8 +22,5 @@ services:
       - STATE_DIR=/state
       - TEMP_DIR=/downloads/.temp
     volumes:
-      # On accel-agi (2nd NVMe mount placeholder, e.g. /mnt/nvme2/vaultplay):
-      # - /mnt/nvme2/vaultplay/inbox:/downloads
-      # - /mnt/nvme2/vaultplay/metube-state:/state
-      - ./inbox:/downloads
-      - ./metube-state:/state
+      - /mnt/vault-nvme/vaultplay/inbox:/downloads
+      - /mnt/vault-nvme/vaultplay/metube-state:/state

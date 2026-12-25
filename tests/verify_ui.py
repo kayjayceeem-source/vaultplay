@@ -229,8 +229,22 @@ def main() -> int:
                 page.screenshot(path=str(SHOTS_DIR / "04-desktop-cinema-player.png"))
                 check("Range 206 streaming requests observed", len(range_206_hits) >= 1, len(range_206_hits))
 
+                # Speed toast is visible while the player is open, then must vanish on close.
+                toast_before = page.evaluate(
+                    "() => { const t = document.getElementById('toast'); return !t.hidden && t.textContent; }"
+                )
+                check("speed toast visible before closing player", toast_before == "재생 속도 1.25x", toast_before)
+
                 page.click("#playerClose")
                 page.wait_for_selector("#playerOverlay", state="hidden")
+                toast_after = page.evaluate(
+                    "() => { const t = document.getElementById('toast'); return { hidden: t.hidden, text: t.textContent }; }"
+                )
+                check(
+                    "speed toast gone immediately after closing player",
+                    toast_after["hidden"] and "재생 속도" not in toast_after["text"],
+                    toast_after,
+                )
 
                 # Switch back to light for collections & ingest shots
                 page.click("#themeToggle")
@@ -241,6 +255,10 @@ def main() -> int:
                 page.wait_for_selector("#collectionsGrid .col-card")
                 page.wait_for_timeout(300)
                 check("collections rendered", page.locator("#collectionsGrid .col-card").count() == 2)
+                check(
+                    "no leftover player toast on collections view (05)",
+                    page.evaluate("() => document.getElementById('toast').hidden"),
+                )
                 page.screenshot(path=str(SHOTS_DIR / "05-desktop-collections.png"))
 
                 # Ingest queue view
@@ -248,6 +266,15 @@ def main() -> int:
                 page.wait_for_selector("#ingestList .list-row")
                 page.wait_for_timeout(300)
                 check("ingest queue shows done + failed jobs", page.locator("#ingestList .list-row").count() == 7)
+                ingest_text = page.locator("#view-ingest").inner_text()
+                leaked = [p for p in ("/tmp/", "/mnt/", "/home/") if p in ingest_text]
+                check(
+                    "ingest errors show filename + reason without server paths",
+                    not leaked and "BrokenStream - 손상된 테스트 파일.mp4" in ingest_text,
+                    leaked or "ok",
+                )
+                toast_on_ingest = page.evaluate("() => document.getElementById('toast').hidden")
+                check("no leftover player toast on ingest view (06)", toast_on_ingest)
                 page.screenshot(path=str(SHOTS_DIR / "06-desktop-ingest.png"))
 
                 # Search & sort check

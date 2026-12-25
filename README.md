@@ -1,4 +1,4 @@
-# VaultPlay (v0.1.0)
+# VaultPlay (v0.1.1)
 
 독립 실행형 **MeTube 암호화 미디어 볼트 사이드카**입니다.
 MeTube 본체를 수정하지 않고 `inbox/` 폴더의 완료된 영상만 감지해 **LFMEv2(AES-256-GCM, 64 KiB 청크 STREAM AEAD)** 로 암호화·읽기 검증 후 원본 평문을 안전하게 삭제하고, 전용 미디어 라이브러리 UI와 메모리 내 Range 복호화 스트리밍을 제공합니다.
@@ -27,21 +27,11 @@ VAULTPLAY_DATA_DIR=./data VAULTPLAY_KEY_FILE=./data/master.key \
 ```
 
 ## `accel-agi` (2번째 NVMe) 배포 가이드
-1. **2번째 NVMe 마운트 (예시: `/dev/nvme0n1p1` → `/mnt/nvme2`):**
-   - `/etc/fstab`에 UUID 기준으로 마운트 후 `/mnt/nvme2/vaultplay/{inbox,vault,metube-state}` 디렉터리를 생성합니다.
-2. **암호화 마스터 키 등록 (`systemd-creds`):**
-   ```bash
-   .venv/bin/python -m app.cli init-key --out /tmp/vp.key
-   sudo systemd-creds encrypt /tmp/vp.key /etc/credstore.encrypted/vaultplay_master_key
-   shred -u /tmp/vp.key
-   ```
-3. **사용자 생성:**
-   ```bash
-   VAULTPLAY_DB=/mnt/nvme2/vaultplay/vaultplay.db .venv/bin/python -m app.cli create-user --username <USERNAME> --admin
-   ```
-4. **MeTube 사이드카 실행:** `deploy/docker-compose.yml`에서 `/mnt/nvme2/vaultplay/inbox` 볼륨 주석을 해제하고 `docker compose up -d` (오직 `127.0.0.1:8081` 바인딩).
-5. **systemd 서비스 등록:** `deploy/vaultplay.service`를 `/etc/systemd/system/vaultplay.service`로 설치하고 `systemctl daemon-reload && systemctl enable --now vaultplay`.
-6. **Cloudflare Tunnel:** `deploy/cloudflared-config.yml.example`을 참고해 `<SUBDOMAIN>.kayjaycee.fyi` → `http://127.0.0.1:8095`만 연결합니다(**MeTube `8081`은 절대 외부 공개 금지**).
+확정 설정: `vault.kayjaycee.fyi` → `127.0.0.1:8095`, MeTube는 **Cloudflare Access 인증 뒤** `metube.kayjaycee.fyi` → `127.0.0.1:8081`, 저장소는 2번째 NVMe(`nvme0n1p1`)를 `/mnt/vault-nvme`에 마운트하고 기존 `timeshift/`는 보존한 채 `/mnt/vault-nvme/vaultplay/{inbox,vault,db}`만 사용합니다. 자세한 절차는 [`deploy/README.md`](deploy/README.md)를 참고하세요.
+
+## 변경 이력
+- **v0.1.1** — 플레이어를 닫으면 배속 토스트를 즉시 지움. 암호화 큐 실패 메시지에서 서버 절대 경로(`/tmp/...` 등)를 제거하고 파일명과 원인만 표시(저장된 이전 기록도 API 응답에서 정리). 배포 템플릿을 확정 설정으로 갱신.
+- **v0.1.0** — 독립 LFMEv2 미디어 볼트 MVP.
 
 ## 테스트
 ```bash

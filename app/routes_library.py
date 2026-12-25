@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 from .auth import AuthenticatedUser, require_user, utc_now_iso
 from .db import db_conn
+from .ingest import sanitize_ingest_error
 from .routes_media import NO_STORE_HEADERS
 
 router = APIRouter(prefix="/api", tags=["library"])
@@ -281,7 +282,8 @@ def list_ingest_jobs(
             "filename": str(r["filename"]),
             "status": str(r["status"]),
             "media_id": r["media_id"],
-            "error": str(r["error"]),
+            # Defensive: also clean rows stored before v0.1.1.
+            "error": sanitize_ingest_error(str(r["error"])),
             "file_size": int(r["file_size"]),
             "updated_at": str(r["updated_at"]),
             "created_at": str(r["created_at"]),
