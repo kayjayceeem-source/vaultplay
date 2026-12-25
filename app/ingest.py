@@ -195,6 +195,11 @@ def _sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+# Marker written to ingest_jobs.error when the media row committed but the
+# plaintext source could not be removed from inbox/.
+UNLINK_PENDING_MARK = "원본 삭제 대기"
+
+
 def _generate_thumb(
     src_path: Path,
     out_jpg: Path,
@@ -397,6 +402,11 @@ class IngestWorker:
 
             ingested_ids: list[str] = []
             for name, path, size, mtime_ns in ready:
+                if self._is_unlink_pending_leftover(owner_id, name, path, size):
+                    # Already in the vault; leave the leftover and its cleanup note alone.
+                    logger.info("Skipping leftover source awaiting manual cleanup: %s", name)
+                    self._failed_sigs[name] = (size, mtime_ns)
+                    continue
                 media_id = self._ingest_single(owner_id, name, path, size)
                 if media_id:
                     ingested_ids.append(media_id)
@@ -408,6 +418,39 @@ class IngestWorker:
                 else:
                     self._failed_sigs[name] = (size, mtime_ns)
             return ingested_ids
+
+    def _is_unlink_pending_leftover(
+        self,
+        owner_id: int,
+        filename: str,
+        src_path: Path,
+        file_size: int,
+    ) -> bool:
+        """True if src_path is the plaintext left behind by an earlier ingest.
+
+        The in-memory _failed_sigs map is lost on restart, so the decision is
+        made from SQLite: a 'done' job whose media row still exists and whose
+        filename and size match. This also covers a crash between the commit
+        and the unlink, where no cleanup note was written yet. The SHA-256 is
+        compared last so a different file that reuses the same name and size
+        is still ingested. If the user deleted that media row, media_id is
+        NULL and the file is ingested again.
+        """
+        with db_conn(self.settings.db_path) as con:
+            rows = con.execute(
+                "SELECT m.source_sha256 FROM ingest_jobs j "
+                "JOIN media_items m ON m.id = j.media_id "
+                "WHERE j.status = 'done' AND j.filename = ? AND j.file_size = ? "
+                "AND m.owner_id = ?",
+                (filename, file_size, owner_id),
+            ).fetchall()
+        if not rows:
+            return False
+        try:
+            digest = _sha256_file(src_path)
+        except OSError:
+            return False
+        return any(row["source_sha256"] == digest for row in rows)
 
     def _ingest_single(
         self,
@@ -500,7 +543,7 @@ class IngestWorker:
             except OSError as unlink_exc:
                 reason = unlink_exc.strerror or str(unlink_exc)
                 note = sanitize_ingest_error(
-                    f"암호화 완료, 원본 삭제 대기(수동 정리 필요): {filename}: {reason}"
+                    f"암호화 완료, {UNLINK_PENDING_MARK}(수동 정리 필요): {filename}: {reason}"
                 )[:400]
                 logger.warning(
                     "Ingested %s -> media_id=%s but source unlink failed: %s",
