@@ -11,7 +11,6 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.responses import HTMLResponse, Response
-from fastapi.staticfiles import StaticFiles
 
 from . import __version__
 from .auth import SecurityHeadersMiddleware, configure_verify_concurrency, read_session_token
@@ -26,6 +25,7 @@ from .routes_export import router as export_router
 from .routes_extras import router as extras_router
 from .routes_library import router as library_router
 from .routes_media import router as media_router
+from .static_assets import VersionedStaticFiles, compute_asset_token, inject_asset_token
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -74,6 +74,9 @@ def create_app(
     app.state.master_key = key
     app.state.ingest_worker = worker
     app.state.edit_worker = edit_worker
+    # Cache-busting token for /static URLs; recomputed on each process start.
+    asset_token = compute_asset_token(STATIC_DIR, __version__) if STATIC_DIR.exists() else __version__
+    app.state.asset_token = asset_token
 
     app.add_middleware(SecurityHeadersMiddleware)
 
@@ -107,7 +110,11 @@ def create_app(
     app.include_router(extras_router)
 
     if STATIC_DIR.exists():
-        app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+        app.mount(
+            "/static",
+            VersionedStaticFiles(directory=str(STATIC_DIR), asset_token=asset_token),
+            name="static",
+        )
 
     @app.get("/favicon.ico")
     def favicon() -> Response:
@@ -118,6 +125,7 @@ def create_app(
         has_cookie = "1" if read_session_token(request) else "0"
         html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
         html = html.replace("__VP_HAS_SESSION__", has_cookie, 1)
+        html = inject_asset_token(html, asset_token)
         return HTMLResponse(
             content=html,
             headers={"Cache-Control": "private, no-store"},
