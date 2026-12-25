@@ -296,15 +296,35 @@ def _relax_source_sha256_not_null(db_path: Path) -> None:
 
 
 def _ensure_source_sha256_unique_index(con: sqlite3.Connection) -> None:
-    """Partial unique index on non-NULL hashes; skipped if legacy duplicates exist."""
+    """Per-owner partial unique index on source hashes (security review M1).
+
+    Older builds created a GLOBAL unique index on source_sha256, so a second
+    user uploading identical bytes hit UNIQUE and learned that someone else
+    owns the same file. Drop every legacy global unique index first (a name
+    clash would otherwise make CREATE ... IF NOT EXISTS keep the old one),
+    then create UNIQUE(owner_id, source_sha256) unless one owner already has
+    duplicate rows.
+    """
+    for idx in con.execute("PRAGMA index_list(media_items)").fetchall():
+        if not int(idx["unique"]):
+            continue
+        name = str(idx["name"])
+        cols = [
+            str(c["name"])
+            for c in con.execute(f"PRAGMA index_info({_quote_ident(name)})").fetchall()
+        ]
+        if cols == ["source_sha256"]:
+            con.execute(f"DROP INDEX IF EXISTS {_quote_ident(name)}")
     dup = con.execute(
-        "SELECT 1 FROM media_items WHERE source_sha256 IS NOT NULL "
-        "GROUP BY source_sha256 HAVING COUNT(*) > 1 LIMIT 1"
+        "SELECT 1 FROM media_items "
+        "WHERE source_sha256 IS NOT NULL AND source_sha256 != '' "
+        "GROUP BY owner_id, source_sha256 HAVING COUNT(*) > 1 LIMIT 1"
     ).fetchone()
     if dup is None:
         con.execute(
-            "CREATE UNIQUE INDEX IF NOT EXISTS idx_media_source_sha256_unique "
-            "ON media_items(source_sha256) WHERE source_sha256 IS NOT NULL"
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_media_owner_source_sha256_unique "
+            "ON media_items(owner_id, source_sha256) "
+            "WHERE source_sha256 IS NOT NULL AND source_sha256 != ''"
         )
 
 

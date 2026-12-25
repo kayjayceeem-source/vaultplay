@@ -20,9 +20,11 @@ does not apply, the best ready variant (upgraded sm, else stored sm) is served.
 from __future__ import annotations
 
 import logging
+import queue
 import re
 import shutil
 import subprocess
+import time
 import threading
 from pathlib import Path
 
@@ -41,11 +43,18 @@ _SAFE_ASSET_ID = re.compile(r"^[A-Za-z0-9_-]{1,120}$")
 _MAX_CONCURRENT_ENCODES = 2
 _ENCODE_TIMEOUT_SEC = 600
 
-_encode_slots = threading.BoundedSemaphore(_MAX_CONCURRENT_ENCODES)
 _state_lock = threading.Lock()
-_in_flight: set[str] = set()  # cache asset ids being generated (per-item dedupe)
+_in_flight: set[str] = set()  # cache asset ids queued or generating (per-item dedupe)
 _failed: set[str] = set()  # cache asset ids that failed; avoids retry storms
-_threads: set[threading.Thread] = set()
+# Security review L1: a fixed pool of 2 daemon workers plus a queue capped at 16.
+# Requests never spawn threads, and the source is decrypted only inside a worker,
+# so at most 2 plaintext temp dirs exist at once. When the queue is full the
+# request simply keeps serving sm and a later request may try again.
+_MAX_QUEUED = 16
+_jobs: queue.Queue = queue.Queue(maxsize=_MAX_QUEUED)
+_workers: list[threading.Thread] = []
+_outstanding = 0  # queued + running jobs, for wait_for_preview_jobs()
+_done = threading.Condition(_state_lock)
 
 
 def _cache_path(vault_dir: Path, kind: str, preview_asset_id: str) -> Path | None:
@@ -109,20 +118,20 @@ def _generate(settings: Settings, master_key: bytes, media_id: str, preview_aid:
         threads = min(2, settings.ffmpeg_threads)
         args = dict(quality=kind, codec=str(row["codec"] or ""), threads=threads)
         duration = float(row["duration_sec"] or 0.0)
-        with _encode_slots:
+        # Runs only on one of the 2 pool workers, after the source was decrypted here.
+        done = _run_encode(
+            build_summary_preview_command(str(plain_in), plain_out, duration, encoder=encoder, **args),
+            plain_out,
+        )
+        if not done and encoder == "h264_nvenc":
+            # NVENC unavailable or failed: clean libx264 fallback.
+            plain_out.unlink(missing_ok=True)
             done = _run_encode(
-                build_summary_preview_command(str(plain_in), plain_out, duration, encoder=encoder, **args),
+                build_summary_preview_command(
+                    str(plain_in), plain_out, duration, encoder="libx264", **args
+                ),
                 plain_out,
             )
-            if not done and encoder == "h264_nvenc":
-                # NVENC unavailable or failed: clean libx264 fallback.
-                plain_out.unlink(missing_ok=True)
-                done = _run_encode(
-                    build_summary_preview_command(
-                        str(plain_in), plain_out, duration, encoder="libx264", **args
-                    ),
-                    plain_out,
-                )
         if not done:
             logger.warning("%s preview encode failed for media %s", kind, media_id)
             return
@@ -150,7 +159,6 @@ def _generate(settings: Settings, master_key: bytes, media_id: str, preview_aid:
             _in_flight.discard(cache_aid)
             if not ok:
                 _failed.add(cache_aid)
-            _threads.discard(threading.current_thread())
 
 
 def _ensure_cached(
@@ -166,16 +174,39 @@ def _ensure_cached(
     with _state_lock:
         if cache_aid in _in_flight or cache_aid in _failed:
             return None
+        if _jobs.full():
+            return None  # queue saturated: serve sm, retry on a later request
+        _ensure_workers_locked()
         _in_flight.add(cache_aid)
-        thread = threading.Thread(
-            target=_generate,
-            args=(settings, master_key, media_id, preview_aid, kind),
-            name=f"vp-prev-{kind}",
-            daemon=True,
-        )
-        _threads.add(thread)
-    thread.start()
+        global _outstanding
+        _outstanding += 1
+        _jobs.put_nowait((settings, master_key, media_id, preview_aid, kind))
     return None
+
+
+def _worker_loop() -> None:
+    while True:
+        job = _jobs.get()
+        try:
+            _generate(*job)
+        except Exception as exc:  # _generate already guards; belt and braces
+            logger.warning("preview worker error: %s", type(exc).__name__)
+        finally:
+            global _outstanding
+            with _done:
+                _outstanding -= 1
+                _done.notify_all()
+            _jobs.task_done()
+
+
+def _ensure_workers_locked() -> None:
+    """Start the 2 daemon workers on first use (caller holds _state_lock)."""
+    if _workers:
+        return
+    for i in range(_MAX_CONCURRENT_ENCODES):
+        t = threading.Thread(target=_worker_loop, name=f"vp-prev-{i}", daemon=True)
+        t.start()
+        _workers.append(t)
 
 
 def resolve_preview_variant(
@@ -211,8 +242,11 @@ def resolve_preview_variant(
 
 
 def wait_for_preview_jobs(timeout: float = 120.0) -> None:
-    """Block until background preview generations finish (tests/shutdown)."""
-    with _state_lock:
-        pending = list(_threads)
-    for t in pending:
-        t.join(timeout=timeout)
+    """Block until queued and running preview generations finish (tests/shutdown)."""
+    deadline = time.monotonic() + timeout
+    with _done:
+        while _outstanding > 0:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            _done.wait(timeout=remaining)

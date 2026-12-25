@@ -45,6 +45,8 @@ PrivateTmp=true
 # the standard pseudo devices plus the NVIDIA nodes NVENC needs.
 PrivateDevices=false
 DevicePolicy=closed
+# Host /dev/shm stays hidden even though PrivateDevices=false (security review L2).
+TemporaryFileSystem=/dev/shm:ro
 DeviceAllow=/dev/null rw
 DeviceAllow=/dev/zero rw
 DeviceAllow=/dev/full rw

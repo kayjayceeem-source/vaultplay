@@ -24,7 +24,7 @@ from .auth import utc_now_iso
 from .config import Settings, make_private_tempdir
 from .crypto import decrypt_range, encrypt_file, read_header
 from .db import db_conn
-from .proxy import proxy_asset_id
+from .proxy import notify_proxy_workers, proxy_asset_id
 from .ingest import (
     asset_path,
     av1_input_decoder_args,
@@ -1065,6 +1065,7 @@ class EditWorker:
 
             # Commit succeeded; clear written_assets list so finally/except won't delete live files.
             written_assets.clear()
+            notify_proxy_workers()  # new copy or replaced original needs a proxy now
 
             for old_p in old_assets_to_unlink:
                 try:

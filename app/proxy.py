@@ -242,6 +242,9 @@ class ProxyWorker:
     def start(self) -> None:
         if any(t.is_alive() for t in self._threads):
             return
+        with _active_lock:
+            if self not in _active_workers:
+                _active_workers.append(self)
         self._stop.clear()
         self._threads = [
             threading.Thread(target=self._loop, name=f"vp-proxy-{i}", daemon=True)
@@ -252,6 +255,9 @@ class ProxyWorker:
         self._wake.set()
 
     def stop(self) -> None:
+        with _active_lock:
+            if self in _active_workers:
+                _active_workers.remove(self)
         self._stop.set()
         self._wake.set()
         for t in self._threads:
@@ -263,7 +269,7 @@ class ProxyWorker:
     def _claim_next(self) -> str | None:
         with self._lock, db_conn(self.settings.db_path) as con:
             rows = con.execute(
-                "SELECT id FROM media_items WHERE proxy_relpath IS NULL "
+                "SELECT id FROM media_items WHERE proxy_relpath IS NULL AND deleted_at IS NULL "
                 "ORDER BY ingested_at DESC LIMIT 200"
             ).fetchall()
             for r in rows:
@@ -289,3 +295,17 @@ class ProxyWorker:
             if result == "failed":
                 with self._lock:
                     self._failed.add(mid)
+
+
+# Active worker registry so ingest/upload/edit/restore can wake the proxy pool
+# immediately instead of waiting for the 30s idle poll.
+_active_workers: list["ProxyWorker"] = []
+_active_lock = threading.Lock()
+
+
+def notify_proxy_workers() -> None:
+    """Wake every running proxy worker; no-op when none is running."""
+    with _active_lock:
+        workers = list(_active_workers)
+    for w in workers:
+        w.notify()

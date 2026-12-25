@@ -566,6 +566,9 @@ def encrypt_and_register_video(
                     "WHERE id = ?",
                     (media_id, done_at, job_id),
                 )
+        from .proxy import notify_proxy_workers  # lazy: proxy imports ingest
+
+        notify_proxy_workers()
         return media_id
     except Exception:
         for p in written_assets:
