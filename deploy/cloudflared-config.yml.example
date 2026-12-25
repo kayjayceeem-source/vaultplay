@@ -1,0 +1,9 @@
+# Dedicated Cloudflare Tunnel for VaultPlay on accel-agi.
+# Expose ONLY VaultPlay (127.0.0.1:8095) — NEVER expose MeTube (127.0.0.1:8081).
+tunnel: <TUNNEL_UUID>
+credentials-file: /etc/cloudflared/<TUNNEL_UUID>.json
+
+ingress:
+  - hostname: <SUBDOMAIN>.kayjaycee.fyi
+    service: http://127.0.0.1:8095
+  - service: http_status:404

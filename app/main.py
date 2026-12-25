@@ -1,0 +1,95 @@
+"""FastAPI application factory and entrypoint for VaultPlay."""
+
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI, Request
+from fastapi.responses import HTMLResponse, Response
+from fastapi.staticfiles import StaticFiles
+
+from . import __version__
+from .auth import SESSION_COOKIE, SecurityHeadersMiddleware
+from .config import Settings
+from .crypto import load_master_key
+from .db import init_db
+from .ingest import IngestWorker
+from .routes_auth import router as auth_router
+from .routes_library import router as library_router
+from .routes_media import router as media_router
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+
+def create_app(
+    settings: Settings | None = None,
+    master_key: bytes | None = None,
+) -> FastAPI:
+    """Create a configured, self-contained VaultPlay FastAPI app."""
+    cfg = settings or Settings.from_env()
+    key = master_key if master_key is not None else load_master_key(
+        key_file=cfg.key_file,
+        key_b64=cfg.key_b64,
+    )
+    cfg.inbox_dir.mkdir(parents=True, exist_ok=True)
+    cfg.vault_dir.mkdir(parents=True, exist_ok=True)
+    init_db(cfg.db_path)
+
+    worker = IngestWorker(cfg, key)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        if cfg.enable_worker:
+            worker.start()
+        try:
+            yield
+        finally:
+            worker.stop()
+
+    app = FastAPI(
+        title="VaultPlay",
+        version=__version__,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+        lifespan=lifespan,
+    )
+    app.state.settings = cfg
+    app.state.master_key = key
+    app.state.ingest_worker = worker
+
+    app.add_middleware(SecurityHeadersMiddleware)
+
+    @app.get("/healthz")
+    def healthz() -> dict:
+        # Minimal unauthenticated health check: no paths, counts, or secrets.
+        return {"ok": True, "version": __version__}
+
+    app.include_router(auth_router)
+    app.include_router(media_router)
+    app.include_router(library_router)
+
+    if STATIC_DIR.exists():
+        app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+    @app.get("/favicon.ico")
+    def favicon() -> Response:
+        return Response(status_code=204)
+
+    @app.get("/")
+    def index(request: Request) -> HTMLResponse:
+        has_cookie = "1" if request.cookies.get(SESSION_COOKIE) else "0"
+        html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+        html = html.replace("__VP_HAS_SESSION__", has_cookie, 1)
+        return HTMLResponse(
+            content=html,
+            headers={"Cache-Control": "private, no-store"},
+        )
+
+    return app
+
+
+def app_factory() -> FastAPI:
+    """Factory target for uvicorn --factory app.main:app_factory."""
+    return create_app()

@@ -1,0 +1,31 @@
+[Unit]
+Description=VaultPlay Encrypted Media Vault
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=accel
+Group=accel
+WorkingDirectory=/opt/vaultplay
+Environment=VAULTPLAY_DATA_DIR=/mnt/nvme2/vaultplay
+Environment=VAULTPLAY_DB=/mnt/nvme2/vaultplay/vaultplay.db
+Environment=VAULTPLAY_INBOX_DIR=/mnt/nvme2/vaultplay/inbox
+Environment=VAULTPLAY_VAULT_DIR=/mnt/nvme2/vaultplay/vault
+Environment=VAULTPLAY_COOKIE_SECURE=1
+Environment=VAULTPLAY_BIND_HOST=127.0.0.1
+Environment=VAULTPLAY_BIND_PORT=8095
+LoadCredentialEncrypted=vaultplay_master_key:/etc/credstore.encrypted/vaultplay_master_key
+ExecStart=/opt/vaultplay/.venv/bin/uvicorn --factory app.main:app_factory --host 127.0.0.1 --port 8095 --timeout-graceful-shutdown 5
+Restart=on-failure
+RestartSec=3
+
+# Hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+PrivateTmp=true
+ProtectHome=read-only
+ReadWritePaths=/mnt/nvme2/vaultplay
+
+[Install]
+WantedBy=multi-user.target

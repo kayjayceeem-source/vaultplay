@@ -1,0 +1,16 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Runtime data & secrets
+*.db
+*.db-wal
+*.db-shm
+*.key
+.env
+data/
+inbox/
+vault/
+shots/

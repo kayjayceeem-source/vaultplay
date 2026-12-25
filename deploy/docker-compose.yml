@@ -1,0 +1,23 @@
+# Unmodified upstream MeTube sidecar — bound strictly to loopback.
+# VaultPlay watches the shared ./inbox directory, encrypts completed downloads
+# into LFMEv2 assets, verifies ciphertext read-back, and then deletes the plaintext.
+services:
+  metube:
+    image: ghcr.io/alexta69/metube:latest
+    container_name: vaultplay-metube
+    restart: unless-stopped
+    ports:
+      # Never expose MeTube directly to the public internet or Cloudflare Tunnel.
+      - "127.0.0.1:8081:8081"
+    environment:
+      - UID=1000
+      - GID=1000
+      - DOWNLOAD_DIR=/downloads
+      - STATE_DIR=/state
+      - TEMP_DIR=/downloads/.temp
+    volumes:
+      # On accel-agi (2nd NVMe mount placeholder, e.g. /mnt/nvme2/vaultplay):
+      # - /mnt/nvme2/vaultplay/inbox:/downloads
+      # - /mnt/nvme2/vaultplay/metube-state:/state
+      - ./inbox:/downloads
+      - ./metube-state:/state

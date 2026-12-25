@@ -1,0 +1,332 @@
+"""Collections, channels, tags, and ingest queue API routes."""
+
+from __future__ import annotations
+
+import uuid
+from pathlib import Path
+from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from pydantic import BaseModel, Field
+
+from .auth import AuthenticatedUser, require_user, utc_now_iso
+from .db import db_conn
+from .routes_media import NO_STORE_HEADERS
+
+router = APIRouter(prefix="/api", tags=["library"])
+
+
+class CollectionCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    description: str = Field(default="", max_length=600)
+
+
+class CollectionPatch(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=1, max_length=120)
+    description: Optional[str] = Field(default=None, max_length=600)
+
+
+class CollectionItemPayload(BaseModel):
+    media_id: str = Field(min_length=1, max_length=64)
+    position: Optional[int] = Field(default=None, ge=0)
+
+
+@router.get("/collections")
+def list_collections(
+    request: Request,
+    response: Response,
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict:
+    db_path: Path = request.app.state.settings.db_path
+    with db_conn(db_path) as con:
+        cols = con.execute(
+            "SELECT id, name, description, created_at FROM collections "
+            "WHERE owner_id = ? ORDER BY created_at DESC",
+            (user.id,),
+        ).fetchall()
+        out = []
+        for col in cols:
+            cid = str(col["id"])
+            item_rows = con.execute(
+                "SELECT ci.media_id, m.duration_sec "
+                "FROM collection_items ci "
+                "JOIN media_items m ON m.id = ci.media_id "
+                "WHERE ci.collection_id = ? "
+                "ORDER BY ci.position ASC, ci.added_at ASC",
+                (cid,),
+            ).fetchall()
+            mids = [str(r["media_id"]) for r in item_rows]
+            total_dur = sum(float(r["duration_sec"] or 0.0) for r in item_rows)
+            out.append(
+                {
+                    "id": cid,
+                    "name": str(col["name"]),
+                    "description": str(col["description"]),
+                    "created_at": str(col["created_at"]),
+                    "item_count": len(mids),
+                    "total_duration_sec": round(total_dur, 2),
+                    "media_ids": mids,
+                    "cover_media_id": mids[0] if mids else None,
+                    "cover_thumb_url": f"/api/media/{mids[0]}/thumb" if mids else None,
+                }
+            )
+    response.headers.update(NO_STORE_HEADERS)
+    return {"items": out}
+
+
+@router.post("/collections", status_code=201)
+def create_collection(
+    payload: CollectionCreate,
+    request: Request,
+    response: Response,
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict:
+    db_path: Path = request.app.state.settings.db_path
+    cid = uuid.uuid4().hex
+    now = utc_now_iso()
+    with db_conn(db_path) as con:
+        con.execute(
+            "INSERT INTO collections (id, owner_id, name, description, created_at) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (cid, user.id, payload.name.strip(), payload.description.strip(), now),
+        )
+    response.headers.update(NO_STORE_HEADERS)
+    return {
+        "id": cid,
+        "name": payload.name.strip(),
+        "description": payload.description.strip(),
+        "created_at": now,
+        "item_count": 0,
+        "total_duration_sec": 0.0,
+        "media_ids": [],
+        "cover_media_id": None,
+        "cover_thumb_url": None,
+    }
+
+
+@router.patch("/collections/{collection_id}")
+def patch_collection(
+    collection_id: str,
+    payload: CollectionPatch,
+    request: Request,
+    response: Response,
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict:
+    db_path: Path = request.app.state.settings.db_path
+    with db_conn(db_path) as con:
+        row = con.execute(
+            "SELECT id, name, description, created_at FROM collections "
+            "WHERE id = ? AND owner_id = ?",
+            (collection_id, user.id),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="컬렉션을 찾을 수 없습니다.")
+        name = payload.name.strip() if payload.name is not None else str(row["name"])
+        desc = payload.description.strip() if payload.description is not None else str(row["description"])
+        con.execute(
+            "UPDATE collections SET name = ?, description = ? WHERE id = ? AND owner_id = ?",
+            (name, desc, collection_id, user.id),
+        )
+    response.headers.update(NO_STORE_HEADERS)
+    return {"id": collection_id, "name": name, "description": desc}
+
+
+@router.delete("/collections/{collection_id}")
+def delete_collection(
+    collection_id: str,
+    request: Request,
+    response: Response,
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict:
+    db_path: Path = request.app.state.settings.db_path
+    with db_conn(db_path) as con:
+        cur = con.execute(
+            "DELETE FROM collections WHERE id = ? AND owner_id = ?",
+            (collection_id, user.id),
+        )
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="컬렉션을 찾을 수 없습니다.")
+    response.headers.update(NO_STORE_HEADERS)
+    return {"ok": True, "id": collection_id}
+
+
+@router.post("/collections/{collection_id}/items")
+def add_collection_item(
+    collection_id: str,
+    payload: CollectionItemPayload,
+    request: Request,
+    response: Response,
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict:
+    db_path: Path = request.app.state.settings.db_path
+    now = utc_now_iso()
+    with db_conn(db_path) as con:
+        col = con.execute(
+            "SELECT id FROM collections WHERE id = ? AND owner_id = ?",
+            (collection_id, user.id),
+        ).fetchone()
+        if col is None:
+            raise HTTPException(status_code=404, detail="컬렉션을 찾을 수 없습니다.")
+        med = con.execute(
+            "SELECT id FROM media_items WHERE id = ? AND owner_id = ?",
+            (payload.media_id, user.id),
+        ).fetchone()
+        if med is None:
+            raise HTTPException(status_code=404, detail="미디어를 찾을 수 없습니다.")
+
+        if payload.position is None:
+            pos_row = con.execute(
+                "SELECT COALESCE(MAX(position), -1) + 1 AS next_pos "
+                "FROM collection_items WHERE collection_id = ?",
+                (collection_id,),
+            ).fetchone()
+            pos = int(pos_row["next_pos"])
+        else:
+            pos = payload.position
+
+        con.execute(
+            "INSERT INTO collection_items (collection_id, media_id, position, added_at) "
+            "VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(collection_id, media_id) DO UPDATE SET position = excluded.position",
+            (collection_id, payload.media_id, pos, now),
+        )
+    response.headers.update(NO_STORE_HEADERS)
+    return {"ok": True, "collection_id": collection_id, "media_id": payload.media_id, "position": pos}
+
+
+@router.delete("/collections/{collection_id}/items")
+def remove_collection_item(
+    collection_id: str,
+    request: Request,
+    response: Response,
+    media_id: str = Query(min_length=1, max_length=64),
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict:
+    db_path: Path = request.app.state.settings.db_path
+    with db_conn(db_path) as con:
+        col = con.execute(
+            "SELECT id FROM collections WHERE id = ? AND owner_id = ?",
+            (collection_id, user.id),
+        ).fetchone()
+        if col is None:
+            raise HTTPException(status_code=404, detail="컬렉션을 찾을 수 없습니다.")
+        con.execute(
+            "DELETE FROM collection_items WHERE collection_id = ? AND media_id = ?",
+            (collection_id, media_id),
+        )
+    response.headers.update(NO_STORE_HEADERS)
+    return {"ok": True, "collection_id": collection_id, "media_id": media_id}
+
+
+@router.get("/channels")
+def list_channels(
+    request: Request,
+    response: Response,
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict:
+    db_path: Path = request.app.state.settings.db_path
+    with db_conn(db_path) as con:
+        rows = con.execute(
+            "SELECT channel, COUNT(*) AS cnt FROM media_items "
+            "WHERE owner_id = ? AND channel != '' "
+            "GROUP BY channel ORDER BY cnt DESC, channel ASC",
+            (user.id,),
+        ).fetchall()
+    response.headers.update(NO_STORE_HEADERS)
+    return {
+        "items": [{"name": str(r["channel"]), "count": int(r["cnt"])} for r in rows]
+    }
+
+
+@router.get("/tags")
+def list_tags(
+    request: Request,
+    response: Response,
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict:
+    db_path: Path = request.app.state.settings.db_path
+    with db_conn(db_path) as con:
+        rows = con.execute(
+            "SELECT t.name, COUNT(mt.media_id) AS cnt "
+            "FROM tags t "
+            "LEFT JOIN media_tags mt ON mt.tag_id = t.id "
+            "WHERE t.owner_id = ? "
+            "GROUP BY t.id HAVING cnt > 0 "
+            "ORDER BY cnt DESC, t.name ASC",
+            (user.id,),
+        ).fetchall()
+    response.headers.update(NO_STORE_HEADERS)
+    return {
+        "items": [{"name": str(r["name"]), "count": int(r["cnt"])} for r in rows]
+    }
+
+
+@router.get("/ingest/jobs")
+def list_ingest_jobs(
+    request: Request,
+    response: Response,
+    limit: int = Query(default=50, ge=1, le=200),
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict:
+    db_path: Path = request.app.state.settings.db_path
+    with db_conn(db_path) as con:
+        rows = con.execute(
+            "SELECT id, filename, status, media_id, error, file_size, updated_at, created_at "
+            "FROM ingest_jobs ORDER BY updated_at DESC, created_at DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+    items = [
+        {
+            "id": str(r["id"]),
+            "filename": str(r["filename"]),
+            "status": str(r["status"]),
+            "media_id": r["media_id"],
+            "error": str(r["error"]),
+            "file_size": int(r["file_size"]),
+            "updated_at": str(r["updated_at"]),
+            "created_at": str(r["created_at"]),
+        }
+        for r in rows
+    ]
+    response.headers.update(NO_STORE_HEADERS)
+    return {"items": items}
+
+
+@router.post("/ingest/scan")
+def trigger_ingest_scan(
+    request: Request,
+    response: Response,
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict:
+    worker = request.app.state.ingest_worker
+    ingested = worker.scan_once()
+    response.headers.update(NO_STORE_HEADERS)
+    return {"ok": True, "ingested_ids": ingested}
+
+
+@router.post("/ingest/jobs/{job_id}/retry")
+def retry_ingest_job(
+    job_id: str,
+    request: Request,
+    response: Response,
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict:
+    settings = request.app.state.settings
+    with db_conn(settings.db_path) as con:
+        row = con.execute(
+            "SELECT id, filename, status FROM ingest_jobs WHERE id = ?",
+            (job_id,),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="작업을 찾을 수 없습니다.")
+        filename = str(row["filename"])
+
+    worker = request.app.state.ingest_worker
+    worker.clear_failed(filename)
+    # Run enough passes to satisfy stability gate for an already-settled file.
+    ingested: list[str] = []
+    for _ in range(max(1, settings.stable_checks)):
+        ingested.extend(worker.scan_once())
+
+    response.headers.update(NO_STORE_HEADERS)
+    return {"ok": True, "filename": filename, "ingested_ids": ingested}

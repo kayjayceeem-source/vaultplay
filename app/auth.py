@@ -1,0 +1,292 @@
+"""Independent authentication, session, CSRF, lockout, and security headers."""
+
+from __future__ import annotations
+
+import hashlib
+import secrets
+import time
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Callable
+
+from argon2 import PasswordHasher
+from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
+from fastapi import HTTPException, Request, Response
+from starlette.middleware.base import BaseHTTPMiddleware
+
+from .db import db_conn
+
+SESSION_COOKIE = "vp_session"
+CSRF_HEADER = "x-csrf-token"
+LOCKOUT_WINDOW_SEC = 15 * 60
+LOCKOUT_MAX_FAILURES = 5
+MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+_HASHER = PasswordHasher()
+# Precomputed dummy hash so missing-user logins perform the same Argon2id work.
+_DUMMY_HASH = _HASHER.hash("vaultplay-dummy-constant-time-sentinel")
+
+
+@dataclass(frozen=True)
+class AuthenticatedUser:
+    """Resolved session identity attached to authenticated requests."""
+
+    id: int
+    username: str
+    is_admin: bool
+    csrf_token: str
+    token_hash: str
+
+
+def utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def hash_token(raw_token: str) -> str:
+    return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+
+
+def hash_password(password: str) -> str:
+    return _HASHER.hash(password)
+
+
+def verify_password(password_hash: str, password: str) -> bool:
+    try:
+        return _HASHER.verify(password_hash, password)
+    except (VerifyMismatchError, VerificationError, InvalidHashError):
+        return False
+
+
+def create_user(
+    db_path: Path,
+    username: str,
+    password: str,
+    *,
+    is_admin: bool = False,
+) -> int:
+    """Create a user with an Argon2id password hash."""
+    clean_name = username.strip()
+    if not clean_name or len(clean_name) > 64:
+        raise ValueError("Username must be 1..64 characters")
+    if len(password) < 8:
+        raise ValueError("Password must be at least 8 characters")
+    pw_hash = hash_password(password)
+    now = utc_now_iso()
+    with db_conn(db_path) as con:
+        cur = con.execute(
+            "INSERT INTO users (username, password_hash, is_admin, created_at) "
+            "VALUES (?, ?, ?, ?)",
+            (clean_name, pw_hash, 1 if is_admin else 0, now),
+        )
+        return int(cur.lastrowid)
+
+
+def _client_ip(request: Request) -> str:
+    if request.client and request.client.host:
+        return request.client.host
+    return "unknown"
+
+
+def _lockout_keys(ip: str, username: str) -> tuple[str, str]:
+    norm = username.strip().lower()
+    return (f"ip_user:{ip}:{norm}", f"user:{norm}")
+
+
+def is_locked_out(db_path: Path, ip: str, username: str) -> bool:
+    """Check whether (ip, username) or username exceeded failed login threshold."""
+    cutoff = time.time() - LOCKOUT_WINDOW_SEC
+    k1, k2 = _lockout_keys(ip, username)
+    with db_conn(db_path) as con:
+        for key in (k1, k2):
+            row = con.execute(
+                "SELECT COUNT(*) AS cnt FROM login_attempts "
+                "WHERE key = ? AND attempted_at >= ? AND succeeded = 0",
+                (key, cutoff),
+            ).fetchone()
+            if row and int(row["cnt"]) >= LOCKOUT_MAX_FAILURES:
+                return True
+    return False
+
+
+def record_login_attempt(
+    db_path: Path,
+    ip: str,
+    username: str,
+    *,
+    succeeded: bool,
+) -> None:
+    now_ts = time.time()
+    cutoff = now_ts - LOCKOUT_WINDOW_SEC * 2
+    k1, k2 = _lockout_keys(ip, username)
+    with db_conn(db_path) as con:
+        con.execute("DELETE FROM login_attempts WHERE attempted_at < ?", (cutoff,))
+        if succeeded:
+            # Clear prior failed attempts for this user/ip pair on clean login.
+            con.execute(
+                "DELETE FROM login_attempts WHERE key IN (?, ?) AND succeeded = 0",
+                (k1, k2),
+            )
+        else:
+            con.execute(
+                "INSERT INTO login_attempts (key, attempted_at, succeeded) VALUES (?, ?, 0)",
+                (k1, now_ts),
+            )
+            con.execute(
+                "INSERT INTO login_attempts (key, attempted_at, succeeded) VALUES (?, ?, 0)",
+                (k2, now_ts),
+            )
+
+
+def authenticate_user(
+    db_path: Path,
+    request: Request,
+    username: str,
+    password: str,
+) -> tuple[int, str, bool]:
+    """Verify credentials with constant-time dummy fallback and lockout."""
+    ip = _client_ip(request)
+    if is_locked_out(db_path, ip, username):
+        raise HTTPException(
+            status_code=429,
+            detail="로그인 시도가 너무 많습니다. 15분 후 다시 시도해 주세요.",
+        )
+
+    with db_conn(db_path) as con:
+        row = con.execute(
+            "SELECT id, username, password_hash, is_admin FROM users WHERE username = ?",
+            (username.strip(),),
+        ).fetchone()
+
+    if row is None:
+        # Run dummy Argon2id verification to reduce timing side-channel.
+        verify_password(_DUMMY_HASH, password)
+        record_login_attempt(db_path, ip, username, succeeded=False)
+        raise HTTPException(status_code=401, detail="아이디 또는 비밀번호가 올바르지 않습니다.")
+
+    if not verify_password(row["password_hash"], password):
+        record_login_attempt(db_path, ip, username, succeeded=False)
+        raise HTTPException(status_code=401, detail="아이디 또는 비밀번호가 올바르지 않습니다.")
+
+    record_login_attempt(db_path, ip, username, succeeded=True)
+    return int(row["id"]), str(row["username"]), bool(row["is_admin"])
+
+
+def create_session(
+    db_path: Path,
+    user_id: int,
+    ttl_sec: int,
+    user_agent: str,
+) -> tuple[str, str]:
+    """Create a new opaque session token and CSRF token, storing only token hash."""
+    raw_token = secrets.token_urlsafe(32)
+    csrf_token = secrets.token_urlsafe(24)
+    token_hash = hash_token(raw_token)
+    now_dt = datetime.now(timezone.utc)
+    now_iso = now_dt.isoformat(timespec="seconds")
+    exp_iso = (now_dt + timedelta(seconds=ttl_sec)).isoformat(timespec="seconds")
+    with db_conn(db_path) as con:
+        con.execute(
+            "INSERT INTO sessions "
+            "(token_hash, user_id, csrf_token, created_at, expires_at, last_seen_at, user_agent) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (token_hash, user_id, csrf_token, now_iso, exp_iso, now_iso, user_agent[:200]),
+        )
+    return raw_token, csrf_token
+
+
+def delete_session(db_path: Path, token_hash: str) -> None:
+    with db_conn(db_path) as con:
+        con.execute("DELETE FROM sessions WHERE token_hash = ?", (token_hash,))
+
+
+def set_session_cookie(
+    response: Response,
+    raw_token: str,
+    *,
+    max_age: int,
+    secure: bool,
+) -> None:
+    response.set_cookie(
+        key=SESSION_COOKIE,
+        value=raw_token,
+        max_age=max_age,
+        httponly=True,
+        samesite="lax",
+        secure=secure,
+        path="/",
+    )
+
+
+def clear_session_cookie(response: Response, *, secure: bool) -> None:
+    response.delete_cookie(
+        key=SESSION_COOKIE,
+        httponly=True,
+        samesite="lax",
+        secure=secure,
+        path="/",
+    )
+
+
+def require_user(request: Request) -> AuthenticatedUser:
+    """FastAPI dependency enforcing valid session cookie and CSRF header."""
+    raw_token = request.cookies.get(SESSION_COOKIE)
+    if not raw_token:
+        raise HTTPException(status_code=401, detail="로그인이 필요합니다.")
+
+    db_path: Path = request.app.state.settings.db_path
+    token_hash = hash_token(raw_token)
+    now_iso = utc_now_iso()
+
+    with db_conn(db_path) as con:
+        row = con.execute(
+            "SELECT s.token_hash, s.user_id, s.csrf_token, s.expires_at, "
+            "       u.username, u.is_admin "
+            "FROM sessions s "
+            "JOIN users u ON u.id = s.user_id "
+            "WHERE s.token_hash = ?",
+            (token_hash,),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=401, detail="세션이 유효하지 않습니다.")
+        if str(row["expires_at"]) <= now_iso:
+            con.execute("DELETE FROM sessions WHERE token_hash = ?", (token_hash,))
+            raise HTTPException(status_code=401, detail="세션이 만료되었습니다.")
+
+    user = AuthenticatedUser(
+        id=int(row["user_id"]),
+        username=str(row["username"]),
+        is_admin=bool(row["is_admin"]),
+        csrf_token=str(row["csrf_token"]),
+        token_hash=str(row["token_hash"]),
+    )
+
+    if request.method.upper() in MUTATING_METHODS:
+        supplied = request.headers.get(CSRF_HEADER, "")
+        if not supplied or not secrets.compare_digest(supplied, user.csrf_token):
+            raise HTTPException(status_code=403, detail="CSRF 토큰이 올바르지 않습니다.")
+
+    return user
+
+
+class SecurityHeadersMiddleware(BaseHTTPMiddleware):
+    """Attach hardened security headers to every HTTP response."""
+
+    CSP_VALUE = (
+        "default-src 'self'; "
+        "img-src 'self' data: blob:; "
+        "media-src 'self' blob:; "
+        "style-src 'self' 'unsafe-inline'; "
+        "script-src 'self'; "
+        "object-src 'none'; "
+        "base-uri 'self'; "
+        "frame-ancestors 'none'"
+    )
+
+    async def dispatch(self, request: Request, call_next: Callable) -> Response:
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        response.headers.setdefault("Content-Security-Policy", self.CSP_VALUE)
+        return response
