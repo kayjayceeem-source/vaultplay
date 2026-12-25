@@ -92,7 +92,7 @@ def test_recursive_subfolder_ingest_cleanup_and_av1_decoder(vp_env, monkeypatch)
     (inbox / "downloading.mp4.part").write_bytes(b"partial")
 
     # Nested playlist subfolder must be ingested and empty dir removed afterwards.
-    sub = inbox / "초등 중등 댄스 kpop"
+    sub = inbox / "Sample Playlist"
     nested_clip = make_synthetic_video(sub / "dance_cover.mp4", duration_sec=3, freq=520)
 
     ids = _ingest_all(worker, settings)
@@ -104,11 +104,14 @@ def test_recursive_subfolder_ingest_cleanup_and_av1_decoder(vp_env, monkeypatch)
 
     with sqlite3.connect(settings.db_path) as con:
         ch = con.execute("SELECT channel FROM media_items WHERE id = ?", (ids[0],)).fetchone()[0]
-        assert ch == "초등 중등 댄스 kpop"
+        assert ch == "Sample Playlist"
 
-    # AV1 decoder selection check
-    av1_args = av1_input_decoder_args("av1")
-    assert av1_args in (["-c:v", "libdav1d"], ["-c:v", "libaom-av1"])
+    # AV1 decoder selection check (portable across ffmpeg builds)
+    from app import ingest as _ingest_mod
+    monkeypatch.setattr(_ingest_mod, "_available_av1_decoder", lambda: "libdav1d")
+    assert av1_input_decoder_args("av1") == ["-c:v", "libdav1d"]
+    monkeypatch.setattr(_ingest_mod, "_available_av1_decoder", lambda: None)
+    assert av1_input_decoder_args("av1") == []
     assert av1_input_decoder_args("h264") == []
 
     # Thumbnail failure must not abort ingest!
