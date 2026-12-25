@@ -675,8 +675,11 @@ main {
   pointer-events: none;
 }
 
-.poster.previewing video.hover-preview {
+.poster.previewing video.hover-preview.ready {
   opacity: 1;
+}
+.poster video.hover-preview {
+  transition: opacity 180ms var(--ease);
 }
 
 .poster-badges {
@@ -2336,15 +2339,11 @@ body[data-has-session="1"] #appShell[hidden] {
 #grid > .card,
 #editedGrid > .card,
 #trashGrid > .card {
-  flex: var(--card-ar, 1.7778) 1 calc(var(--card-ar, 1.7778) * 240px);
+  flex: var(--card-ar, 1.7778) 1 calc(var(--card-ar, 1.7778) * var(--row-h, 240px));
   min-width: 0;
   max-width: 100%;
 }
-#grid[data-density="compact"] > .card,
-#editedGrid[data-density="compact"] > .card,
-#trashGrid[data-density="compact"] > .card {
-  flex-basis: calc(var(--card-ar, 1.7778) * 180px);
-}
+
 #grid > .card > .poster,
 #editedGrid > .card > .poster,
 #trashGrid > .card > .poster {
@@ -2380,11 +2379,7 @@ body[data-has-session="1"] #appShell[hidden] {
   font-size: 12px;
 }
 @media (max-width: 720px) {
-  #grid > .card,
-  #editedGrid > .card,
-  #trashGrid > .card {
-    flex-basis: calc(var(--card-ar, 1.7778) * 150px);
-  }
+
 }
 
 /* ---------- v0.2.2: minimal flat aesthetic (mockup-3-justified-flat) ---------- */
@@ -2507,4 +2502,101 @@ header.topbar {
 .menu,
 .toast {
   border: 1px solid var(--hairline);
+}
+
+/* ---------- v0.2.3: smooth gallery thumbnail zoom (Shift/Ctrl + wheel, toolbar) ---------- */
+:root {
+  --row-h: 240px;
+}
+.zoom-ctl {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 32px;
+  padding: 0 4px;
+  border: 1px solid var(--hairline);
+  border-radius: 999px;
+  background: transparent;
+}
+.zoom-ctl button {
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--fg-2, var(--fg));
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+.zoom-ctl button:hover {
+  background: var(--line);
+}
+.zoom-ctl input[type="range"] {
+  width: 84px;
+  accent-color: var(--fg-2, #666);
+  cursor: pointer;
+}
+@media (max-width: 720px) {
+  .zoom-ctl input[type="range"] {
+    width: 60px;
+  }
+}
+
+/* ---------- v0.2.3: captured-frame Quick Look with log-freely zoom ---------- */
+.frame-quicklook-stage {
+  position: relative;
+  width: min(1100px, 92vw);
+  height: min(72vh, 760px);
+  overflow: hidden;
+  border-radius: 12px;
+  background: #000;
+  touch-action: none;
+  cursor: zoom-in;
+}
+.frame-quicklook-stage.zoomed {
+  cursor: grab;
+}
+.frame-quicklook-stage.panning {
+  cursor: grabbing;
+}
+.frame-quicklook-card .frame-quicklook-stage img {
+  position: absolute;
+  left: 0;
+  top: 0;
+  max-width: none;
+  max-height: none;
+  border-radius: 0;
+  transform-origin: 0 0;
+  will-change: transform;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+.fq-nav {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  border: 0;
+  background: rgba(255, 255, 255, 0.14);
+  color: #fff;
+  font-size: 26px;
+  line-height: 1;
+  cursor: pointer;
+}
+.fq-nav:hover {
+  background: rgba(255, 255, 255, 0.26);
+}
+.fq-prev {
+  left: 18px;
+}
+.fq-next {
+  right: 18px;
+}
+.fq-zoom {
+  display: inline-flex;
+  gap: 4px;
+  margin-right: auto;
 }

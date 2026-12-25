@@ -277,22 +277,77 @@
       prepareThumbImg(img);
       poster.appendChild(img);
 
-      // Hover preview clip (lazy-loaded on pointerenter, fully released on leave)
+      // Hover preview clip (lazy-loaded on pointerenter, fully released on leave).
+      // v0.2.3: fades in only once frames are actually playing (no black flash),
+      // and cross-fades to the other quality at the same currentTime when the
+      // gallery zoom switches sm<->hd while the pointer is still hovering.
       let previewVid = null;
+      let pendingVid = null;
+      let hovering = false;
       let hoverPrefetchTimer = null;
+
+      function makePreviewVideo(q) {
+        const v = document.createElement("video");
+        v.className = "hover-preview";
+        v.muted = true;
+        v.loop = true;
+        v.playsInline = true;
+        v.preload = "auto";
+        v.poster = thumbSrc(item);
+        v.dataset.quality = q;
+        v.src = item.preview_url + "?quality=" + q;
+        livePreviewVideos.add(v);
+        return v;
+      }
+      function revealWhenPlaying(v) {
+        const reveal = function () {
+          if (v.isConnected) v.classList.add("ready");
+        };
+        v.addEventListener("playing", reveal, { once: true });
+      }
+      function upgradeHoverQuality() {
+        if (!hovering || !previewVid) return;
+        const want = window.VP_GALLERY ? window.VP_GALLERY.previewQuality() : "sm";
+        if (previewVid.dataset.quality === want && !pendingVid) return;
+        if (pendingVid) {
+          if (pendingVid.dataset.quality === want) return;
+          releasePreviewVideo(pendingVid);
+          pendingVid = null;
+        }
+        if (previewVid.dataset.quality === want) return;
+        const next = makePreviewVideo(want);
+        pendingVid = next;
+        const swap = function () {
+          if (pendingVid !== next || !hovering) return;
+          const at = previewVid ? previewVid.currentTime : 0;
+          try { next.currentTime = at; } catch (_e) {}
+          const finish = function () {
+            if (pendingVid !== next || !hovering) return;
+            poster.appendChild(next);
+            next.classList.add("ready");
+            const old = previewVid;
+            previewVid = next;
+            pendingVid = null;
+            if (old) {
+              old.classList.remove("ready");
+              setTimeout(function () { releasePreviewVideo(old); }, 220);
+            }
+          };
+          next.play().then(finish).catch(finish);
+        };
+        if (next.readyState >= 3) swap();
+        else next.addEventListener("canplay", swap, { once: true });
+      }
+      poster._vpUpgradePreview = upgradeHoverQuality;
+
       poster.addEventListener("pointerenter", function (ev) {
         if (ev.pointerType === "touch" || selectMode) return;
+        hovering = true;
         if (!previewVid) {
-          previewVid = document.createElement("video");
-          previewVid.className = "hover-preview";
-          previewVid.muted = true;
-          previewVid.loop = true;
-          previewVid.playsInline = true;
-          previewVid.preload = "none";
-          previewVid.poster = thumbSrc(item);
-          previewVid.src = item.preview_url;
+          const pq = window.VP_GALLERY ? window.VP_GALLERY.previewQuality() : "sm";
+          previewVid = makePreviewVideo(pq);
+          revealWhenPlaying(previewVid);
           poster.appendChild(previewVid);
-          livePreviewVideos.add(previewVid);
         }
         poster.classList.add("previewing");
         previewVid.play().catch(function () {});
@@ -304,13 +359,19 @@
         }, 250);
       });
       poster.addEventListener("pointerleave", function () {
+        hovering = false;
         poster.classList.remove("previewing");
         if (hoverPrefetchTimer) clearTimeout(hoverPrefetchTimer);
         hoverPrefetchTimer = null;
+        if (pendingVid) {
+          releasePreviewVideo(pendingVid);
+          pendingVid = null;
+        }
         if (previewVid) {
           releasePreviewVideo(previewVid);
           previewVid = null;
         }
+        poster.querySelectorAll("video.hover-preview").forEach(releasePreviewVideo);
       });
 
       // Multi-select checkbox (visible in select mode or on hover)

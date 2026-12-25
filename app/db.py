@@ -327,6 +327,9 @@ def _migrate_schema(con: sqlite3.Connection) -> None:
         con.execute("ALTER TABLE media_items ADD COLUMN edited_at TEXT")
     if "deleted_at" not in cols:
         con.execute("ALTER TABLE media_items ADD COLUMN deleted_at TEXT")
+    if "preview_summary" not in cols:
+        # v0.2.3: 1 when the sm preview is the summary-style clip; 0 = legacy, upgraded lazily.
+        con.execute("ALTER TABLE media_items ADD COLUMN preview_summary INTEGER NOT NULL DEFAULT 0")
     con.execute(
         "CREATE INDEX IF NOT EXISTS idx_media_owner_source_sha "
         "ON media_items(owner_id, source_sha256)"

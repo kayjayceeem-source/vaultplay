@@ -992,8 +992,8 @@ class EditWorker:
                         "(id, owner_id, title, channel, description, duration_sec, width, height, "
                         " fps, codec, mime_type, plain_size, video_asset_id, thumb_asset_id, "
                         " preview_asset_id, source_name, source_sha256, parent_media_id, "
-                        " edited_at, deleted_at, favorite, created_at, ingested_at) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL, 0, ?, ?)",
+                        " edited_at, deleted_at, favorite, created_at, ingested_at, preview_summary) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL, 0, ?, ?, 1)",
                         (
                             new_media_id,
                             owner_id,
@@ -1030,13 +1030,18 @@ class EditWorker:
                 old_proxy_aid = proxy_asset_id(src["proxy_relpath"] if "proxy_relpath" in src.keys() else None)
                 if old_proxy_aid:
                     old_assets_to_unlink.append(asset_path(vault_dir, old_proxy_aid))
+                # v0.2.3 cached HD / upgraded-sm previews are keyed by the old preview id.
+                from .preview_hd import preview_cache_paths
+                old_assets_to_unlink.extend(
+                    preview_cache_paths(vault_dir, str(src["preview_asset_id"]))
+                )
                 with db_conn(self.settings.db_path) as con:
                     cur = con.execute(
                         "UPDATE media_items SET "
                         "duration_sec = ?, width = ?, height = ?, fps = ?, codec = ?, "
                         "mime_type = ?, plain_size = ?, video_asset_id = ?, "
                         "thumb_asset_id = ?, preview_asset_id = ?, edited_at = ?, "
-                        "proxy_relpath = NULL, proxy_size_bytes = NULL "
+                        "proxy_relpath = NULL, proxy_size_bytes = NULL, preview_summary = 1 "
                         "WHERE id = ? AND owner_id = ? AND deleted_at IS NULL",
                         (
                             out_probe.duration_sec,

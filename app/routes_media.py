@@ -15,6 +15,7 @@ from .auth import AuthenticatedUser, require_user, utc_now_iso
 from .crypto import VaultCryptoError, decrypt_all, decrypt_range, read_header
 from .db import db_conn
 from .ingest import asset_path
+from .preview_hd import preview_cache_paths, resolve_preview_variant
 from .proxy import proxy_asset_id
 from .zipstream import sanitize_zip_filename
 
@@ -490,6 +491,7 @@ def delete_media(
         ] + [str(fr["asset_id"]) for fr in frame_rows]
         if proxy_asset_id(row["proxy_relpath"]):
             asset_ids.append(str(proxy_asset_id(row["proxy_relpath"])))
+        cache_paths = preview_cache_paths(settings.vault_dir, str(row["preview_asset_id"]))
         con.execute("DELETE FROM media_items WHERE id = ? AND owner_id = ?", (media_id, user.id))
 
     for aid in asset_ids:
@@ -497,6 +499,8 @@ def delete_media(
             asset_path(settings.vault_dir, aid).unlink(missing_ok=True)
         except OSError:
             pass
+    for cached in cache_paths:
+        cached.unlink(missing_ok=True)
 
     response.headers.update(NO_STORE_HEADERS)
     return {"ok": True, "id": media_id, "permanent": True}
@@ -535,6 +539,7 @@ def empty_trash(
 ) -> dict:
     settings = request.app.state.settings
     asset_ids: list[str] = []
+    trash_cache_paths: list[Path] = []
     with db_conn(settings.db_path) as con:
         rows = con.execute(
             "SELECT id, video_asset_id, thumb_asset_id, preview_asset_id, proxy_relpath "
@@ -549,6 +554,7 @@ def empty_trash(
             ])
             if proxy_asset_id(r["proxy_relpath"]):
                 asset_ids.append(str(proxy_asset_id(r["proxy_relpath"])))
+            trash_cache_paths.extend(preview_cache_paths(settings.vault_dir, str(r["preview_asset_id"])))
         frame_rows = con.execute(
             "SELECT vf.asset_id FROM video_frames vf "
             "JOIN media_items m ON m.id = vf.media_id "
@@ -569,6 +575,10 @@ def empty_trash(
         except OSError:
             pass
 
+    for cached in trash_cache_paths:
+        cached.unlink(missing_ok=True)
+
+
     response.headers.update(NO_STORE_HEADERS)
     return {"ok": True, "deleted_count": deleted_count}
 
@@ -577,7 +587,7 @@ def _fetch_media_assets(db_path: Path, media_id: str, owner_id: int) -> sqlite3.
     with db_conn(db_path) as con:
         row = con.execute(
             "SELECT owner_id, mime_type, video_asset_id, thumb_asset_id, preview_asset_id, "
-            "proxy_relpath, title, source_name "
+            "proxy_relpath, title, source_name, width, height, preview_summary "
             "FROM media_items WHERE id = ? AND owner_id = ?",
             (media_id, owner_id),
         ).fetchone()
@@ -662,17 +672,26 @@ def download_media(
 def stream_preview(
     media_id: str,
     request: Request,
+    quality: str = Query(default="sm", pattern="^(sm|hd)$"),
     user: AuthenticatedUser = Depends(require_user),
 ) -> Response:
+    """Moving hover thumbnail. quality=hd serves the 480 short-edge variant when ready.
+
+    While hd (or a legacy item's summary sm) is still being generated, the best
+    ready sm variant is returned with X-Preview-Quality: sm, so hover never fails.
+    """
     settings = request.app.state.settings
     row = _fetch_media_assets(settings.db_path, media_id, user.id)
-    fpath = asset_path(settings.vault_dir, str(row["preview_asset_id"]))
+    fpath, asset_id, served = resolve_preview_variant(
+        settings, request.app.state.master_key, row, media_id, quality
+    )
     return _stream_encrypted_asset(
         request,
         fpath,
         int(row["owner_id"]),
-        str(row["preview_asset_id"]),
+        asset_id,
         "video/mp4",
+        extra_headers={"X-Preview-Quality": served},
     )
 
 

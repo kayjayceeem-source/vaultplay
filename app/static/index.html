@@ -551,19 +551,28 @@
   <!-- ============ Collection Picker Popover ============ -->
   <!-- Quick Look style preview for an extracted frame -->
   <div class="frame-quicklook" id="frameQuickLook" role="dialog" aria-modal="true" aria-label="추출한 프레임 미리보기" hidden>
+    <button class="fq-nav fq-prev" id="frameQuickLookPrev" type="button" aria-label="이전 프레임">‹</button>
     <div class="frame-quicklook-card">
-      <img id="frameQuickLookImg" alt="추출한 프레임">
+      <div class="frame-quicklook-stage" id="frameQuickLookStage">
+        <img id="frameQuickLookImg" alt="추출한 프레임" draggable="false">
+      </div>
       <div class="frame-quicklook-meta">
         <strong id="frameQuickLookTitle"></strong>
         <span id="frameQuickLookTime"></span>
       </div>
       <div class="frame-quicklook-actions">
+        <span class="fq-zoom">
+          <button class="pill-btn sm" id="frameQuickLookZoomOut" type="button" aria-label="축소">−</button>
+          <button class="pill-btn sm" id="frameQuickLookZoomIn" type="button" aria-label="확대">+</button>
+          <span id="frameQuickLookCount" aria-live="polite"></span>
+        </span>
         <button class="pill-btn primary sm" id="frameQuickLookOpen" type="button">원본 영상 열기</button>
         <a class="pill-btn sm" id="frameQuickLookDownload" href="#" download>다운로드</a>
         <button class="pill-btn danger sm" id="frameQuickLookDelete" type="button">삭제</button>
         <button class="pill-btn glass sm" id="frameQuickLookClose" type="button">닫기</button>
       </div>
     </div>
+    <button class="fq-nav fq-next" id="frameQuickLookNext" type="button" aria-label="다음 프레임">›</button>
   </div>
 
   <div class="menu picker" id="collectionPicker" role="menu" aria-label="컬렉션에 추가" hidden></div>
@@ -576,6 +585,7 @@
   <script src="/static/editor.js"></script>
   <script src="/static/extras.js"></script>
   <script src="/static/player.js"></script>
+  <script src="/static/gallery-zoom.js"></script>
   <script src="/static/views.js"></script>
   <script src="/static/app.js"></script>
 </body>

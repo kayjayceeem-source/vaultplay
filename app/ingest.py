@@ -326,30 +326,14 @@ def generate_preview(
     threads: int = 2,
     codec: str = "",
 ) -> None:
-    """Generate a short muted hover-preview MP4 clip."""
+    """Generate the muted summary-style sm hover preview (short edge 360, v0.2.3)."""
+    from .preview_clip import build_summary_preview_command
+
     source = input_arg or str(src_path)
-    dec_args = av1_input_decoder_args(codec)
-    clip_len = min(3.5, max(1.0, duration_sec)) if duration_sec > 0 else 2.0
-    start = min(max(duration_sec * 0.15, 0.0), 2.0) if duration_sec > 4.0 else 0.0
-    cmd = [
-        "ffmpeg",
-        "-y",
-        "-v", "error",
-        "-threads", str(max(1, threads)),
-        "-ss", f"{start:.2f}",
-        "-t", f"{clip_len:.2f}",
-        *dec_args,
-        "-i", source,
-        "-an",
-        "-vf", "scale='min(320,iw)':-2,fps=15",
-        "-c:v", "libx264",
-        "-preset", "veryfast",
-        "-crf", "30",
-        "-pix_fmt", "yuv420p",
-        "-movflags", "+faststart",
-        str(out_mp4),
-    ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120, pass_fds=pass_fds)
+    cmd = build_summary_preview_command(
+        source, out_mp4, duration_sec, quality="sm", codec=codec, threads=threads,
+    )
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180, pass_fds=pass_fds)
     if proc.returncode != 0 or not out_mp4.exists() or out_mp4.stat().st_size == 0:
         err = (proc.stderr or "").strip()[:240]
         raise RuntimeError(f"preview generation failed: {err}")
@@ -565,14 +549,15 @@ def encrypt_and_register_video(
                 "(id, owner_id, title, channel, description, duration_sec, width, height, "
                 " fps, codec, mime_type, plain_size, video_asset_id, thumb_asset_id, "
                 " preview_asset_id, source_name, source_sha256, parent_media_id, deleted_at, "
-                " favorite, created_at, ingested_at) "
-                "VALUES (?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, 0, ?, ?)",
+                " favorite, created_at, ingested_at, preview_summary) "
+                "VALUES (?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, 0, ?, ?, ?)",
                 (
                     media_id, owner_id, title, channel,
                     probe.duration_sec, probe.width, probe.height,
                     probe.fps, probe.codec, mime_type, file_size,
                     video_asset_id, thumb_asset_id, preview_asset_id,
                     source_name, sha256_hex, done_at, done_at,
+                    1 if has_preview else 0,
                 ),
             )
             if job_id is not None:

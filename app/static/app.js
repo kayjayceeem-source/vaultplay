@@ -639,6 +639,7 @@
   let framesGroupByVideo = false;
   let allFrames = [];
   let quickLookFrame = null;
+  let framesViewOrder = [];
 
   function frameTimeLabel(sec) {
     return window.VP_PLAYER.formatTime(sec || 0);
@@ -772,6 +773,7 @@
       });
     }
     let lastGroup = null;
+    framesViewOrder = list;
     list.forEach(function (fr) {
       if (framesGroupByVideo && fr.media_id !== lastGroup) {
         lastGroup = fr.media_id;
@@ -829,14 +831,123 @@
     renderFramesGallery();
   }
 
-  function openFrameQuickLook(fr) {
+  /* Quick Look zoom, same model as the log-freely photo lightbox:
+     transform = translate(tx, ty) scale(ds) with transform-origin 0 0.
+     Wheel up zooms in around the cursor; wheel down zooms out while pulling
+     the offset back toward the centered position, snapping centered at 1x. */
+  const fqStage = document.getElementById("frameQuickLookStage");
+  const fqImg = document.getElementById("frameQuickLookImg");
+  const FQ_MAX = 6;
+  let fqScale = 1; // relative to fitted size (1 = fit)
+  let fqFit = 1;   // fitted display scale
+  let fqTx = 0;
+  let fqTy = 0;
+  let fqNw = 0;
+  let fqNh = 0;
+  let fqPan = null;
+
+  function fqApply() {
+    const ds = fqFit * fqScale;
+    fqImg.style.transform = "translate(" + fqTx + "px," + fqTy + "px) scale(" + ds + ")";
+    fqStage.classList.toggle("zoomed", fqScale > 1 + 1e-6);
+    fqStage.dataset.scale = fqScale.toFixed(4);
+    fqStage.dataset.tx = fqTx.toFixed(2);
+    fqStage.dataset.ty = fqTy.toFixed(2);
+  }
+  function fqCenterAt(scale) {
+    const ds = fqFit * scale;
+    return [(fqStage.clientWidth - fqNw * ds) / 2, (fqStage.clientHeight - fqNh * ds) / 2];
+  }
+  function fqReset() {
+    fqFit = fqNw && fqNh ? Math.min(fqStage.clientWidth / fqNw, fqStage.clientHeight / fqNh) : 1;
+    fqScale = 1;
+    const c = fqCenterAt(1);
+    fqTx = c[0];
+    fqTy = c[1];
+    fqApply();
+  }
+  function fqClampPan() {
+    const ds = fqFit * fqScale;
+    const w = fqNw * ds;
+    const h = fqNh * ds;
+    const sw = fqStage.clientWidth;
+    const sh = fqStage.clientHeight;
+    fqTx = w <= sw ? (sw - w) / 2 : Math.max(sw - w, Math.min(0, fqTx));
+    fqTy = h <= sh ? (sh - h) / 2 : Math.max(sh - h, Math.min(0, fqTy));
+  }
+  function fqZoomAt(cx, cy, next) {
+    next = Math.max(1, Math.min(FQ_MAX, next));
+    if (Math.abs(next - fqScale) < 1e-9) return;
+    const oldDs = fqFit * fqScale;
+    const ix = (cx - fqTx) / oldDs;
+    const iy = (cy - fqTy) / oldDs;
+    fqScale = next;
+    const ds = fqFit * fqScale;
+    fqTx = cx - ix * ds;
+    fqTy = cy - iy * ds;
+    fqClampPan();
+    fqApply();
+  }
+  function fqZoomOut(next) {
+    next = Math.max(1, Math.min(FQ_MAX, next));
+    if (fqScale <= 1 + 1e-6) { fqReset(); return; }
+    const f = (next - 1) / (fqScale - 1);
+    const c0 = fqCenterAt(fqScale);
+    const c1 = fqCenterAt(next);
+    fqTx = c1[0] + (fqTx - c0[0]) * f;
+    fqTy = c1[1] + (fqTy - c0[1]) * f;
+    fqScale = next;
+    if (fqScale <= 1 + 1e-6) {
+      fqScale = 1;
+      const c = fqCenterAt(1);
+      fqTx = c[0];
+      fqTy = c[1];
+    } else {
+      fqClampPan();
+    }
+    fqApply();
+  }
+  function fqStagePoint(ev) {
+    const r = fqStage.getBoundingClientRect();
+    return [ev.clientX - r.left, ev.clientY - r.top];
+  }
+  function fqCenterPoint() {
+    return [fqStage.clientWidth / 2, fqStage.clientHeight / 2];
+  }
+
+  function fqShowFrame(fr) {
     quickLookFrame = fr;
-    document.getElementById("frameQuickLookImg").src = fr.image_url;
+    fqImg.src = fr.image_url;
     document.getElementById("frameQuickLookTitle").textContent = fr.media_title || "영상";
     document.getElementById("frameQuickLookTime").textContent =
       fr.kind === "contact_sheet" ? "컨택트 시트" : frameTimeLabel(fr.at_sec);
     document.getElementById("frameQuickLookDownload").href = fr.download_url;
+    const order = framesViewOrder.length ? framesViewOrder : allFrames;
+    const idx = order.findIndex(function (x) { return x.id === fr.id; });
+    document.getElementById("frameQuickLookCount").textContent =
+      order.length > 1 && idx >= 0 ? (idx + 1) + " / " + order.length : "";
+    const many = order.length > 1;
+    document.getElementById("frameQuickLookPrev").hidden = !many;
+    document.getElementById("frameQuickLookNext").hidden = !many;
+    if (fqImg.complete && fqImg.naturalWidth) {
+      fqNw = fqImg.naturalWidth;
+      fqNh = fqImg.naturalHeight;
+      fqReset();
+    }
+  }
+
+  function fqStep(dir) {
+    if (!quickLookFrame) return;
+    const order = framesViewOrder.length ? framesViewOrder : allFrames;
+    if (order.length < 2) return;
+    const idx = order.findIndex(function (x) { return x.id === quickLookFrame.id; });
+    const next = order[(idx + dir + order.length) % order.length];
+    fqShowFrame(next); // frame change resets zoom to 1x centered (load -> fqReset)
+  }
+
+  function openFrameQuickLook(fr) {
     frameQL.hidden = false;
+    fqShowFrame(fr);
   }
 
   function closeFrameQuickLook() {
@@ -844,8 +955,59 @@
     quickLookFrame = null;
   }
 
+  fqImg.addEventListener("load", function () {
+    fqNw = fqImg.naturalWidth;
+    fqNh = fqImg.naturalHeight;
+    fqReset();
+  });
+
   if (frameQL) {
     document.getElementById("frameQuickLookClose").addEventListener("click", closeFrameQuickLook);
+    fqStage.addEventListener("wheel", function (ev) {
+      ev.preventDefault();
+      const pt = fqStagePoint(ev);
+      if (ev.deltaY < 0) fqZoomAt(pt[0], pt[1], fqScale * 1.12);
+      else fqZoomOut(fqScale / 1.12);
+    }, { passive: false });
+    fqStage.addEventListener("dblclick", function (ev) {
+      ev.preventDefault();
+      if (fqScale > 1 + 1e-6) fqReset();
+      else { const pt = fqStagePoint(ev); fqZoomAt(pt[0], pt[1], 2.5); }
+    });
+    fqStage.addEventListener("pointerdown", function (ev) {
+      if (ev.pointerType === "touch" || fqScale <= 1 + 1e-6) return;
+      fqPan = { x: ev.clientX - fqTx, y: ev.clientY - fqTy };
+      fqStage.classList.add("panning");
+      try { fqStage.setPointerCapture(ev.pointerId); } catch (_e) {}
+    });
+    fqStage.addEventListener("pointermove", function (ev) {
+      if (!fqPan) return;
+      fqTx = ev.clientX - fqPan.x;
+      fqTy = ev.clientY - fqPan.y;
+      fqClampPan();
+      fqApply();
+    });
+    function fqEndPan() { fqPan = null; fqStage.classList.remove("panning"); }
+    fqStage.addEventListener("pointerup", fqEndPan);
+    fqStage.addEventListener("pointercancel", fqEndPan);
+    document.getElementById("frameQuickLookZoomIn").addEventListener("click", function () {
+      const c = fqCenterPoint(); fqZoomAt(c[0], c[1], fqScale * 1.4);
+    });
+    document.getElementById("frameQuickLookZoomOut").addEventListener("click", function () {
+      fqZoomOut(fqScale / 1.4);
+    });
+    document.getElementById("frameQuickLookPrev").addEventListener("click", function () { fqStep(-1); });
+    document.getElementById("frameQuickLookNext").addEventListener("click", function () { fqStep(1); });
+    document.addEventListener("keydown", function (ev) {
+      if (frameQL.hidden) return;
+      const t = ev.target;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA")) return;
+      if (ev.key === "ArrowLeft") { ev.preventDefault(); ev.stopPropagation(); fqStep(-1); }
+      else if (ev.key === "ArrowRight") { ev.preventDefault(); ev.stopPropagation(); fqStep(1); }
+      else if (ev.key === "0" || ev.key === "r" || ev.key === "R") { ev.preventDefault(); fqReset(); }
+      else if (ev.key === "+" || ev.key === "=") { ev.preventDefault(); const c = fqCenterPoint(); fqZoomAt(c[0], c[1], fqScale * 1.4); }
+      else if (ev.key === "-" || ev.key === "_") { ev.preventDefault(); fqZoomOut(fqScale / 1.4); }
+    }, true);
     frameQL.addEventListener("click", function (ev) {
       if (ev.target === frameQL) closeFrameQuickLook();
     });
