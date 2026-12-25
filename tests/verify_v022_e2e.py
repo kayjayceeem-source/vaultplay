@@ -35,6 +35,13 @@ def check(name: str, ok: bool, detail: str = "") -> None:
 
 
 def main() -> int:
+    try:
+        return _main()
+    finally:
+        print("\n".join(results), flush=True)
+
+
+def _main() -> int:
     SHOTS.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="vp022-e2e-") as tmp:
         root = Path(tmp)
@@ -51,7 +58,12 @@ def main() -> int:
         for i in range(6):
             clip = root / f"clip{i}.mp4"
             big = i % 2 == 0
-            _make_clip(clip, "testsrc2", 1920 if big else 640, 1080 if big else 360, 4, 400 + i * 30)
+            if i == 5:
+                _make_clip(clip, "testsrc2", 720, 1280, 4, 550)  # 9:16 portrait sample
+            elif i == 3:
+                _make_clip(clip, "testsrc2", 1080, 1920, 4, 490)  # 9:16 portrait sample
+            else:
+                _make_clip(clip, "testsrc2", 1920 if big else 640, 1080 if big else 360, 4, 400 + i * 30)
             mid = encrypt_and_register_video(
                 settings=settings, master_key=key, owner_id=uid, src_path=clip,
                 source_name=clip.name, file_size=clip.stat().st_size,
@@ -60,7 +72,7 @@ def main() -> int:
             ids.append(mid)
         proxy_results = [generate_proxy_for_media(settings, key, m) for m in ids]
         check("proxy built for 1080p, skipped for 360p",
-              proxy_results == ["done", "skipped"] * 3, str(proxy_results))
+              proxy_results == ["done", "skipped", "done", "done", "done", "done"], str(proxy_results))
 
         app = create_app(settings=settings, master_key=key)
         port = _free_port()
@@ -86,6 +98,10 @@ def main() -> int:
 
             # Reload: login gate must never be visible from domcontentloaded.
             page.reload(wait_until="domcontentloaded")
+            try:
+                page.wait_for_selector("#appShell", state="attached", timeout=5000)
+            except Exception:
+                pass
             vis = page.evaluate("""() => {
               const l = document.getElementById('loginGate');
               const a = document.getElementById('appShell');
@@ -115,6 +131,19 @@ def main() -> int:
             check("card download saves original bytes", Path(path).stat().st_size > 0,
                   f"suggested_len={len(download.suggested_filename)}")
             check("card download did not open player", page.locator("#playerOverlay").is_hidden())
+            layout = page.evaluate("""() => Array.from(document.querySelectorAll('#grid .card:not(.skeleton-card)')).map(c => {
+              const p = c.querySelector('.poster').getBoundingClientRect();
+              const t = c.querySelector('.card-title');
+              return {w: Math.round(p.width), h: Math.round(p.height), ar: +(p.width / p.height).toFixed(2),
+                      titleVisible: !!t && t.getBoundingClientRect().height > 0 && getComputedStyle(t).display !== 'none',
+                      titleBelow: t.getBoundingClientRect().top >= p.bottom - 1};
+            })""")
+            portrait = [c for c in layout if c["ar"] < 0.8]
+            landscape = [c for c in layout if c["ar"] > 1.5]
+            heights = {c["h"] for c in layout}
+            check("justified layout: portrait + landscape tiles, titles visible below", len(portrait) >= 2 and len(landscape) >= 2
+                  and all(c["titleVisible"] and c["titleBelow"] for c in layout) and True,
+                  str(layout))
             page.screenshot(path=str(SHOTS / "v022-library-card-dl.png"))
 
             # Open player on 1080p item -> proxy stream
@@ -222,6 +251,55 @@ def main() -> int:
                 time.sleep(0.25)
             check("retry completes previously failed job", ok)
             page.screenshot(path=str(SHOTS / "v022-jobs-tab.png"))
+            # Frame capture button + extracted frames collection + Quick Look
+            page.click('.topnav [data-view="library"]')
+            page.wait_for_selector(".card:not(.skeleton-card)")
+            page.locator(f'.card[data-media-id="{ids[1]}"] .poster').click()
+            page.wait_for_selector("#playerOverlay:not([hidden])")
+            page.wait_for_function("() => document.getElementById('videoEl').readyState >= 2", timeout=10000)
+            page.evaluate("() => { document.getElementById('videoEl').pause(); document.getElementById('videoEl').currentTime = 1.5; }")
+            page.wait_for_timeout(400)
+            cap = page.locator("#captureFrameBtn")
+            check("capture button visible in player bar", cap.is_visible())
+            page.evaluate("() => { document.getElementById('toast').hidden = true; }")
+            cap.click()
+            page.wait_for_function("() => { const t = document.getElementById('toast'); return !t.hidden && t.innerText.includes('캡처'); }", timeout=15000)
+            check("capture toast", "프레임 캡처 완료" in page.locator("#toast").inner_text(), page.locator("#toast").inner_text())
+            page.click("#playerClose")
+            page.click('.topnav [data-view="collections"]')
+            page.wait_for_selector('[data-frames-collection="1"]', timeout=8000)
+            page.wait_for_function("() => { const el = document.querySelector('.frames-collection'); return el && el.innerText.includes('1개'); }", timeout=8000)
+            pinned = page.locator('[data-frames-collection="1"]')
+            check("pinned extracted-frames collection card", pinned.count() == 1 and "1개" in pinned.inner_text(), pinned.inner_text())
+            pinned.click()
+            page.wait_for_selector(".frame-card", timeout=8000)
+            check("frames gallery lists frame", page.locator(".frame-card").count() == 1)
+            page.screenshot(path=str(SHOTS / "v022-frames-gallery.png"))
+            page.locator(".frame-card .poster").click()
+            page.wait_for_selector("#frameQuickLook:not([hidden])")
+            ql = page.evaluate("""() => ({title: document.getElementById('frameQuickLookTitle').textContent,
+                time: document.getElementById('frameQuickLookTime').textContent,
+                open: !!document.getElementById('frameQuickLookOpen'),
+                dl: document.getElementById('frameQuickLookDownload').getAttribute('href'),
+                del: !!document.getElementById('frameQuickLookDelete')})""")
+            check("quick look shows title, timestamp, actions", ql["time"] == "0:01" and ql["open"] and ql["del"] and "download=1" in ql["dl"], str({k: ql[k] for k in ("time", "open", "del")}))
+            page.screenshot(path=str(SHOTS / "v022-frame-quicklook.png"))
+            page.click("#frameQuickLookOpen")
+            page.wait_for_selector("#playerOverlay:not([hidden])")
+            page.wait_for_function("() => Math.abs(document.getElementById('videoEl').currentTime - 1.5) < 0.3", timeout=8000)
+            check("open source video seeks to frame time", True)
+            # Shortcuts: Shift+S and Ctrl+S capture the current frame.
+            page.evaluate("() => { const t = document.getElementById('toast'); t.hidden = true; }")
+            page.keyboard.press("Shift+S")
+            page.wait_for_timeout(2500)
+            n1 = page.evaluate("async () => (await (await fetch('/api/frames')).json()).count")
+            page.keyboard.press("Control+S")
+            page.wait_for_timeout(2500)
+            n2 = page.evaluate("async () => (await (await fetch('/api/frames')).json()).count")
+            check("Shift+S and Ctrl+S capture frames", n1 == 2 and n2 == 3, f"{n1},{n2}")
+            page.click("#shortcutsBtn")
+            check("shortcuts popover lists capture shortcut", "Shift+S / Ctrl+S" in page.locator("#shortcutsPop").inner_text())
+            page.click("#playerClose")
             check("no page errors", not errors, str(errors[:3]))
             browser.close()
         server.should_exit = True

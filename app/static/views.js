@@ -96,6 +96,20 @@
 
   const GRID_BATCH = 48;
 
+  // Google Photos-style justified rows: each tile keeps the video's real
+  // orientation (9:16 portrait stays portrait). Clamped to avoid extreme slivers.
+  function cardAspectRatio(item) {
+    const w = Number(item.width || 0);
+    const h = Number(item.height || 0);
+    let ar = w > 0 && h > 0 ? w / h : 16 / 9;
+    ar = Math.max(0.52, Math.min(2.2, ar));
+    return Math.round(ar * 10000) / 10000;
+  }
+
+  function applyCardAspect(card, item) {
+    card.style.setProperty("--card-ar", String(cardAspectRatio(item)));
+  }
+
   function renderFilters(container, state, handlers) {
     container.textContent = "";
     const chips = [
@@ -252,6 +266,7 @@
       const card = document.createElement("article");
       card.className = "card" + (isSelected ? " selected" : "");
       card.dataset.mediaId = item.id;
+      applyCardAspect(card, item);
 
       const poster = document.createElement("div");
       poster.className = "poster";
@@ -421,6 +436,7 @@
       const h3 = document.createElement("h3");
       h3.className = "card-title";
       h3.textContent = item.title;
+      h3.title = item.title;
       h3.addEventListener("click", function () {
         if (selectMode && typeof handlers.onToggleSelect === "function") {
           handlers.onToggleSelect(item.id);
@@ -457,6 +473,7 @@
       const card = document.createElement("article");
       card.className = "card trash-card";
       card.dataset.mediaId = item.id;
+      applyCardAspect(card, item);
 
       const poster = document.createElement("div");
       poster.className = "poster";
@@ -480,6 +497,7 @@
       const h3 = document.createElement("h3");
       h3.className = "card-title";
       h3.textContent = item.title;
+      h3.title = item.title;
       body.appendChild(h3);
 
       const meta = document.createElement("p");

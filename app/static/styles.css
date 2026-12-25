@@ -2258,3 +2258,253 @@ body[data-has-session="1"] #appShell[hidden] {
   background: var(--danger, #d64545);
   color: #fff;
 }
+
+/* ---------- v0.2.2: extracted frames gallery & Quick Look ---------- */
+.frames-gallery-head {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.frame-card .poster {
+  cursor: zoom-in;
+}
+.col-card.frames-collection .col-cover-empty {
+  font-weight: 600;
+}
+.frame-quicklook {
+  position: fixed;
+  inset: 0;
+  z-index: 900;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(12px);
+  padding: 24px;
+}
+.frame-quicklook[hidden] {
+  display: none !important;
+}
+.frame-quicklook-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-width: min(1100px, 96vw);
+  max-height: 92vh;
+  padding: 14px;
+  border-radius: 18px;
+  background: var(--bg);
+  color: var(--fg);
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.35);
+}
+.frame-quicklook-card img {
+  max-width: 100%;
+  max-height: 72vh;
+  object-fit: contain;
+  border-radius: 12px;
+  background: #000;
+}
+.frame-quicklook-meta,
+.frame-quicklook-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.frame-quicklook-meta span {
+  color: var(--fg-3);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- v0.2.2: Google Photos-style justified rows (library/edited/trash) ---------- */
+#grid,
+#editedGrid,
+#trashGrid {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 14px 8px;
+}
+#grid::after,
+#editedGrid::after,
+#trashGrid::after {
+  content: "";
+  flex-grow: 99999;
+}
+#grid > .card,
+#editedGrid > .card,
+#trashGrid > .card {
+  flex: var(--card-ar, 1.7778) 1 calc(var(--card-ar, 1.7778) * 240px);
+  min-width: 0;
+  max-width: 100%;
+}
+#grid[data-density="compact"] > .card,
+#editedGrid[data-density="compact"] > .card,
+#trashGrid[data-density="compact"] > .card {
+  flex-basis: calc(var(--card-ar, 1.7778) * 180px);
+}
+#grid > .card > .poster,
+#editedGrid > .card > .poster,
+#trashGrid > .card > .poster {
+  aspect-ratio: var(--card-ar, 16 / 9);
+}
+#grid > .grid-sentinel,
+#editedGrid > .grid-sentinel {
+  flex: 1 0 100%;
+}
+#grid > .skeleton-card,
+#editedGrid > .skeleton-card {
+  flex: 1.7778 1 426px;
+}
+#grid > .card > .card-body,
+#editedGrid > .card > .card-body,
+#trashGrid > .card > .card-body {
+  padding: 6px 8px 0;
+}
+#grid .card-title,
+#editedGrid .card-title,
+#trashGrid .card-title {
+  display: block;
+  font-size: 13.5px;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#grid .card-meta,
+#editedGrid .card-meta,
+#trashGrid .card-meta {
+  margin-top: 2px;
+  font-size: 12px;
+}
+@media (max-width: 720px) {
+  #grid > .card,
+  #editedGrid > .card,
+  #trashGrid > .card {
+    flex-basis: calc(var(--card-ar, 1.7778) * 150px);
+  }
+}
+
+/* ---------- v0.2.2: minimal flat aesthetic (mockup-3-justified-flat) ---------- */
+:root {
+  --bg: #fafafa;
+  --surface: #ffffff;
+  --line: #ececec;
+  --hairline: #e5e5e7;
+  --shadow-1: none;
+  --shadow-2: none;
+  --radius-card: 10px;
+}
+:root[data-theme="dark"] {
+  --line: rgba(240, 244, 255, 0.10);
+  --hairline: rgba(240, 244, 255, 0.12);
+  --shadow-1: none;
+  --shadow-2: none;
+}
+* {
+  box-shadow: none !important;
+}
+.topbar,
+header.topbar {
+  background: #ffffff;
+  border-bottom: 1px solid #ececec;
+}
+:root[data-theme="dark"] .topbar {
+  background: var(--surface);
+  border-bottom-color: var(--line);
+}
+.pill-btn,
+.chip,
+.seg,
+.nav-pill,
+.search {
+  border-radius: 9999px;
+}
+.icon-btn {
+  border-radius: 50%;
+}
+
+/* Justified gallery: no card boxes, just a 10px rounded thumbnail + tight title strip. */
+#grid > .card,
+#editedGrid > .card,
+#trashGrid > .card {
+  background: transparent;
+  border: 0;
+}
+#grid > .card > .poster,
+#editedGrid > .card > .poster,
+#trashGrid > .card > .poster {
+  border-radius: 10px;
+  border: 1px solid #ebebee;
+  background: #e9e9ec;
+}
+:root[data-theme="dark"] #grid > .card > .poster,
+:root[data-theme="dark"] #editedGrid > .card > .poster,
+:root[data-theme="dark"] #trashGrid > .card > .poster {
+  border-color: var(--line);
+  background: var(--surface-2);
+}
+#grid > .card > .card-body,
+#editedGrid > .card > .card-body,
+#trashGrid > .card > .card-body {
+  padding: 5px 2px 0;
+}
+#grid .card-title,
+#editedGrid .card-title,
+#trashGrid .card-title {
+  font-size: 12.5px;
+  font-weight: 500;
+}
+#grid .card-meta,
+#editedGrid .card-meta,
+#trashGrid .card-meta {
+  font-size: 11px;
+  margin-top: 1px;
+}
+#grid,
+#editedGrid,
+#trashGrid {
+  gap: 10px;
+}
+
+/* Card actions: circular, revealed on hover/focus so narrow 9:16 tiles stay clean. */
+#grid .poster-actions,
+#editedGrid .poster-actions {
+  opacity: 0;
+  transition: opacity 120ms ease-out;
+  gap: 5px;
+}
+#grid .card:hover .poster-actions,
+#editedGrid .card:hover .poster-actions,
+#grid .poster-actions:focus-within,
+#editedGrid .poster-actions:focus-within,
+#grid .card.selected .poster-actions,
+#editedGrid .card.selected .poster-actions {
+  opacity: 1;
+}
+@media (hover: none) {
+  #grid .poster-actions,
+  #editedGrid .poster-actions {
+    opacity: 1;
+  }
+}
+#grid .poster-actions .icon-btn,
+#editedGrid .poster-actions .icon-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: rgba(17, 17, 17, 0.66);
+  border-color: transparent;
+}
+#grid .poster-actions .card-download,
+#editedGrid .poster-actions .card-download {
+  background: #5b4df5;
+}
+.frame-quicklook-card,
+.jobs-tray,
+.menu,
+.toast {
+  border: 1px solid var(--hairline);
+}

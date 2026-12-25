@@ -473,9 +473,21 @@
       }
     });
 
+    // Seek once metadata is ready (used by "원본 영상 열기" from a captured frame).
+    function seekWhenReady(sec) {
+      if (!Number.isFinite(sec) || sec < 0) return;
+      const apply = function () {
+        video.currentTime = sec;
+        resumeBanner.hidden = true;
+      };
+      if (video.readyState >= 1) apply();
+      else video.addEventListener("loadedmetadata", apply, { once: true });
+    }
+
     return {
       open: open,
       close: close,
+      seekWhenReady: seekWhenReady,
       currentItem: currentItem,
       isOpen: function () {
         return !overlay.hidden;

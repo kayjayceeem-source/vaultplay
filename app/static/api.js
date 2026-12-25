@@ -302,6 +302,9 @@
     listFrames: function (mediaId) {
       return request("/api/videos/" + encodeURIComponent(mediaId) + "/frames");
     },
+    listAllFrames: function () {
+      return request("/api/frames");
+    },
     extractFrame: function (mediaId, atSec) {
       return request("/api/videos/" + encodeURIComponent(mediaId) + "/frames/extract", {
         method: "POST",

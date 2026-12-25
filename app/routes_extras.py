@@ -531,3 +531,29 @@ def delete_frame(
         pass
     response.headers.update(NO_STORE_HEADERS)
     return {"ok": True, "id": frame_id}
+
+
+@router.get("/api/frames")
+@router.get("/api/v1/frames")
+def list_all_frames(
+    request: Request,
+    response: Response,
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict[str, Any]:
+    """All extracted frames/contact sheets owned by the caller (owner-scoped)."""
+    db_path: Path = request.app.state.settings.db_path
+    with db_conn(db_path) as con:
+        rows = con.execute(
+            "SELECT vf.*, m.title AS media_title, m.deleted_at AS media_deleted_at "
+            "FROM video_frames vf JOIN media_items m ON m.id = vf.media_id "
+            "WHERE vf.owner_id = ? AND m.owner_id = ? AND m.deleted_at IS NULL "
+            "ORDER BY vf.created_at DESC, vf.id DESC",
+            (user.id, user.id),
+        ).fetchall()
+    items = []
+    for r in rows:
+        item = _serialize_frame(r)
+        item["media_title"] = str(r["media_title"] or "")
+        items.append(item)
+    response.headers.update(NO_STORE_HEADERS)
+    return {"items": items, "count": len(items)}

@@ -632,9 +632,261 @@
     state.tags = tgRes.items || [];
   }
 
+  /* ---------- v0.2.2: one-click frame capture + extracted frames gallery ---------- */
+  const captureFrameBtn = document.getElementById("captureFrameBtn");
+  const frameQL = document.getElementById("frameQuickLook");
+  let framesGalleryOpen = false;
+  let framesGroupByVideo = false;
+  let allFrames = [];
+  let quickLookFrame = null;
+
+  function frameTimeLabel(sec) {
+    return window.VP_PLAYER.formatTime(sec || 0);
+  }
+
+  let captureBusy = false;
+  async function captureCurrentFrame() {
+    const item = player.currentItem();
+    const videoEl = document.getElementById("videoEl");
+    if (!item || captureBusy) return;
+    captureBusy = true;
+    if (captureFrameBtn) captureFrameBtn.disabled = true;
+    try {
+      await window.VP_API.extractFrame(item.id, Number(videoEl.currentTime || 0));
+      showToast("프레임 캡처 완료");
+    } catch (err) {
+      showToast("프레임 캡처 실패: " + err.message);
+    } finally {
+      captureBusy = false;
+      if (captureFrameBtn) captureFrameBtn.disabled = false;
+    }
+  }
+
+  if (captureFrameBtn) {
+    captureFrameBtn.addEventListener("click", captureCurrentFrame);
+  }
+
+  // Shift+S or Ctrl+S / Cmd+S captures the current frame while the player is open (not editing).
+  document.addEventListener("keydown", function (ev) {
+    const keyS = ev.key.toLowerCase() === "s";
+    const ctrlS = (ev.ctrlKey || ev.metaKey) && !ev.altKey && keyS;
+    const shiftS = ev.shiftKey && !ev.ctrlKey && !ev.metaKey && !ev.altKey && keyS;
+    if (!ctrlS && !shiftS) return;
+    if (!player.isOpen()) return;
+    if (editor && editor.isActive()) return;
+    const t = ev.target;
+    if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
+    ev.preventDefault();
+    captureCurrentFrame();
+  });
+
+  function pinnedFramesCard(count, coverUrl) {
+    const card = document.createElement("article");
+    card.className = "col-card frames-collection";
+    card.dataset.framesCollection = "1";
+    const cover = document.createElement("div");
+    cover.className = "col-cover";
+    const inner = document.createElement("div");
+    inner.className = "col-cover-inner";
+    if (coverUrl) {
+      const img = document.createElement("img");
+      img.src = coverUrl;
+      img.alt = "";
+      img.loading = "lazy";
+      img.decoding = "async";
+      inner.appendChild(img);
+    } else {
+      const empty = document.createElement("div");
+      empty.className = "col-cover-empty";
+      empty.textContent = "추출한 프레임";
+      inner.appendChild(empty);
+    }
+    cover.appendChild(inner);
+    card.appendChild(cover);
+    const body = document.createElement("div");
+    body.className = "col-body";
+    const txt = document.createElement("div");
+    const h3 = document.createElement("h3");
+    h3.textContent = "추출한 프레임";
+    const sub = document.createElement("p");
+    sub.textContent = count + "개 프레임";
+    txt.appendChild(h3);
+    txt.appendChild(sub);
+    body.appendChild(txt);
+    card.appendChild(body);
+    card.addEventListener("click", openFramesGallery);
+    return card;
+  }
+
+  async function refreshPinnedFramesCard() {
+    try {
+      const res = await window.VP_API.listAllFrames();
+      allFrames = res.items || [];
+    } catch (_err) {
+      allFrames = [];
+    }
+    const old = collectionsGrid.querySelector('[data-frames-collection="1"]');
+    if (old) old.remove();
+    const cover = allFrames.length ? allFrames[0].image_url : "";
+    if (framesGalleryOpen || state.view !== "collections") return;
+    collectionsGrid.insertBefore(pinnedFramesCard(allFrames.length, cover), collectionsGrid.firstChild);
+    if (collectionsEmpty) collectionsEmpty.hidden = true;
+  }
+
+  function renderFramesGallery() {
+    collectionsGrid.textContent = "";
+    collectionsGrid.classList.add("frames-gallery");
+    const head = document.createElement("div");
+    head.className = "frames-gallery-head";
+    const back = document.createElement("button");
+    back.type = "button";
+    back.className = "pill-btn sm";
+    back.textContent = "← 컬렉션";
+    back.addEventListener("click", function () {
+      framesGalleryOpen = false;
+      collectionsGrid.classList.remove("frames-gallery");
+      loadCollections();
+    });
+    head.appendChild(back);
+    const title = document.createElement("strong");
+    title.textContent = "추출한 프레임 · " + allFrames.length + "개";
+    head.appendChild(title);
+    const groupBtn = document.createElement("button");
+    groupBtn.type = "button";
+    groupBtn.className = "pill-btn sm";
+    groupBtn.setAttribute("aria-pressed", framesGroupByVideo ? "true" : "false");
+    groupBtn.textContent = framesGroupByVideo ? "영상별 묶음" : "최신순";
+    groupBtn.addEventListener("click", function () {
+      framesGroupByVideo = !framesGroupByVideo;
+      renderFramesGallery();
+    });
+    head.appendChild(groupBtn);
+    collectionsGrid.appendChild(head);
+
+    let list = allFrames.slice();
+    if (framesGroupByVideo) {
+      list.sort(function (a, b) {
+        const t = String(a.media_title).localeCompare(String(b.media_title));
+        if (t !== 0) return t;
+        return (a.at_sec || 0) - (b.at_sec || 0);
+      });
+    }
+    let lastGroup = null;
+    list.forEach(function (fr) {
+      if (framesGroupByVideo && fr.media_id !== lastGroup) {
+        lastGroup = fr.media_id;
+        const h = document.createElement("div");
+        h.className = "frames-gallery-head";
+        h.textContent = fr.media_title || "영상";
+        collectionsGrid.appendChild(h);
+      }
+      const card = document.createElement("article");
+      card.className = "card frame-card";
+      card.dataset.frameId = fr.id;
+      const poster = document.createElement("div");
+      poster.className = "poster";
+      const img = document.createElement("img");
+      img.src = fr.image_url;
+      img.alt = "";
+      img.loading = "lazy";
+      img.decoding = "async";
+      img.classList.add("thumb-img");
+      img.addEventListener("load", function () { img.classList.add("loaded"); });
+      img.addEventListener("error", function () { img.classList.add("loaded"); });
+      queueMicrotask(function () {
+        if (img.complete && img.naturalWidth > 0) img.classList.add("loaded");
+      });
+      poster.appendChild(img);
+      const badges = document.createElement("div");
+      badges.className = "poster-badges";
+      const b = document.createElement("span");
+      b.className = "badge";
+      b.textContent = fr.kind === "contact_sheet" ? "12컷" : frameTimeLabel(fr.at_sec);
+      badges.appendChild(b);
+      poster.appendChild(badges);
+      poster.addEventListener("click", function () { openFrameQuickLook(fr); });
+      card.appendChild(poster);
+      const body = document.createElement("div");
+      body.className = "card-body";
+      const h3 = document.createElement("h3");
+      h3.className = "card-title";
+      h3.textContent = fr.media_title || "영상";
+      body.appendChild(h3);
+      card.appendChild(body);
+      collectionsGrid.appendChild(card);
+    });
+    if (collectionsEmpty) collectionsEmpty.hidden = allFrames.length > 0;
+  }
+
+  async function openFramesGallery() {
+    framesGalleryOpen = true;
+    try {
+      const res = await window.VP_API.listAllFrames();
+      allFrames = res.items || [];
+    } catch (err) {
+      showToast("프레임 목록을 불러오지 못했어요: " + err.message);
+    }
+    renderFramesGallery();
+  }
+
+  function openFrameQuickLook(fr) {
+    quickLookFrame = fr;
+    document.getElementById("frameQuickLookImg").src = fr.image_url;
+    document.getElementById("frameQuickLookTitle").textContent = fr.media_title || "영상";
+    document.getElementById("frameQuickLookTime").textContent =
+      fr.kind === "contact_sheet" ? "컨택트 시트" : frameTimeLabel(fr.at_sec);
+    document.getElementById("frameQuickLookDownload").href = fr.download_url;
+    frameQL.hidden = false;
+  }
+
+  function closeFrameQuickLook() {
+    frameQL.hidden = true;
+    quickLookFrame = null;
+  }
+
+  if (frameQL) {
+    document.getElementById("frameQuickLookClose").addEventListener("click", closeFrameQuickLook);
+    frameQL.addEventListener("click", function (ev) {
+      if (ev.target === frameQL) closeFrameQuickLook();
+    });
+    document.addEventListener("keydown", function (ev) {
+      if (ev.key === "Escape" && !frameQL.hidden) {
+        ev.stopPropagation();
+        closeFrameQuickLook();
+      }
+    }, true);
+    document.getElementById("frameQuickLookOpen").addEventListener("click", async function () {
+      const fr = quickLookFrame;
+      if (!fr) return;
+      closeFrameQuickLook();
+      await openMediaById(fr.media_id);
+      if (fr.at_sec !== null && fr.at_sec !== undefined && player.seekWhenReady) {
+        player.seekWhenReady(Number(fr.at_sec));
+      }
+    });
+    document.getElementById("frameQuickLookDelete").addEventListener("click", async function () {
+      const fr = quickLookFrame;
+      if (!fr) return;
+      const prev = allFrames.slice();
+      allFrames = allFrames.filter(function (x) { return x.id !== fr.id; });
+      closeFrameQuickLook();
+      renderFramesGallery();
+      try {
+        await window.VP_API.deleteFrame(fr.media_id, fr.id);
+        showToast("프레임을 삭제했어요.");
+      } catch (err) {
+        allFrames = prev;
+        renderFramesGallery();
+        showToast("삭제 실패: " + err.message);
+      }
+    });
+  }
+
   async function loadCollections() {
     const res = await window.VP_API.listCollections();
     state.collections = res.items || [];
+    framesGalleryOpen = false;
+    collectionsGrid.classList.remove("frames-gallery");
     window.VP_VIEWS.renderCollections(collectionsGrid, state.collections, {
       onOpenCollection: function (col) {
         state.collectionId = col.id;
@@ -660,6 +912,7 @@
       },
     });
     collectionsEmpty.hidden = state.collections.length > 0;
+    refreshPinnedFramesCard();
   }
 
   async function loadHistory() {
