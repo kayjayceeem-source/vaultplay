@@ -41,6 +41,12 @@ services:
       - DOWNLOAD_DIR=/downloads
       - STATE_DIR=/state
       - TEMP_DIR=/downloads/.temp
+      # Long titles, especially Korean (3 UTF-8 bytes per character), can exceed
+      # ext4's 255-byte filename limit. .180B truncates the title to 180 bytes,
+      # leaving room for " [id]", ".fXXX", ".mp4", and ".part".
+      - OUTPUT_TEMPLATE=%(title).180B [%(id)s].%(ext)s
+      # Safety net for temporary and sidecar filenames. Keep max_filesize unset.
+      - YTDL_OPTIONS={"trim_file_name": 180}
       # Optional yt-dlp size cap (bytes). 5368709120 = 5 GiB. Uncomment to enable:
       # - YTDL_OPTIONS={"max_filesize": 5368709120}
     volumes:
