@@ -9,6 +9,12 @@
     const titleEl = document.getElementById("jobsTrayTitle");
     const spinnerEl = document.getElementById("jobsTraySpinner");
     const clearBtn = document.getElementById("jobsTrayClear");
+    const openViewBtn = document.getElementById("jobsTrayOpenView");
+    const viewList = document.getElementById("jobsViewList");
+    const viewEmpty = document.getElementById("jobsEmpty");
+    const retryAllBtn = document.getElementById("jobsRetryAllBtn");
+    const navCount = document.getElementById("jobsCount");
+    let viewFilter = "all";
     const listEl = document.getElementById("jobsTrayList");
 
     let collapsed = false;
@@ -105,6 +111,15 @@
             }
           });
           top.appendChild(cancelBtn);
+        } else if (item.kind === "edit" && item.status === "failed") {
+          const retryBtn = document.createElement("button");
+          retryBtn.type = "button";
+          retryBtn.className = "tray-action primary";
+          retryBtn.textContent = "재시도";
+          retryBtn.addEventListener("click", function () {
+            retryJob(item.id);
+          });
+          top.appendChild(retryBtn);
         } else if (item.mediaId && (item.status === "done" || item.status === "duplicate")) {
           const openBtn = document.createElement("button");
           openBtn.type = "button";
@@ -136,6 +151,139 @@
         row.appendChild(bar);
 
         listEl.appendChild(row);
+      });
+
+      const failedEdits = items.filter(function (x) {
+        return x.kind === "edit" && x.status === "failed";
+      });
+      if (failedEdits.length > 1) {
+        const allBtn = document.createElement("button");
+        allBtn.type = "button";
+        allBtn.className = "tray-action primary tray-retry-all";
+        allBtn.textContent = "실패 항목 모두 재시도";
+        allBtn.addEventListener("click", retryAllFailed);
+        listEl.appendChild(allBtn);
+      }
+      updateNavBadge();
+      renderJobsView();
+    }
+
+    function retryJob(jobId) {
+      return window.VP_API.retryEditJob(jobId)
+        .then(function (job) {
+          if (job && job.id) {
+            dismissedEditIds.delete(job.id);
+            upsertEditJob(job, false);
+            ensureStream();
+          }
+        })
+        .catch(function (err) {
+          if (typeof hooks.onToast === "function") {
+            hooks.onToast("재시도 실패: " + ((err && err.message) || "오류"));
+          }
+        });
+    }
+
+    function failedEditJobs() {
+      const out = [];
+      editJobs.forEach(function (j) {
+        if (j.status === "failed") out.push(j);
+      });
+      return out;
+    }
+
+    function retryAllFailed() {
+      // Sequential so the per-user queue cap returns a clear error instead of a burst.
+      return failedEditJobs().reduce(function (chain, j) {
+        return chain.then(function () {
+          return retryJob(j.id);
+        });
+      }, Promise.resolve());
+    }
+
+    function updateNavBadge() {
+      if (!navCount) return;
+      let active = 0;
+      let failed = 0;
+      allItems().forEach(function (x) {
+        if (isActiveStatus(x.status)) active += 1;
+        else if (x.status === "failed") failed += 1;
+      });
+      const n = active > 0 ? active : failed;
+      navCount.hidden = n === 0;
+      navCount.textContent = String(n);
+      navCount.classList.toggle("failed", active === 0 && failed > 0);
+    }
+
+    function matchesFilter(item) {
+      if (viewFilter === "all") return true;
+      if (viewFilter === "active") return isActiveStatus(item.status);
+      if (viewFilter === "done") return item.status === "done" || item.status === "duplicate";
+      if (viewFilter === "failed") return item.status === "failed" || item.status === "canceled";
+      return true;
+    }
+
+    function renderJobsView() {
+      if (!viewList) return;
+      const items = allItems().filter(matchesFilter);
+      viewList.textContent = "";
+      if (viewEmpty) viewEmpty.hidden = items.length > 0;
+      if (retryAllBtn) retryAllBtn.hidden = failedEditJobs().length === 0;
+      items.forEach(function (item) {
+        const row = document.createElement("div");
+        row.className = "job-row status-" + item.status;
+        const kind = document.createElement("span");
+        kind.className = "tray-kind";
+        kind.textContent = item.kind === "upload" ? "업로드" : "편집";
+        row.appendChild(kind);
+        const title = document.createElement("strong");
+        title.className = "job-title";
+        title.textContent = item.title;
+        row.appendChild(title);
+        const actions = document.createElement("div");
+        actions.className = "job-actions";
+        if (item.kind === "edit" && (item.status === "failed" || item.status === "canceled")) {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = "pill-btn primary sm";
+          b.textContent = "재시도";
+          b.addEventListener("click", function () {
+            retryJob(item.id);
+          });
+          actions.appendChild(b);
+        } else if (item.status === "done" && item.mediaId && typeof hooks.onOpenMedia === "function") {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = "pill-btn sm";
+          b.textContent = "열기";
+          b.addEventListener("click", function () {
+            hooks.onOpenMedia(item.mediaId);
+          });
+          actions.appendChild(b);
+        }
+        row.appendChild(actions);
+        const meta = document.createElement("div");
+        meta.className = "job-meta";
+        meta.textContent = statusLabel(item);
+        row.appendChild(meta);
+        const bar = document.createElement("div");
+        bar.className = "tray-bar";
+        const fill = document.createElement("div");
+        fill.className = "tray-bar-fill";
+        const pct = item.status === "done" || item.status === "duplicate"
+          ? 100
+          : Math.max(0, Math.min(100, Number(item.progress || 0)));
+        fill.style.width = pct + "%";
+        bar.appendChild(fill);
+        row.appendChild(bar);
+        if (item.status === "done" && item.mediaId) {
+          row.style.cursor = "pointer";
+          row.addEventListener("click", function (ev) {
+            if (ev.target.closest("button")) return;
+            if (typeof hooks.onOpenMedia === "function") hooks.onOpenMedia(item.mediaId);
+          });
+        }
+        viewList.appendChild(row);
       });
     }
 
@@ -211,15 +359,20 @@
       ensureStream();
     }
 
-    function syncActiveOnLogin() {
-      // One lightweight fetch on login; opens SSE only if an edit job is currently running.
-      window.VP_API.listEditJobs()
+    function syncJobsFromServer(includeFinished) {
+      // One lightweight fetch; opens SSE only if an edit job is currently running.
+      return window.VP_API.listEditJobs()
         .then(function (res) {
           const items = (res && res.items) || [];
           let hasActive = false;
           items.forEach(function (j) {
             if (isActiveStatus(j.status)) {
               hasActive = true;
+              upsertEditJob(j, false);
+            } else if (j.status === "failed") {
+              // Keep earlier failures (including restart-interrupted jobs) retryable.
+              upsertEditJob(j, false);
+            } else if (includeFinished) {
               upsertEditJob(j, false);
             }
           });
@@ -228,6 +381,10 @@
           }
         })
         .catch(function () {});
+    }
+
+    function syncActiveOnLogin() {
+      return syncJobsFromServer(false);
     }
 
     function enqueueUploads(fileList) {
@@ -326,7 +483,28 @@
       render();
     });
 
+    if (openViewBtn) {
+      openViewBtn.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        if (typeof hooks.onOpenJobsView === "function") hooks.onOpenJobsView();
+      });
+    }
+    if (retryAllBtn) retryAllBtn.addEventListener("click", retryAllFailed);
+    document.querySelectorAll("[data-job-filter]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        viewFilter = btn.dataset.jobFilter;
+        document.querySelectorAll("[data-job-filter]").forEach(function (b) {
+          b.setAttribute("aria-pressed", b === btn ? "true" : "false");
+        });
+        renderJobsView();
+      });
+    });
+
     return {
+      renderJobsView: function () {
+        syncJobsFromServer(true);
+        renderJobsView();
+      },
       trackEditJob: trackEditJob,
       enqueueUploads: enqueueUploads,
       syncActiveOnLogin: syncActiveOnLogin,

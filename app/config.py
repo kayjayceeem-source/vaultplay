@@ -67,6 +67,8 @@ class Settings:
     max_user_edit_jobs: int = 16
     # Wall-clock limit for one ffmpeg edit run (L1); on expiry the job fails.
     ffmpeg_timeout_sec: int = 1800
+    # Low-priority background streaming-proxy builders (v0.2.2).
+    proxy_workers: int = 2
 
     def __post_init__(self) -> None:
         if self.tmp_dir is None:
@@ -118,6 +120,7 @@ class Settings:
             tmp_dir=Path(tmp_env) if (tmp_env := os.environ.get("VAULTPLAY_TMP_DIR", "").strip()) else None,
             max_user_edit_jobs=max(1, _env_int("VAULTPLAY_MAX_USER_EDIT_JOBS", 16)),
             ffmpeg_timeout_sec=max(1, _env_int("VAULTPLAY_FFMPEG_TIMEOUT_SEC", 1800)),
+            proxy_workers=_clamp(_env_int("VAULTPLAY_PROXY_WORKERS", 2), 1, 4),
         )
 
 

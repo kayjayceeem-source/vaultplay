@@ -37,9 +37,64 @@
     return w + "×" + h;
   }
 
+  // Versioned thumbnail URL: the server marks ?v=<thumb asset id> immutable, so
+  // the browser reuses cached posters and a replaced poster busts immediately.
   function thumbSrc(item) {
-    return item._thumbBust ? item.thumb_url + "?t=" + item._thumbBust : item.thumb_url;
+    const rev = item._thumbBust || item.thumb_rev || item.id;
+    return item.thumb_url + "?v=" + encodeURIComponent(rev);
   }
+
+  function prepareThumbImg(img) {
+    img.loading = "lazy";
+    img.decoding = "async";
+    img.classList.add("thumb-img");
+    const done = function () {
+      img.classList.add("loaded");
+    };
+    img.addEventListener("load", done);
+    img.addEventListener("error", done);
+    if (img.complete && img.naturalWidth > 0) done();
+  }
+
+  // Single-video download of the ORIGINAL file (server sets attachment name).
+  function downloadMedia(item) {
+    const a = document.createElement("a");
+    a.href = "/api/media/" + encodeURIComponent(item.id) + "/download";
+    a.download = "";
+    a.rel = "noopener";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
+
+  // Lightweight metadata/comments prefetch (deduplicated, fire-and-forget).
+  const prefetchedMeta = new Set();
+  function prefetchMediaMeta(mediaId) {
+    if (!mediaId || prefetchedMeta.has(mediaId)) return;
+    prefetchedMeta.add(mediaId);
+    const opts = { credentials: "same-origin", priority: "low" };
+    fetch("/api/media/" + encodeURIComponent(mediaId), opts).catch(function () {});
+    fetch("/api/videos/" + encodeURIComponent(mediaId) + "/comments", opts).catch(function () {});
+  }
+
+  // Hover previews currently holding a network stream; cleared on leave/open.
+  const livePreviewVideos = new Set();
+  function releasePreviewVideo(video) {
+    if (!video) return;
+    video.pause();
+    video.removeAttribute("src");
+    video.load();
+    video.remove();
+    livePreviewVideos.delete(video);
+  }
+  function stopAllHoverPreviews() {
+    Array.from(livePreviewVideos).forEach(releasePreviewVideo);
+    document.querySelectorAll(".poster.previewing").forEach(function (p) {
+      p.classList.remove("previewing");
+    });
+  }
+
+  const GRID_BATCH = 48;
 
   function renderFilters(container, state, handlers) {
     container.textContent = "";
@@ -77,12 +132,122 @@
     });
   }
 
+  function gridSignature(items, handlers) {
+    return items.map(function (it) { return it.id; }).join(",")
+      + "|" + (handlers.selectMode ? "s" : "") + "|" + (handlers.showEditedMeta ? "e" : "");
+  }
+
+  function syncCardInPlace(card, item, handlers) {
+    const fav = card.querySelector('.poster-actions .icon-btn[aria-label="즐겨찾기"]');
+    if (fav) fav.setAttribute("aria-pressed", item.favorite ? "true" : "false");
+    const selectedIds = handlers.selectedIds || new Set();
+    const isSelected = selectedIds.has(item.id);
+    card.classList.toggle("selected", isSelected);
+    const chk = card.querySelector(".select-check");
+    if (chk) {
+      chk.classList.toggle("visible", Boolean(handlers.selectMode) || isSelected);
+      chk.setAttribute("aria-pressed", isSelected ? "true" : "false");
+      chk.textContent = isSelected ? "✓" : "";
+    }
+    const img = card.querySelector(".poster > img");
+    const want = thumbSrc(item);
+    if (img && img.getAttribute("src") !== want) {
+      img.classList.remove("loaded");
+      img.src = want;
+    }
+    const poster = card.querySelector(".poster");
+    let prog = poster.querySelector(".poster-progress");
+    if (item.position_sec > 0 && item.duration_sec > 0) {
+      const pct = Math.min(100, Math.round((item.position_sec / item.duration_sec) * 100));
+      if (!prog) {
+        prog = document.createElement("div");
+        prog.className = "poster-progress";
+        prog.appendChild(document.createElement("div")).className = "poster-progress-fill";
+        poster.appendChild(prog);
+      }
+      prog.firstChild.style.width = pct + "%";
+    } else if (prog) {
+      prog.remove();
+    }
+    const title = card.querySelector(".card-title");
+    if (title && title.textContent !== item.title) title.textContent = item.title;
+  }
+
   function renderLibraryGrid(grid, items, handlers) {
+    const signature = gridSignature(items, handlers);
+    const st = grid._vpGrid;
+    // Same list (e.g. player closed, favorite toggled, progress saved):
+    // update existing cards in place and keep already-rendered batches + scroll.
+    if (st && st.signature === signature && grid.querySelector(".card:not(.skeleton-card)")) {
+      st.items = items;
+      st.handlers = handlers;
+      const byId = new Map(items.map(function (it) { return [it.id, it]; }));
+      grid.querySelectorAll(".card").forEach(function (card) {
+        const it = byId.get(card.dataset.mediaId);
+        if (it) syncCardInPlace(card, it, handlers);
+      });
+      return;
+    }
+    if (st && st.observer) st.observer.disconnect();
+    stopAllHoverPreviews();
     grid.textContent = "";
+    grid._vpGrid = null;
+    const state = { signature: signature, items: items, handlers: handlers, rendered: 0, observer: null, sentinel: null };
+    grid._vpGrid = state;
+    appendGridBatch(grid);
+  }
+
+  function appendGridBatch(grid) {
+    const state = grid._vpGrid;
+    if (!state) return;
+    const items = state.items;
+    const handlers = state.handlers;
+    if (state.sentinel) {
+      state.sentinel.remove();
+      state.sentinel = null;
+    }
+    const start = state.rendered;
+    const end = Math.min(items.length, start + GRID_BATCH);
+    const frag = document.createDocumentFragment();
+    buildLibraryCards(frag, items, handlers, start, end, grid);
+    grid.appendChild(frag);
+    state.rendered = end;
+    if (end < items.length) {
+      const sentinel = document.createElement("div");
+      sentinel.className = "grid-sentinel";
+      sentinel.setAttribute("aria-hidden", "true");
+      grid.appendChild(sentinel);
+      state.sentinel = sentinel;
+      if (!state.observer) {
+        state.observer = new IntersectionObserver(function (entries) {
+          if (entries.some(function (e) { return e.isIntersecting; })) {
+            appendGridBatch(grid);
+          }
+        }, { rootMargin: "800px 0px" });
+      }
+      state.observer.disconnect();
+      state.observer.observe(sentinel);
+    } else if (state.observer) {
+      state.observer.disconnect();
+    }
+  }
+
+  // Make sure the card for mediaId exists (used when opening from jobs/history).
+  function ensureCardRendered(grid, mediaId) {
+    const state = grid._vpGrid;
+    if (!state) return;
+    const idx = state.items.findIndex(function (it) { return it.id === mediaId; });
+    while (idx >= state.rendered && state.rendered < state.items.length) {
+      appendGridBatch(grid);
+    }
+  }
+
+  function buildLibraryCards(grid, items, handlers, fromIdx, toIdx, hostGrid) {
     const selectMode = Boolean(handlers.selectMode);
     const selectedIds = handlers.selectedIds || new Set();
 
-    items.forEach(function (item, idx) {
+    items.slice(fromIdx, toIdx).forEach(function (item, offset) {
+      const idx = fromIdx + offset;
       const isSelected = selectedIds.has(item.id);
       const card = document.createElement("article");
       card.className = "card" + (isSelected ? " selected" : "");
@@ -94,11 +259,12 @@
       const img = document.createElement("img");
       img.src = thumbSrc(item);
       img.alt = item.title;
-      img.loading = "lazy";
+      prepareThumbImg(img);
       poster.appendChild(img);
 
-      // Hover preview clip (lazy-loaded on pointerenter)
+      // Hover preview clip (lazy-loaded on pointerenter, fully released on leave)
       let previewVid = null;
+      let hoverPrefetchTimer = null;
       poster.addEventListener("pointerenter", function (ev) {
         if (ev.pointerType === "touch" || selectMode) return;
         if (!previewVid) {
@@ -108,15 +274,28 @@
           previewVid.loop = true;
           previewVid.playsInline = true;
           previewVid.preload = "none";
+          previewVid.poster = thumbSrc(item);
           previewVid.src = item.preview_url;
           poster.appendChild(previewVid);
+          livePreviewVideos.add(previewVid);
         }
         poster.classList.add("previewing");
         previewVid.play().catch(function () {});
+        hoverPrefetchTimer = setTimeout(function () {
+          const list = hostGrid._vpGrid ? hostGrid._vpGrid.items : items;
+          [idx - 1, idx + 1].forEach(function (n) {
+            if (n >= 0 && n < list.length) prefetchMediaMeta(list[n].id);
+          });
+        }, 250);
       });
       poster.addEventListener("pointerleave", function () {
         poster.classList.remove("previewing");
-        if (previewVid) previewVid.pause();
+        if (hoverPrefetchTimer) clearTimeout(hoverPrefetchTimer);
+        hoverPrefetchTimer = null;
+        if (previewVid) {
+          releasePreviewVideo(previewVid);
+          previewVid = null;
+        }
       });
 
       // Multi-select checkbox (visible in select mode or on hover)
@@ -152,6 +331,18 @@
         handlers.onToggleFavorite(item.id);
       });
       actions.appendChild(favBtn);
+
+      const dlBtn = document.createElement("button");
+      dlBtn.type = "button";
+      dlBtn.className = "icon-btn card-download";
+      dlBtn.setAttribute("aria-label", "다운로드");
+      dlBtn.title = "원본 다운로드";
+      dlBtn.appendChild(svgIcon(["M12 4v11M7 10.5l5 5 5-5M5 20h14"]));
+      dlBtn.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        downloadMedia(item);
+      });
+      actions.appendChild(dlBtn);
 
       if (typeof handlers.onOpenCollectionPicker === "function") {
         const colBtn = document.createElement("button");
@@ -272,7 +463,7 @@
       const img = document.createElement("img");
       img.src = thumbSrc(item);
       img.alt = item.title;
-      img.loading = "lazy";
+      prepareThumbImg(img);
       poster.appendChild(img);
 
       const badges = document.createElement("div");
@@ -488,6 +679,11 @@
     renderTrashGrid: renderTrashGrid,
     renderCollections: renderCollections,
     renderHistory: renderHistory,
+    thumbSrc: thumbSrc,
+    downloadMedia: downloadMedia,
+    prefetchMediaMeta: prefetchMediaMeta,
+    stopAllHoverPreviews: stopAllHoverPreviews,
+    ensureCardRendered: ensureCardRendered,
     renderIngestJobs: renderIngestJobs,
   };
 })();

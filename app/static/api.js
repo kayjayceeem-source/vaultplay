@@ -217,6 +217,11 @@
     listEditJobs: function () {
       return request("/api/v1/jobs/edit");
     },
+    retryEditJob: function (jobId) {
+      return request("/api/edit/jobs/" + encodeURIComponent(jobId) + "/retry", {
+        method: "POST",
+      });
+    },
     cancelEditJob: function (jobId) {
       return request("/api/v1/jobs/edit/" + encodeURIComponent(jobId) + "/cancel", {
         method: "POST",

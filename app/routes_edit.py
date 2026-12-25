@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
@@ -39,6 +39,7 @@ class EditJobRequest(BaseModel):
     mute: bool = False
     save_mode: str = Field(default="copy")
     title: Optional[str] = Field(default=None, max_length=240)
+    quality: Literal["original", "high", "balanced"] = "original"
 
 
 class PosterRequest(BaseModel):
@@ -177,3 +178,30 @@ async def stream_edit_jobs(
             "Connection": "keep-alive",
         },
     )
+
+
+class EditRetryConflict(Exception):
+    pass
+
+
+@router.post("/api/edit/jobs/{job_id}/retry", status_code=202)
+@router.post("/api/v1/edit/jobs/{job_id}/retry", status_code=202)
+@router.post("/api/jobs/edit/{job_id}/retry", status_code=202)
+def retry_edit_job(
+    job_id: str,
+    request: Request,
+    response: Response,
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict[str, Any]:
+    """Re-queue the caller's own failed/canceled edit job (owner-scoped, CSRF-checked)."""
+    worker = request.app.state.edit_worker
+    try:
+        job = worker.retry_job(user.id, job_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except EditQueueFull as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    response.headers.update(NO_STORE_HEADERS)
+    return job

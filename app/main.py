@@ -19,6 +19,7 @@ from .crypto import load_master_key
 from .db import init_db
 from .editor import EditWorker
 from .ingest import IngestWorker
+from .proxy import ProxyWorker
 from .routes_auth import router as auth_router
 from .routes_edit import router as edit_router
 from .routes_export import router as export_router
@@ -48,6 +49,7 @@ def create_app(
 
     worker = IngestWorker(cfg, key)
     edit_worker = EditWorker(cfg, key)
+    proxy_worker = ProxyWorker(cfg, key)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -56,10 +58,12 @@ def create_app(
         edit_worker.start()
         if cfg.enable_worker:
             worker.start()
+            proxy_worker.start()
         try:
             yield
         finally:
             worker.stop()
+            proxy_worker.stop()
             edit_worker.stop()
 
     app = FastAPI(
@@ -74,6 +78,7 @@ def create_app(
     app.state.master_key = key
     app.state.ingest_worker = worker
     app.state.edit_worker = edit_worker
+    app.state.proxy_worker = proxy_worker
     # Cache-busting token for /static URLs; recomputed on each process start.
     asset_token = compute_asset_token(STATIC_DIR, __version__) if STATIC_DIR.exists() else __version__
     app.state.asset_token = asset_token
@@ -121,15 +126,17 @@ def create_app(
         return Response(status_code=204)
 
     @app.get("/")
-    def index(request: Request) -> HTMLResponse:
+    @app.head("/", include_in_schema=False)
+    def index(request: Request) -> Response:
         has_cookie = "1" if read_session_token(request) else "0"
         html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
-        html = html.replace("__VP_HAS_SESSION__", has_cookie, 1)
+        html = html.replace("__VP_HAS_SESSION__", has_cookie)
         html = inject_asset_token(html, asset_token)
-        return HTMLResponse(
-            content=html,
-            headers={"Cache-Control": "private, no-store"},
-        )
+        headers = {"Cache-Control": "private, no-store"}
+        if request.method.upper() == "HEAD":
+            # HEAD / mirrors GET headers without a body (was 405).
+            return Response(status_code=200, media_type="text/html; charset=utf-8", headers=headers)
+        return HTMLResponse(content=html, headers=headers)
 
     return app
 

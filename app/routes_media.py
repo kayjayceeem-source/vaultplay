@@ -15,6 +15,8 @@ from .auth import AuthenticatedUser, require_user, utc_now_iso
 from .crypto import VaultCryptoError, decrypt_all, decrypt_range, read_header
 from .db import db_conn
 from .ingest import asset_path
+from .proxy import proxy_asset_id
+from .zipstream import sanitize_zip_filename
 
 router = APIRouter(prefix="/api", tags=["media"])
 
@@ -91,8 +93,13 @@ def _stream_encrypted_asset(
     owner_id: int,
     asset_id: str,
     mime_type: str,
+    extra_headers: dict[str, str] | None = None,
+    disposition: str | None = None,
 ) -> Response:
     master_key: bytes = request.app.state.master_key
+    base = {**NO_STORE_HEADERS, **(extra_headers or {})}
+    if disposition:
+        base["Content-Disposition"] = disposition
     try:
         hdr = read_header(file_path)
     except VaultCryptoError as exc:
@@ -105,7 +112,7 @@ def _stream_encrypted_asset(
         start, end = _parse_range(range_header, total)
         length = end - start + 1
         headers = {
-            **NO_STORE_HEADERS,
+            **base,
             "Accept-Ranges": "bytes",
             "Content-Range": f"bytes {start}-{end}/{total}",
             "Content-Length": str(length),
@@ -118,7 +125,7 @@ def _stream_encrypted_asset(
         )
 
     headers = {
-        **NO_STORE_HEADERS,
+        **base,
         "Accept-Ranges": "bytes",
         "Content-Length": str(total),
     }
@@ -195,8 +202,14 @@ def _serialize_media(
         "tags": tags,
         "collection_ids": collection_ids,
         "thumb_url": f"/api/media/{mid}/thumb",
+        # Changes whenever the poster is replaced, so cached thumbnails bust.
+        "thumb_rev": str(row["thumb_asset_id"]),
         "preview_url": f"/api/media/{mid}/preview",
         "stream_url": f"/api/media/{mid}/stream",
+        "download_url": f"/api/media/{mid}/download",
+        "has_proxy": proxy_asset_id(
+            row["proxy_relpath"] if "proxy_relpath" in row.keys() else None
+        ) is not None,
     }
 
 
@@ -460,7 +473,7 @@ def delete_media(
 
     with db_conn(settings.db_path) as con:
         row = con.execute(
-            "SELECT video_asset_id, thumb_asset_id, preview_asset_id "
+            "SELECT video_asset_id, thumb_asset_id, preview_asset_id, proxy_relpath "
             "FROM media_items WHERE id = ? AND owner_id = ?",
             (media_id, user.id),
         ).fetchone()
@@ -475,6 +488,8 @@ def delete_media(
             str(row["thumb_asset_id"]),
             str(row["preview_asset_id"]),
         ] + [str(fr["asset_id"]) for fr in frame_rows]
+        if proxy_asset_id(row["proxy_relpath"]):
+            asset_ids.append(str(proxy_asset_id(row["proxy_relpath"])))
         con.execute("DELETE FROM media_items WHERE id = ? AND owner_id = ?", (media_id, user.id))
 
     for aid in asset_ids:
@@ -522,7 +537,7 @@ def empty_trash(
     asset_ids: list[str] = []
     with db_conn(settings.db_path) as con:
         rows = con.execute(
-            "SELECT id, video_asset_id, thumb_asset_id, preview_asset_id "
+            "SELECT id, video_asset_id, thumb_asset_id, preview_asset_id, proxy_relpath "
             "FROM media_items WHERE owner_id = ? AND deleted_at IS NOT NULL",
             (user.id,),
         ).fetchall()
@@ -532,6 +547,8 @@ def empty_trash(
                 str(r["thumb_asset_id"]),
                 str(r["preview_asset_id"]),
             ])
+            if proxy_asset_id(r["proxy_relpath"]):
+                asset_ids.append(str(proxy_asset_id(r["proxy_relpath"])))
         frame_rows = con.execute(
             "SELECT vf.asset_id FROM video_frames vf "
             "JOIN media_items m ON m.id = vf.media_id "
@@ -559,7 +576,8 @@ def empty_trash(
 def _fetch_media_assets(db_path: Path, media_id: str, owner_id: int) -> sqlite3.Row:
     with db_conn(db_path) as con:
         row = con.execute(
-            "SELECT owner_id, mime_type, video_asset_id, thumb_asset_id, preview_asset_id "
+            "SELECT owner_id, mime_type, video_asset_id, thumb_asset_id, preview_asset_id, "
+            "proxy_relpath, title, source_name "
             "FROM media_items WHERE id = ? AND owner_id = ?",
             (media_id, owner_id),
         ).fetchone()
@@ -572,8 +590,61 @@ def _fetch_media_assets(db_path: Path, media_id: str, owner_id: int) -> sqlite3.
 def stream_media(
     media_id: str,
     request: Request,
+    quality: str = Query(default="auto", pattern="^(auto|proxy|original)$"),
     user: AuthenticatedUser = Depends(require_user),
 ) -> Response:
+    """Stream the frame-accurate proxy when ready (default), else the original."""
+    settings = request.app.state.settings
+    row = _fetch_media_assets(settings.db_path, media_id, user.id)
+    proxy_aid = proxy_asset_id(row["proxy_relpath"])
+    use_proxy = quality != "original" and proxy_aid is not None
+    if use_proxy:
+        fpath = asset_path(settings.vault_dir, str(proxy_aid))
+        if not fpath.exists():
+            use_proxy = False
+    if use_proxy:
+        resp = _stream_encrypted_asset(
+            request, fpath, int(row["owner_id"]), str(proxy_aid), "video/mp4",
+            extra_headers={"X-VP-Stream-Source": "proxy"},
+        )
+    else:
+        fpath = asset_path(settings.vault_dir, str(row["video_asset_id"]))
+        resp = _stream_encrypted_asset(
+            request,
+            fpath,
+            int(row["owner_id"]),
+            str(row["video_asset_id"]),
+            str(row["mime_type"] or "video/mp4"),
+            extra_headers={"X-VP-Stream-Source": "original"},
+        )
+    return resp
+
+
+def _download_disposition(title: str, source_name: str) -> str:
+    """attachment disposition with sanitized ASCII fallback + RFC 5987 filename*."""
+    from urllib.parse import quote
+
+    ext = Path(source_name or "video.mp4").suffix.lower() or ".mp4"
+    base_title = (title or "").strip()
+    candidate = f"{base_title}{ext}" if base_title else (source_name or f"video{ext}")
+    filename = sanitize_zip_filename(candidate, fallback_ext=ext)
+    bad = {'"', "\\"}
+    ascii_fallback = "".join(
+        c if 32 <= ord(c) < 127 and c not in bad else "_" for c in filename
+    )
+    return (
+        "attachment; filename=\"" + ascii_fallback + "\"; filename*=UTF-8''"
+        + quote(filename, safe="")
+    )
+
+
+@router.get("/media/{media_id}/download")
+def download_media(
+    media_id: str,
+    request: Request,
+    user: AuthenticatedUser = Depends(require_user),
+) -> Response:
+    """Download the ORIGINAL decrypted file (never the streaming proxy)."""
     settings = request.app.state.settings
     row = _fetch_media_assets(settings.db_path, media_id, user.id)
     fpath = asset_path(settings.vault_dir, str(row["video_asset_id"]))
@@ -582,7 +653,8 @@ def stream_media(
         fpath,
         int(row["owner_id"]),
         str(row["video_asset_id"]),
-        str(row["mime_type"] or "video/mp4"),
+        "application/octet-stream",
+        disposition=_download_disposition(str(row["title"] or ""), str(row["source_name"] or "")),
     )
 
 
@@ -608,21 +680,35 @@ def stream_preview(
 def get_thumb(
     media_id: str,
     request: Request,
+    v: Optional[str] = Query(default=None, max_length=80),
     user: AuthenticatedUser = Depends(require_user),
 ) -> Response:
+    """Decrypted poster. Versioned URLs (?v=thumb asset id) are privately cacheable."""
+    import hashlib
+
     settings = request.app.state.settings
     row = _fetch_media_assets(settings.db_path, media_id, user.id)
-    fpath = asset_path(settings.vault_dir, str(row["thumb_asset_id"]))
+    thumb_aid = str(row["thumb_asset_id"])
+    etag = '"' + hashlib.sha256(f"{media_id}:{thumb_aid}".encode()).hexdigest()[:32] + '"'
+    if v is not None and v == thumb_aid:
+        cache = "private, max-age=31536000, immutable"
+    else:
+        cache = "private, max-age=86400"
+    cache_headers = {"Cache-Control": cache, "ETag": etag, "Vary": "Cookie"}
+    inm = request.headers.get("if-none-match", "")
+    if inm and etag in [part.strip() for part in inm.split(",")]:
+        return Response(status_code=304, headers=cache_headers)
+    fpath = asset_path(settings.vault_dir, thumb_aid)
     try:
         data = decrypt_all(
             fpath,
             request.app.state.master_key,
             int(row["owner_id"]),
-            str(row["thumb_asset_id"]),
+            thumb_aid,
         )
     except VaultCryptoError as exc:
         raise HTTPException(status_code=404, detail="썸네일을 복호화할 수 없습니다.") from exc
-    return Response(content=data, media_type="image/jpeg", headers=NO_STORE_HEADERS)
+    return Response(content=data, media_type="image/jpeg", headers=cache_headers)
 
 
 @router.get("/media/{media_id}/progress")

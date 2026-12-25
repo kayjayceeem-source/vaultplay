@@ -1,0 +1,291 @@
+"""Encrypted, frame-accurate streaming proxies (v0.2.2).
+
+A proxy is a lightweight 720p H.264/AAC faststart MP4 made from the ORIGINAL
+video with every frame kept (-fps_mode passthrough), so playback and editor
+scrubbing start instantly while trim points stay frame-accurate. Proxies are
+stored LFMEv2-encrypted in vault/ like every other asset. Downloads and edit
+renders always use the original, never the proxy.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import shutil
+import subprocess
+import threading
+import uuid
+from pathlib import Path
+
+from .config import Settings, make_private_tempdir
+from .crypto import encrypt_file
+from .db import db_conn
+from .ingest import asset_path, av1_input_decoder_args, probe_video
+
+logger = logging.getLogger("vaultplay.proxy")
+
+# proxy_relpath sentinel: checked, original already streams well, no proxy needed.
+PROXY_SKIPPED = "-"
+SMALL_PROXY_MAX_BYTES = 25 * 1024 * 1024
+PROXY_MAX_HEIGHT = 720
+
+
+def _decrypt_to_file(enc_path: Path, dst: Path, master_key: bytes, owner_id: int, asset_id: str) -> None:
+    from .crypto import decrypt_range, read_header
+
+    hdr = read_header(enc_path)
+    fd = os.open(str(dst), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "wb") as out:
+        if hdr.plain_size > 0:
+            for chunk in decrypt_range(enc_path, 0, hdr.plain_size - 1, master_key, owner_id, asset_id):
+                out.write(chunk)
+
+
+def is_faststart_mp4(path: Path) -> bool:
+    """True when the moov atom precedes mdat (browser can start before full download)."""
+    moov = mdat = -1
+    with open(path, "rb") as fh:
+        offset = 0
+        while True:
+            head = fh.read(8)
+            if len(head) < 8:
+                break
+            size = int.from_bytes(head[:4], "big")
+            kind = head[4:8]
+            header_len = 8
+            if size == 1:
+                ext = fh.read(8)
+                if len(ext) < 8:
+                    break
+                size = int.from_bytes(ext, "big")
+                header_len = 16
+            if kind == b"moov" and moov < 0:
+                moov = offset
+            if kind == b"mdat" and mdat < 0:
+                mdat = offset
+            if size < header_len:
+                break
+            offset += size
+            fh.seek(offset)
+    return moov >= 0 and (mdat < 0 or moov < mdat)
+
+
+def proxy_needed(plain_path: Path, probe, source_name: str, plain_size: int) -> bool:
+    """Decide whether a 720p streaming proxy is worth building.
+
+    Rules (Kaycee, v0.2.2):
+    - Display height < 720 (e.g. 480p): never; the original is already light.
+    - Height <= 720 and already a small, browser-playable faststart MP4/WebM
+      (H.264/VP9/AV1 video): never.
+    - Anything above 720p (1080p/1440p/4K), or a 720p file that is large,
+      non-faststart, or in a container/codec browsers struggle with: yes.
+    """
+    height = int(getattr(probe, "height", 0) or 0)
+    if 0 < height < PROXY_MAX_HEIGHT:
+        return False
+    if height == PROXY_MAX_HEIGHT:
+        ext = Path(source_name or "").suffix.lower()
+        codec = (getattr(probe, "codec", "") or "").lower()
+        browser_ok = (
+            (ext in (".mp4", ".m4v") and codec in ("h264", "av1", "vp9"))
+            or (ext == ".webm" and codec in ("vp8", "vp9", "av1"))
+        )
+        if browser_ok and plain_size <= SMALL_PROXY_MAX_BYTES:
+            if ext == ".webm" or is_faststart_mp4(plain_path):
+                return False
+    return True
+
+
+def build_proxy_command(
+    src: Path, out: Path, codec: str, threads: int, encoder: str = "libx264"
+) -> list[str]:
+    """Frame-preserving 720p proxy encode: short GOP, no B-frames, faststart.
+
+    encoder is "h264_nvenc" or "libx264"; both keep -fps_mode passthrough so the
+    frame count and timestamps match the original exactly.
+    """
+    cmd = [
+        "ffmpeg", "-y", "-v", "error",
+        *av1_input_decoder_args(codec),
+        "-i", str(src),
+        "-map", "0:v:0", "-map", "0:a:0?",
+        "-fps_mode", "passthrough",
+        "-vf", f"scale=-2:'min({PROXY_MAX_HEIGHT},ih)',format=yuv420p",
+    ]
+    if encoder == "h264_nvenc":
+        cmd += ["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "24", "-g", "30", "-bf", "0"]
+    else:
+        cmd += [
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "24",
+            "-g", "30", "-bf", "0",
+            "-threads", str(max(1, threads)),
+        ]
+    cmd += [
+        "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-b:a", "128k",
+        "-movflags", "+faststart",
+        str(out),
+    ]
+    return cmd
+
+
+def count_video_frames(path: Path, codec: str = "") -> int:
+    """Decoded video frame count via ffprobe (used by tests and verification)."""
+    proc = subprocess.run(
+        [
+            "ffprobe", "-v", "error", *av1_input_decoder_args(codec),
+            "-select_streams", "v:0", "-count_frames",
+            "-show_entries", "stream=nb_read_frames",
+            "-of", "default=nokey=1:noprint_wrappers=1", str(path),
+        ],
+        capture_output=True, text=True, timeout=600,
+    )
+    try:
+        return int((proc.stdout or "0").strip().splitlines()[0])
+    except (ValueError, IndexError):
+        return 0
+
+
+def generate_proxy_for_media(settings: Settings, master_key: bytes, media_id: str) -> str:
+    """Build + encrypt a proxy for one media item. Returns 'done', 'skipped', or 'failed'."""
+    with db_conn(settings.db_path) as con:
+        row = con.execute(
+            "SELECT owner_id, video_asset_id, source_name, plain_size, codec "
+            "FROM media_items WHERE id = ?",
+            (media_id,),
+        ).fetchone()
+    if row is None:
+        return "failed"
+    owner_id = int(row["owner_id"])
+    video_aid = str(row["video_asset_id"])
+    tmpdir = Path(make_private_tempdir(settings, "vp-proxy-"))
+    proxy_aid = f"prx_{uuid.uuid4().hex}"
+    dst = asset_path(settings.vault_dir, proxy_aid)
+    try:
+        plain_in = tmpdir / "in.bin"
+        plain_out = tmpdir / "proxy.mp4"
+        _decrypt_to_file(asset_path(settings.vault_dir, video_aid), plain_in, master_key, owner_id, video_aid)
+        probe = probe_video(plain_in)
+        if not proxy_needed(plain_in, probe, str(row["source_name"] or ""), int(row["plain_size"] or 0)):
+            _store_proxy(settings, media_id, video_aid, PROXY_SKIPPED, None)
+            return "skipped"
+        from .editor import resolve_video_encoder
+
+        threads = min(2, settings.ffmpeg_threads)
+        timeout = max(1, settings.ffmpeg_timeout_sec)
+        encoder = resolve_video_encoder(settings.ffmpeg_encoder)
+        cmd = build_proxy_command(plain_in, plain_out, probe.codec, threads, encoder)
+        proc = subprocess.run(
+            ["nice", "-n", "10", *cmd], capture_output=True, text=True, timeout=timeout,
+        )
+        if encoder == "h264_nvenc" and (
+            proc.returncode != 0 or not plain_out.exists() or plain_out.stat().st_size == 0
+        ):
+            # NVENC unavailable inside the sandbox or failed: clean libx264 fallback.
+            plain_out.unlink(missing_ok=True)
+            cmd = build_proxy_command(plain_in, plain_out, probe.codec, threads, "libx264")
+            proc = subprocess.run(
+                ["nice", "-n", "10", *cmd], capture_output=True, text=True, timeout=timeout,
+            )
+        if proc.returncode != 0 or not plain_out.exists() or plain_out.stat().st_size == 0:
+            logger.warning("Proxy encode failed for media %s", media_id)
+            return "failed"
+        encrypt_file(plain_out, dst, master_key, owner_id, proxy_aid)
+        size = plain_out.stat().st_size
+        if not _store_proxy(settings, media_id, video_aid, f"{proxy_aid}.lfme2", size):
+            dst.unlink(missing_ok=True)  # source was replaced/deleted meanwhile
+            return "failed"
+        return "done"
+    except subprocess.TimeoutExpired:
+        logger.warning("Proxy encode timed out for media %s", media_id)
+        return "failed"
+    except Exception as exc:  # never crash the worker thread
+        logger.warning("Proxy generation error for media %s: %s", media_id, type(exc).__name__)
+        dst.unlink(missing_ok=True)
+        return "failed"
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def _store_proxy(settings: Settings, media_id: str, video_aid: str, relpath: str, size: int | None) -> bool:
+    """Record proxy only if the item still points at the same original asset."""
+    with db_conn(settings.db_path) as con:
+        cur = con.execute(
+            "UPDATE media_items SET proxy_relpath = ?, proxy_size_bytes = ? "
+            "WHERE id = ? AND video_asset_id = ?",
+            (relpath, size, media_id, video_aid),
+        )
+        return cur.rowcount > 0
+
+
+def proxy_asset_id(proxy_relpath: str | None) -> str | None:
+    """Return the proxy asset id, or None when missing/skipped."""
+    if not proxy_relpath or proxy_relpath == PROXY_SKIPPED:
+        return None
+    return Path(proxy_relpath).name.removesuffix(".lfme2")
+
+
+class ProxyWorker:
+    """Low-priority background pool that backfills proxies for media lacking one."""
+
+    def __init__(self, settings: Settings, master_key: bytes) -> None:
+        self.settings = settings
+        self.master_key = master_key
+        self.workers = max(1, min(4, settings.proxy_workers))
+        self._wake = threading.Event()
+        self._stop = threading.Event()
+        self._threads: list[threading.Thread] = []
+        self._lock = threading.Lock()
+        self._in_flight: set[str] = set()
+        self._failed: set[str] = set()
+
+    def start(self) -> None:
+        if any(t.is_alive() for t in self._threads):
+            return
+        self._stop.clear()
+        self._threads = [
+            threading.Thread(target=self._loop, name=f"vp-proxy-{i}", daemon=True)
+            for i in range(self.workers)
+        ]
+        for t in self._threads:
+            t.start()
+        self._wake.set()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._wake.set()
+        for t in self._threads:
+            t.join(timeout=10)
+
+    def notify(self) -> None:
+        self._wake.set()
+
+    def _claim_next(self) -> str | None:
+        with self._lock, db_conn(self.settings.db_path) as con:
+            rows = con.execute(
+                "SELECT id FROM media_items WHERE proxy_relpath IS NULL "
+                "ORDER BY ingested_at DESC LIMIT 200"
+            ).fetchall()
+            for r in rows:
+                mid = str(r["id"])
+                if mid in self._in_flight or mid in self._failed:
+                    continue
+                self._in_flight.add(mid)
+                return mid
+        return None
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            mid = self._claim_next()
+            if mid is None:
+                self._wake.wait(timeout=30.0)
+                self._wake.clear()
+                continue
+            try:
+                result = generate_proxy_for_media(self.settings, self.master_key, mid)
+            finally:
+                with self._lock:
+                    self._in_flight.discard(mid)
+            if result == "failed":
+                with self._lock:
+                    self._failed.add(mid)

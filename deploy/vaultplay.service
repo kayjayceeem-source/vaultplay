@@ -40,7 +40,20 @@ UMask=0077
 NoNewPrivileges=true
 ProtectSystem=strict
 PrivateTmp=true
-PrivateDevices=true
+# v0.2.2: allow GPU NVENC (h264_nvenc) with least privilege. PrivateDevices=true
+# hid /dev/nvidia*, forcing libx264. Keep a closed device policy and allow only
+# the standard pseudo devices plus the NVIDIA nodes NVENC needs.
+PrivateDevices=false
+DevicePolicy=closed
+DeviceAllow=/dev/null rw
+DeviceAllow=/dev/zero rw
+DeviceAllow=/dev/full rw
+DeviceAllow=/dev/random r
+DeviceAllow=/dev/urandom r
+DeviceAllow=/dev/nvidia0 rw
+DeviceAllow=/dev/nvidia1 rw
+DeviceAllow=/dev/nvidiactl rw
+DeviceAllow=/dev/nvidia-uvm rw
 ProtectHome=true
 ProtectKernelTunables=true
 ProtectKernelModules=true

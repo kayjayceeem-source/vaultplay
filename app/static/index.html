@@ -8,7 +8,7 @@
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%233b6ef6'/%3E%3Cpath d='M9 7v10l8-5-8-5z' fill='%23fff'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/static/styles.css">
 </head>
-<body>
+<body data-has-session="__VP_HAS_SESSION__">
 
   <!-- ============ Login Gate (unauthenticated) ============ -->
   <section class="login-gate" id="loginGate" aria-label="로그인">
@@ -72,6 +72,9 @@
         </button>
         <button class="nav-pill" type="button" data-view="collections" aria-pressed="false">컬렉션</button>
         <button class="nav-pill" type="button" data-view="history" aria-pressed="false">시청 기록</button>
+        <button class="nav-pill" type="button" data-view="jobs" aria-pressed="false">
+          작업 <span class="nav-count" id="jobsCount" hidden>0</span>
+        </button>
         <button class="nav-pill" type="button" data-view="trash" aria-pressed="false">
           휴지통 <span class="nav-count" id="trashCount" hidden>0</span>
         </button>
@@ -153,7 +156,17 @@
           </div>
         </div>
 
-        <div class="grid" id="grid" data-density="comfy"></div>
+        <div class="grid" id="grid" data-density="comfy">
+          <!-- Skeleton placeholders: visible on first paint for a signed-in session until /api/media resolves. -->
+          <div class="card skeleton-card" aria-hidden="true"><div class="poster skeleton-poster"></div><div class="skeleton-line"></div><div class="skeleton-line short"></div></div>
+          <div class="card skeleton-card" aria-hidden="true"><div class="poster skeleton-poster"></div><div class="skeleton-line"></div><div class="skeleton-line short"></div></div>
+          <div class="card skeleton-card" aria-hidden="true"><div class="poster skeleton-poster"></div><div class="skeleton-line"></div><div class="skeleton-line short"></div></div>
+          <div class="card skeleton-card" aria-hidden="true"><div class="poster skeleton-poster"></div><div class="skeleton-line"></div><div class="skeleton-line short"></div></div>
+          <div class="card skeleton-card" aria-hidden="true"><div class="poster skeleton-poster"></div><div class="skeleton-line"></div><div class="skeleton-line short"></div></div>
+          <div class="card skeleton-card" aria-hidden="true"><div class="poster skeleton-poster"></div><div class="skeleton-line"></div><div class="skeleton-line short"></div></div>
+          <div class="card skeleton-card" aria-hidden="true"><div class="poster skeleton-poster"></div><div class="skeleton-line"></div><div class="skeleton-line short"></div></div>
+          <div class="card skeleton-card" aria-hidden="true"><div class="poster skeleton-poster"></div><div class="skeleton-line"></div><div class="skeleton-line short"></div></div>
+        </div>
 
         <div class="empty-state" id="libraryEmpty" hidden>
           <p>표시할 영상이 없어요. 영상을 드래그해서 놓거나 업로드해 보세요.</p>
@@ -227,6 +240,23 @@
       </section>
 
       <!-- ============ Trash View ============ -->
+      <!-- ============ Jobs View (edit jobs + direct uploads only) ============ -->
+      <section class="view" id="view-jobs" aria-label="작업" hidden>
+        <div class="view-head jobs-view-head">
+          <div class="seg" role="group" aria-label="작업 상태 필터" id="jobsStatusFilter">
+            <button class="seg-btn" type="button" data-job-filter="all" aria-pressed="true">전체</button>
+            <button class="seg-btn" type="button" data-job-filter="active" aria-pressed="false">진행 중</button>
+            <button class="seg-btn" type="button" data-job-filter="done" aria-pressed="false">완료</button>
+            <button class="seg-btn" type="button" data-job-filter="failed" aria-pressed="false">실패</button>
+          </div>
+          <button class="pill-btn primary sm" id="jobsRetryAllBtn" type="button" hidden>실패 항목 모두 재시도</button>
+        </div>
+        <div class="jobs-list" id="jobsViewList"></div>
+        <div class="empty-state" id="jobsEmpty" hidden>
+          <p>표시할 작업이 없어요.</p>
+        </div>
+      </section>
+
       <section class="view" id="view-trash" aria-label="휴지통" hidden>
         <div class="view-head">
           <div class="view-head-text">
@@ -278,6 +308,7 @@
       </div>
       <div class="tray-head-right">
         <button class="tray-clear-btn" id="jobsTrayClear" type="button" hidden>지우기</button>
+        <button class="tray-clear-btn" id="jobsTrayOpenView" type="button" title="작업 탭 열기">작업 탭</button>
         <span class="tray-chev" aria-hidden="true">▾</span>
       </div>
     </div>
@@ -296,6 +327,8 @@
           <p id="playerMeta"></p>
         </div>
         <div class="player-top-actions">
+          <button class="pill-btn glass" id="playerQualityBtn" type="button" aria-pressed="false" title="재생 화질 전환 (프록시 / 원본)" hidden>프록시</button>
+          <a class="pill-btn glass" id="playerDownloadBtn" href="#" download aria-label="원본 다운로드" title="원본 다운로드">다운로드</a>
           <button class="pill-btn glass" id="playerEditBtn" type="button" aria-pressed="false">편집</button>
           <button class="pill-btn glass" id="playerExtrasBtn" type="button" aria-pressed="false">메모·프레임</button>
           <button class="icon-btn glass" id="playerFav" type="button" aria-label="즐겨찾기" aria-pressed="false">
@@ -309,6 +342,14 @@
 
       <div class="video-wrap">
         <video id="videoEl" playsinline preload="metadata"></video>
+
+        <div class="player-buffering" id="playerBuffering" role="status" aria-label="불러오는 중" hidden>
+          <span class="buffer-spinner" aria-hidden="true"></span>
+        </div>
+        <div class="player-error" id="playerError" role="alert" hidden>
+          <p id="playerErrorText">영상을 재생할 수 없어요.</p>
+          <button class="pill-btn primary sm" id="playerRetryBtn" type="button">다시 시도</button>
+        </div>
 
         <!-- Interactive Crop Overlay (strictly over video frame, pointer-events only on box/handles) -->
         <div class="crop-overlay" id="cropOverlay" hidden>
@@ -417,6 +458,13 @@
             <button class="pill-btn glass sm" id="editCropToggle" type="button" aria-pressed="false">크롭</button>
             <button class="pill-btn glass sm" id="editMuteToggle" type="button" aria-pressed="false">음소거</button>
             <button class="pill-btn glass sm" id="editPosterBtn" type="button" title="현재 프레임을 대표 썸네일로 저장">대표 썸네일</button>
+            <label class="edit-quality" title="편집 결과 화질 (항상 원본 영상에서 출력)">화질
+              <select id="editQuality" aria-label="편집 화질">
+                <option value="original" selected>원본 화질(기본)</option>
+                <option value="high">고화질</option>
+                <option value="balanced">용량 절약</option>
+              </select>
+            </label>
           </div>
 
           <div class="edit-save-group">

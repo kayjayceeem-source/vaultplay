@@ -48,6 +48,7 @@
     const trimModeBtn = document.getElementById("editTrimMode");
     const saveCopyBtn = document.getElementById("editSaveCopy");
     const saveReplaceBtn = document.getElementById("editSaveReplace");
+    const qualitySel = document.getElementById("editQuality");
     const replaceWarnEl = document.getElementById("editReplaceWarn");
     const cancelBtn = document.getElementById("editCancelBtn");
     const submitBtn = document.getElementById("editSubmitBtn");
@@ -502,6 +503,7 @@
         mute: st.mute,
         trim_mode: st.trimMode,
         save_mode: st.saveMode,
+        quality: qualitySel ? qualitySel.value : "original",
       };
       if (trimmed) {
         payload.trim_start = Number(st.trimStart.toFixed(3));

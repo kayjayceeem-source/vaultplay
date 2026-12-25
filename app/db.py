@@ -211,12 +211,113 @@ def db_conn(db_path: Path) -> Iterator[sqlite3.Connection]:
         con.close()
 
 
+def _quote_ident(name: str) -> str:
+    """Quote a SQLite identifier read from the schema itself."""
+    return '"' + name.replace('"', '""') + '"'
+
+
+def _relax_source_sha256_not_null(db_path: Path) -> None:
+    """Rebuild media_items when a pre-v0.2.0 DB still has source_sha256 NOT NULL.
+
+    v0.1.x created `source_sha256 TEXT NOT NULL DEFAULT ''`; v0.2.0 stores NULL
+    for edited copies, which then fails with an IntegrityError. SQLite cannot
+    drop NOT NULL in place, so copy every row into a rebuilt table atomically.
+    Runs on its own connection because PRAGMA foreign_keys cannot change inside
+    a transaction.
+    """
+    con = sqlite3.connect(str(db_path), timeout=15.0, isolation_level=None)
+    con.row_factory = sqlite3.Row
+    try:
+        info = con.execute("PRAGMA table_info(media_items)").fetchall()
+        sha = next((r for r in info if str(r["name"]) == "source_sha256"), None)
+        if sha is None or int(sha["notnull"]) == 0:
+            return
+        columns = [str(r["name"]) for r in info]
+        defs: list[str] = []
+        for r in info:
+            name = str(r["name"])
+            decl = f"{_quote_ident(name)} {r['type'] or ''}".strip()
+            if int(r["pk"]):
+                decl += " PRIMARY KEY"
+            elif int(r["notnull"]) and name != "source_sha256":
+                decl += " NOT NULL"
+            if r["dflt_value"] is not None and name != "source_sha256":
+                decl += f" DEFAULT {r['dflt_value']}"
+            defs.append(decl)
+        # Keep every declared foreign key (owner, parent) exactly as before.
+        for fk in con.execute("PRAGMA foreign_key_list(media_items)").fetchall():
+            target = f"REFERENCES {_quote_ident(str(fk['table']))}({_quote_ident(str(fk['to']))})"
+            if fk["on_delete"] and str(fk["on_delete"]) != "NO ACTION":
+                target += f" ON DELETE {fk['on_delete']}"
+            if fk["on_update"] and str(fk["on_update"]) != "NO ACTION":
+                target += f" ON UPDATE {fk['on_update']}"
+            col = str(fk["from"])
+            for i, r in enumerate(info):
+                if str(r["name"]) == col:
+                    defs[i] += " " + target
+        index_sql = [
+            str(r["sql"])
+            for r in con.execute(
+                "SELECT sql FROM sqlite_master WHERE type = 'index' "
+                "AND tbl_name = 'media_items' AND sql IS NOT NULL"
+            ).fetchall()
+        ]
+        col_list = ", ".join(_quote_ident(c) for c in columns)
+
+        con.execute("PRAGMA foreign_keys=OFF")
+        try:
+            con.execute("BEGIN IMMEDIATE")
+            con.execute("DROP TABLE IF EXISTS media_items__mig")
+            con.execute("CREATE TABLE media_items__mig (" + ", ".join(defs) + ")")
+            con.execute(
+                f"INSERT INTO media_items__mig ({col_list}) "
+                f"SELECT {col_list} FROM media_items"
+            )
+            before = con.execute("SELECT COUNT(*) FROM media_items").fetchone()[0]
+            after = con.execute("SELECT COUNT(*) FROM media_items__mig").fetchone()[0]
+            if before != after:
+                raise RuntimeError("media_items migration row count mismatch")
+            con.execute("DROP TABLE media_items")
+            con.execute("ALTER TABLE media_items__mig RENAME TO media_items")
+            for sql in index_sql:
+                con.execute(sql)
+            con.execute("COMMIT")
+        except Exception:
+            if con.in_transaction:
+                con.execute("ROLLBACK")
+            raise
+        finally:
+            con.execute("PRAGMA foreign_keys=ON")
+        problems = con.execute("PRAGMA foreign_key_check").fetchall()
+        if problems:
+            raise RuntimeError("media_items migration left foreign key violations")
+    finally:
+        con.close()
+
+
+def _ensure_source_sha256_unique_index(con: sqlite3.Connection) -> None:
+    """Partial unique index on non-NULL hashes; skipped if legacy duplicates exist."""
+    dup = con.execute(
+        "SELECT 1 FROM media_items WHERE source_sha256 IS NOT NULL "
+        "GROUP BY source_sha256 HAVING COUNT(*) > 1 LIMIT 1"
+    ).fetchone()
+    if dup is None:
+        con.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_media_source_sha256_unique "
+            "ON media_items(source_sha256) WHERE source_sha256 IS NOT NULL"
+        )
+
+
 def _migrate_schema(con: sqlite3.Connection) -> None:
     """Apply non-destructive idempotent migrations for pre-v0.2.0 databases."""
     cols = {
         str(r["name"])
         for r in con.execute("PRAGMA table_info(media_items)").fetchall()
     }
+    if "proxy_relpath" not in cols:
+        con.execute("ALTER TABLE media_items ADD COLUMN proxy_relpath TEXT")
+    if "proxy_size_bytes" not in cols:
+        con.execute("ALTER TABLE media_items ADD COLUMN proxy_size_bytes INTEGER")
     if "parent_media_id" not in cols:
         con.execute(
             "ALTER TABLE media_items ADD COLUMN parent_media_id TEXT "
@@ -269,4 +370,8 @@ def init_db(db_path: Path) -> None:
     """Create schema tables, indexes, and non-destructive migrations idempotently."""
     with db_conn(db_path) as con:
         con.executescript(SCHEMA_SQL)
+    # Table rebuild needs foreign_keys=OFF, so it uses a dedicated connection.
+    _relax_source_sha256_not_null(db_path)
+    with db_conn(db_path) as con:
         _migrate_schema(con)
+        _ensure_source_sha256_unique_index(con)

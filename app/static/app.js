@@ -180,6 +180,8 @@
     historyList.textContent = "";
     appShell.hidden = true;
     loginGate.hidden = false;
+    document.body.dataset.hasSession = "0";
+    document.documentElement.dataset.hasSession = "0";
     loginPassword.value = "";
   }
 
@@ -198,6 +200,8 @@
     state.user = user;
     loginGate.hidden = true;
     appShell.hidden = false;
+    document.body.dataset.hasSession = "1";
+    document.documentElement.dataset.hasSession = "1";
     applyAdminNav();
     applyHashView();
     jobsTray.syncActiveOnLogin();
@@ -237,6 +241,7 @@
       if (!opts || !opts.keepToast) {
         hideToast();
       }
+      // Keep the grid DOM (and cached thumbnails) intact; only refresh progress bars.
       renderActiveGrid();
     },
     onToast: showToast,
@@ -248,6 +253,9 @@
     },
     onOpenMedia: function (mediaId) {
       openMediaById(mediaId);
+    },
+    onOpenJobsView: function () {
+      switchView("jobs");
     },
     onToast: showToast,
   });
@@ -295,7 +303,7 @@
   }
 
   function switchView(viewName) {
-    const views = ["library", "edited", "collections", "history", "trash"];
+    const views = ["library", "edited", "collections", "history", "jobs", "trash"];
     if (views.indexOf(viewName) < 0) {
       viewName = "library";
     }
@@ -312,6 +320,7 @@
     if (viewName === "collections") loadCollections();
     if (viewName === "history") loadHistory();
     if (viewName === "trash") loadTrashMedia();
+    if (viewName === "jobs") jobsTray.renderJobsView();
   }
 
   function renderActiveGrid() {
@@ -330,6 +339,9 @@
         state.favoriteOnly = chip.type === "favorite";
         state.channel = chip.type === "channel" ? chip.value : "";
         state.tag = chip.type === "tag" ? chip.value : "";
+        grid._vpGrid = null;
+        grid.textContent = "";
+        showGridSkeleton(grid);
         loadMedia();
       },
     });
@@ -558,6 +570,21 @@
     }
   }
 
+  function showGridSkeleton(target) {
+    if (target.querySelector(".card:not(.skeleton-card)")) return;
+    if (target.querySelector(".skeleton-card")) return;
+    target._vpGrid = null;
+    for (let i = 0; i < 8; i += 1) {
+      const card = document.createElement("div");
+      card.className = "card skeleton-card";
+      card.setAttribute("aria-hidden", "true");
+      const poster = document.createElement("div");
+      poster.className = "poster skeleton-poster";
+      card.appendChild(poster);
+      target.appendChild(card);
+    }
+  }
+
   async function loadMedia() {
     const res = await window.VP_API.listMedia({
       q: state.query,
@@ -701,6 +728,9 @@
       document.querySelectorAll("[data-scope]").forEach(function (b) {
         b.setAttribute("aria-pressed", b.dataset.scope === state.scope ? "true" : "false");
       });
+      grid._vpGrid = null;
+      grid.textContent = "";
+      showGridSkeleton(grid);
       loadMedia();
     });
   });
@@ -839,6 +869,9 @@
       });
       sortMenu.hidden = true;
       sortBtn.setAttribute("aria-expanded", "false");
+      grid._vpGrid = null;
+      grid.textContent = "";
+      showGridSkeleton(grid);
       loadMedia();
     });
   });

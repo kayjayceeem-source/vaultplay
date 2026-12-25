@@ -24,6 +24,7 @@ from .auth import utc_now_iso
 from .config import Settings, make_private_tempdir
 from .crypto import decrypt_range, encrypt_file, read_header
 from .db import db_conn
+from .proxy import proxy_asset_id
 from .ingest import (
     asset_path,
     av1_input_decoder_args,
@@ -87,6 +88,8 @@ class EditParams:
     mute: bool = False
     save_mode: str = "copy"
     title: str | None = None
+    # Output fidelity: original (crf 16, default) | high (crf 20) | balanced (crf 24).
+    quality: str = "original"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -100,6 +103,7 @@ class EditParams:
             "mute": self.mute,
             "save_mode": self.save_mode,
             "title": self.title,
+            "quality": self.quality,
         }
 
 
@@ -165,6 +169,10 @@ def validate_edit_params(raw: dict[str, Any], duration_sec: float) -> EditParams
                 h=min(ch, 1.0 - cy),
             )
 
+    quality = str(raw.get("quality") or "original").strip().lower()
+    if quality not in QUALITY_CRF:
+        raise ValueError("화질은 original, high, balanced 중 하나여야 합니다.")
+
     title_raw = raw.get("title")
     title = str(title_raw).strip()[:240] if title_raw is not None and str(title_raw).strip() else None
 
@@ -193,7 +201,12 @@ def validate_edit_params(raw: dict[str, Any], duration_sec: float) -> EditParams
         mute=mute,
         save_mode=save_mode,
         title=title,
+        quality=quality,
     )
+
+
+# x264 CRF (and NVENC CQ) per editor quality choice.
+QUALITY_CRF = {"original": 16, "high": 20, "balanced": 24}
 
 
 def _decrypt_to_file(
@@ -267,11 +280,14 @@ def _build_ffmpeg_command(
 ) -> tuple[list[str], bool]:
     """Construct the optimal 4K-safe ffmpeg command (returns (cmd, used_nvenc))."""
     has_trim = params.trim_start is not None and params.trim_end is not None
+    # Non-original quality always re-encodes so the chosen CRF is actually applied.
     needs_reencode = (
         params.flip_h
         or params.flip_v
         or params.crop is not None
         or (has_trim and params.trim_mode != "lossless")
+        or params.quality != "original"
+        or (params.rotate != 0 and params.quality != "original")
     )
 
     cmd = ["ffmpeg", "-y", "-v", "error", "-progress", "pipe:1", "-nostats"]
@@ -336,7 +352,7 @@ def _build_ffmpeg_command(
         cmd.extend([
             "-c:v", "h264_nvenc",
             "-preset", "p4",
-            "-cq", "20",
+            "-cq", str(QUALITY_CRF.get(params.quality, 16)),
             "-pix_fmt", "yuv420p",
             "-avoid_negative_ts", "make_zero",
             "-movflags", "+faststart",
@@ -345,7 +361,7 @@ def _build_ffmpeg_command(
         cmd.extend([
             "-c:v", "libx264",
             "-preset", "veryfast",
-            "-crf", "20",
+            "-crf", str(QUALITY_CRF.get(params.quality, 16)),
             "-pix_fmt", "yuv420p",
             "-threads", str(max(1, ffmpeg_threads)),
             "-avoid_negative_ts", "make_zero",
@@ -627,6 +643,71 @@ class EditWorker:
 
         with self._lock:
             fut = self._pool.submit(self._run_job, job_id, owner_id, media_id, params)
+            self._futures[job_id] = fut
+        return job_dict
+
+    def retry_job(self, owner_id: int, job_id: str) -> dict[str, Any]:
+        """Re-queue a failed or canceled edit job from its stored parameters.
+
+        Raises LookupError (unknown job / source gone), ValueError (job is
+        queued, running, or done, or stored params invalid), EditQueueFull.
+        """
+        with db_conn(self.settings.db_path) as con:
+            row = con.execute(
+                "SELECT id, status, source_media_id, params_json FROM edit_jobs "
+                "WHERE id = ? AND owner_id = ?",
+                (job_id, owner_id),
+            ).fetchone()
+        if row is None:
+            raise LookupError("편집 작업을 찾을 수 없습니다.")
+        status = str(row["status"])
+        if status not in ("failed", "canceled"):
+            raise ValueError("실패하거나 취소된 작업만 다시 시도할 수 있습니다.")
+        source_media_id = row["source_media_id"]
+        if not source_media_id:
+            raise LookupError("원본 영상이 삭제되어 다시 시도할 수 없습니다.")
+        with db_conn(self.settings.db_path) as con:
+            src = con.execute(
+                "SELECT duration_sec FROM media_items "
+                "WHERE id = ? AND owner_id = ? AND deleted_at IS NULL",
+                (str(source_media_id), owner_id),
+            ).fetchone()
+        if src is None:
+            raise LookupError("원본 영상이 삭제되어 다시 시도할 수 없습니다.")
+        try:
+            raw = json.loads(str(row["params_json"] or "{}"))
+        except json.JSONDecodeError as exc:
+            raise ValueError("저장된 편집 설정을 읽을 수 없습니다.") from exc
+        params = validate_edit_params(raw, float(src["duration_sec"] or 0.0))
+
+        now = utc_now_iso()
+        with self._lock, db_conn(self.settings.db_path) as con:
+            active = con.execute(
+                "SELECT COUNT(*) FROM edit_jobs "
+                "WHERE owner_id = ? AND status IN ('queued', 'running')",
+                (owner_id,),
+            ).fetchone()[0]
+            if int(active) >= self.settings.max_user_edit_jobs:
+                raise EditQueueFull(
+                    f"진행 중인 편집 작업이 너무 많습니다 (최대 {self.settings.max_user_edit_jobs}개). "
+                    "작업이 끝난 뒤 다시 시도해 주세요."
+                )
+            # Guard against a concurrent retry of the same job.
+            cur = con.execute(
+                "UPDATE edit_jobs SET status = 'queued', progress = 0, error = '', "
+                "result_media_id = NULL, updated_at = ? "
+                "WHERE id = ? AND owner_id = ? AND status IN ('failed', 'canceled')",
+                (now, job_id, owner_id),
+            )
+            if cur.rowcount == 0:
+                raise ValueError("이미 다시 시도 중인 작업입니다.")
+            self._canceled.discard(job_id)
+
+        job_dict = self._fetch_job_dict(job_id, owner_id)
+        assert job_dict is not None
+        self._notify(owner_id, job_dict)
+        with self._lock:
+            fut = self._pool.submit(self._run_job, job_id, owner_id, str(source_media_id), params)
             self._futures[job_id] = fut
         return job_dict
 
@@ -944,12 +1025,18 @@ class EditWorker:
                     asset_path(vault_dir, str(src["thumb_asset_id"])),
                     asset_path(vault_dir, str(src["preview_asset_id"])),
                 ]
+                # The streaming proxy was made from the old original; drop it and
+                # let the background proxy worker rebuild from the new content.
+                old_proxy_aid = proxy_asset_id(src["proxy_relpath"] if "proxy_relpath" in src.keys() else None)
+                if old_proxy_aid:
+                    old_assets_to_unlink.append(asset_path(vault_dir, old_proxy_aid))
                 with db_conn(self.settings.db_path) as con:
                     cur = con.execute(
                         "UPDATE media_items SET "
                         "duration_sec = ?, width = ?, height = ?, fps = ?, codec = ?, "
                         "mime_type = ?, plain_size = ?, video_asset_id = ?, "
-                        "thumb_asset_id = ?, preview_asset_id = ?, edited_at = ? "
+                        "thumb_asset_id = ?, preview_asset_id = ?, edited_at = ?, "
+                        "proxy_relpath = NULL, proxy_size_bytes = NULL "
                         "WHERE id = ? AND owner_id = ? AND deleted_at IS NULL",
                         (
                             out_probe.duration_sec,

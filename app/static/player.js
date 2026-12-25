@@ -43,6 +43,73 @@
     const resumeText = document.getElementById("resumeText");
     const resumeApplyBtn = document.getElementById("resumeApplyBtn");
     const resumeDismissBtn = document.getElementById("resumeDismissBtn");
+    const bufferingEl = document.getElementById("playerBuffering");
+    const errorEl = document.getElementById("playerError");
+    const errorText = document.getElementById("playerErrorText");
+    const retryBtn = document.getElementById("playerRetryBtn");
+    const downloadBtn = document.getElementById("playerDownloadBtn");
+    const qualityBtn = document.getElementById("playerQualityBtn");
+
+    // "proxy" (720p, default when available) or "original".
+    let qualityPref = "proxy";
+    let warmedNextId = null;
+
+    function thumbFor(item) {
+      if (window.VP_VIEWS && window.VP_VIEWS.thumbSrc) return window.VP_VIEWS.thumbSrc(item);
+      return item.thumb_url;
+    }
+
+    function setBuffering(on) {
+      if (bufferingEl) bufferingEl.hidden = !on;
+    }
+
+    function showError(message) {
+      setBuffering(false);
+      if (errorText) errorText.textContent = message;
+      if (errorEl) errorEl.hidden = false;
+    }
+
+    function hideError() {
+      if (errorEl) errorEl.hidden = true;
+    }
+
+    function streamUrlFor(item) {
+      const base = "/api/media/" + encodeURIComponent(item.id) + "/stream";
+      return base + (qualityPref === "original" ? "?quality=original" : "?quality=proxy");
+    }
+
+    function syncQualityBtn(item) {
+      if (!qualityBtn) return;
+      qualityBtn.hidden = !(item && item.has_proxy);
+      const original = qualityPref === "original";
+      qualityBtn.textContent = original ? "원본" : "720p";
+      qualityBtn.setAttribute("aria-pressed", original ? "true" : "false");
+    }
+
+    function startPlayback() {
+      const p = video.play();
+      if (p && typeof p.catch === "function") {
+        p.catch(function (err) {
+          // Autoplay blocks and aborts from a new load are not playback failures.
+          if (err && (err.name === "AbortError" || err.name === "NotAllowedError")) return;
+          showError("영상을 재생하지 못했어요. 다시 시도해 주세요.");
+        });
+      }
+    }
+
+    // Warm only the first bytes of the next queue item, after current canplay.
+    function warmNextItem() {
+      const next = queue[currentIdx + 1];
+      if (!next || warmedNextId === next.id) return;
+      warmedNextId = next.id;
+      fetch("/api/media/" + encodeURIComponent(next.id) + "/stream", {
+        credentials: "same-origin",
+        headers: { Range: "bytes=0-1" },
+        priority: "low",
+      }).then(function (r) {
+        if (r.body && r.body.cancel) r.body.cancel();
+      }).catch(function () {});
+    }
 
     let queue = [];
     let currentIdx = -1;
@@ -69,8 +136,10 @@
         li.dataset.index = String(idx);
 
         const img = document.createElement("img");
-        img.src = item.thumb_url;
+        img.src = thumbFor(item);
         img.alt = "";
+        img.loading = "lazy";
+        img.decoding = "async";
         li.appendChild(img);
 
         const txt = document.createElement("div");
@@ -128,7 +197,18 @@
         resumeBanner.hidden = false;
       }
 
-      video.src = item.stream_url;
+      if (window.VP_VIEWS && window.VP_VIEWS.stopAllHoverPreviews) {
+        window.VP_VIEWS.stopAllHoverPreviews();
+      }
+      hideError();
+      setBuffering(true);
+      // Poster = already-cached thumbnail, so the stage never flashes black.
+      video.poster = thumbFor(item);
+      if (downloadBtn) {
+        downloadBtn.href = "/api/media/" + encodeURIComponent(item.id) + "/download";
+      }
+      syncQualityBtn(item);
+      video.src = streamUrlFor(item);
       video.playbackRate = SPEEDS[speedIdx];
       speedBtn.textContent = SPEEDS[speedIdx].toFixed(2).replace(/0$/, "") + "x";
       timeCur.textContent = "0:00";
@@ -136,8 +216,14 @@
       seekSlider.value = "0";
       seekSlider.max = String(item.duration_sec || 100);
       video.load();
-      video.play().catch(function () {});
+      startPlayback();
       renderQueue();
+      // Prefetch neighbor metadata/comments (lightweight JSON only).
+      if (window.VP_VIEWS && window.VP_VIEWS.prefetchMediaMeta) {
+        [idx - 1, idx + 1].forEach(function (n) {
+          if (n >= 0 && n < queue.length) window.VP_VIEWS.prefetchMediaMeta(queue[n].id);
+        });
+      }
       if (typeof hooks.onItemLoaded === "function") hooks.onItemLoaded(item);
     }
 
@@ -156,7 +242,10 @@
       saveProgress(true);
       video.pause();
       video.removeAttribute("src");
+      video.removeAttribute("poster");
       video.load();
+      setBuffering(false);
+      hideError();
       overlay.hidden = true;
       queueDrawer.hidden = true;
       shortcutsPop.hidden = true;
@@ -192,9 +281,81 @@
     }
 
     playToggleBtn.addEventListener("click", function () {
-      if (video.paused) video.play().catch(function () {});
+      if (video.paused) startPlayback();
       else video.pause();
     });
+
+    ["loadstart", "waiting", "stalled"].forEach(function (name) {
+      video.addEventListener(name, function () {
+        if (!overlay.hidden && !(errorEl && !errorEl.hidden)) setBuffering(true);
+      });
+    });
+    ["playing", "canplay", "pause", "error"].forEach(function (name) {
+      video.addEventListener(name, function () {
+        setBuffering(false);
+      });
+    });
+    video.addEventListener("canplay", warmNextItem);
+    video.addEventListener("error", function () {
+      if (!video.getAttribute("src")) return; // cleared on close
+      showError("영상을 불러오지 못했어요. 다시 시도하거나 원본으로 전환해 보세요.");
+    });
+    if (retryBtn) {
+      retryBtn.addEventListener("click", function () {
+        const item = currentItem();
+        if (!item) return;
+        const at = video.currentTime;
+        hideError();
+        setBuffering(true);
+        video.src = streamUrlFor(item);
+        video.load();
+        if (at > 0) video.currentTime = at;
+        startPlayback();
+      });
+    }
+    if (qualityBtn) {
+      qualityBtn.addEventListener("click", function () {
+        const item = currentItem();
+        if (!item) return;
+        qualityPref = qualityPref === "original" ? "proxy" : "original";
+        // Snapshot playback state BEFORE swapping src so the switch is seamless.
+        const at = video.currentTime;
+        const wasPlaying = !video.paused;
+        const rate = video.playbackRate;
+        const wasMuted = video.muted;
+        const vol = video.volume;
+        hideError();
+        setBuffering(true);
+        syncQualityBtn(item);
+        // Keep the current frame visible: freeze it as the poster while loading.
+        try {
+          if (video.videoWidth > 0 && video.readyState >= 2) {
+            const canvas = document.createElement("canvas");
+            canvas.width = video.videoWidth;
+            canvas.height = video.videoHeight;
+            canvas.getContext("2d").drawImage(video, 0, 0);
+            video.poster = canvas.toDataURL("image/jpeg", 0.85);
+          }
+        } catch (_err) {
+          video.poster = thumbFor(item);
+        }
+        video.src = streamUrlFor(item);
+        video.load();
+        video.addEventListener("loadedmetadata", function restore() {
+          video.removeEventListener("loadedmetadata", restore);
+          video.playbackRate = rate;
+          video.muted = wasMuted;
+          video.volume = vol;
+          if (at > 0) video.currentTime = at;
+          if (wasPlaying) startPlayback();
+        });
+      });
+    }
+    if (downloadBtn) {
+      downloadBtn.addEventListener("click", function (ev) {
+        if (!currentItem()) ev.preventDefault();
+      });
+    }
     skipBackBtn.addEventListener("click", function () {
       skip(-10);
     });
@@ -295,7 +456,7 @@
         close();
       } else if (ev.key === " " || ev.key === "k" || ev.key === "K") {
         ev.preventDefault();
-        if (video.paused) video.play().catch(function () {});
+        if (video.paused) startPlayback();
         else video.pause();
       } else if (ev.key === "ArrowLeft" || ev.key === "j" || ev.key === "J") {
         ev.preventDefault();
