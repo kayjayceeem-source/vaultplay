@@ -179,8 +179,11 @@
     logout: function () {
       return request("/api/auth/logout", { method: "POST" });
     },
-    listMedia: function (params) {
-      return request("/api/v1/media" + qs(params));
+    listMedia: function (params, options) {
+      return request("/api/v1/media" + qs(params), options);
+    },
+    getMedia: function (id) {
+      return request("/api/media/" + encodeURIComponent(id));
     },
     patchMedia: function (id, patch) {
       return request("/api/media/" + encodeURIComponent(id), {

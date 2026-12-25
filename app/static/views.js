@@ -3,6 +3,23 @@
   "use strict";
 
   var activePreviewVid = null;
+  // Hover previews are tracked so a re-render, view switch, or logout can stop them.
+  var hoverTimers = new Set();
+  var previewVids = new Set();
+
+  function clearHoverPreviews() {
+    hoverTimers.forEach(function (id) { clearTimeout(id); });
+    hoverTimers.clear();
+    previewVids.forEach(function (vid) {
+      vid.classList.remove("playing");
+      try { vid.pause(); } catch (_e) {}
+      vid.removeAttribute("src");
+      try { vid.load(); } catch (_e) {}
+      if (vid.parentNode) vid.parentNode.removeChild(vid);
+    });
+    previewVids.clear();
+    activePreviewVid = null;
+  }
 
   function fmtDur(sec) {
     var s = Math.max(0, Math.floor(Number(sec) || 0));
@@ -26,6 +43,7 @@
     opts = opts || {};
     var selectedIds = opts.selectedIds || new Set();
     var isTrash = !!opts.isTrash;
+    clearHoverPreviews();
     gridEl.textContent = "";
 
     items.forEach(function (item, idx) {
@@ -56,7 +74,10 @@
       var previewVid = null;
       if (!isTrash && item.preview_url) {
         wrap.addEventListener("pointerenter", function () {
+          clearTimeout(hoverTimer);
+          hoverTimers.delete(hoverTimer);
           hoverTimer = setTimeout(function () {
+            hoverTimers.delete(hoverTimer);
             if (activePreviewVid && activePreviewVid !== previewVid) stopPreview(activePreviewVid);
             if (!previewVid) {
               previewVid = document.createElement("video");
@@ -66,6 +87,7 @@
               previewVid.playsInline = true;
               previewVid.preload = "none";
               wrap.insertBefore(previewVid, wrap.children[1] || null);
+              previewVids.add(previewVid);
             }
             var variant = window.VP_GALLERY_ZOOM ? window.VP_GALLERY_ZOOM.previewVariant() : "sm";
             previewVid.src = item.preview_url + "?v=" + variant;
@@ -74,9 +96,11 @@
               if (previewVid) previewVid.classList.add("playing");
             }).catch(function () {});
           }, 220);
+          hoverTimers.add(hoverTimer);
         });
         wrap.addEventListener("pointerleave", function () {
           clearTimeout(hoverTimer);
+          hoverTimers.delete(hoverTimer);
           stopPreview(previewVid);
         });
       }
@@ -283,6 +307,7 @@
 
   window.VP_VIEWS = {
     renderMediaGrid: renderMediaGrid,
+    clearHoverPreviews: clearHoverPreviews,
     renderCollectionsGrid: renderCollectionsGrid,
     renderFramesGallery: renderFramesGallery,
   };

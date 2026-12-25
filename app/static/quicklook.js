@@ -4,7 +4,9 @@
 
   var MIN_DOCK_CAP = 5;
   var MIN_DOCK_VISIBLE = 3;
-  var SESSION_STORE_KEY = "vp_min_edits_v1";
+  // Minimized edits are scoped per user so a later login in the same tab never sees them.
+  var SESSION_STORE_PREFIX = "vp_min_edits_v1:";
+  var LEGACY_SESSION_STORE_KEY = "vp_min_edits_v1";
 
   var CROP_RATIOS = [
     { id: "free", label: "자유", ratio: null },
@@ -251,21 +253,81 @@
     var minimizedEdits = [];
     var dockExpanded = false;
 
-    function loadMinimizedEdits() {
+    var dockUserId = null; // set by app.js after login; null means nothing is persisted or shown
+
+    function removeLegacyMinimizedKey() {
+      try { sessionStorage.removeItem(LEGACY_SESSION_STORE_KEY); } catch (_e) {}
+    }
+
+    // Remove minimized-edit entries of every user (used when nobody is signed in).
+    function removeAllMinimizedKeys() {
       try {
-        var raw = sessionStorage.getItem(SESSION_STORE_KEY);
-        var arr = raw ? JSON.parse(raw) : [];
-        if (Array.isArray(arr)) minimizedEdits = arr;
+        var doomed = [];
+        for (var i = 0; i < sessionStorage.length; i++) {
+          var k = sessionStorage.key(i);
+          if (k && (k === LEGACY_SESSION_STORE_KEY || k.indexOf(SESSION_STORE_PREFIX) === 0)) doomed.push(k);
+        }
+        doomed.forEach(function (k) { sessionStorage.removeItem(k); });
       } catch (_e) {}
+    }
+
+    // Keep only the fields the dock and restore need (no full media object / metadata).
+    function minimalSnapshot(s, userId) {
+      return {
+        userId: String(userId),
+        mediaId: s.mediaId,
+        title: s.title || "편집 중",
+        thumbUrl: s.thumbUrl || "",
+        currentTime: Number(s.currentTime) || 0,
+        editState: s.editState || null,
+        summary: s.summary || "",
+        savedAt: s.savedAt || "",
+      };
+    }
+
+    function loadMinimizedEdits() {
+      minimizedEdits = [];
+      removeLegacyMinimizedKey();
+      if (dockUserId === null) return;
+      try {
+        var raw = sessionStorage.getItem(SESSION_STORE_PREFIX + dockUserId);
+        var arr = raw ? JSON.parse(raw) : [];
+        if (!Array.isArray(arr)) return;
+        minimizedEdits = arr
+          .filter(function (s) {
+            return s && s.mediaId && String(s.userId) === String(dockUserId);
+          })
+          .map(function (s) { return minimalSnapshot(s, dockUserId); });
+      } catch (_e) {
+        minimizedEdits = [];
+      }
     }
 
     function saveMinimizedEdits() {
+      if (dockUserId === null) return;
+      removeLegacyMinimizedKey();
       try {
-        sessionStorage.setItem(SESSION_STORE_KEY, JSON.stringify(minimizedEdits));
+        sessionStorage.setItem(SESSION_STORE_PREFIX + dockUserId, JSON.stringify(minimizedEdits));
       } catch (_e) {}
     }
 
-    loadMinimizedEdits();
+    // Called on login / session restore with the authenticated user's id.
+    function bindDockUser(userId) {
+      dockUserId = (userId === null || userId === undefined) ? null : String(userId);
+      loadMinimizedEdits();
+      renderMinDock();
+    }
+
+    // Called on logout / 401 / login screen: drop this tab's minimized edits and close viewers.
+    function clearDockSession() {
+      removeAllMinimizedKeys();
+      dockUserId = null;
+      minimizedEdits = [];
+      dockExpanded = false;
+      closeCompletely();
+      renderMinDock();
+      if (minDock) minDock.textContent = "";
+    }
 
     function closePopovers() {
       if (overflowMenu) overflowMenu.hidden = true;
@@ -647,8 +709,8 @@
         editState: JSON.parse(JSON.stringify(editState)),
         summary: summarizeEdit(editState, dur),
         savedAt: new Date().toISOString(),
-        media: currentMedia,
       };
+      snap = minimalSnapshot(snap, dockUserId);
 
       minimizedEdits = minimizedEdits.filter(function (s) { return s.mediaId !== snap.mediaId; });
       minimizedEdits.unshift(snap);
@@ -683,13 +745,10 @@
       var openWith = function (m) {
         openVideo(m, { enterEdit: true, editState: snap.editState, currentTime: snap.currentTime || 0 });
       };
-      if (snap.media && snap.media.stream_url) {
-        openWith(snap.media);
-      } else {
-        window.VP_API.getMedia(snap.mediaId).then(openWith).catch(function () {
-          if (typeof hooks.onToast === "function") hooks.onToast("영상을 불러오지 못했습니다", true);
-        });
-      }
+      // Snapshots no longer carry the media object; always fetch fresh metadata.
+      window.VP_API.getMedia(snap.mediaId).then(openWith).catch(function () {
+        if (typeof hooks.onToast === "function") hooks.onToast("영상을 불러오지 못했습니다", true);
+      });
     }
 
     function renderMinDock() {
@@ -1535,6 +1594,8 @@
       close: closeCompletely,
       getMode: function () { return mode; },
       getMinimizedCount: function () { return minimizedEdits.length; },
+      bindUser: bindDockUser,
+      clearSession: clearDockSession,
       computeLockedCropBox: computeLockedCropBox,
     };
   }

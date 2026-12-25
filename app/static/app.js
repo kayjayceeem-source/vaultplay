@@ -70,6 +70,10 @@
     collections: [],
     activeCollection: null, // null | { id, name } | "__frames__"
     frames: [],
+    user: null,
+    minimizedEdits: [],
+    editDrafts: [],
+    editJobs: [],
     selectedIds: new Set(),
     lastSelectedIdx: -1,
   };
@@ -488,6 +492,19 @@
     });
   }
 
+  // Monotonic sequence + AbortController: a newer list request cancels the previous
+  // one, and a slow stale response can never overwrite the latest list.
+  var mediaLoadSeq = 0;
+  var mediaLoadAbort = null;
+
+  function cancelMediaLoad() {
+    mediaLoadSeq++;
+    if (mediaLoadAbort) {
+      mediaLoadAbort.abort();
+      mediaLoadAbort = null;
+    }
+  }
+
   function loadMediaView() {
     var params = {
       sort: state.sort,
@@ -498,10 +515,17 @@
     var q = [state.search, state.keywordQuery].filter(Boolean).join(" ").trim();
     if (q) params.q = q;
 
-    return window.VP_API.listMedia(params).then(function (res) {
+    cancelMediaLoad();
+    var seq = mediaLoadSeq;
+    var controller = typeof AbortController === "function" ? new AbortController() : null;
+    mediaLoadAbort = controller;
+
+    return window.VP_API.listMedia(params, controller ? { signal: controller.signal } : undefined).then(function (res) {
+      if (seq !== mediaLoadSeq) return;
       state.items = res.items || [];
       renderCurrentMediaGrid();
     }).catch(function (err) {
+      if (seq !== mediaLoadSeq || (err && err.name === "AbortError")) return;
       showToast(err.message || "목록을 불러오지 못했습니다", true);
     });
   }
@@ -602,6 +626,8 @@
 
   function switchView(nextView) {
     state.view = nextView;
+    if (window.VP_VIEWS.clearHoverPreviews) window.VP_VIEWS.clearHoverPreviews();
+    if (nextView !== "library" && nextView !== "edited") cancelMediaLoad();
     clearSelection();
     closeMobileSidebar();
 
@@ -713,13 +739,37 @@
   }
 
   // ===== AUTH & BOOT =====
-  function showLogin() {
-    appShell.hidden = true;
-    loginView.hidden = false;
-    quickLook.close();
+  // Wipe every trace of the signed-in user's edit sessions from this browser tab.
+  function clearUserScopedState() {
+    cancelMediaLoad();
+    if (window.VP_VIEWS.clearHoverPreviews) window.VP_VIEWS.clearHoverPreviews();
+    quickLook.clearSession();
+    jobsMgr.clearSession();
+    state.user = null;
+    state.items = [];
+    state.trashItems = [];
+    state.collections = [];
+    state.frames = [];
+    state.minimizedEdits = [];
+    state.editDrafts = [];
+    state.editJobs = [];
+    clearSelection();
+    closeModal();
+    var dock = document.getElementById("minDock");
+    if (dock) dock.textContent = "";
   }
 
-  function enterApp() {
+  function showLogin() {
+    clearUserScopedState();
+    appShell.hidden = true;
+    loginView.hidden = false;
+  }
+
+  function enterApp(user) {
+    state.user = user || null;
+    var uid = user && user.id !== undefined ? user.id : null;
+    jobsMgr.bindUser(uid);
+    quickLook.bindUser(uid);
     loginView.hidden = true;
     appShell.hidden = false;
     initSidebar();
@@ -738,7 +788,7 @@
       window.VP_API.login(loginUsername.value.trim(), loginPassword.value).then(function (data) {
         if (data && data.csrf_token) window.VP_API.setCsrfToken(data.csrf_token);
         loginPassword.value = "";
-        enterApp();
+        enterApp(data && data.user);
       }).catch(function (err) {
         loginError.textContent = err.message || "로그인에 실패했습니다.";
         loginError.hidden = false;
@@ -754,6 +804,6 @@
 
   window.VP_API.me().then(function (data) {
     if (data && data.csrf_token) window.VP_API.setCsrfToken(data.csrf_token);
-    enterApp();
+    enterApp(data && data.user);
   }).catch(showLogin);
 })();

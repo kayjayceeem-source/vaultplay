@@ -305,11 +305,14 @@ def list_media(
         params.append(1 if favorite else 0)
 
     if aspect:
+        # Strict allow-list: unknown values are rejected instead of silently ignored.
         a = aspect.strip().lower()
-        if a in ("portrait", "9:16", "vertical"):
+        if a == "portrait":
             where.append("(m.height > m.width AND m.width > 0)")
-        elif a in ("landscape", "16:9", "horizontal"):
+        elif a == "landscape":
             where.append("(m.width >= m.height AND m.width > 0)")
+        else:
+            raise HTTPException(status_code=422, detail="aspect must be 'portrait' or 'landscape'")
 
     if q and q.strip():
         like = f"%{q.strip()}%"

@@ -116,3 +116,18 @@ def test_v023_frontend_invariants(vp_env):
     # LF 10 color theme swatches exist
     for accent in ("blue", "teal", "green", "lime", "yellow", "orange", "pink", "magenta", "purple", "black"):
         assert f'data-accent-pick="{accent}"' in html
+
+
+def test_media_aspect_rejects_unknown_values(vp_env):
+    """L1: aspect accepts only portrait/landscape (or empty); anything else is 422."""
+    client = vp_env["client"]
+    login_client(client)
+
+    assert client.get("/api/media?aspect=invalid").status_code == 422
+    assert client.get("/api/media", params={"aspect": "' OR 1=1--"}).status_code == 422
+    assert client.get("/api/media?aspect=9:16").status_code == 422
+
+    assert client.get("/api/media?aspect=portrait").status_code == 200
+    assert client.get("/api/media?aspect=landscape").status_code == 200
+    assert client.get("/api/media?aspect=").status_code == 200
+    assert client.get("/api/media").status_code == 200

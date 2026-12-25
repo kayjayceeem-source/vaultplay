@@ -75,6 +75,7 @@ def main() -> None:
         )
         init_db(settings.db_path)
         uid = create_user(settings.db_path, "kayjaycee", "VaultPass123!", is_admin=True)
+        create_user(settings.db_path, "vp_user_b", "VaultPassB456!", is_admin=False)
 
         # Create 6 diverse mock clips (landscape + 9:16 portrait) for gallery & 6-session dock overflow test
         specs = [
@@ -416,6 +417,96 @@ def main() -> None:
                 page.mouse.click(350, 400)
                 page.wait_for_timeout(180)
                 check("Mobile sidebar drawer closes on click outside", page.locator("#appShell.mobile-sidebar-open").count() == 0)
+
+                # 11. M1 regression: logout must not leak User A's minimized edits / drafts to the login screen or User B
+                page.set_viewport_size({"width": 1440, "height": 900})
+                page.click("#logoutBtn")
+                page.wait_for_selector("#loginView:not([hidden])")
+                page.fill("#loginUsername", "kayjaycee")
+                page.fill("#loginPassword", "VaultPass123!")
+                page.click("#loginSubmit")
+                page.wait_for_selector(".media-card", timeout=10000)
+                page.click('.sidebar-nav .nav-item[data-view="library"]')
+                page.wait_for_selector(".media-card")
+
+                # Seed a legacy unscoped key to prove it gets purged too
+                page.evaluate("() => { localStorage.setItem('vp_edit_drafts_v1', '[]'); sessionStorage.setItem('vp_min_edits_v1', '[]'); }")
+
+                for i in range(0, 6):
+                    page.locator(".media-card .card-act-btn[title='편집']").nth(i).click(force=True)
+                    page.wait_for_selector("#edToolsBar:not([hidden])")
+                    page.click("#edToolMute")
+                    page.click("#edMinBtn")
+                    page.wait_for_timeout(320)
+
+                a_dock = page.locator("#minDock .min-pill").count()
+                page.click('.sidebar-nav .nav-item[data-view="jobs"]')
+                page.wait_for_timeout(300)
+                a_drafts = page.locator('.job-row[data-job-kind="draft"]').count()
+                a_edits = page.locator('.job-row[data-job-kind="edit"]').count()
+                stored_a = page.evaluate("""() => {
+                    const keys = [];
+                    for (const st of [sessionStorage, localStorage]) {
+                        for (let i = 0; i < st.length; i++) {
+                            const k = st.key(i);
+                            if (k && (k.startsWith('vp_min_edits_v1') || k.startsWith('vp_edit_drafts_v1'))) keys.push(k);
+                        }
+                    }
+                    return keys;
+                }""")
+                scoped_ok = all(k.split(":", 1)[1].isdigit() for k in stored_a if ":" in k) and not any(k in ("vp_min_edits_v1", "vp_edit_drafts_v1") for k in stored_a)
+                check(
+                    "User A has minimized edits + 임시저장 draft stored under user-scoped keys (legacy keys purged)",
+                    a_dock >= 1 and a_drafts >= 1 and len(stored_a) >= 2 and scoped_ok,
+                    f"dock={a_dock}, drafts={a_drafts}, edits={a_edits}, scoped_keys={len(stored_a)}, legacy_purged={scoped_ok}",
+                )
+
+                page.click("#logoutBtn")
+                page.wait_for_selector("#loginView:not([hidden])")
+                page.wait_for_timeout(300)
+                login_dock_children = page.locator("#minDock > *").count()
+                login_dock_visible = page.locator("#minDock").is_visible()
+                leaked_keys = page.evaluate("""() => {
+                    const keys = [];
+                    for (const st of [sessionStorage, localStorage]) {
+                        for (let i = 0; i < st.length; i++) {
+                            const k = st.key(i);
+                            if (k && (k.startsWith('vp_min_edits_v1') || k.startsWith('vp_edit_drafts_v1'))) keys.push(k);
+                        }
+                    }
+                    return keys.length;
+                }""")
+                dock_in_shell = page.evaluate("() => !!document.querySelector('#appShell #minDock')")
+                check(
+                    "After User A logout: login screen shows 0 dock items and storage has 0 edit keys",
+                    login_dock_children == 0 and not login_dock_visible and leaked_keys == 0 and dock_in_shell,
+                    f"dock_children={login_dock_children}, dock_visible={login_dock_visible}, leaked_keys={leaked_keys}, dock_in_appShell={dock_in_shell}",
+                )
+
+                # Same tab: User B logs in
+                page.fill("#loginUsername", "vp_user_b")
+                page.fill("#loginPassword", "VaultPassB456!")
+                page.click("#loginSubmit")
+                page.wait_for_selector("#appShell:not([hidden])", timeout=10000)
+                page.wait_for_timeout(600)
+                b_dock = page.locator("#minDock > *").count()
+                page.click('.sidebar-nav .nav-item[data-view="jobs"]')
+                page.wait_for_timeout(500)
+                b_drafts = page.locator('.job-row[data-job-kind="draft"]').count()
+                b_edits = page.locator('.job-row[data-job-kind="edit"]').count()
+                b_rows = page.locator("#jobsViewList .job-row").count()
+                check(
+                    "User B in same tab sees 0 of User A's dock items, drafts, or edit jobs",
+                    b_dock == 0 and b_drafts == 0 and b_edits == 0 and b_rows == 0,
+                    f"dock={b_dock}, drafts={b_drafts}, edits={b_edits}, rows={b_rows}",
+                )
+
+                # Reload as User B: still nothing from A
+                page.reload(wait_until="networkidle")
+                page.wait_for_selector("#appShell:not([hidden])", timeout=10000)
+                page.wait_for_timeout(500)
+                b_dock_reload = page.locator("#minDock > *").count()
+                check("User B reload still shows 0 dock items from User A", b_dock_reload == 0, f"dock={b_dock_reload}")
 
                 check("Zero unexpected HTTP/console/page errors", len(unexpected_http) == 0 and len(console_errors) == 0 and len(page_errors) == 0, f"http={unexpected_http}, console={console_errors}, page={page_errors}")
                 browser.close()

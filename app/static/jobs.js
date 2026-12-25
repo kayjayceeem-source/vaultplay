@@ -2,22 +2,39 @@
 (function () {
   "use strict";
 
-  var DRAFTS_KEY = "vp_edit_drafts_v1";
+  // Drafts are scoped per user ("vp_edit_drafts_v1:<userId>") so another account
+  // logging in on the same browser never sees the previous user's drafts.
+  var DRAFTS_PREFIX = "vp_edit_drafts_v1:";
+  var LEGACY_DRAFTS_KEY = "vp_edit_drafts_v1";
 
-  function loadDrafts() {
-    try {
-      var raw = localStorage.getItem(DRAFTS_KEY);
-      var parsed = raw ? JSON.parse(raw) : [];
-      return Array.isArray(parsed) ? parsed : [];
-    } catch (_e) {
-      return [];
-    }
+  function removeLegacyDraftsKey() {
+    try { localStorage.removeItem(LEGACY_DRAFTS_KEY); } catch (_e) {}
   }
 
-  function saveDrafts(list) {
+  // Remove edit drafts of every user (used when nobody is signed in).
+  function removeAllDraftsKeys() {
     try {
-      localStorage.setItem(DRAFTS_KEY, JSON.stringify(list));
+      var doomed = [];
+      for (var i = 0; i < localStorage.length; i++) {
+        var k = localStorage.key(i);
+        if (k && (k === LEGACY_DRAFTS_KEY || k.indexOf(DRAFTS_PREFIX) === 0)) doomed.push(k);
+      }
+      doomed.forEach(function (k) { localStorage.removeItem(k); });
     } catch (_e) {}
+  }
+
+  // Persist only what the 작업 list and restore need (no full media object / metadata).
+  function minimalDraft(d, userId) {
+    return {
+      userId: String(userId),
+      mediaId: d.mediaId,
+      title: d.title || "편집 중인 영상",
+      thumbUrl: d.thumbUrl || "",
+      currentTime: Number(d.currentTime) || 0,
+      editState: d.editState || null,
+      summary: d.summary || "",
+      savedAt: d.savedAt || "",
+    };
   }
 
   function fmtTime(iso) {
@@ -79,13 +96,46 @@
     var dismissedTrayIds = new Set();
     var expandedJobIds = new Set();
 
+    var draftsUserId = null; // set by app.js after login; null means no drafts are read or written
+    var syncSeq = 0; // ignores edit-job responses that arrive after logout / user switch
+
+    function draftsKey() {
+      return DRAFTS_PREFIX + draftsUserId;
+    }
+
+    function loadDrafts() {
+      removeLegacyDraftsKey();
+      if (draftsUserId === null) return [];
+      try {
+        var raw = localStorage.getItem(draftsKey());
+        var parsed = raw ? JSON.parse(raw) : [];
+        if (!Array.isArray(parsed)) return [];
+        return parsed
+          .filter(function (d) {
+            return d && d.mediaId && String(d.userId) === String(draftsUserId);
+          })
+          .map(function (d) { return minimalDraft(d, draftsUserId); });
+      } catch (_e) {
+        return [];
+      }
+    }
+
+    function saveDrafts(list) {
+      if (draftsUserId === null) return;
+      removeLegacyDraftsKey();
+      try {
+        localStorage.setItem(draftsKey(), JSON.stringify(list));
+      } catch (_e) {}
+    }
+
     function getDrafts() {
       return loadDrafts();
     }
 
     function addDraft(draft) {
+      if (!draft || !draft.mediaId || draftsUserId === null) return;
       var list = loadDrafts().filter(function (d) { return d.mediaId !== draft.mediaId; });
-      list.unshift(draft);
+      list.unshift(minimalDraft(draft, draftsUserId));
       saveDrafts(list);
       renderView();
     }
@@ -337,21 +387,9 @@
 
     function upsertEditJob(raw) {
       if (!raw || !raw.id) return;
+      if (draftsUserId === null) return; // logged out: ignore late SSE/job events
       var prev = editJobs.get(raw.id);
-      var item = {
-        id: raw.id,
-        kind: "edit",
-        title: raw.result_title || raw.source_title || "영상 편집",
-        status: raw.status || "queued",
-        progress: Number(raw.progress || 0),
-        summary: raw.summary || "",
-        error: raw.error || "",
-        mediaId: raw.result_media_id || raw.source_media_id || null,
-        createdAt: raw.created_at || "",
-        updatedAt: raw.updated_at || "",
-        durationMs: raw.duration_ms !== undefined ? raw.duration_ms : null,
-        sortTs: new Date(raw.updated_at || raw.created_at || 0).getTime() || Date.now(),
-      };
+      var item = normalizeEditJob(raw);
       editJobs.set(raw.id, item);
       if (prev && isActive(prev.status) && item.status === "done") {
         if (typeof hooks.onJobDone === "function") hooks.onJobDone(item);
@@ -382,12 +420,70 @@
       } catch (_e) {}
     }
 
+    function normalizeEditJob(raw) {
+      return {
+        id: raw.id,
+        kind: "edit",
+        title: raw.result_title || raw.source_title || "영상 편집",
+        status: raw.status || "queued",
+        progress: Number(raw.progress || 0),
+        summary: raw.summary || "",
+        error: raw.error || "",
+        mediaId: raw.result_media_id || raw.source_media_id || null,
+        createdAt: raw.created_at || "",
+        updatedAt: raw.updated_at || "",
+        durationMs: raw.duration_ms !== undefined ? raw.duration_ms : null,
+        sortTs: new Date(raw.updated_at || raw.created_at || 0).getTime() || Date.now(),
+      };
+    }
+
+    // Replace (not merge) the in-memory edit jobs with the server list for the
+    // current user, so entries from a previous user can never linger.
     function syncEditJobs() {
+      var seq = ++syncSeq;
+      var owner = draftsUserId;
       return window.VP_API.listEditJobs(50).then(function (data) {
-        (data.items || []).forEach(upsertEditJob);
+        if (seq !== syncSeq || owner !== draftsUserId || draftsUserId === null) return;
+        var fresh = new Map();
+        (data.items || []).forEach(function (raw) {
+          if (!raw || !raw.id) return;
+          var prev = editJobs.get(raw.id);
+          var item = normalizeEditJob(raw);
+          fresh.set(raw.id, item);
+          if (prev && isActive(prev.status) && item.status === "done") {
+            if (typeof hooks.onJobDone === "function") hooks.onJobDone(item);
+          }
+        });
+        editJobs = fresh;
         ensureSse();
+        renderTray();
         renderView();
       }).catch(function () {});
+    }
+
+    function bindJobsUser(userId) {
+      draftsUserId = (userId === null || userId === undefined) ? null : String(userId);
+      removeLegacyDraftsKey();
+      editJobs = new Map();
+      uploads = new Map();
+      renderTray();
+      renderView();
+    }
+
+    function clearJobsSession() {
+      syncSeq++;
+      if (sse) { sse.close(); sse = null; }
+      removeAllDraftsKeys();
+      draftsUserId = null;
+      editJobs = new Map();
+      uploads = new Map();
+      dismissedTrayIds = new Set();
+      expandedJobIds = new Set();
+      if (trayEl) trayEl.hidden = true;
+      if (trayList) trayList.textContent = "";
+      if (viewList) viewList.textContent = "";
+      renderTray();
+      renderView();
     }
 
     function retryJob(jobId) {
@@ -487,6 +583,8 @@
       addDraft: addDraft,
       removeDraft: removeDraft,
       getDrafts: getDrafts,
+      bindUser: bindJobsUser,
+      clearSession: clearJobsSession,
       renderView: renderView,
       destroy: function () { if (sse) { sse.close(); sse = null; } },
     };
