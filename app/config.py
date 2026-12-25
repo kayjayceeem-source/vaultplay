@@ -44,6 +44,16 @@ class Settings:
     bind_port: int = 8095
     session_ttl_sec: int = 7 * 24 * 3600
     enable_worker: bool = True
+    # Honor CF-Connecting-IP only behind Cloudflare Tunnel + Access (loopback peer).
+    trust_cf_connecting_ip: bool = False
+    argon2_max_concurrency: int = 2
+
+    @property
+    def session_cookie_name(self) -> str:
+        """__Host- prefix requires Secure, Path=/, and no Domain."""
+        if self.cookie_secure:
+            return "__Host-vp_session"
+        return "vp_session"
 
     @classmethod
     def from_env(cls, base_dir: Path | None = None) -> "Settings":
@@ -74,4 +84,6 @@ class Settings:
             bind_port=_env_int("VAULTPLAY_BIND_PORT", 8095),
             session_ttl_sec=_env_int("VAULTPLAY_SESSION_TTL_SEC", 7 * 24 * 3600),
             enable_worker=_env_bool("VAULTPLAY_ENABLE_WORKER", True),
+            trust_cf_connecting_ip=_env_bool("VAULTPLAY_TRUST_CF_IP", False),
+            argon2_max_concurrency=max(1, _env_int("VAULTPLAY_ARGON2_CONCURRENCY", 2)),
         )

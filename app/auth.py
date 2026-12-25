@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import secrets
+import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -18,6 +20,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from .db import db_conn
 
 SESSION_COOKIE = "vp_session"
+HOST_SESSION_COOKIE = "__Host-vp_session"
 CSRF_HEADER = "x-csrf-token"
 LOCKOUT_WINDOW_SEC = 15 * 60
 LOCKOUT_MAX_FAILURES = 5
@@ -26,6 +29,25 @@ MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 _HASHER = PasswordHasher()
 # Precomputed dummy hash so missing-user logins perform the same Argon2id work.
 _DUMMY_HASH = _HASHER.hash("vaultplay-dummy-constant-time-sentinel")
+
+# At most N Argon2id verifications run at once (each uses 64 MiB). Extra login
+# attempts fail fast with 429 instead of queueing and exhausting RAM/CPU.
+_VERIFY_SLOTS_LOCK = threading.Lock()
+_verify_slots = threading.BoundedSemaphore(2)
+_verify_slots_size = 2
+
+
+def configure_verify_concurrency(limit: int) -> None:
+    """Resize the Argon2id verification semaphore (called once at app startup)."""
+    global _verify_slots, _verify_slots_size
+    size = max(1, int(limit))
+    with _VERIFY_SLOTS_LOCK:
+        _verify_slots = threading.BoundedSemaphore(size)
+        _verify_slots_size = size
+
+
+def verify_concurrency() -> int:
+    return _verify_slots_size
 
 
 @dataclass(frozen=True)
@@ -52,10 +74,18 @@ def hash_password(password: str) -> str:
 
 
 def verify_password(password_hash: str, password: str) -> bool:
+    slots = _verify_slots
+    if not slots.acquire(blocking=False):
+        raise HTTPException(
+            status_code=429,
+            detail="로그인 요청이 많습니다. 잠시 후 다시 시도해 주세요.",
+        )
     try:
         return _HASHER.verify(password_hash, password)
     except (VerifyMismatchError, VerificationError, InvalidHashError):
         return False
+    finally:
+        slots.release()
 
 
 def create_user(
@@ -82,10 +112,45 @@ def create_user(
         return int(cur.lastrowid)
 
 
+def _parse_ip(raw: str) -> str | None:
+    """Return a normalized IP string, or None if raw is not a valid address."""
+    try:
+        return str(ipaddress.ip_address(raw.strip()))
+    except ValueError:
+        return None
+
+
+def _is_loopback(host: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    if ip.is_loopback:
+        return True
+    mapped = getattr(ip, "ipv4_mapped", None)
+    return bool(mapped is not None and mapped.is_loopback)
+
+
 def _client_ip(request: Request) -> str:
+    """Client IP for lockout keys.
+
+    CF-Connecting-IP is trusted only when VAULTPLAY_TRUST_CF_IP is on AND the
+    direct peer is loopback (cloudflared on the same host). Otherwise a client
+    could spoof the header. Invalid header values are ignored.
+    """
+    peer = "unknown"
     if request.client and request.client.host:
-        return request.client.host
-    return "unknown"
+        peer = request.client.host
+    settings = request.app.state.settings
+    if not getattr(settings, "trust_cf_connecting_ip", False):
+        return peer
+    if not _is_loopback(peer):
+        return peer
+    forwarded = request.headers.get("cf-connecting-ip", "")
+    parsed = _parse_ip(forwarded) if forwarded else None
+    if parsed is None:
+        return peer
+    return parsed
 
 
 def _lockout_keys(ip: str, username: str) -> tuple[str, str]:
@@ -200,6 +265,16 @@ def delete_session(db_path: Path, token_hash: str) -> None:
         con.execute("DELETE FROM sessions WHERE token_hash = ?", (token_hash,))
 
 
+def session_cookie_name(secure: bool) -> str:
+    return HOST_SESSION_COOKIE if secure else SESSION_COOKIE
+
+
+def read_session_token(request: Request) -> str | None:
+    """Read the session cookie that matches the active Secure setting."""
+    name = request.app.state.settings.session_cookie_name
+    return request.cookies.get(name)
+
+
 def set_session_cookie(
     response: Response,
     raw_token: str,
@@ -208,7 +283,7 @@ def set_session_cookie(
     secure: bool,
 ) -> None:
     response.set_cookie(
-        key=SESSION_COOKIE,
+        key=session_cookie_name(secure),
         value=raw_token,
         max_age=max_age,
         httponly=True,
@@ -220,7 +295,7 @@ def set_session_cookie(
 
 def clear_session_cookie(response: Response, *, secure: bool) -> None:
     response.delete_cookie(
-        key=SESSION_COOKIE,
+        key=session_cookie_name(secure),
         httponly=True,
         samesite="lax",
         secure=secure,
@@ -230,7 +305,7 @@ def clear_session_cookie(response: Response, *, secure: bool) -> None:
 
 def require_user(request: Request) -> AuthenticatedUser:
     """FastAPI dependency enforcing valid session cookie and CSRF header."""
-    raw_token = request.cookies.get(SESSION_COOKIE)
+    raw_token = read_session_token(request)
     if not raw_token:
         raise HTTPException(status_code=401, detail="로그인이 필요합니다.")
 
@@ -269,6 +344,14 @@ def require_user(request: Request) -> AuthenticatedUser:
     return user
 
 
+def require_admin(request: Request) -> AuthenticatedUser:
+    """FastAPI dependency: authenticated session that belongs to an admin."""
+    user = require_user(request)
+    if not user.is_admin:
+        raise HTTPException(status_code=403, detail="관리자만 접근할 수 있습니다.")
+    return user
+
+
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
     """Attach hardened security headers to every HTTP response."""
 
@@ -289,4 +372,10 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "no-referrer")
         response.headers.setdefault("Content-Security-Policy", self.CSP_VALUE)
+        settings = getattr(request.app.state, "settings", None)
+        if settings is not None and settings.cookie_secure:
+            response.headers.setdefault(
+                "Strict-Transport-Security",
+                "max-age=31536000; includeSubDomains",
+            )
         return response

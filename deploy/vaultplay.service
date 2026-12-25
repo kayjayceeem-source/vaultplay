@@ -2,6 +2,9 @@
 Description=VaultPlay Encrypted Media Vault
 # 2nd NVMe (nvme0n1p1) mounted at /mnt/vault-nvme.
 RequiresMountsFor=/mnt/vault-nvme/vaultplay
+# I1: refuse to start if the NVMe is not actually mounted, so data never lands
+# on the root disk under an empty /mnt/vault-nvme directory.
+ConditionPathIsMountPoint=/mnt/vault-nvme
 After=network-online.target
 Wants=network-online.target
 
@@ -9,6 +12,7 @@ Wants=network-online.target
 Type=simple
 User=accel
 Group=accel
+# Application code lives under /opt/vaultplay, not in a home directory.
 WorkingDirectory=/opt/vaultplay
 Environment=VAULTPLAY_DATA_DIR=/mnt/vault-nvme/vaultplay
 Environment=VAULTPLAY_DB=/mnt/vault-nvme/vaultplay/db/vaultplay.db
@@ -17,16 +21,26 @@ Environment=VAULTPLAY_VAULT_DIR=/mnt/vault-nvme/vaultplay/vault
 Environment=VAULTPLAY_COOKIE_SECURE=1
 Environment=VAULTPLAY_BIND_HOST=127.0.0.1
 Environment=VAULTPLAY_BIND_PORT=8095
+# cloudflared connects from 127.0.0.1; trust CF-Connecting-IP only from loopback.
+Environment=VAULTPLAY_TRUST_CF_IP=1
 LoadCredentialEncrypted=vaultplay_master_key:/etc/credstore.encrypted/vaultplay_master_key
 ExecStart=/opt/vaultplay/.venv/bin/uvicorn --factory app.main:app_factory --host 127.0.0.1 --port 8095 --timeout-graceful-shutdown 5
 Restart=on-failure
 RestartSec=3
 
 # Hardening
+UMask=0077
 NoNewPrivileges=true
 ProtectSystem=strict
 PrivateTmp=true
-ProtectHome=read-only
+PrivateDevices=true
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+CapabilityBoundingSet=
+LockPersonality=true
+RestrictRealtime=true
 ReadWritePaths=/mnt/vault-nvme/vaultplay
 
 [Install]

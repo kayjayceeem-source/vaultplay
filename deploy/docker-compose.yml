@@ -1,5 +1,5 @@
 # Unmodified upstream MeTube sidecar — bound strictly to loopback (127.0.0.1:8081).
-# Public access, if any, goes only through Cloudflare Tunnel + Cloudflare Access
+# Public access goes only through Cloudflare Tunnel + Cloudflare Access
 # on metube.kayjaycee.fyi, because MeTube has no built-in login.
 #
 # VaultPlay watches the shared inbox directory, encrypts completed downloads
@@ -8,19 +8,52 @@
 # Storage: 2nd NVMe (nvme0n1p1, UUID 54389b2c-c8a9-4156-944f-ac21e9a09e68)
 # mounted at /mnt/vault-nvme. Existing timeshift/ on that disk is preserved;
 # VaultPlay only uses the separate /mnt/vault-nvme/vaultplay/ folder.
+#
+# Image pin: ghcr.io/alexta69/metube:2026.12.24 is the upstream release published
+# 2026-12-24. The digest is the multi-arch index digest read from GHCR on
+# 2026-12-25 (same digest as :latest at that time).
 services:
   metube:
-    image: ghcr.io/alexta69/metube:latest
+    image: ghcr.io/alexta69/metube:2026.12.24@sha256:fe1db8c44aab65141376a7e4057fee1bc42e5ed3277cada2432cf83992566132
     container_name: vaultplay-metube
     restart: unless-stopped
     ports:
       - "127.0.0.1:8081:8081"
+    security_opt:
+      - "no-new-privileges:true"
+    # The image entrypoint starts as root, chowns download/state dirs to
+    # PUID/PGID, then drops to that user with gosu. Those steps need:
+    #   CHOWN (chown), FOWNER (chmod), DAC_OVERRIDE (write dirs it does not own),
+    #   SETUID/SETGID (gosu). Everything else is dropped.
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - FOWNER
+      - DAC_OVERRIDE
+      - SETUID
+      - SETGID
+    mem_limit: 2g
+    pids_limit: 256
     environment:
       - UID=1000
       - GID=1000
       - DOWNLOAD_DIR=/downloads
       - STATE_DIR=/state
       - TEMP_DIR=/downloads/.temp
+      # Optional yt-dlp size cap (bytes). 5368709120 = 5 GiB. Uncomment to enable:
+      # - YTDL_OPTIONS={"max_filesize": 5368709120}
     volumes:
-      - /mnt/vault-nvme/vaultplay/inbox:/downloads
-      - /mnt/vault-nvme/vaultplay/metube-state:/state
+      # create_host_path: false (I1): if the NVMe is not mounted and these
+      # folders are missing, Docker refuses to start instead of creating them
+      # on the root disk.
+      - type: bind
+        source: /mnt/vault-nvme/vaultplay/inbox
+        target: /downloads
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /mnt/vault-nvme/vaultplay/metube-state
+        target: /state
+        bind:
+          create_host_path: false

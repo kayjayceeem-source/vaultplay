@@ -206,6 +206,30 @@ def verify_file(
     return hdr
 
 
+def open_regular_nofollow(path: Path) -> tuple[int, os.stat_result]:
+    """Open path read-only without following a final-component symlink.
+
+    Returns (fd, fstat result). The caller owns fd and must close it.
+    Rejects symlinks (ELOOP) and non-regular files, closing the TOCTOU window
+    where a checked inbox file is swapped for a symlink before re-open.
+    """
+    flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(str(path), flags)
+    except OSError as exc:
+        raise VaultCryptoError(
+            f"Cannot open source {path.name}: {exc.strerror or exc}"
+        ) from exc
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise VaultCryptoError(f"Source {path.name} is not a regular file")
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd, st
+
+
 def _fsync_dir(dir_path: Path) -> None:
     fd = os.open(str(dir_path), os.O_RDONLY)
     try:
@@ -230,27 +254,7 @@ def encrypt_file(
     if key_ver < 1:
         raise VaultCryptoError(f"Invalid key_ver: {key_ver}")
 
-    plain_size = os.stat(src_path).st_size
-    salt = os.urandom(16)
-    nonce_prefix = os.urandom(7)
-    raw_header = _HEADER_STRUCT.pack(
-        MAGIC,
-        0,
-        FMT_VER,
-        key_ver,
-        chunk_log2,
-        plain_size,
-        salt,
-        nonce_prefix,
-        0,
-    )
-    hdr = parse_header(raw_header)
-    info = _context_info(key_ver, owner_id, asset_id)
-    aesgcm = AESGCM(_derive_chunk_key(master_key, salt, info))
-    aad = raw_header + info
-    cs = hdr.chunk_size
-    n_chunks = hdr.chunk_count
-
+    src_fd = -1
     dst_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_fd, tmp_name = tempfile.mkstemp(
         prefix=".vp-enc-",
@@ -258,9 +262,36 @@ def encrypt_file(
         dir=str(dst_path.parent),
     )
     tmp_path = Path(tmp_name)
+    tmp_owned = True  # False once fdopen takes ownership of tmp_fd
 
     try:
-        with os.fdopen(tmp_fd, "wb") as out_fh, open(src_path, "rb") as in_fh:
+        # Open inside try so a rejected source still removes the temp output.
+        src_fd, src_st = open_regular_nofollow(src_path)
+        plain_size = src_st.st_size
+        salt = os.urandom(16)
+        nonce_prefix = os.urandom(7)
+        raw_header = _HEADER_STRUCT.pack(
+            MAGIC,
+            0,
+            FMT_VER,
+            key_ver,
+            chunk_log2,
+            plain_size,
+            salt,
+            nonce_prefix,
+            0,
+        )
+        hdr = parse_header(raw_header)
+        info = _context_info(key_ver, owner_id, asset_id)
+        aesgcm = AESGCM(_derive_chunk_key(master_key, salt, info))
+        aad = raw_header + info
+        cs = hdr.chunk_size
+        n_chunks = hdr.chunk_count
+    
+        out_fh = os.fdopen(tmp_fd, "wb")
+        tmp_owned = False  # out_fh now closes tmp_fd even if the source fdopen fails
+        with out_fh, os.fdopen(src_fd, "rb") as in_fh:
+            src_fd = -1  # ownership moved to in_fh
             out_fh.write(raw_header)
             if plain_size == 0:
                 nonce = _chunk_nonce(nonce_prefix, 0, True)
@@ -287,6 +318,10 @@ def encrypt_file(
         _fsync_dir(dst_path.parent)
         return verified
     except Exception:
+        if src_fd >= 0:
+            os.close(src_fd)
+        if tmp_owned:
+            os.close(tmp_fd)
         try:
             tmp_path.unlink(missing_ok=True)
         except OSError:
@@ -408,10 +443,10 @@ def load_master_key(key_file: Path | None = None, key_b64: str | None = None) ->
             raise VaultCryptoError(f"Cannot read key file {key_file}: {exc}") from exc
         perms = stat.S_IMODE(st.st_mode)
         if perms & 0o077:
-            logger.warning(
-                "Master key file %s has overly permissive mode %04o; expected 0600",
-                key_file,
-                perms,
+            # Refuse rather than warn: a group/world-readable key defeats encryption at rest.
+            raise VaultCryptoError(
+                f"Master key file {key_file.name} has overly permissive mode "
+                f"{perms:04o}; expected 0600 or stricter (chmod 600)"
             )
         return decode_key_bytes(key_file.read_bytes())
 

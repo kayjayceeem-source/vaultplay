@@ -21,7 +21,7 @@ from pathlib import Path
 
 from .auth import utc_now_iso
 from .config import Settings
-from .crypto import encrypt_file
+from .crypto import encrypt_file, open_regular_nofollow
 from .db import db_conn
 
 logger = logging.getLogger("vaultplay.ingest")
@@ -49,15 +49,24 @@ class MediaProbe:
     codec: str
 
 
-# An absolute path starts at "/", at the beginning of the text or right after a
-# separator (space, quote, bracket, "=" or ":"). Relative paths such as
-# "inbox/clip.mp4" are left alone because their first segment is preceded by a word char.
-_ABS_PATH_RE = re.compile(r"""(?:^|(?<=[\s'"\[\](=:,]))/(?:[^/\n]+/)+""")
+# One path segment never crosses a separator a human would write around a path:
+# whitespace, quotes, brackets, braces, angle brackets, backticks, comma, semicolon.
+# Excluding whitespace is what keeps prose BETWEEN two paths on one line intact.
+_PATH_SEG = r"""[^/\n\s'"\[\]{}<>`,;]+"""
+
+# A path may begin the text or follow a delimiter, including the "file://" scheme.
+_PATH_START = r"""(?:^|(?<=[\s'"\[\]{}<>`(=:,])|(?<=file://))"""
+
+# Absolute path WITH a trailing directory slash: "/mnt/vault/inbox/" + "clip.mp4".
+# The base filename is deliberately left in place.
+_ABS_PATH_RE = re.compile(_PATH_START + r"/(?:" + _PATH_SEG + r"/)+")
 
 # Directory-only absolute paths (no trailing slash), e.g. "Permission denied: '/mnt/x/inbox'".
 _ABS_DIR_RE = re.compile(
-    r"""(?:^|(?<=[\s'"\[\](=:,]))"""
-    r"""/(?:tmp|var|mnt|home|root|srv|opt|media|run|data|Users)(?:/[^/\n\s'"]+)+"""
+    _PATH_START
+    + r"/(?:tmp|var|mnt|home|root|srv|opt|media|run|data|Users)(?:/"
+    + _PATH_SEG
+    + r")+"
 )
 
 
@@ -65,7 +74,8 @@ def sanitize_ingest_error(message: str) -> str:
     """Remove absolute server directories from an ingest error message.
 
     Keeps the base filename and the failure reason so the UI never exposes
-    server layout such as /tmp/..., /mnt/..., or /home/....
+    server layout such as /tmp/..., /mnt/..., or /home/.... Also handles
+    file:///..., {/...}, </...>, and backtick-delimited paths.
     """
     text = _ABS_PATH_RE.sub("", message or "")
     text = _ABS_DIR_RE.sub("[서버 경로]", text)
@@ -111,19 +121,34 @@ def _parse_fps(raw_rate: str) -> float:
         return 0.0
 
 
+def _fd_proc_path(fd: int) -> str:
+    return f"/proc/self/fd/{fd}"
+
+
 def probe_video(src_path: Path) -> MediaProbe:
     """Run ffprobe to extract duration, dimensions, fps, and codec."""
+    fd, _st = open_regular_nofollow(src_path)
+    try:
+        return _probe_video_fd(fd, src_path)
+    finally:
+        os.close(fd)
+
+
+def _probe_video_fd(fd: int, src_path: Path) -> MediaProbe:
     cmd = [
         "ffprobe",
         "-v", "error",
         "-print_format", "json",
         "-show_format",
         "-show_streams",
-        str(src_path),
+        _fd_proc_path(fd),
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30, pass_fds=(fd,))
     if proc.returncode != 0:
         err = (proc.stderr or "").strip()[:300]
+        # ffprobe names the fd path; show the real file path so the stored
+        # error keeps the filename after directory sanitization.
+        err = err.replace(_fd_proc_path(fd), str(src_path))
         raise RuntimeError(f"ffprobe failed: {err or 'invalid media file'}")
 
     try:
@@ -160,7 +185,8 @@ def probe_video(src_path: Path) -> MediaProbe:
 
 def _sha256_file(path: Path) -> str:
     h = hashlib.sha256()
-    with open(path, "rb") as fh:
+    fd, _st = open_regular_nofollow(path)
+    with os.fdopen(fd, "rb") as fh:
         while True:
             chunk = fh.read(65536)
             if not chunk:
@@ -169,37 +195,55 @@ def _sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def _generate_thumb(src_path: Path, out_jpg: Path, duration_sec: float) -> None:
+def _generate_thumb(
+    src_path: Path,
+    out_jpg: Path,
+    duration_sec: float,
+    *,
+    input_arg: str | None = None,
+    pass_fds: tuple[int, ...] = (),
+) -> None:
+    source = input_arg or str(src_path)
     seek = min(max(duration_sec * 0.25, 0.0), 3.0) if duration_sec > 0.5 else 0.0
     cmd = [
         "ffmpeg",
         "-y",
         "-v", "error",
         "-ss", f"{seek:.2f}",
-        "-i", str(src_path),
+        "-i", source,
         "-frames:v", "1",
         "-vf", "scale='min(640,iw)':-2",
         "-q:v", "3",
         str(out_jpg),
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60, pass_fds=pass_fds)
     if proc.returncode != 0 or not out_jpg.exists() or out_jpg.stat().st_size == 0:
         # Fallback to frame 0 for ultra-short clips where seek overshoots.
         fallback = [
             "ffmpeg", "-y", "-v", "error",
-            "-i", str(src_path),
+            "-i", source,
             "-frames:v", "1",
             "-vf", "scale='min(640,iw)':-2",
             "-q:v", "3",
             str(out_jpg),
         ]
-        proc2 = subprocess.run(fallback, capture_output=True, text=True, timeout=60)
+        proc2 = subprocess.run(
+            fallback, capture_output=True, text=True, timeout=60, pass_fds=pass_fds
+        )
         if proc2.returncode != 0 or not out_jpg.exists() or out_jpg.stat().st_size == 0:
             err = (proc2.stderr or proc.stderr or "").strip()[:240]
             raise RuntimeError(f"thumbnail generation failed: {err}")
 
 
-def _generate_preview(src_path: Path, out_mp4: Path, duration_sec: float) -> None:
+def _generate_preview(
+    src_path: Path,
+    out_mp4: Path,
+    duration_sec: float,
+    *,
+    input_arg: str | None = None,
+    pass_fds: tuple[int, ...] = (),
+) -> None:
+    source = input_arg or str(src_path)
     clip_len = min(3.5, max(1.0, duration_sec)) if duration_sec > 0 else 2.0
     start = min(max(duration_sec * 0.15, 0.0), 2.0) if duration_sec > 4.0 else 0.0
     cmd = [
@@ -208,7 +252,7 @@ def _generate_preview(src_path: Path, out_mp4: Path, duration_sec: float) -> Non
         "-v", "error",
         "-ss", f"{start:.2f}",
         "-t", f"{clip_len:.2f}",
-        "-i", str(src_path),
+        "-i", source,
         "-an",
         "-vf", "scale='min(320,iw)':-2,fps=15",
         "-c:v", "libx264",
@@ -218,7 +262,7 @@ def _generate_preview(src_path: Path, out_mp4: Path, duration_sec: float) -> Non
         "-movflags", "+faststart",
         str(out_mp4),
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120, pass_fds=pass_fds)
     if proc.returncode != 0 or not out_mp4.exists() or out_mp4.stat().st_size == 0:
         err = (proc.stderr or "").strip()[:240]
         raise RuntimeError(f"preview generation failed: {err}")
@@ -358,6 +402,9 @@ class IngestWorker:
                     ingested_ids.append(media_id)
                     self._seen.pop(name, None)
                     self._failed_sigs.pop(name, None)
+                    if path.exists() or path.is_symlink():
+                        # Committed, but plaintext unlink failed: do not ingest it again.
+                        self._failed_sigs[name] = (size, mtime_ns)
                 else:
                     self._failed_sigs[name] = (size, mtime_ns)
             return ingested_ids
@@ -398,8 +445,19 @@ class IngestWorker:
                 tmp_root = Path(tmpdir)
                 thumb_tmp = tmp_root / "thumb.jpg"
                 preview_tmp = tmp_root / "preview.mp4"
-                _generate_thumb(src_path, thumb_tmp, probe.duration_sec)
-                _generate_preview(src_path, preview_tmp, probe.duration_sec)
+                src_fd, _st = open_regular_nofollow(src_path)
+                try:
+                    fd_arg = _fd_proc_path(src_fd)
+                    _generate_thumb(
+                        src_path, thumb_tmp, probe.duration_sec,
+                        input_arg=fd_arg, pass_fds=(src_fd,),
+                    )
+                    _generate_preview(
+                        src_path, preview_tmp, probe.duration_sec,
+                        input_arg=fd_arg, pass_fds=(src_fd,),
+                    )
+                finally:
+                    os.close(src_fd)
 
                 # Encrypt and verify all 3 assets before any DB commit or unlink.
                 encrypt_file(src_path, video_dst, self.master_key, owner_id, video_asset_id)
@@ -435,7 +493,32 @@ class IngestWorker:
                 )
 
             # Delete plaintext source ONLY after verified encryption AND committed DB row.
-            os.unlink(src_path)
+            # The media row is already committed, so an unlink failure must not roll it
+            # back or delete vault assets: keep status 'done' and record a cleanup note.
+            try:
+                os.unlink(src_path)
+            except OSError as unlink_exc:
+                reason = unlink_exc.strerror or str(unlink_exc)
+                note = sanitize_ingest_error(
+                    f"암호화 완료, 원본 삭제 대기(수동 정리 필요): {filename}: {reason}"
+                )[:400]
+                logger.warning(
+                    "Ingested %s -> media_id=%s but source unlink failed: %s",
+                    filename, media_id, note,
+                )
+                with db_conn(self.settings.db_path) as con:
+                    con.execute(
+                        "UPDATE ingest_jobs SET status = 'done', error = ?, updated_at = ? "
+                        "WHERE id = ?",
+                        (note, utc_now_iso(), job_id),
+                    )
+                # Remember this file so the watcher does not ingest the leftover again.
+                try:
+                    left = os.stat(src_path, follow_symlinks=False)
+                    self._failed_sigs[filename] = (left.st_size, left.st_mtime_ns)
+                except OSError:
+                    pass
+                return media_id
             logger.info("Ingested %s -> media_id=%s", filename, media_id)
             return media_id
 

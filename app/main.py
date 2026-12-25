@@ -10,7 +10,7 @@ from fastapi.responses import HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from . import __version__
-from .auth import SESSION_COOKIE, SecurityHeadersMiddleware
+from .auth import SecurityHeadersMiddleware, configure_verify_concurrency, read_session_token
 from .config import Settings
 from .crypto import load_master_key
 from .db import init_db
@@ -35,6 +35,7 @@ def create_app(
     cfg.inbox_dir.mkdir(parents=True, exist_ok=True)
     cfg.vault_dir.mkdir(parents=True, exist_ok=True)
     init_db(cfg.db_path)
+    configure_verify_concurrency(cfg.argon2_max_concurrency)
 
     worker = IngestWorker(cfg, key)
 
@@ -79,7 +80,7 @@ def create_app(
 
     @app.get("/")
     def index(request: Request) -> HTMLResponse:
-        has_cookie = "1" if request.cookies.get(SESSION_COOKIE) else "0"
+        has_cookie = "1" if read_session_token(request) else "0"
         html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
         html = html.replace("__VP_HAS_SESSION__", has_cookie, 1)
         return HTMLResponse(

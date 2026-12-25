@@ -140,12 +140,12 @@ def test_fail_closed_header_and_tamper_cases(tmp_path: Path) -> None:
         verify_file(forged, key, 1, "asset_a")
 
 
-def test_key_file_permission_warning(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+def test_key_file_permission_refused(tmp_path: Path) -> None:
     key = generate_master_key()
     kf = tmp_path / "perm.key"
     kf.write_bytes(key)
     os.chmod(kf, 0o644)
-    with caplog.at_level(logging.WARNING, logger="vaultplay.crypto"):
-        loaded = load_master_key(key_file=kf)
-    assert loaded == key
-    assert any("overly permissive mode" in r.message for r in caplog.records)
+    with pytest.raises(VaultCryptoError, match="overly permissive"):
+        load_master_key(key_file=kf)
+    os.chmod(kf, 0o600)
+    assert load_master_key(key_file=kf) == key

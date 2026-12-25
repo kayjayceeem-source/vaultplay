@@ -9,7 +9,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 
-from .auth import AuthenticatedUser, require_user, utc_now_iso
+from .auth import AuthenticatedUser, require_admin, require_user, utc_now_iso
 from .db import db_conn
 from .ingest import sanitize_ingest_error
 from .routes_media import NO_STORE_HEADERS
@@ -267,7 +267,7 @@ def list_ingest_jobs(
     request: Request,
     response: Response,
     limit: int = Query(default=50, ge=1, le=200),
-    user: AuthenticatedUser = Depends(require_user),
+    user: AuthenticatedUser = Depends(require_admin),
 ) -> dict:
     db_path: Path = request.app.state.settings.db_path
     with db_conn(db_path) as con:
@@ -298,7 +298,7 @@ def list_ingest_jobs(
 def trigger_ingest_scan(
     request: Request,
     response: Response,
-    user: AuthenticatedUser = Depends(require_user),
+    user: AuthenticatedUser = Depends(require_admin),
 ) -> dict:
     worker = request.app.state.ingest_worker
     ingested = worker.scan_once()
@@ -311,7 +311,7 @@ def retry_ingest_job(
     job_id: str,
     request: Request,
     response: Response,
-    user: AuthenticatedUser = Depends(require_user),
+    user: AuthenticatedUser = Depends(require_admin),
 ) -> dict:
     settings = request.app.state.settings
     with db_conn(settings.db_path) as con:

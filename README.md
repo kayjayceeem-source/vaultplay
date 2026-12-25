@@ -1,4 +1,4 @@
-# VaultPlay (v0.1.1)
+# VaultPlay (v0.1.2)
 
 독립 실행형 **MeTube 암호화 미디어 볼트 사이드카**입니다.
 MeTube 본체를 수정하지 않고 `inbox/` 폴더의 완료된 영상만 감지해 **LFMEv2(AES-256-GCM, 64 KiB 청크 STREAM AEAD)** 로 암호화·읽기 검증 후 원본 평문을 안전하게 삭제하고, 전용 미디어 라이브러리 UI와 메모리 내 Range 복호화 스트리밍을 제공합니다.
@@ -30,6 +30,7 @@ VAULTPLAY_DATA_DIR=./data VAULTPLAY_KEY_FILE=./data/master.key \
 확정 설정: `vault.kayjaycee.fyi` → `127.0.0.1:8095`, MeTube는 **Cloudflare Access 인증 뒤** `metube.kayjaycee.fyi` → `127.0.0.1:8081`, 저장소는 2번째 NVMe(`nvme0n1p1`)를 `/mnt/vault-nvme`에 마운트하고 기존 `timeshift/`는 보존한 채 `/mnt/vault-nvme/vaultplay/{inbox,vault,db}`만 사용합니다. 자세한 절차는 [`deploy/README.md`](deploy/README.md)를 참고하세요.
 
 ## 변경 이력
+- **v0.1.2** — 보안 검토 반영: `vault.kayjaycee.fyi`에도 Cloudflare Access 필수(문서), 동시 Argon2id 검증 상한, 루프백 뒤에서만 `CF-Connecting-IP` 신뢰, DB 디렉터리 0700·DB 0600, systemd 강화와 NVMe 마운트 조건, 오류 경로 마스킹 보강, 심볼릭링크 교체 차단(`O_NOFOLLOW`), 원본 삭제 실패 시 경고 기록, 암호화 큐 API·화면 관리자 전용, MeTube 이미지 고정과 컨테이너 제한, 권한 느슨한 키 파일 거부, `Secure` 쿠키는 `__Host-vp_session`, HSTS.
 - **v0.1.1** — 플레이어를 닫으면 배속 토스트를 즉시 지움. 암호화 큐 실패 메시지에서 서버 절대 경로(`/tmp/...` 등)를 제거하고 파일명과 원인만 표시(저장된 이전 기록도 API 응답에서 정리). 배포 템플릿을 확정 설정으로 갱신.
 - **v0.1.0** — 독립 LFMEv2 미디어 볼트 MVP.
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
@@ -123,14 +124,26 @@ CREATE INDEX IF NOT EXISTS idx_ingest_jobs_updated
 """
 
 
+def _restrict_db_permissions(db_path: Path) -> None:
+    """Keep the DB directory 0700 and the DB plus WAL/SHM sidecars 0600."""
+    os.chmod(db_path.parent, 0o700)
+    for suffix in ("", "-wal", "-shm"):
+        target = Path(str(db_path) + suffix)
+        if target.exists():
+            os.chmod(target, 0o600)
+
+
 def open_connection(db_path: Path) -> sqlite3.Connection:
     """Open a configured SQLite connection (caller must close in finally)."""
     db_path.parent.mkdir(parents=True, exist_ok=True)
+    os.chmod(db_path.parent, 0o700)
     con = sqlite3.connect(str(db_path), timeout=5.0, check_same_thread=False)
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA journal_mode=WAL")
     con.execute("PRAGMA foreign_keys=ON")
     con.execute("PRAGMA busy_timeout=5000")
+    # WAL sidecar files are created by the pragma above; lock them down too.
+    _restrict_db_permissions(db_path)
     return con
 
 

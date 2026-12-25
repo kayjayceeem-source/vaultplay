@@ -23,13 +23,25 @@ def _cmd_init_key(args: argparse.Namespace) -> int:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     raw = generate_master_key()
     encoded = base64.b64encode(raw) + b"\n"
-    fd = os.open(str(out_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    if args.force and (out_path.exists() or out_path.is_symlink()):
+        # Remove first so O_EXCL creates a fresh inode instead of truncating
+        # a file (or following a symlink) that someone else may control.
+        out_path.unlink()
+    try:
+        fd = os.open(
+            str(out_path),
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+            0o600,
+        )
+    except FileExistsError:
+        print(f"Refusing to overwrite existing key file: {out_path}", file=sys.stderr)
+        return 1
     try:
         os.write(fd, encoded)
+        os.fchmod(fd, 0o600)  # umask must not loosen, and must not leave group bits
         os.fsync(fd)
     finally:
         os.close(fd)
-    os.chmod(out_path, 0o600)
     print(f"Generated 32-byte master key at {out_path} (mode 0600)")
     return 0
 

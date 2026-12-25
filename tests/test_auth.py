@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from tests.conftest import login_client
 
 
@@ -9,7 +11,8 @@ def test_healthz_minimal_and_security_headers(vp_env) -> None:
     client = vp_env["client"]
     resp = client.get("/healthz")
     assert resp.status_code == 200
-    assert resp.json() == {"ok": True, "version": "0.1.0"}
+    expected = (Path(__file__).resolve().parent.parent / "VERSION").read_text().strip()
+    assert resp.json() == {"ok": True, "version": expected}
     assert resp.headers["x-content-type-options"] == "nosniff"
     assert resp.headers["x-frame-options"] == "DENY"
     assert resp.headers["referrer-policy"] == "no-referrer"

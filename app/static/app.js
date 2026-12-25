@@ -107,10 +107,28 @@
     loginPassword.value = "";
   }
 
+  function isAdmin() {
+    return !!(state.user && state.user.is_admin);
+  }
+
+  function applyAdminNav() {
+    const admin = isAdmin();
+    document.querySelectorAll("[data-view='ingest']").forEach(function (btn) {
+      btn.hidden = !admin;
+    });
+  }
+
   function showAppShell(user) {
     state.user = user;
     loginGate.hidden = true;
     appShell.hidden = false;
+    applyAdminNav();
+    applyHashView();
+  }
+
+  function applyHashView() {
+    const name = (location.hash || "").replace(/^#/, "");
+    if (name) switchView(name);
   }
 
   const player = window.VP_PLAYER.createPlayer({
@@ -132,6 +150,12 @@
   });
 
   function switchView(viewName) {
+    if (viewName === "ingest" && !isAdmin()) {
+      viewName = "library";
+    }
+    if (["library", "collections", "history", "ingest"].indexOf(viewName) < 0) {
+      viewName = "library";
+    }
     state.view = viewName;
     ["library", "collections", "history", "ingest"].forEach(function (v) {
       const sec = document.getElementById("view-" + v);
@@ -328,6 +352,7 @@
   }
 
   async function loadIngestJobs() {
+    if (!isAdmin()) return;
     const res = await window.VP_API.listIngestJobs();
     state.ingestJobs = res.items || [];
     const active = state.ingestJobs.filter(function (j) {
@@ -494,6 +519,10 @@
     sortMenu.hidden = true;
     sortBtn.setAttribute("aria-expanded", "false");
     collectionPicker.hidden = true;
+  });
+
+  window.addEventListener("hashchange", function () {
+    if (!appShell.hidden) applyHashView();
   });
 
   document.addEventListener("keydown", function (ev) {
