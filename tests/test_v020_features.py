@@ -108,9 +108,9 @@ def test_recursive_subfolder_ingest_cleanup_and_av1_decoder(vp_env, monkeypatch)
 
     # AV1 decoder selection check (portable across ffmpeg builds)
     from app import ingest as _ingest_mod
-    monkeypatch.setattr(_ingest_mod, "_available_av1_decoder", lambda: "libdav1d")
+    monkeypatch.setattr(_ingest_mod, "detect_av1_decoder", lambda: "libdav1d")
     assert av1_input_decoder_args("av1") == ["-c:v", "libdav1d"]
-    monkeypatch.setattr(_ingest_mod, "_available_av1_decoder", lambda: None)
+    monkeypatch.setattr(_ingest_mod, "detect_av1_decoder", lambda: "")
     assert av1_input_decoder_args("av1") == []
     assert av1_input_decoder_args("h264") == []
 
