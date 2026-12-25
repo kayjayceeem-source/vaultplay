@@ -1,12 +1,13 @@
-"""MeTube inbox watcher and LFMEv2 encryption ingest pipeline.
+"""MeTube inbox watcher, direct upload helper, and concurrent LFMEv2 ingest pipeline.
 
 Strictly preserves the original plaintext file in inbox/ on any failure;
 deletes the plaintext file ONLY after LFMEv2 read-back verification AND
-database commit succeed.
+database commit succeed (or after confirming an exact source_sha256 duplicate).
 """
 
 from __future__ import annotations
 
+import concurrent.futures
 import hashlib
 import json
 import logging
@@ -21,7 +22,7 @@ from pathlib import Path
 
 from .auth import utc_now_iso
 from .config import Settings
-from .crypto import encrypt_file, open_regular_nofollow
+from .crypto import VaultCryptoError, encrypt_file, open_regular_nofollow
 from .db import db_conn
 
 logger = logging.getLogger("vaultplay.ingest")
@@ -37,16 +38,54 @@ MIME_BY_EXT = {
     ".mkv": "video/x-matroska",
 }
 
+_AV1_DECODER_LOCK = threading.Lock()
+_AV1_DECODER_NAME: str | None = None
+
+
+def detect_av1_decoder() -> str:
+    """Return software AV1 decoder ('libdav1d' or 'libaom-av1' or '') to avoid broken hwaccel."""
+    global _AV1_DECODER_NAME
+    with _AV1_DECODER_LOCK:
+        if _AV1_DECODER_NAME is not None:
+            return _AV1_DECODER_NAME
+        try:
+            proc = subprocess.run(
+                ["ffmpeg", "-hide_banner", "-decoders"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            out = proc.stdout or ""
+            if "libdav1d" in out:
+                _AV1_DECODER_NAME = "libdav1d"
+            elif "libaom-av1" in out:
+                _AV1_DECODER_NAME = "libaom-av1"
+            else:
+                _AV1_DECODER_NAME = ""
+        except Exception:
+            _AV1_DECODER_NAME = ""
+        return _AV1_DECODER_NAME
+
+
+def av1_input_decoder_args(codec: str | None) -> list[str]:
+    """Return ['-c:v', 'libdav1d'] before -i for AV1 streams."""
+    if (codec or "").strip().lower() != "av1":
+        return []
+    dec = detect_av1_decoder()
+    return ["-c:v", dec] if dec else []
+
 
 @dataclass(frozen=True)
 class MediaProbe:
-    """Extracted video stream metadata from ffprobe."""
+    """Extracted video stream metadata from ffprobe (display-oriented dimensions)."""
 
     duration_sec: float
     width: int
     height: int
     fps: float
     codec: str
+    rotation: int = 0
+    has_audio: bool = False
 
 
 # One path segment never crosses a separator a human would write around a path:
@@ -71,7 +110,7 @@ _ABS_DIR_RE = re.compile(
 
 
 def sanitize_ingest_error(message: str) -> str:
-    """Remove absolute server directories from an ingest error message.
+    """Remove absolute server directories from an ingest/edit error message.
 
     Keeps the base filename and the failure reason so the UI never exposes
     server layout such as /tmp/..., /mnt/..., or /home/.... Also handles
@@ -121,12 +160,29 @@ def _parse_fps(raw_rate: str) -> float:
         return 0.0
 
 
+def _extract_rotation(v_stream: dict) -> int:
+    """Read display rotation (degrees) from side_data_list or stream tags."""
+    for sd in v_stream.get("side_data_list") or []:
+        if isinstance(sd, dict) and "rotation" in sd:
+            try:
+                return int(round(float(sd["rotation"])))
+            except (TypeError, ValueError):
+                pass
+    tags = v_stream.get("tags") or {}
+    if isinstance(tags, dict) and "rotate" in tags:
+        try:
+            return int(round(float(tags["rotate"])))
+        except (TypeError, ValueError):
+            pass
+    return 0
+
+
 def _fd_proc_path(fd: int) -> str:
     return f"/proc/self/fd/{fd}"
 
 
 def probe_video(src_path: Path) -> MediaProbe:
-    """Run ffprobe to extract duration, dimensions, fps, and codec."""
+    """Run ffprobe to extract duration, display dimensions, fps, codec, rotation, and audio."""
     fd, _st = open_regular_nofollow(src_path)
     try:
         return _probe_video_fd(fd, src_path)
@@ -146,8 +202,6 @@ def _probe_video_fd(fd: int, src_path: Path) -> MediaProbe:
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30, pass_fds=(fd,))
     if proc.returncode != 0:
         err = (proc.stderr or "").strip()[:300]
-        # ffprobe names the fd path; show the real file path so the stored
-        # error keeps the filename after directory sanitization.
         err = err.replace(_fd_proc_path(fd), str(src_path))
         raise RuntimeError(f"ffprobe failed: {err or 'invalid media file'}")
 
@@ -160,6 +214,7 @@ def _probe_video_fd(fd: int, src_path: Path) -> MediaProbe:
     v_stream = next((s for s in streams if s.get("codec_type") == "video"), None)
     if v_stream is None:
         raise RuntimeError("No video stream found in file")
+    has_audio = any(s.get("codec_type") == "audio" for s in streams)
 
     fmt = payload.get("format") or {}
     dur_raw = v_stream.get("duration") or fmt.get("duration") or "0"
@@ -170,6 +225,9 @@ def _probe_video_fd(fd: int, src_path: Path) -> MediaProbe:
 
     width = int(v_stream.get("width") or 0)
     height = int(v_stream.get("height") or 0)
+    rotation = _extract_rotation(v_stream)
+    if abs(rotation) % 180 == 90:
+        width, height = height, width
     fps = _parse_fps(str(v_stream.get("avg_frame_rate") or v_stream.get("r_frame_rate") or ""))
     codec = str(v_stream.get("codec_name") or "")
     if width <= 0 or height <= 0:
@@ -180,6 +238,8 @@ def _probe_video_fd(fd: int, src_path: Path) -> MediaProbe:
         height=height,
         fps=fps,
         codec=codec,
+        rotation=rotation,
+        has_audio=has_audio,
     )
 
 
@@ -195,26 +255,37 @@ def _sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-# Marker written to ingest_jobs.error when the media row committed but the
-# plaintext source could not be removed from inbox/.
+# Marker written to ingest_jobs.error when the media row committed (or duplicate
+# skipped) but the plaintext source could not be removed from inbox/.
 UNLINK_PENDING_MARK = "원본 삭제 대기"
+DUPLICATE_SKIP_MARK = "중복 원본 건너뜀"
 
 
-def _generate_thumb(
+def generate_thumb(
     src_path: Path,
     out_jpg: Path,
     duration_sec: float,
     *,
     input_arg: str | None = None,
     pass_fds: tuple[int, ...] = (),
+    at_sec: float | None = None,
+    threads: int = 2,
+    codec: str = "",
 ) -> None:
+    """Extract a JPEG poster frame at at_sec (or 25% into the clip)."""
     source = input_arg or str(src_path)
-    seek = min(max(duration_sec * 0.25, 0.0), 3.0) if duration_sec > 0.5 else 0.0
+    dec_args = av1_input_decoder_args(codec)
+    if at_sec is not None:
+        seek = max(0.0, min(at_sec, max(0.0, duration_sec - 0.05))) if duration_sec > 0.1 else 0.0
+    else:
+        seek = min(max(duration_sec * 0.25, 0.0), 3.0) if duration_sec > 0.5 else 0.0
     cmd = [
         "ffmpeg",
         "-y",
         "-v", "error",
-        "-ss", f"{seek:.2f}",
+        "-threads", str(max(1, threads)),
+        "-ss", f"{seek:.3f}",
+        *dec_args,
         "-i", source,
         "-frames:v", "1",
         "-vf", "scale='min(640,iw)':-2",
@@ -223,9 +294,10 @@ def _generate_thumb(
     ]
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60, pass_fds=pass_fds)
     if proc.returncode != 0 or not out_jpg.exists() or out_jpg.stat().st_size == 0:
-        # Fallback to frame 0 for ultra-short clips where seek overshoots.
         fallback = [
             "ffmpeg", "-y", "-v", "error",
+            "-threads", str(max(1, threads)),
+            *dec_args,
             "-i", source,
             "-frames:v", "1",
             "-vf", "scale='min(640,iw)':-2",
@@ -240,23 +312,33 @@ def _generate_thumb(
             raise RuntimeError(f"thumbnail generation failed: {err}")
 
 
-def _generate_preview(
+# Keep private alias for internal callers/tests.
+_generate_thumb = generate_thumb
+
+
+def generate_preview(
     src_path: Path,
     out_mp4: Path,
     duration_sec: float,
     *,
     input_arg: str | None = None,
     pass_fds: tuple[int, ...] = (),
+    threads: int = 2,
+    codec: str = "",
 ) -> None:
+    """Generate a short muted hover-preview MP4 clip."""
     source = input_arg or str(src_path)
+    dec_args = av1_input_decoder_args(codec)
     clip_len = min(3.5, max(1.0, duration_sec)) if duration_sec > 0 else 2.0
     start = min(max(duration_sec * 0.15, 0.0), 2.0) if duration_sec > 4.0 else 0.0
     cmd = [
         "ffmpeg",
         "-y",
         "-v", "error",
+        "-threads", str(max(1, threads)),
         "-ss", f"{start:.2f}",
         "-t", f"{clip_len:.2f}",
+        *dec_args,
         "-i", source,
         "-an",
         "-vf", "scale='min(320,iw)':-2,fps=15",
@@ -273,21 +355,239 @@ def _generate_preview(
         raise RuntimeError(f"preview generation failed: {err}")
 
 
-def _parse_title_and_channel(filename: str) -> tuple[str, str]:
-    stem = Path(filename).stem.strip()
+_generate_preview = generate_preview
+
+
+
+def _walk_inbox_candidates(inbox_root: Path) -> list[tuple[str, Path, int, int]]:
+    """Recursively scan inbox_root for completed regular video files.
+
+    Skips symlinks, hidden dot-files/dot-directories (e.g. .temp), and partial
+    download extensions. Returns (relative_posix_name, path, size, mtime_ns).
+    """
+    candidates: list[tuple[str, Path, int, int]] = []
+
+    def _visit(dir_path: Path) -> None:
+        try:
+            with os.scandir(dir_path) as it:
+                for entry in it:
+                    name = entry.name
+                    if name.startswith("."):
+                        continue
+                    if entry.is_symlink():
+                        continue
+                    if entry.is_dir(follow_symlinks=False):
+                        try:
+                            resolved_dir = Path(entry.path).resolve(strict=True)
+                            resolved_dir.relative_to(inbox_root)
+                        except (OSError, ValueError):
+                            continue
+                        _visit(resolved_dir)
+                        continue
+                    if not _is_candidate_file(inbox_root, entry):
+                        continue
+                    try:
+                        st = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if st.st_size <= 0:
+                        continue
+                    try:
+                        resolved_file = Path(entry.path).resolve(strict=True)
+                        rel_name = resolved_file.relative_to(inbox_root).as_posix()
+                    except (OSError, ValueError):
+                        continue
+                    candidates.append((rel_name, Path(entry.path), st.st_size, st.st_mtime_ns))
+        except OSError:
+            return
+
+    _visit(inbox_root)
+    return candidates
+
+
+def _cleanup_empty_parents(dir_path: Path, inbox_root: Path) -> None:
+    """Remove empty subdirectories up to (but never including) inbox_root or dot-dirs."""
+    cur = dir_path
+    try:
+        root_resolved = inbox_root.resolve()
+    except OSError:
+        return
+    while True:
+        try:
+            cur_resolved = cur.resolve()
+        except OSError:
+            break
+        if cur_resolved == root_resolved:
+            break
+        try:
+            cur_resolved.relative_to(root_resolved)
+        except ValueError:
+            break
+        if cur_resolved.name.startswith("."):
+            break
+        try:
+            os.rmdir(cur_resolved)
+        except OSError:
+            break
+        cur = cur_resolved.parent
+
+def _parse_title_and_channel(filename: str, default_channel: str = "MeTube") -> tuple[str, str]:
+    p = Path(filename)
+    stem = p.stem.strip()
     if " - " in stem:
         left, right = stem.split(" - ", 1)
         if left.strip() and right.strip():
             return right.strip(), left.strip()
-    return stem or "제목 없음", "MeTube"
+    parent_name = p.parent.name.strip()
+    if parent_name and parent_name not in (".", "/"):
+        return stem or "제목 없음", parent_name[:120]
+    return stem or "제목 없음", default_channel
 
 
 def asset_path(vault_dir: Path, asset_id: str) -> Path:
     return vault_dir / f"{asset_id}.lfme2"
 
 
+def find_duplicate_by_source_sha256(
+    db_path: Path,
+    owner_id: int,
+    sha256_hex: str,
+) -> str | None:
+    """Return existing media_id if (owner_id, source_sha256) already exists in media_items.
+
+    Matches both active and trashed items. Once an item is permanently deleted
+    from media_items, its row is gone and re-ingest is allowed. Edited copies
+    have source_sha256 = NULL so they never collide with original downloads.
+    """
+    if not sha256_hex:
+        return None
+    with db_conn(db_path) as con:
+        row = con.execute(
+            "SELECT id FROM media_items "
+            "WHERE owner_id = ? AND source_sha256 = ? AND source_sha256 != '' "
+            "LIMIT 1",
+            (owner_id, sha256_hex),
+        ).fetchone()
+        return str(row["id"]) if row else None
+
+
+def encrypt_and_register_video(
+    *,
+    settings: Settings,
+    master_key: bytes,
+    owner_id: int,
+    src_path: Path,
+    source_name: str,
+    file_size: int,
+    sha256_hex: str,
+    default_channel: str = "MeTube",
+    job_id: str | None = None,
+) -> str:
+    """Probe, generate thumb/preview, LFMEv2-encrypt all 3 assets, and commit media_items."""
+    written_assets: list[Path] = []
+    try:
+        probe = probe_video(src_path)
+        media_id = uuid.uuid4().hex
+        video_asset_id = f"vid_{uuid.uuid4().hex}"
+        thumb_asset_id = f"thb_{uuid.uuid4().hex}"
+        preview_asset_id = f"prv_{uuid.uuid4().hex}"
+
+        vault_dir = settings.vault_dir
+        vault_dir.mkdir(parents=True, exist_ok=True)
+        video_dst = asset_path(vault_dir, video_asset_id)
+        thumb_dst = asset_path(vault_dir, thumb_asset_id)
+        preview_dst = asset_path(vault_dir, preview_asset_id)
+
+        has_thumb = False
+        has_preview = False
+        with tempfile.TemporaryDirectory(prefix="vp-ingest-") as tmpdir:
+            os.chmod(tmpdir, 0o700)
+            tmp_root = Path(tmpdir)
+            thumb_tmp = tmp_root / "thumb.jpg"
+            preview_tmp = tmp_root / "preview.mp4"
+            src_fd, _st = open_regular_nofollow(src_path)
+            try:
+                fd_arg = _fd_proc_path(src_fd)
+                try:
+                    generate_thumb(
+                        src_path, thumb_tmp, probe.duration_sec,
+                        input_arg=fd_arg, pass_fds=(src_fd,),
+                        threads=settings.ffmpeg_threads,
+                        codec=probe.codec,
+                    )
+                    has_thumb = thumb_tmp.exists() and thumb_tmp.stat().st_size > 0
+                except Exception as thumb_exc:
+                    logger.warning(
+                        "Thumbnail generation skipped for %s (continuing ingest): %s",
+                        source_name, sanitize_ingest_error(str(thumb_exc)),
+                    )
+                try:
+                    generate_preview(
+                        src_path, preview_tmp, probe.duration_sec,
+                        input_arg=fd_arg, pass_fds=(src_fd,),
+                        threads=settings.ffmpeg_threads,
+                        codec=probe.codec,
+                    )
+                    has_preview = preview_tmp.exists() and preview_tmp.stat().st_size > 0
+                except Exception as prev_exc:
+                    logger.warning(
+                        "Preview generation skipped for %s (continuing ingest): %s",
+                        source_name, sanitize_ingest_error(str(prev_exc)),
+                    )
+            finally:
+                os.close(src_fd)
+
+            encrypt_file(src_path, video_dst, master_key, owner_id, video_asset_id)
+            written_assets.append(video_dst)
+            if has_thumb:
+                encrypt_file(thumb_tmp, thumb_dst, master_key, owner_id, thumb_asset_id)
+                written_assets.append(thumb_dst)
+            else:
+                thumb_asset_id = ""
+            if has_preview:
+                encrypt_file(preview_tmp, preview_dst, master_key, owner_id, preview_asset_id)
+                written_assets.append(preview_dst)
+            else:
+                preview_asset_id = ""
+
+        title, channel = _parse_title_and_channel(source_name, default_channel=default_channel)
+        mime_type = MIME_BY_EXT.get(Path(source_name).suffix.lower(), "video/mp4")
+        done_at = utc_now_iso()
+
+        with db_conn(settings.db_path) as con:
+            con.execute(
+                "INSERT INTO media_items "
+                "(id, owner_id, title, channel, description, duration_sec, width, height, "
+                " fps, codec, mime_type, plain_size, video_asset_id, thumb_asset_id, "
+                " preview_asset_id, source_name, source_sha256, parent_media_id, deleted_at, "
+                " favorite, created_at, ingested_at) "
+                "VALUES (?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, 0, ?, ?)",
+                (
+                    media_id, owner_id, title, channel,
+                    probe.duration_sec, probe.width, probe.height,
+                    probe.fps, probe.codec, mime_type, file_size,
+                    video_asset_id, thumb_asset_id, preview_asset_id,
+                    source_name, sha256_hex, done_at, done_at,
+                ),
+            )
+            if job_id is not None:
+                con.execute(
+                    "UPDATE ingest_jobs SET status = 'done', media_id = ?, error = '', updated_at = ? "
+                    "WHERE id = ?",
+                    (media_id, done_at, job_id),
+                )
+        return media_id
+    except Exception:
+        for p in written_assets:
+            try:
+                p.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
+
+
 class IngestWorker:
-    """Background worker watching inbox_dir for completed MeTube downloads."""
+    """Concurrent background worker watching inbox_dir for completed MeTube downloads."""
 
     def __init__(self, settings: Settings, master_key: bytes) -> None:
         self.settings = settings
@@ -296,10 +596,16 @@ class IngestWorker:
         self._wake_event = threading.Event()
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
+        self._pool = concurrent.futures.ThreadPoolExecutor(
+            max_workers=max(1, settings.ingest_workers),
+            thread_name_prefix="vp-ingest",
+        )
         # Maps filename -> (size, mtime_ns, consecutive_stable_count)
         self._seen: dict[str, tuple[int, int, int]] = {}
-        # Maps filename -> (size, mtime_ns) that already failed so we don't spin.
+        # Maps filename -> (size, mtime_ns) that already failed or is awaiting cleanup.
         self._failed_sigs: dict[str, tuple[int, int]] = {}
+        # Filenames currently being processed in the worker pool.
+        self._in_flight: set[str] = set()
 
     def start(self) -> None:
         if self._thread is not None and self._thread.is_alive():
@@ -317,6 +623,7 @@ class IngestWorker:
         self._wake_event.set()
         if self._thread is not None and self._thread.is_alive():
             self._thread.join(timeout=timeout)
+        self._pool.shutdown(wait=True, cancel_futures=True)
 
     def wake(self) -> None:
         self._wake_event.set()
@@ -343,7 +650,7 @@ class IngestWorker:
             return int(row["id"]) if row else None
 
     def scan_once(self) -> list[str]:
-        """Run one deterministic scan pass; returns list of newly ingested media_ids.
+        """Run one deterministic scan pass; dispatches ready files across the worker pool.
 
         Performs zero DB queries/writes when inbox_dir has no candidate files.
         """
@@ -353,18 +660,7 @@ class IngestWorker:
                 return []
             inbox_root = inbox_dir.resolve()
 
-            candidates: list[tuple[str, Path, int, int]] = []
-            with os.scandir(inbox_root) as it:
-                for entry in it:
-                    if not _is_candidate_file(inbox_root, entry):
-                        continue
-                    try:
-                        st = entry.stat(follow_symlinks=False)
-                    except OSError:
-                        continue
-                    if st.st_size <= 0:
-                        continue
-                    candidates.append((entry.name, Path(entry.path), st.st_size, st.st_mtime_ns))
+            candidates = _walk_inbox_candidates(inbox_root)
 
             present_names = {c[0] for c in candidates}
             for stale in list(self._seen):
@@ -380,6 +676,8 @@ class IngestWorker:
             ready: list[tuple[str, Path, int, int]] = []
             required = max(1, self.settings.stable_checks)
             for name, path, size, mtime_ns in sorted(candidates, key=lambda c: c[0]):
+                if name in self._in_flight:
+                    continue
                 sig = (size, mtime_ns)
                 if self._failed_sigs.get(name) == sig:
                     continue
@@ -400,24 +698,45 @@ class IngestWorker:
                 logger.warning("Inbox has ready files, but no VaultPlay user exists yet")
                 return []
 
-            ingested_ids: list[str] = []
+            dispatch: list[tuple[str, Path, int, int]] = []
             for name, path, size, mtime_ns in ready:
                 if self._is_unlink_pending_leftover(owner_id, name, path, size):
-                    # Already in the vault; leave the leftover and its cleanup note alone.
                     logger.info("Skipping leftover source awaiting manual cleanup: %s", name)
                     self._failed_sigs[name] = (size, mtime_ns)
                     continue
-                media_id = self._ingest_single(owner_id, name, path, size)
+                self._in_flight.add(name)
+                dispatch.append((name, path, size, mtime_ns))
+
+        if not dispatch:
+            return []
+
+        futures: dict[concurrent.futures.Future[str | None], tuple[str, Path, int, int]] = {}
+        for item in dispatch:
+            name, path, size, mtime_ns = item
+            fut = self._pool.submit(self._ingest_single, owner_id, name, path, size, mtime_ns)
+            futures[fut] = item
+
+        ingested_ids: list[str] = []
+        for fut in concurrent.futures.as_completed(futures):
+            name, path, size, mtime_ns = futures[fut]
+            media_id: str | None = None
+            try:
+                media_id = fut.result()
+            except Exception:
+                logger.exception("Unexpected worker error for %s", name)
+            with self._lock:
+                self._in_flight.discard(name)
                 if media_id:
                     ingested_ids.append(media_id)
                     self._seen.pop(name, None)
                     self._failed_sigs.pop(name, None)
                     if path.exists() or path.is_symlink():
-                        # Committed, but plaintext unlink failed: do not ingest it again.
                         self._failed_sigs[name] = (size, mtime_ns)
                 else:
-                    self._failed_sigs[name] = (size, mtime_ns)
-            return ingested_ids
+                    self._seen.pop(name, None)
+                    if path.exists() or path.is_symlink():
+                        self._failed_sigs[name] = (size, mtime_ns)
+        return ingested_ids
 
     def _is_unlink_pending_leftover(
         self,
@@ -426,21 +745,12 @@ class IngestWorker:
         src_path: Path,
         file_size: int,
     ) -> bool:
-        """True if src_path is the plaintext left behind by an earlier ingest.
-
-        The in-memory _failed_sigs map is lost on restart, so the decision is
-        made from SQLite: a 'done' job whose media row still exists and whose
-        filename and size match. This also covers a crash between the commit
-        and the unlink, where no cleanup note was written yet. The SHA-256 is
-        compared last so a different file that reuses the same name and size
-        is still ingested. If the user deleted that media row, media_id is
-        NULL and the file is ingested again.
-        """
+        """True if src_path is the plaintext left behind by an earlier ingest/skip."""
         with db_conn(self.settings.db_path) as con:
             rows = con.execute(
                 "SELECT m.source_sha256 FROM ingest_jobs j "
                 "JOIN media_items m ON m.id = j.media_id "
-                "WHERE j.status = 'done' AND j.filename = ? AND j.file_size = ? "
+                "WHERE j.status IN ('done', 'skipped') AND j.filename = ? AND j.file_size = ? "
                 "AND m.owner_id = ?",
                 (filename, file_size, owner_id),
             ).fetchall()
@@ -448,7 +758,7 @@ class IngestWorker:
             return False
         try:
             digest = _sha256_file(src_path)
-        except OSError:
+        except (OSError, VaultCryptoError):
             return False
         return any(row["source_sha256"] == digest for row in rows)
 
@@ -458,6 +768,7 @@ class IngestWorker:
         filename: str,
         src_path: Path,
         file_size: int,
+        mtime_ns: int = 0,
     ) -> str | None:
         job_id = uuid.uuid4().hex
         now = utc_now_iso()
@@ -469,77 +780,49 @@ class IngestWorker:
                 (job_id, filename, file_size, now, now),
             )
 
-        written_assets: list[Path] = []
         try:
-            probe = probe_video(src_path)
             sha256_hex = _sha256_file(src_path)
-            media_id = uuid.uuid4().hex
-            video_asset_id = f"vid_{uuid.uuid4().hex}"
-            thumb_asset_id = f"thb_{uuid.uuid4().hex}"
-            preview_asset_id = f"prv_{uuid.uuid4().hex}"
-
-            vault_dir = self.settings.vault_dir
-            vault_dir.mkdir(parents=True, exist_ok=True)
-            video_dst = asset_path(vault_dir, video_asset_id)
-            thumb_dst = asset_path(vault_dir, thumb_asset_id)
-            preview_dst = asset_path(vault_dir, preview_asset_id)
-
-            with tempfile.TemporaryDirectory(prefix="vp-ingest-") as tmpdir:
-                tmp_root = Path(tmpdir)
-                thumb_tmp = tmp_root / "thumb.jpg"
-                preview_tmp = tmp_root / "preview.mp4"
-                src_fd, _st = open_regular_nofollow(src_path)
+            existing_id = find_duplicate_by_source_sha256(
+                self.settings.db_path, owner_id, sha256_hex
+            )
+            if existing_id is not None:
+                note = DUPLICATE_SKIP_MARK
                 try:
-                    fd_arg = _fd_proc_path(src_fd)
-                    _generate_thumb(
-                        src_path, thumb_tmp, probe.duration_sec,
-                        input_arg=fd_arg, pass_fds=(src_fd,),
+                    os.unlink(src_path)
+                    _cleanup_empty_parents(src_path.parent, self.settings.inbox_dir)
+                except OSError as unlink_exc:
+                    reason = unlink_exc.strerror or str(unlink_exc)
+                    note = sanitize_ingest_error(
+                        f"{DUPLICATE_SKIP_MARK}, {UNLINK_PENDING_MARK}(수동 정리 필요): {filename}: {reason}"
+                    )[:400]
+                with db_conn(self.settings.db_path) as con:
+                    con.execute(
+                        "UPDATE ingest_jobs SET status = 'skipped', media_id = ?, error = ?, updated_at = ? "
+                        "WHERE id = ?",
+                        (existing_id, note, utc_now_iso(), job_id),
                     )
-                    _generate_preview(
-                        src_path, preview_tmp, probe.duration_sec,
-                        input_arg=fd_arg, pass_fds=(src_fd,),
-                    )
-                finally:
-                    os.close(src_fd)
-
-                # Encrypt and verify all 3 assets before any DB commit or unlink.
-                encrypt_file(src_path, video_dst, self.master_key, owner_id, video_asset_id)
-                written_assets.append(video_dst)
-                encrypt_file(thumb_tmp, thumb_dst, self.master_key, owner_id, thumb_asset_id)
-                written_assets.append(thumb_dst)
-                encrypt_file(preview_tmp, preview_dst, self.master_key, owner_id, preview_asset_id)
-                written_assets.append(preview_dst)
-
-            title, channel = _parse_title_and_channel(filename)
-            mime_type = MIME_BY_EXT.get(src_path.suffix.lower(), "video/mp4")
-            done_at = utc_now_iso()
-
-            with db_conn(self.settings.db_path) as con:
-                con.execute(
-                    "INSERT INTO media_items "
-                    "(id, owner_id, title, channel, description, duration_sec, width, height, "
-                    " fps, codec, mime_type, plain_size, video_asset_id, thumb_asset_id, "
-                    " preview_asset_id, source_name, source_sha256, favorite, created_at, ingested_at) "
-                    "VALUES (?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)",
-                    (
-                        media_id, owner_id, title, channel,
-                        probe.duration_sec, probe.width, probe.height,
-                        probe.fps, probe.codec, mime_type, file_size,
-                        video_asset_id, thumb_asset_id, preview_asset_id,
-                        filename, sha256_hex, done_at, done_at,
-                    ),
+                logger.info(
+                    "Skipped duplicate original %s (matches media_id=%s)",
+                    filename, existing_id,
                 )
-                con.execute(
-                    "UPDATE ingest_jobs SET status = 'done', media_id = ?, error = '', updated_at = ? "
-                    "WHERE id = ?",
-                    (media_id, done_at, job_id),
-                )
+                return None
+
+            media_id = encrypt_and_register_video(
+                settings=self.settings,
+                master_key=self.master_key,
+                owner_id=owner_id,
+                src_path=src_path,
+                source_name=filename,
+                file_size=file_size,
+                sha256_hex=sha256_hex,
+                default_channel="MeTube",
+                job_id=job_id,
+            )
 
             # Delete plaintext source ONLY after verified encryption AND committed DB row.
-            # The media row is already committed, so an unlink failure must not roll it
-            # back or delete vault assets: keep status 'done' and record a cleanup note.
             try:
                 os.unlink(src_path)
+                _cleanup_empty_parents(src_path.parent, self.settings.inbox_dir)
             except OSError as unlink_exc:
                 reason = unlink_exc.strerror or str(unlink_exc)
                 note = sanitize_ingest_error(
@@ -555,10 +838,10 @@ class IngestWorker:
                         "WHERE id = ?",
                         (note, utc_now_iso(), job_id),
                     )
-                # Remember this file so the watcher does not ingest the leftover again.
                 try:
                     left = os.stat(src_path, follow_symlinks=False)
-                    self._failed_sigs[filename] = (left.st_size, left.st_mtime_ns)
+                    with self._lock:
+                        self._failed_sigs[filename] = (left.st_size, left.st_mtime_ns)
                 except OSError:
                     pass
                 return media_id
@@ -566,13 +849,6 @@ class IngestWorker:
             return media_id
 
         except Exception as exc:
-            # Preserve original plaintext file in inbox/; clean up any partial vault files.
-            for p in written_assets:
-                try:
-                    p.unlink(missing_ok=True)
-                except OSError:
-                    pass
-            # Store only the filename + reason; never persist absolute server paths.
             err_msg = sanitize_ingest_error(str(exc))[:400]
             logger.warning("Ingest failed for %s (original preserved): %s", filename, err_msg)
             with db_conn(self.settings.db_path) as con:

@@ -183,6 +183,11 @@ def _serialize_media(
         "plain_size": int(row["plain_size"]),
         "source_name": str(row["source_name"]),
         "favorite": bool(row["favorite"]),
+        "parent_media_id": row["parent_media_id"],
+        "parent_title": row["parent_title"] if "parent_title" in row.keys() else None,
+        "edited_at": row["edited_at"],
+        "deleted_at": row["deleted_at"],
+        "is_edited": bool(row["parent_media_id"] or row["edited_at"]),
         "created_at": str(row["created_at"]),
         "ingested_at": str(row["ingested_at"]),
         "position_sec": float(row["position_sec"] or 0.0),
@@ -232,6 +237,7 @@ def _set_media_tags(
 
 
 @router.get("/media")
+@router.get("/v1/media")
 def list_media(
     request: Request,
     response: Response,
@@ -240,14 +246,25 @@ def list_media(
     tag: Optional[str] = Query(default=None, max_length=40),
     collection_id: Optional[str] = Query(default=None, max_length=64),
     favorite: Optional[bool] = Query(default=None),
+    filter: str = Query(default="all"),
+    trashed: bool = Query(default=False),
     sort: str = Query(default="newest"),
     user: AuthenticatedUser = Depends(require_user),
 ) -> dict:
     db_path: Path = request.app.state.settings.db_path
     where = ["m.owner_id = ?"]
     params: list = [user.id]
+    if trashed:
+        where.append("m.deleted_at IS NOT NULL")
+    else:
+        where.append("m.deleted_at IS NULL")
+        if filter == "edited":
+            where.append("(m.parent_media_id IS NOT NULL OR m.edited_at IS NOT NULL)")
+        elif filter == "originals":
+            where.append("m.parent_media_id IS NULL")
     joins = [
-        "LEFT JOIN watch_progress wp ON wp.media_id = m.id AND wp.user_id = ?"
+        "LEFT JOIN watch_progress wp ON wp.media_id = m.id AND wp.user_id = ?",
+        "LEFT JOIN media_items mp ON mp.id = m.parent_media_id",
     ]
     join_params: list = [user.id]
 
@@ -287,6 +304,10 @@ def list_media(
         "title": "LOWER(m.title) ASC, m.ingested_at DESC",
         "duration": "m.duration_sec DESC, m.ingested_at DESC",
         "recent": "COALESCE(wp.updated_at, '') DESC, m.ingested_at DESC",
+        "edited_recent": "COALESCE(m.edited_at, m.ingested_at) DESC, m.id DESC",
+        "parent": "COALESCE(mp.title, m.title) ASC, COALESCE(m.edited_at, m.ingested_at) DESC",
+        "aspect": "(CAST(m.width AS REAL) / MAX(1, m.height)) DESC, m.ingested_at DESC",
+        "size": "m.plain_size DESC, m.ingested_at DESC",
     }
     if collection_id and sort == "newest":
         order_sql = "ci.position ASC, ci.added_at ASC"
@@ -294,7 +315,7 @@ def list_media(
         order_sql = order_map.get(sort, order_map["newest"])
 
     sql = (
-        "SELECT m.*, wp.position_sec, wp.updated_at AS progress_updated_at "
+        "SELECT m.*, mp.title AS parent_title, wp.position_sec, wp.updated_at AS progress_updated_at "
         "FROM media_items m "
         + " ".join(joins)
         + " WHERE "
@@ -308,9 +329,28 @@ def list_media(
         tags_map = _load_tags_map(con, mids)
         col_map = _load_collections_map(con, mids)
         items = [_serialize_media(r, tags_map.get(str(r["id"]), []), col_map.get(str(r["id"]), [])) for r in rows]
+        trash_count = int(
+            con.execute(
+                "SELECT COUNT(*) FROM media_items WHERE owner_id = ? AND deleted_at IS NOT NULL",
+                (user.id,),
+            ).fetchone()[0]
+        )
+        edited_count = int(
+            con.execute(
+                "SELECT COUNT(*) FROM media_items "
+                "WHERE owner_id = ? AND deleted_at IS NULL "
+                "AND (parent_media_id IS NOT NULL OR edited_at IS NOT NULL)",
+                (user.id,),
+            ).fetchone()[0]
+        )
 
     response.headers.update(NO_STORE_HEADERS)
-    return {"items": items, "total": len(items)}
+    return {
+        "items": items,
+        "total": len(items),
+        "trash_count": trash_count,
+        "edited_count": edited_count,
+    }
 
 
 @router.get("/media/{media_id}")
@@ -392,13 +432,32 @@ def patch_media(
 
 
 @router.delete("/media/{media_id}")
+@router.delete("/v1/media/{media_id}")
 def delete_media(
     media_id: str,
     request: Request,
     response: Response,
+    permanent: bool = Query(default=False),
     user: AuthenticatedUser = Depends(require_user),
 ) -> dict:
     settings = request.app.state.settings
+    if not permanent:
+        now = utc_now_iso()
+        with db_conn(settings.db_path) as con:
+            row = con.execute(
+                "SELECT id, deleted_at FROM media_items WHERE id = ? AND owner_id = ?",
+                (media_id, user.id),
+            ).fetchone()
+            if row is None:
+                raise HTTPException(status_code=404, detail="미디어를 찾을 수 없습니다.")
+            if row["deleted_at"] is None:
+                con.execute(
+                    "UPDATE media_items SET deleted_at = ? WHERE id = ? AND owner_id = ?",
+                    (now, media_id, user.id),
+                )
+        response.headers.update(NO_STORE_HEADERS)
+        return {"ok": True, "id": media_id, "trashed": True, "deleted_at": now}
+
     with db_conn(settings.db_path) as con:
         row = con.execute(
             "SELECT video_asset_id, thumb_asset_id, preview_asset_id "
@@ -407,11 +466,15 @@ def delete_media(
         ).fetchone()
         if row is None:
             raise HTTPException(status_code=404, detail="미디어를 찾을 수 없습니다.")
+        frame_rows = con.execute(
+            "SELECT asset_id FROM video_frames WHERE media_id = ? AND owner_id = ?",
+            (media_id, user.id),
+        ).fetchall()
         asset_ids = [
             str(row["video_asset_id"]),
             str(row["thumb_asset_id"]),
             str(row["preview_asset_id"]),
-        ]
+        ] + [str(fr["asset_id"]) for fr in frame_rows]
         con.execute("DELETE FROM media_items WHERE id = ? AND owner_id = ?", (media_id, user.id))
 
     for aid in asset_ids:
@@ -421,7 +484,76 @@ def delete_media(
             pass
 
     response.headers.update(NO_STORE_HEADERS)
-    return {"ok": True, "id": media_id}
+    return {"ok": True, "id": media_id, "permanent": True}
+
+
+@router.post("/media/{media_id}/restore")
+@router.post("/v1/media/{media_id}/restore")
+def restore_media(
+    media_id: str,
+    request: Request,
+    response: Response,
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict:
+    db_path: Path = request.app.state.settings.db_path
+    with db_conn(db_path) as con:
+        row = con.execute(
+            "SELECT id, deleted_at FROM media_items WHERE id = ? AND owner_id = ?",
+            (media_id, user.id),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="미디어를 찾을 수 없습니다.")
+        con.execute(
+            "UPDATE media_items SET deleted_at = NULL WHERE id = ? AND owner_id = ?",
+            (media_id, user.id),
+        )
+    response.headers.update(NO_STORE_HEADERS)
+    return {"ok": True, "id": media_id, "restored": True}
+
+
+@router.post("/trash/empty")
+@router.post("/v1/trash/empty")
+def empty_trash(
+    request: Request,
+    response: Response,
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict:
+    settings = request.app.state.settings
+    asset_ids: list[str] = []
+    with db_conn(settings.db_path) as con:
+        rows = con.execute(
+            "SELECT id, video_asset_id, thumb_asset_id, preview_asset_id "
+            "FROM media_items WHERE owner_id = ? AND deleted_at IS NOT NULL",
+            (user.id,),
+        ).fetchall()
+        for r in rows:
+            asset_ids.extend([
+                str(r["video_asset_id"]),
+                str(r["thumb_asset_id"]),
+                str(r["preview_asset_id"]),
+            ])
+        frame_rows = con.execute(
+            "SELECT vf.asset_id FROM video_frames vf "
+            "JOIN media_items m ON m.id = vf.media_id "
+            "WHERE m.owner_id = ? AND m.deleted_at IS NOT NULL",
+            (user.id,),
+        ).fetchall()
+        asset_ids.extend(str(fr["asset_id"]) for fr in frame_rows)
+        deleted_count = len(rows)
+        if deleted_count:
+            con.execute(
+                "DELETE FROM media_items WHERE owner_id = ? AND deleted_at IS NOT NULL",
+                (user.id,),
+            )
+
+    for aid in asset_ids:
+        try:
+            asset_path(settings.vault_dir, aid).unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    response.headers.update(NO_STORE_HEADERS)
+    return {"ok": True, "deleted_count": deleted_count}
 
 
 def _fetch_media_assets(db_path: Path, media_id: str, owner_id: int) -> sqlite3.Row:
@@ -597,7 +729,7 @@ def list_history(
             "       m.title, m.channel, m.duration_sec "
             "FROM watch_history h "
             "JOIN media_items m ON m.id = h.media_id "
-            "WHERE h.user_id = ? "
+            "WHERE h.user_id = ? AND m.deleted_at IS NULL "
             "ORDER BY h.watched_at DESC, h.id DESC LIMIT ?",
             (user.id, limit),
         ).fetchall()

@@ -23,6 +23,10 @@ Environment=VAULTPLAY_BIND_HOST=127.0.0.1
 Environment=VAULTPLAY_BIND_PORT=8095
 # cloudflared connects from 127.0.0.1; trust CF-Connecting-IP only from loopback.
 Environment=VAULTPLAY_TRUST_CF_IP=1
+# High-concurrency worker pools tuned for accel-agi (Ryzen 9 5900X, 24 threads, NVMe).
+Environment=VAULTPLAY_INGEST_WORKERS=8
+Environment=VAULTPLAY_EDIT_WORKERS=8
+Environment=VAULTPLAY_FFMPEG_THREADS=3
 LoadCredentialEncrypted=vaultplay_master_key:/etc/credstore.encrypted/vaultplay_master_key
 ExecStart=/opt/vaultplay/.venv/bin/uvicorn --factory app.main:app_factory --host 127.0.0.1 --port 8095 --timeout-graceful-shutdown 5
 Restart=on-failure

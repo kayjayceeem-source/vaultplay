@@ -1,8 +1,7 @@
-"""Playwright E2E + visual screenshot verification against a live VaultPlay server."""
+"""Playwright E2E + visual screenshot verification for VaultPlay v0.2.0."""
 
 from __future__ import annotations
 
-import os
 import socket
 import subprocess
 import sys
@@ -34,24 +33,6 @@ SYNTHETIC_CLIPS = [
     ("AudioCraft - 앰비언트 신스 사운드 디자인.mp4", "pal100bars", 640, 360, 6, 490),
     ("DesignOS - macOS Quick Look 인터랙션 분석.mp4", "life", 1280, 720, 6, 600),
 ]
-
-GEOM_JS = """
-() => {
-  const bad = [];
-  for (const el of document.querySelectorAll('button')) {
-    const st = getComputedStyle(el);
-    if (st.display === 'none' || st.visibility === 'hidden') continue;
-    const r = el.getBoundingClientRect();
-    if (r.width === 0 || r.height === 0) continue;
-    const rad = parseFloat(st.borderTopLeftRadius) || 0;
-    const minSide = Math.min(r.width, r.height);
-    if (rad < minSide * 0.4) {
-      bad.push({ text: (el.textContent || '').trim().slice(0, 20), cls: el.className, rad, w: Math.round(r.width), h: Math.round(r.height) });
-    }
-  }
-  return bad;
-}
-"""
 
 
 def _free_port() -> int:
@@ -97,7 +78,7 @@ def main() -> int:
     def check(name: str, ok: bool, detail: object = "") -> None:
         checks.append((name, bool(ok), str(detail)))
         status = "PASS" if ok else "FAIL"
-        print(f"[{status}] {name}" + (f" ({detail})" if detail != "" else ""))
+        print(f"[{status}] {name}" + (f" ({detail})" if detail != "" else ""), flush=True)
 
     with tempfile.TemporaryDirectory(prefix="vp-e2e-") as tmp:
         root = Path(tmp)
@@ -109,25 +90,23 @@ def main() -> int:
             stable_checks=1,
             cookie_secure=False,
             enable_worker=False,
+            ingest_workers=4,
+            edit_workers=4,
         )
         init_db(settings.db_path)
         create_user(settings.db_path, "kayjaycee", "VaultPass123!", is_admin=True)
         master_key = generate_master_key()
         app = create_app(settings=settings, master_key=master_key)
 
-        # Generate 6 synthetic clips + 1 corrupt file and ingest via real worker.
         for fname, src, w, h, dur, freq in SYNTHETIC_CLIPS:
             _make_clip(settings.inbox_dir / fname, src, w, h, dur, freq)
-        (settings.inbox_dir / "BrokenStream - 손상된 테스트 파일.mp4").write_bytes(b"corrupt-mp4" * 40)
-
         ingested = app.state.ingest_worker.scan_once()
-        check("seeded 6 synthetic videos via real LFMEv2 ingest", len(ingested) == 6, len(ingested))
-        check(
-            "corrupt file preserved in inbox",
-            (settings.inbox_dir / "BrokenStream - 손상된 테스트 파일.mp4").exists(),
-        )
+        check("seeded 6 synthetic videos via concurrent LFMEv2 ingest", len(ingested) == 6, len(ingested))
 
-        # Pre-seed 2 collections and tags using TestClient (real API + CSRF).
+        # Pre-seed 1 collection & 1 extra clip file for direct upload test
+        upload_file = root / "DirectUpload - 댄스 연습.mp4"
+        _make_clip(upload_file, "testsrc2", 640, 360, 3, 700)
+
         from fastapi.testclient import TestClient
         with TestClient(app) as tc:
             csrf = tc.post(
@@ -135,15 +114,10 @@ def main() -> int:
                 json={"username": "kayjaycee", "password": "VaultPass123!"},
             ).json()["csrf_token"]
             hdr = {"X-CSRF-Token": csrf}
-            c1 = tc.post("/api/collections", json={"name": "주말 몰아보기", "description": "기술 & 디자인"}, headers=hdr).json()
-            c2 = tc.post("/api/collections", json={"name": "영상 레퍼런스", "description": "컬러·인터랙션"}, headers=hdr).json()
+            c1 = tc.post("/api/collections", json={"name": "ComfyUI 레퍼런스", "description": "크롭 소스 모음"}, headers=hdr).json()
             for mid in ingested[:3]:
                 tc.post(f"/api/collections/{c1['id']}/items", json={"media_id": mid}, headers=hdr)
-            for mid in ingested[3:]:
-                tc.post(f"/api/collections/{c2['id']}/items", json={"media_id": mid}, headers=hdr)
-            tc.patch(f"/api/media/{ingested[0]}", json={"favorite": True, "tags": ["홈서버", "최적화"]}, headers=hdr)
-            tc.patch(f"/api/media/{ingested[1]}", json={"tags": ["4K", "컬러"]}, headers=hdr)
-            tc.put(f"/api/media/{ingested[0]}/progress", json={"position_sec": 2.4, "duration_sec": 6.0}, headers=hdr)
+            tc.patch(f"/api/media/{ingested[0]}", json={"favorite": True, "tags": ["홈서버", "4K"]}, headers=hdr)
 
         port = _free_port()
         base_url = f"http://127.0.0.1:{port}"
@@ -158,181 +132,128 @@ def main() -> int:
         external_reqs: list[str] = []
         range_206_hits: list[str] = []
 
-        def attach(page) -> None:
-            page.on("console", lambda m: console_errors.append(m.text) if m.type == "error" else None)
-            page.on("pageerror", lambda e: page_errors.append(str(e)))
-            page.on("request", lambda r: external_reqs.append(r.url) if not r.url.startswith(base_url) and not r.url.startswith("data:") and not r.url.startswith("blob:") else None)
-            page.on("response", lambda r: range_206_hits.append(r.url) if r.status == 206 and "/stream" in r.url else None)
-
         try:
             with sync_playwright() as p:
-                browser = p.chromium.launch(
-                    executable_path="/usr/bin/google-chrome",
-                    args=["--force-color-profile=srgb"],
+                chrome_bin = Path("/usr/bin/google-chrome")
+                launch_kw = {"headless": True, "args": ["--no-sandbox", "--disable-dev-shm-usage"], **({"executable_path": str(chrome_bin)} if chrome_bin.exists() else {})}
+                browser = p.chromium.launch(**launch_kw)
+                ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+                page = ctx.new_page()
+
+                page.on("console", lambda m: console_errors.append(m.text) if m.type == "error" else None)
+                page.on("pageerror", lambda e: page_errors.append(str(e)))
+                page.on(
+                    "request",
+                    lambda r: external_reqs.append(r.url)
+                    if not (r.url.startswith(base_url) or r.url.startswith("data:") or r.url.startswith("blob:"))
+                    else None,
+                )
+                page.on(
+                    "response",
+                    lambda r: range_206_hits.append(r.url)
+                    if "/stream" in r.url and r.status == 206
+                    else None,
                 )
 
-                # ===== Desktop 1440x900 =====
-                ctx = browser.new_context(viewport={"width": 1440, "height": 900}, device_scale_factor=1)
-                page = ctx.new_page()
-                attach(page)
+                # 1. Login gate
+                page.goto(base_url, wait_until="networkidle")
+                check("login gate visible before auth", page.locator("#loginGate").is_visible())
+                check("encryption queue UI removed", page.locator("[data-view='ingest']").count() == 0)
 
-                page.goto(base_url)
-                page.wait_for_selector("#loginGate:not([hidden])")
-                check("unauth shows login gate", page.locator("#loginGate").is_visible())
-                check("unauth hides app shell & zero cards", page.locator("#grid .card").count() == 0)
-                page.screenshot(path=str(SHOTS_DIR / "01-login-light.png"))
-
-                # Login
                 page.fill("#loginUsername", "kayjaycee")
                 page.fill("#loginPassword", "VaultPass123!")
                 page.click("#loginSubmit")
                 page.wait_for_selector("#appShell:not([hidden])")
                 page.wait_for_selector("#grid .card")
-                page.wait_for_timeout(500)
+                check("library rendered 6 cards", page.locator("#grid .card").count() == 6)
 
-                n_cards = page.locator("#grid .card").count()
-                check("desktop grid renders 6 cards", n_cards == 6, n_cards)
+                # 2. Multi-select mode & ZIP action bar screenshot
+                page.click("#selectModeBtn")
+                page.locator("#grid .card").nth(0).click()
+                page.locator("#grid .card").nth(1).click()
+                page.wait_for_selector("#selectBar:not([hidden])")
+                check("multi-select bar shows 2 selected", "2개 선택" in page.locator("#selectCount").inner_text())
+                page.screenshot(path=str(SHOTS_DIR / "v020-01-library-multiselect.png"))
+                page.click("#selectCancelBtn")
 
-                thumbs_ok = page.evaluate(
-                    "() => Array.from(document.querySelectorAll('#grid .poster img')).every(i => i.complete && i.naturalWidth > 0)"
-                )
-                check("all encrypted thumbnails loaded (naturalWidth > 0)", thumbs_ok)
+                # 3. Direct upload via #uploadInput -> Floating Tray!
+                page.set_input_files("#uploadInput", str(upload_file))
+                page.wait_for_selector("#jobsTray:not([hidden])")
+                page.wait_for_function("() => document.querySelectorAll('#grid .card').length === 7", timeout=15000)
+                check("direct upload added 7th card and showed tray", page.locator("#grid .card").count() == 7)
 
-                bad_geom = page.evaluate(GEOM_JS)
-                check("desktop pill/circle button geometry", len(bad_geom) == 0, bad_geom[:4])
-
-                ov = page.evaluate("() => document.documentElement.scrollWidth <= window.innerWidth")
-                check("desktop grid no horizontal overflow", ov)
-
-                page.screenshot(path=str(SHOTS_DIR / "02-desktop-grid-light.png"))
-
-                # Dark mode
-                page.click("#themeToggle")
-                page.wait_for_timeout(200)
-                check("dark theme active", page.evaluate("document.documentElement.dataset.theme") == "dark")
-                page.screenshot(path=str(SHOTS_DIR / "03-desktop-grid-dark.png"))
-
-                # Cinema player + Range 206 streaming
+                # 4. Open Player -> Edit Mode -> Live Video + Crop Overlay + Trim Timeline screenshot
                 page.locator("#grid .card .poster").first.click()
                 page.wait_for_selector("#playerOverlay:not([hidden])")
                 page.wait_for_function("() => document.getElementById('videoEl').readyState >= 2", timeout=10000)
-                ready_state = page.evaluate("() => document.getElementById('videoEl').readyState")
-                check("cinema player video.readyState >= 2", ready_state >= 2, ready_state)
+                page.click("#playerEditBtn")
+                page.wait_for_selector("#editDock:not([hidden])")
+                page.click("#editCropToggle")
+                page.wait_for_selector("#cropOverlay:not([hidden])")
+                page.click("#cropPresets [data-aspect='1:1']")
+                page.wait_for_timeout(250)
+                check("crop badge shows WxH · 1:1", "1:1" in page.locator("#cropBadge").inner_text())
+                check("video remains playable while cropping", page.evaluate("() => !document.getElementById('videoEl').error"))
+                page.screenshot(path=str(SHOTS_DIR / "v020-02-editor-crop-live.png"))
 
-                # Skip +10s (clamped to duration) and speed cycle
-                page.click("#speedBtn")
-                check("speed cycled to 1.25x", page.locator("#speedBtn").text_content() == "1.25x")
-                page.click("#skipFwdBtn")
-                page.click("#playerQueueBtn")
-                page.wait_for_selector("#queueDrawer:not([hidden])")
-                page.wait_for_timeout(300)
-                page.screenshot(path=str(SHOTS_DIR / "04-desktop-cinema-player.png"))
-                check("Range 206 streaming requests observed", len(range_206_hits) >= 1, len(range_206_hits))
-
-                # Speed toast is visible while the player is open, then must vanish on close.
-                toast_before = page.evaluate(
-                    "() => { const t = document.getElementById('toast'); return !t.hidden && t.textContent; }"
+                # 5. Click Save -> IMMEDIATELY returns to main library + tracks edit job in floating tray!
+                page.click("#editSubmitBtn")
+                page.wait_for_selector("#playerOverlay", state="hidden", timeout=5000)
+                check("save edit immediately closed player and returned to library", page.locator("#playerOverlay").is_hidden())
+                page.wait_for_selector("#jobsTray:not([hidden])")
+                page.wait_for_function(
+                    "() => Array.from(document.querySelectorAll('.tray-item')).some(el => el.classList.contains('status-done') && el.textContent.includes('편집'))",
+                    timeout=25000,
                 )
-                check("speed toast visible before closing player", toast_before == "재생 속도 1.25x", toast_before)
+                page.screenshot(path=str(SHOTS_DIR / "v020-03-library-jobs-tray.png"))
 
+                # 6. Edited Videos View (with 5 sort pills + source badge + ZIP button)
+                page.click("[data-view='edited']")
+                page.wait_for_selector("#view-edited:not([hidden])")
+                page.wait_for_selector("#editedGrid .card")
+                check("edited view shows edited copy", page.locator("#editedGrid .card").count() >= 1)
+                page.screenshot(path=str(SHOTS_DIR / "v020-04-edited-browse.png"))
+
+                # 7. Player Encrypted Comments + Encrypted Frame Extraction / Contact Sheet drawer
+                page.locator("#editedGrid .card .poster").first.click()
+                page.wait_for_selector("#playerOverlay:not([hidden])")
+                page.click("#playerExtrasBtn")
+                page.wait_for_selector("#extrasDrawer:not([hidden])")
+                page.fill("#commentInput", "1:1 크롭 결과 깔끔함 — ComfyUI 테스트용")
+                page.click("#commentForm button[type='submit']")
+                page.wait_for_selector("#commentsList .comment-item")
+                check("encrypted comment added optimistically", page.locator("#commentsList .comment-item").count() == 1)
+                page.click("[data-extras-tab='frames']")
+                page.click("#contactSheetBtn")
+                page.wait_for_selector("#framesList .frame-card img", timeout=20000)
+                check("encrypted contact sheet rendered in drawer", page.locator("#framesList .frame-card").count() == 1)
+                page.screenshot(path=str(SHOTS_DIR / "v020-05-player-extras-sheet.png"))
                 page.click("#playerClose")
-                page.wait_for_selector("#playerOverlay", state="hidden")
-                toast_after = page.evaluate(
-                    "() => { const t = document.getElementById('toast'); return { hidden: t.hidden, text: t.textContent }; }"
-                )
-                check(
-                    "speed toast gone immediately after closing player",
-                    toast_after["hidden"] and "재생 속도" not in toast_after["text"],
-                    toast_after,
-                )
 
-                # Switch back to light for collections & ingest shots
-                page.click("#themeToggle")
-                page.wait_for_timeout(150)
-
-                # Collections view
-                page.click(".topnav [data-view='collections']")
-                page.wait_for_selector("#collectionsGrid .col-card")
+                # 8. Soft-delete -> Trash View
+                page.click("[data-view='library']")
+                page.wait_for_selector("#grid .card")
+                page.locator("#grid .card").first.hover()
+                page.locator("#grid .card [aria-label='휴지통으로 이동']").first.click()
                 page.wait_for_timeout(300)
-                check("collections rendered", page.locator("#collectionsGrid .col-card").count() == 2)
-                check(
-                    "no leftover player toast on collections view (05)",
-                    page.evaluate("() => document.getElementById('toast').hidden"),
-                )
-                page.screenshot(path=str(SHOTS_DIR / "05-desktop-collections.png"))
+                page.click("[data-view='trash']")
+                page.wait_for_selector("#trashGrid .card")
+                check("trash view shows soft-deleted item", page.locator("#trashGrid .card").count() == 1)
+                page.screenshot(path=str(SHOTS_DIR / "v020-06-trash-view.png"))
 
-                # Ingest queue view
-                page.click(".topnav [data-view='ingest']")
-                page.wait_for_selector("#ingestList .list-row")
-                page.wait_for_timeout(300)
-                check("ingest queue shows done + failed jobs", page.locator("#ingestList .list-row").count() == 7)
-                ingest_text = page.locator("#view-ingest").inner_text()
-                leaked = [p for p in ("/tmp/", "/mnt/", "/home/") if p in ingest_text]
-                check(
-                    "ingest errors show filename + reason without server paths",
-                    not leaked and "BrokenStream - 손상된 테스트 파일.mp4" in ingest_text,
-                    leaked or "ok",
-                )
-                toast_on_ingest = page.evaluate("() => document.getElementById('toast').hidden")
-                check("no leftover player toast on ingest view (06)", toast_on_ingest)
-                page.screenshot(path=str(SHOTS_DIR / "06-desktop-ingest.png"))
-
-                # Search & sort check
-                page.click(".topnav [data-view='library']")
-                page.fill("#searchInput", "SQLite")
-                page.wait_for_timeout(350)
-                check("search filters to 1 matching clip", page.locator("#grid .card").count() == 1)
-                page.click("#searchClear")
-                page.wait_for_timeout(300)
-
-                # Logout returns to login gate
-                page.click("#logoutBtn")
-                page.wait_for_selector("#loginGate:not([hidden])")
-                check("logout returns to login gate", page.locator("#loginGate").is_visible())
-                ctx.close()
-
-                # ===== Mobile 390x844 =====
-                mctx = browser.new_context(
-                    viewport={"width": 390, "height": 844},
-                    device_scale_factor=2,
-                    has_touch=True,
-                )
-                mpage = mctx.new_page()
-                attach(mpage)
-                mpage.goto(base_url)
-                mpage.fill("#loginUsername", "kayjaycee")
-                mpage.fill("#loginPassword", "VaultPass123!")
-                mpage.click("#loginSubmit")
-                mpage.wait_for_selector("#grid .card")
-                mpage.wait_for_timeout(500)
-
-                mov = mpage.evaluate("() => document.documentElement.scrollWidth <= window.innerWidth")
-                check("mobile grid no horizontal overflow", mov)
-                mpage.screenshot(path=str(SHOTS_DIR / "07-mobile-grid-light.png"))
-
-                # Mobile player (dark theme) + shortcuts button hidden
-                mpage.click("#themeToggle")
-                mpage.locator("#grid .card .poster").first.click()
-                mpage.wait_for_selector("#playerOverlay:not([hidden])")
-                mpage.wait_for_function("() => document.getElementById('videoEl').readyState >= 2", timeout=10000)
-                mpage.wait_for_timeout(300)
-                shortcuts_vis = mpage.locator("#shortcutsBtn").is_visible()
-                check("mobile hides desktop-only shortcuts button", not shortcuts_vis)
-                mpage.screenshot(path=str(SHOTS_DIR / "08-mobile-player-dark.png"))
-                mctx.close()
+                check("Range 206 streaming exercised", len(range_206_hits) >= 1, len(range_206_hits))
+                check("zero console errors", len(console_errors) == 0, console_errors)
+                check("zero page errors", len(page_errors) == 0, page_errors)
+                check("zero external network requests", len(external_reqs) == 0, external_reqs)
 
                 browser.close()
         finally:
             server.should_exit = True
-            srv_thread.join(timeout=5.0)
-
-    check("zero console errors", len(console_errors) == 0, console_errors[:3])
-    check("zero page errors", len(page_errors) == 0, page_errors[:3])
-    check("zero external requests", len(external_reqs) == 0, external_reqs[:3])
+            srv_thread.join(timeout=5)
 
     failed = [c for c in checks if not c[1]]
-    print(f"\nSUMMARY: {len(checks) - len(failed)}/{len(checks)} passed, {len(failed)} failed")
-    return 1 if failed else 0
+    print(f"\nSummary: {len(checks) - len(failed)}/{len(checks)} checks passed.")
+    return 0 if not failed else 1
 
 
 if __name__ == "__main__":

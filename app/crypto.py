@@ -434,6 +434,31 @@ def decode_key_bytes(raw: bytes) -> bytes:
     return decoded
 
 
+def _is_systemd_credential_file(key_file: Path, st: os.stat_result) -> bool:
+    """Return True iff key_file is a root-owned systemd LoadCredential file (0440/0400/0600).
+
+    systemd exposes LoadCredentialEncrypted files inside $CREDENTIALS_DIRECTORY
+    owned by root (uid 0) with mode 0440 (plus a per-service ACL). Allow 0440
+    strictly under that verified path with zero world bits and zero group-write.
+    """
+    cred_dir = os.environ.get("CREDENTIALS_DIRECTORY")
+    if not cred_dir:
+        return False
+    try:
+        resolved_key = key_file.resolve(strict=True)
+        resolved_dir = Path(cred_dir).resolve(strict=True)
+        resolved_key.relative_to(resolved_dir)
+    except (OSError, ValueError):
+        return False
+    perms = stat.S_IMODE(st.st_mode)
+    return (
+        st.st_uid == 0
+        and (perms & 0o007) == 0
+        and (perms & 0o020) == 0
+        and perms in (0o440, 0o400, 0o600)
+    )
+
+
 def load_master_key(key_file: Path | None = None, key_b64: str | None = None) -> bytes:
     """Load the 32-byte master key from a systemd-creds/key file or base64 env."""
     if key_file is not None:
@@ -442,7 +467,7 @@ def load_master_key(key_file: Path | None = None, key_b64: str | None = None) ->
         except OSError as exc:
             raise VaultCryptoError(f"Cannot read key file {key_file}: {exc}") from exc
         perms = stat.S_IMODE(st.st_mode)
-        if perms & 0o077:
+        if perms & 0o077 and not _is_systemd_credential_file(key_file, st):
             # Refuse rather than warn: a group/world-readable key defeats encryption at rest.
             raise VaultCryptoError(
                 f"Master key file {key_file.name} has overly permissive mode "
@@ -456,3 +481,47 @@ def load_master_key(key_file: Path | None = None, key_b64: str | None = None) ->
     raise VaultCryptoError(
         "No master key configured; set VAULTPLAY_KEY_FILE or VAULTPLAY_KEY_B64"
     )
+
+
+def _derive_comment_key(master_key: bytes, owner_id: int | str) -> bytes:
+    if len(master_key) != MASTER_KEY_LEN:
+        raise VaultCryptoError("Master key must be exactly 32 bytes")
+    return HKDF(
+        algorithm=hashes.SHA256(),
+        length=32,
+        salt=None,
+        info=f"vaultplay-comment-v1:{owner_id}".encode("utf-8"),
+    ).derive(master_key)
+
+
+def encrypt_text_field(
+    plaintext: str,
+    master_key: bytes,
+    owner_id: int | str,
+    media_id: str,
+    record_id: str,
+) -> tuple[bytes, bytes]:
+    """Encrypt a UTF-8 text field (e.g. video comment) with AES-256-GCM + bound AAD."""
+    key = _derive_comment_key(master_key, owner_id)
+    nonce = os.urandom(12)
+    aad = f"comment:{owner_id}:{media_id}:{record_id}".encode("utf-8")
+    ct = AESGCM(key).encrypt(nonce, plaintext.encode("utf-8"), aad)
+    return ct, nonce
+
+
+def decrypt_text_field(
+    ciphertext: bytes,
+    nonce: bytes,
+    master_key: bytes,
+    owner_id: int | str,
+    media_id: str,
+    record_id: str,
+) -> str:
+    """Decrypt an AES-256-GCM encrypted text field; fail closed on tamper or mismatch."""
+    key = _derive_comment_key(master_key, owner_id)
+    aad = f"comment:{owner_id}:{media_id}:{record_id}".encode("utf-8")
+    try:
+        pt = AESGCM(key).decrypt(nonce, ciphertext, aad)
+    except InvalidTag as exc:
+        raise VaultCryptoError("Comment authentication failed") from exc
+    return pt.decode("utf-8")

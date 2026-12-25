@@ -14,8 +14,12 @@ from .auth import SecurityHeadersMiddleware, configure_verify_concurrency, read_
 from .config import Settings
 from .crypto import load_master_key
 from .db import init_db
+from .editor import EditWorker
 from .ingest import IngestWorker
 from .routes_auth import router as auth_router
+from .routes_edit import router as edit_router
+from .routes_export import router as export_router
+from .routes_extras import router as extras_router
 from .routes_library import router as library_router
 from .routes_media import router as media_router
 
@@ -38,15 +42,18 @@ def create_app(
     configure_verify_concurrency(cfg.argon2_max_concurrency)
 
     worker = IngestWorker(cfg, key)
+    edit_worker = EditWorker(cfg, key)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        edit_worker.start()
         if cfg.enable_worker:
             worker.start()
         try:
             yield
         finally:
             worker.stop()
+            edit_worker.stop()
 
     app = FastAPI(
         title="VaultPlay",
@@ -59,6 +66,7 @@ def create_app(
     app.state.settings = cfg
     app.state.master_key = key
     app.state.ingest_worker = worker
+    app.state.edit_worker = edit_worker
 
     app.add_middleware(SecurityHeadersMiddleware)
 
@@ -70,6 +78,9 @@ def create_app(
     app.include_router(auth_router)
     app.include_router(media_router)
     app.include_router(library_router)
+    app.include_router(edit_router)
+    app.include_router(export_router)
+    app.include_router(extras_router)
 
     if STATIC_DIR.exists():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")

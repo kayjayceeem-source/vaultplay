@@ -100,9 +100,7 @@
       if (!Number.isFinite(pos) || pos < 0) return;
       lastSavedAt = now;
       item.position_sec = pos;
-      window.VP_API.putProgress(item.id, pos, dur, true).catch(function () {
-        // Ignore transient progress save errors during unload/close.
-      });
+      window.VP_API.putProgress(item.id, pos, dur, true).catch(function () {});
       if (typeof hooks.onProgressSaved === "function") {
         hooks.onProgressSaved(item.id, pos);
       }
@@ -110,6 +108,9 @@
 
     function loadIndex(idx) {
       if (idx < 0 || idx >= queue.length) return;
+      if (typeof hooks.onBeforeLoad === "function") {
+        hooks.onBeforeLoad();
+      }
       currentIdx = idx;
       const item = queue[idx];
       titleEl.textContent = item.title;
@@ -135,10 +136,9 @@
       seekSlider.value = "0";
       seekSlider.max = String(item.duration_sec || 100);
       video.load();
-      video.play().catch(function () {
-        // Autoplay may be blocked by browser policy; user can press play.
-      });
+      video.play().catch(function () {});
       renderQueue();
+      if (typeof hooks.onItemLoaded === "function") hooks.onItemLoaded(item);
     }
 
     function open(items, startIdx) {
@@ -148,7 +148,11 @@
       loadIndex(startIdx >= 0 ? startIdx : 0);
     }
 
-    function close() {
+    function close(options) {
+      const keepToast = options && options.keepToast;
+      if (typeof hooks.onBeforeClose === "function") {
+        hooks.onBeforeClose();
+      }
       saveProgress(true);
       video.pause();
       video.removeAttribute("src");
@@ -157,7 +161,7 @@
       queueDrawer.hidden = true;
       shortcutsPop.hidden = true;
       if (typeof hooks.onClose === "function") {
-        hooks.onClose();
+        hooks.onClose({ keepToast: Boolean(keepToast) });
       }
     }
 
@@ -188,11 +192,8 @@
     }
 
     playToggleBtn.addEventListener("click", function () {
-      if (video.paused) {
-        video.play().catch(function () {});
-      } else {
-        video.pause();
-      }
+      if (video.paused) video.play().catch(function () {});
+      else video.pause();
     });
     skipBackBtn.addEventListener("click", function () {
       skip(-10);
@@ -220,7 +221,9 @@
     shortcutsBtn.addEventListener("click", function () {
       shortcutsPop.hidden = !shortcutsPop.hidden;
     });
-    closeBtn.addEventListener("click", close);
+    closeBtn.addEventListener("click", function () {
+      close();
+    });
     queueBtn.addEventListener("click", function () {
       queueDrawer.hidden = !queueDrawer.hidden;
     });
@@ -278,13 +281,14 @@
     video.addEventListener("ended", function () {
       syncPlayState();
       saveProgress(true);
-      if (autoplayToggle.checked && currentIdx + 1 < queue.length) {
+      if (autoplayToggle.checked && currentIdx + 1 < queue.length && !(hooks.isEditing && hooks.isEditing())) {
         loadIndex(currentIdx + 1);
       }
     });
 
     document.addEventListener("keydown", function (ev) {
       if (overlay.hidden) return;
+      if (hooks.isEditing && hooks.isEditing()) return;
       if (ev.target && ["INPUT", "TEXTAREA"].includes(ev.target.tagName)) return;
       if (ev.key === "Escape") {
         ev.preventDefault();
@@ -311,6 +315,7 @@
     return {
       open: open,
       close: close,
+      currentItem: currentItem,
       isOpen: function () {
         return !overlay.hidden;
       },

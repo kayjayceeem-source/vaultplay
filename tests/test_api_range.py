@@ -115,6 +115,8 @@ def test_range_streaming_matches_plaintext_and_416_on_bad_range(vp_env) -> None:
     assert client.delete("/api/history", headers={"X-CSRF-Token": csrf}).status_code == 200
     assert client.get("/api/history").json()["items"] == []
 
-    # Delete media cleans vault files
+    # Soft-delete moves to trash (keeps vault files), permanent=1 cleans vault files
     assert client.delete(f"/api/media/{media_id}", headers={"X-CSRF-Token": csrf}).status_code == 200
+    assert len(list(settings.vault_dir.glob("*.lfme2"))) == 3
+    assert client.delete(f"/api/media/{media_id}?permanent=1", headers={"X-CSRF-Token": csrf}).status_code == 200
     assert list(settings.vault_dir.glob("*.lfme2")) == []

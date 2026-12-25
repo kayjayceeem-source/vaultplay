@@ -1,28 +1,36 @@
-/* VaultPlay main controller — auth lifecycle, optimistic updates, navigation. */
+/* VaultPlay main controller — auth lifecycle, optimistic updates, upload, edit, ZIP, trash. */
 (function () {
   "use strict";
 
   const state = {
     user: null,
     view: "library",
+    scope: "all", // all | originals | edited
     sort: "newest",
+    editedSort: "edited_recent",
     query: "",
     favoriteOnly: false,
     channel: "",
     tag: "",
     collectionId: "",
+    selectMode: false,
+    selectedIds: new Set(),
     media: [],
+    editedMedia: [],
+    trashMedia: [],
     collections: [],
     channels: [],
     tags: [],
     history: [],
-    ingestJobs: [],
+    trashCount: 0,
+    editedCount: 0,
   };
 
   const SORT_LABELS = {
     newest: "최신순",
     recent: "최근 시청순",
     duration: "긴 영상순",
+    size: "용량순",
     title: "제목순",
     oldest: "오래된순",
   };
@@ -49,6 +57,7 @@
   const collectionBanner = document.getElementById("collectionBanner");
   const collectionBannerName = document.getElementById("collectionBannerName");
   const collectionBannerDesc = document.getElementById("collectionBannerDesc");
+  const collectionBannerZip = document.getElementById("collectionBannerZip");
   const collectionBannerClear = document.getElementById("collectionBannerClear");
   const collectionsGrid = document.getElementById("collectionsGrid");
   const collectionsEmpty = document.getElementById("collectionsEmpty");
@@ -57,21 +66,49 @@
   const historyList = document.getElementById("historyList");
   const historyEmpty = document.getElementById("historyEmpty");
   const clearHistoryBtn = document.getElementById("clearHistoryBtn");
-  const ingestList = document.getElementById("ingestList");
-  const ingestEmpty = document.getElementById("ingestEmpty");
-  const ingestCount = document.getElementById("ingestCount");
-  const scanNowBtn = document.getElementById("scanNowBtn");
+  const editedCountEl = document.getElementById("editedCount");
+  const trashCountEl = document.getElementById("trashCount");
+  const editedGrid = document.getElementById("editedGrid");
+  const editedEmpty = document.getElementById("editedEmpty");
+  const editedSelectBtn = document.getElementById("editedSelectBtn");
+  const downloadEditedZipBtn = document.getElementById("downloadEditedZipBtn");
+  const trashGrid = document.getElementById("trashGrid");
+  const trashEmpty = document.getElementById("trashEmpty");
+  const emptyTrashBtn = document.getElementById("emptyTrashBtn");
+  const uploadBtn = document.getElementById("uploadBtn");
+  const uploadInput = document.getElementById("uploadInput");
+  const dropOverlay = document.getElementById("dropOverlay");
+  const selectModeBtn = document.getElementById("selectModeBtn");
+  const selectBar = document.getElementById("selectBar");
+  const selectCountEl = document.getElementById("selectCount");
+  const selectZipBtn = document.getElementById("selectZipBtn");
+  const selectTrashBtn = document.getElementById("selectTrashBtn");
+  const selectCancelBtn = document.getElementById("selectCancelBtn");
   const collectionPicker = document.getElementById("collectionPicker");
   const toastEl = document.getElementById("toast");
 
   let toastTimer = null;
-  function showToast(msg) {
-    toastEl.textContent = msg;
+  function showToast(msg, action) {
+    toastEl.textContent = "";
+    const span = document.createElement("span");
+    span.textContent = msg;
+    toastEl.appendChild(span);
+    if (action && action.label && typeof action.onClick === "function") {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "toast-action";
+      btn.textContent = action.label;
+      btn.addEventListener("click", function () {
+        hideToast();
+        action.onClick();
+      });
+      toastEl.appendChild(btn);
+    }
     toastEl.hidden = false;
     if (toastTimer) clearTimeout(toastTimer);
     toastTimer = setTimeout(function () {
       toastEl.hidden = true;
-    }, 2600);
+    }, action ? 4800 : 2800);
   }
 
   function hideToast() {
@@ -95,13 +132,52 @@
     applyTheme(cur);
   }
 
+  function updateBadges() {
+    editedCountEl.textContent = String(state.editedCount || 0);
+    trashCountEl.textContent = String(state.trashCount || 0);
+    trashCountEl.hidden = (state.trashCount || 0) <= 0;
+  }
+
+  function syncSelectBar() {
+    const n = state.selectedIds.size;
+    selectModeBtn.setAttribute("aria-pressed", state.selectMode ? "true" : "false");
+    editedSelectBtn.setAttribute("aria-pressed", state.selectMode ? "true" : "false");
+    selectCountEl.textContent = n + "개 선택";
+    selectZipBtn.disabled = n === 0;
+    selectTrashBtn.disabled = n === 0;
+    selectBar.hidden = !state.selectMode && n === 0;
+  }
+
+  function exitSelectMode() {
+    state.selectMode = false;
+    state.selectedIds.clear();
+    syncSelectBar();
+    renderActiveGrid();
+  }
+
+  function toggleSelectId(mediaId) {
+    if (state.selectedIds.has(mediaId)) {
+      state.selectedIds.delete(mediaId);
+    } else {
+      state.selectedIds.add(mediaId);
+      state.selectMode = true;
+    }
+    syncSelectBar();
+    renderActiveGrid();
+  }
+
   function showLoginGate() {
     state.user = null;
     state.media = [];
+    state.editedMedia = [];
+    state.trashMedia = [];
+    exitSelectMode();
+    jobsTray.reset();
     grid.textContent = "";
+    editedGrid.textContent = "";
+    trashGrid.textContent = "";
     collectionsGrid.textContent = "";
     historyList.textContent = "";
-    ingestList.textContent = "";
     appShell.hidden = true;
     loginGate.hidden = false;
     loginPassword.value = "";
@@ -124,6 +200,7 @@
     appShell.hidden = false;
     applyAdminNav();
     applyHashView();
+    jobsTray.syncActiveOnLogin();
   }
 
   function applyHashView() {
@@ -131,7 +208,22 @@
     if (name) switchView(name);
   }
 
+  let editor = null;
+  let extrasDrawer = null;
   const player = window.VP_PLAYER.createPlayer({
+    isEditing: function () {
+      return editor ? editor.isActive() : false;
+    },
+    onBeforeLoad: function () {
+      if (editor) editor.close();
+    },
+    onBeforeClose: function () {
+      if (editor) editor.close();
+      if (extrasDrawer) extrasDrawer.close();
+    },
+    onItemLoaded: function (item) {
+      if (extrasDrawer) extrasDrawer.setMedia(item ? item.id : null);
+    },
     onToggleFavorite: function (mediaId, cb) {
       toggleFavoriteOptimistic(mediaId, cb);
     },
@@ -141,32 +233,95 @@
       });
       if (m) m.position_sec = pos;
     },
-    onClose: function () {
-      // Player feedback (e.g. "재생 속도 1.25x") must not linger over the library.
-      hideToast();
-      renderCurrentLibrary();
+    onClose: function (opts) {
+      if (!opts || !opts.keepToast) {
+        hideToast();
+      }
+      renderActiveGrid();
     },
     onToast: showToast,
   });
 
-  function switchView(viewName) {
-    if (viewName === "ingest" && !isAdmin()) {
-      viewName = "library";
+  const jobsTray = window.VP_JOBS.createJobsTray({
+    onMediaChanged: function () {
+      refreshAfterMutation();
+    },
+    onOpenMedia: function (mediaId) {
+      openMediaById(mediaId);
+    },
+    onToast: showToast,
+  });
+
+  extrasDrawer = window.VP_EXTRAS.createExtrasDrawer({ onToast: showToast });
+
+  editor = window.VP_EDITOR.createEditor({
+    getCurrentItem: function () {
+      return player.currentItem();
+    },
+    onPosterUpdated: function (mediaId) {
+      const stamp = String(Date.now());
+      [state.media, state.editedMedia].forEach(function (arr) {
+        const hit = arr.find(function (x) {
+          return x.id === mediaId;
+        });
+        if (hit) hit._thumbBust = stamp;
+      });
+      renderActiveGrid();
+    },
+    onJobQueued: function (job) {
+      jobsTray.trackEditJob(job);
+      // Immediately close Player Overlay so user returns straight to the main library grid!
+      player.close({ keepToast: true });
+      showToast("편집 작업을 시작했어요. 다른 영상을 자유롭게 보세요.");
+    },
+    onToast: showToast,
+  });
+
+  async function openMediaById(mediaId) {
+    let idx = state.media.findIndex(function (m) {
+      return m.id === mediaId;
+    });
+    if (idx >= 0) {
+      player.open(state.media, idx);
+      return;
     }
-    if (["library", "collections", "history", "ingest"].indexOf(viewName) < 0) {
+    await loadMedia();
+    idx = state.media.findIndex(function (m) {
+      return m.id === mediaId;
+    });
+    if (idx >= 0) {
+      player.open(state.media, idx);
+    }
+  }
+
+  function switchView(viewName) {
+    const views = ["library", "edited", "collections", "history", "trash"];
+    if (views.indexOf(viewName) < 0) {
       viewName = "library";
     }
     state.view = viewName;
-    ["library", "collections", "history", "ingest"].forEach(function (v) {
+    views.forEach(function (v) {
       const sec = document.getElementById("view-" + v);
       if (sec) sec.hidden = v !== viewName;
     });
     document.querySelectorAll("[data-view]").forEach(function (btn) {
       btn.setAttribute("aria-pressed", btn.dataset.view === viewName ? "true" : "false");
     });
+    if (viewName === "library") loadMedia();
+    if (viewName === "edited") loadEditedMedia();
     if (viewName === "collections") loadCollections();
     if (viewName === "history") loadHistory();
-    if (viewName === "ingest") loadIngestJobs();
+    if (viewName === "trash") loadTrashMedia();
+  }
+
+  function renderActiveGrid() {
+    if (state.view === "edited") {
+      renderEditedView();
+    } else if (state.view === "trash") {
+      renderTrashView();
+    } else {
+      renderCurrentLibrary();
+    }
   }
 
   function renderCurrentLibrary() {
@@ -191,6 +346,9 @@
     }
 
     window.VP_VIEWS.renderLibraryGrid(grid, state.media, {
+      selectMode: state.selectMode,
+      selectedIds: state.selectedIds,
+      onToggleSelect: toggleSelectId,
       onPlay: function (idx) {
         player.open(state.media, idx);
       },
@@ -200,6 +358,9 @@
       onOpenCollectionPicker: function (item, anchorBtn) {
         openCollectionPicker(item, anchorBtn);
       },
+      onTrashItem: function (item) {
+        trashMediaOptimistic([item]);
+      },
     });
 
     libraryEmpty.hidden = state.media.length > 0;
@@ -207,25 +368,131 @@
       "암호화된 영상 " + state.media.length + "개 · LFMEv2 스트리밍 재생";
   }
 
-  async function toggleFavoriteOptimistic(mediaId, onDone) {
-    const item = state.media.find(function (m) {
-      return m.id === mediaId;
+  function renderEditedView() {
+    window.VP_VIEWS.renderLibraryGrid(editedGrid, state.editedMedia, {
+      selectMode: state.selectMode,
+      selectedIds: state.selectedIds,
+      showEditedMeta: true,
+      onToggleSelect: toggleSelectId,
+      onPlay: function (idx) {
+        player.open(state.editedMedia, idx);
+      },
+      onToggleFavorite: function (mediaId) {
+        toggleFavoriteOptimistic(mediaId);
+      },
+      onOpenCollectionPicker: function (item, anchorBtn) {
+        openCollectionPicker(item, anchorBtn);
+      },
+      onTrashItem: function (item) {
+        trashMediaOptimistic([item]);
+      },
     });
+    editedEmpty.hidden = state.editedMedia.length > 0;
+    downloadEditedZipBtn.disabled = state.editedMedia.length === 0;
+  }
+
+  function renderTrashView() {
+    window.VP_VIEWS.renderTrashGrid(trashGrid, state.trashMedia, {
+      onRestore: async function (item) {
+        const prev = state.trashMedia.slice();
+        state.trashMedia = prev.filter(function (x) {
+          return x.id !== item.id;
+        });
+        state.trashCount = Math.max(0, state.trashCount - 1);
+        updateBadges();
+        renderTrashView();
+        try {
+          await window.VP_API.restoreMedia(item.id);
+          showToast("'" + item.title + "'을 복구했어요.");
+          await loadMedia();
+        } catch (err) {
+          state.trashMedia = prev;
+          state.trashCount = prev.length;
+          updateBadges();
+          renderTrashView();
+          showToast("복구 실패: " + err.message);
+        }
+      },
+      onPermanentDelete: async function (item) {
+        const prev = state.trashMedia.slice();
+        state.trashMedia = prev.filter(function (x) {
+          return x.id !== item.id;
+        });
+        state.trashCount = Math.max(0, state.trashCount - 1);
+        updateBadges();
+        renderTrashView();
+        try {
+          await window.VP_API.deleteMedia(item.id, true);
+          showToast("영구 삭제했어요.");
+        } catch (err) {
+          state.trashMedia = prev;
+          state.trashCount = prev.length;
+          updateBadges();
+          renderTrashView();
+          showToast("삭제 실패: " + err.message);
+        }
+      },
+    });
+    trashEmpty.hidden = state.trashMedia.length > 0;
+    emptyTrashBtn.disabled = state.trashMedia.length === 0;
+  }
+
+  async function trashMediaOptimistic(items) {
+    if (!items || items.length === 0) return;
+    const ids = new Set(items.map(function (x) { return x.id; }));
+    const prevMedia = state.media.slice();
+    const prevEdited = state.editedMedia.slice();
+    state.media = state.media.filter(function (x) { return !ids.has(x.id); });
+    state.editedMedia = state.editedMedia.filter(function (x) { return !ids.has(x.id); });
+    ids.forEach(function (id) { state.selectedIds.delete(id); });
+    state.trashCount += items.length;
+    updateBadges();
+    syncSelectBar();
+    renderActiveGrid();
+
+    try {
+      await Promise.all(items.map(function (x) {
+        return window.VP_API.deleteMedia(x.id, false);
+      }));
+      const msg = items.length === 1
+        ? "'" + items[0].title + "'을 휴지통으로 옮겼어요."
+        : items.length + "개 영상을 휴지통으로 옮겼어요.";
+      showToast(msg, {
+        label: "실행 취소",
+        onClick: async function () {
+          await Promise.all(items.map(function (x) {
+            return window.VP_API.restoreMedia(x.id);
+          }));
+          showToast("복구했어요.");
+          await refreshAfterMutation();
+        },
+      });
+    } catch (err) {
+      state.media = prevMedia;
+      state.editedMedia = prevEdited;
+      state.trashCount = Math.max(0, state.trashCount - items.length);
+      updateBadges();
+      renderActiveGrid();
+      showToast("이동 실패: " + err.message);
+    }
+  }
+
+  async function toggleFavoriteOptimistic(mediaId, onDone) {
+    const item = state.media.find(function (m) { return m.id === mediaId; })
+      || state.editedMedia.find(function (m) { return m.id === mediaId; });
     if (!item) return;
     const prev = Boolean(item.favorite);
     const next = !prev;
-    // Optimistic UI update
     item.favorite = next;
-    renderCurrentLibrary();
+    renderActiveGrid();
     if (typeof onDone === "function") onDone(next);
 
     try {
       await window.VP_API.patchMedia(mediaId, { favorite: next });
       showToast(next ? "즐겨찾기에 추가했어요." : "즐겨찾기를 해제했어요.");
     } catch (err) {
-      // Roll back cleanly on failure
       item.favorite = prev;
-      renderCurrentLibrary();
+      renderActiveGrid();
       if (typeof onDone === "function") onDone(prev);
       showToast("저장 실패: " + err.message);
     }
@@ -255,9 +522,7 @@
           collectionPicker.hidden = true;
           const prevIds = (item.collection_ids || []).slice();
           item.collection_ids = has
-            ? prevIds.filter(function (id) {
-                return id !== col.id;
-              })
+            ? prevIds.filter(function (id) { return id !== col.id; })
             : prevIds.concat([col.id]);
           try {
             if (has) {
@@ -283,6 +548,16 @@
     collectionPicker.hidden = false;
   }
 
+  async function runZipDownload(payload) {
+    showToast("ZIP 스트리밍 다운로드를 시작해요…");
+    try {
+      const fname = await window.VP_API.downloadZip(payload);
+      showToast("다운로드 완료: " + fname);
+    } catch (err) {
+      showToast("ZIP 다운로드 실패: " + err.message);
+    }
+  }
+
   async function loadMedia() {
     const res = await window.VP_API.listMedia({
       q: state.query,
@@ -290,10 +565,35 @@
       tag: state.tag,
       collection_id: state.collectionId,
       favorite: state.favoriteOnly ? "true" : "",
+      filter: state.scope,
       sort: state.sort,
     });
     state.media = res.items || [];
+    state.trashCount = res.trash_count || 0;
+    state.editedCount = res.edited_count || 0;
+    updateBadges();
     renderCurrentLibrary();
+  }
+
+  async function loadEditedMedia() {
+    const res = await window.VP_API.listMedia({
+      filter: "edited",
+      sort: state.editedSort,
+    });
+    state.editedMedia = res.items || [];
+    state.trashCount = res.trash_count || 0;
+    state.editedCount = res.edited_count || 0;
+    updateBadges();
+    renderEditedView();
+  }
+
+  async function loadTrashMedia() {
+    const res = await window.VP_API.listMedia({ trashed: "true", sort: "newest" });
+    state.trashMedia = res.items || [];
+    state.trashCount = res.trash_count || 0;
+    state.editedCount = res.edited_count || 0;
+    updateBadges();
+    renderTrashView();
   }
 
   async function loadMetaFilters() {
@@ -312,13 +612,13 @@
       onOpenCollection: function (col) {
         state.collectionId = col.id;
         switchView("library");
-        loadMedia();
+      },
+      onDownloadCollectionZip: function (col) {
+        runZipDownload({ collection_id: col.id });
       },
       onDeleteCollection: async function (col) {
         const prev = state.collections.slice();
-        state.collections = prev.filter(function (c) {
-          return c.id !== col.id;
-        });
+        state.collections = prev.filter(function (c) { return c.id !== col.id; });
         window.VP_VIEWS.renderCollections(collectionsGrid, state.collections, {});
         try {
           await window.VP_API.deleteCollection(col.id);
@@ -340,41 +640,25 @@
     state.history = res.items || [];
     window.VP_VIEWS.renderHistory(historyList, state.history, {
       onPlayMediaId: function (mediaId) {
-        const idx = state.media.findIndex(function (m) {
-          return m.id === mediaId;
-        });
-        if (idx >= 0) {
-          player.open(state.media, idx);
-        }
+        openMediaById(mediaId);
       },
     });
     historyEmpty.hidden = state.history.length > 0;
   }
 
-  async function loadIngestJobs() {
-    if (!isAdmin()) return;
-    const res = await window.VP_API.listIngestJobs();
-    state.ingestJobs = res.items || [];
-    const active = state.ingestJobs.filter(function (j) {
-      return j.status === "pending" || j.status === "processing" || j.status === "failed";
-    }).length;
-    ingestCount.textContent = String(active || state.ingestJobs.length);
-    window.VP_VIEWS.renderIngestJobs(ingestList, state.ingestJobs, {
-      onRetryJob: async function (jobId) {
-        try {
-          await window.VP_API.retryIngestJob(jobId);
-          showToast("재시도를 요청했어요.");
-          await Promise.all([loadIngestJobs(), loadMetaFilters(), loadMedia()]);
-        } catch (err) {
-          showToast("재시도 실패: " + err.message);
-        }
-      },
-    });
-    ingestEmpty.hidden = state.ingestJobs.length > 0;
+  async function refreshAfterMutation() {
+    await loadMetaFilters();
+    if (state.view === "edited") {
+      await loadEditedMedia();
+    } else if (state.view === "trash") {
+      await loadTrashMedia();
+    } else {
+      await loadMedia();
+    }
   }
 
   async function loadAllData() {
-    await Promise.all([loadMetaFilters(), loadCollections(), loadIngestJobs()]);
+    await Promise.all([loadMetaFilters(), loadCollections()]);
     await loadMedia();
   }
 
@@ -411,14 +695,132 @@
     });
   });
 
+  document.querySelectorAll("[data-scope]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      state.scope = btn.dataset.scope;
+      document.querySelectorAll("[data-scope]").forEach(function (b) {
+        b.setAttribute("aria-pressed", b.dataset.scope === state.scope ? "true" : "false");
+      });
+      loadMedia();
+    });
+  });
+
+  document.querySelectorAll("[data-edited-sort]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      state.editedSort = btn.dataset.editedSort;
+      document.querySelectorAll("[data-edited-sort]").forEach(function (b) {
+        b.setAttribute("aria-pressed", b.dataset.editedSort === state.editedSort ? "true" : "false");
+      });
+      loadEditedMedia();
+    });
+  });
+
   document.querySelectorAll("[data-density]").forEach(function (btn) {
     btn.addEventListener("click", function () {
       const d = btn.dataset.density;
       grid.dataset.density = d;
+      editedGrid.dataset.density = d;
       document.querySelectorAll("[data-density]").forEach(function (b) {
         b.setAttribute("aria-pressed", b.dataset.density === d ? "true" : "false");
       });
     });
+  });
+
+  // Upload button & drag-and-drop
+  uploadBtn.addEventListener("click", function () {
+    uploadInput.value = "";
+    uploadInput.click();
+  });
+  uploadInput.addEventListener("change", function () {
+    if (uploadInput.files && uploadInput.files.length > 0) {
+      jobsTray.enqueueUploads(uploadInput.files);
+    }
+  });
+
+  let dragDepth = 0;
+  window.addEventListener("dragenter", function (ev) {
+    if (!state.user || player.isOpen()) return;
+    if (ev.dataTransfer && ev.dataTransfer.types && Array.from(ev.dataTransfer.types).includes("Files")) {
+      ev.preventDefault();
+      dragDepth += 1;
+      dropOverlay.hidden = false;
+    }
+  });
+  window.addEventListener("dragover", function (ev) {
+    if (!dropOverlay.hidden) ev.preventDefault();
+  });
+  window.addEventListener("dragleave", function () {
+    if (dragDepth > 0) {
+      dragDepth -= 1;
+      if (dragDepth === 0) dropOverlay.hidden = true;
+    }
+  });
+  window.addEventListener("drop", function (ev) {
+    if (!state.user) return;
+    ev.preventDefault();
+    dragDepth = 0;
+    dropOverlay.hidden = true;
+    if (ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files.length > 0) {
+      jobsTray.enqueueUploads(ev.dataTransfer.files);
+    }
+  });
+
+  // Multi-select mode & floating bar
+  function toggleSelectMode() {
+    if (state.selectMode) {
+      exitSelectMode();
+    } else {
+      state.selectMode = true;
+      syncSelectBar();
+      renderActiveGrid();
+    }
+  }
+  selectModeBtn.addEventListener("click", toggleSelectMode);
+  editedSelectBtn.addEventListener("click", toggleSelectMode);
+  selectCancelBtn.addEventListener("click", exitSelectMode);
+
+  selectZipBtn.addEventListener("click", function () {
+    const ids = Array.from(state.selectedIds);
+    if (ids.length > 0) {
+      runZipDownload({ media_ids: ids });
+    }
+  });
+
+  selectTrashBtn.addEventListener("click", function () {
+    const pool = state.view === "edited" ? state.editedMedia : state.media;
+    const picked = pool.filter(function (x) { return state.selectedIds.has(x.id); });
+    if (picked.length > 0) {
+      trashMediaOptimistic(picked);
+      exitSelectMode();
+    }
+  });
+
+  downloadEditedZipBtn.addEventListener("click", function () {
+    runZipDownload({ filter: "edited" });
+  });
+
+  collectionBannerZip.addEventListener("click", function () {
+    if (state.collectionId) {
+      runZipDownload({ collection_id: state.collectionId });
+    }
+  });
+
+  emptyTrashBtn.addEventListener("click", async function () {
+    const prev = state.trashMedia.slice();
+    state.trashMedia = [];
+    state.trashCount = 0;
+    updateBadges();
+    renderTrashView();
+    try {
+      await window.VP_API.emptyTrash();
+      showToast("휴지통을 비웠어요.");
+    } catch (err) {
+      state.trashMedia = prev;
+      state.trashCount = prev.length;
+      updateBadges();
+      renderTrashView();
+      showToast("비우기 실패: " + err.message);
+    }
   });
 
   sortBtn.addEventListener("click", function (ev) {
@@ -448,7 +850,7 @@
     if (searchDebounce) clearTimeout(searchDebounce);
     searchDebounce = setTimeout(function () {
       if (state.view !== "library") switchView("library");
-      loadMedia();
+      else loadMedia();
     }, 180);
   });
 
@@ -461,12 +863,16 @@
 
   resetFiltersBtn.addEventListener("click", function () {
     state.query = "";
+    state.scope = "all";
     state.favoriteOnly = false;
     state.channel = "";
     state.tag = "";
     state.collectionId = "";
     searchInput.value = "";
     searchClear.hidden = true;
+    document.querySelectorAll("[data-scope]").forEach(function (b) {
+      b.setAttribute("aria-pressed", b.dataset.scope === "all" ? "true" : "false");
+    });
     loadMedia();
   });
 
@@ -501,17 +907,6 @@
       state.history = prev;
       await loadHistory();
       showToast("비우기 실패: " + err.message);
-    }
-  });
-
-  scanNowBtn.addEventListener("click", async function () {
-    try {
-      const res = await window.VP_API.triggerScan();
-      const n = (res.ingested_ids || []).length;
-      showToast(n > 0 ? n + "개 영상을 암호화했어요." : "새로 처리할 완료 영상이 없어요.");
-      await Promise.all([loadIngestJobs(), loadMetaFilters(), loadMedia()]);
-    } catch (err) {
-      showToast("스캔 실패: " + err.message);
     }
   });
 

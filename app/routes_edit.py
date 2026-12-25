@@ -1,0 +1,169 @@
+"""Non-blocking video editing, poster frame extraction, and SSE progress routes."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from typing import Any, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
+
+from .auth import AuthenticatedUser, require_user
+from .editor import extract_and_replace_poster
+from .routes_media import NO_STORE_HEADERS
+
+router = APIRouter(tags=["edit"])
+
+
+class CropPayload(BaseModel):
+    x: float = Field(ge=0.0, lt=1.0)
+    y: float = Field(ge=0.0, lt=1.0)
+    w: float = Field(ge=0.05, le=1.0)
+    h: float = Field(ge=0.05, le=1.0)
+
+
+class EditJobRequest(BaseModel):
+    rotate: int = Field(default=0)
+    trim_start: Optional[float] = Field(default=None, ge=0.0)
+    trim_end: Optional[float] = Field(default=None, ge=0.0)
+    trim_mode: str = Field(default="accurate")
+    flip_h: bool = False
+    flip_v: bool = False
+    crop: Optional[CropPayload] = None
+    mute: bool = False
+    save_mode: str = Field(default="copy")
+    title: Optional[str] = Field(default=None, max_length=240)
+
+
+class PosterRequest(BaseModel):
+    at_sec: float = Field(ge=0.0)
+
+
+@router.post("/api/v1/media/{media_id}/edit", status_code=202)
+@router.post("/api/media/{media_id}/edit", status_code=202)
+def create_edit_job(
+    media_id: str,
+    payload: EditJobRequest,
+    request: Request,
+    response: Response,
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict[str, Any]:
+    worker = request.app.state.edit_worker
+    try:
+        job = worker.submit_job(user.id, media_id, payload.model_dump())
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    response.headers.update(NO_STORE_HEADERS)
+    return job
+
+
+@router.post("/api/v1/media/{media_id}/poster")
+@router.post("/api/media/{media_id}/poster")
+def set_poster_frame(
+    media_id: str,
+    payload: PosterRequest,
+    request: Request,
+    response: Response,
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict[str, Any]:
+    try:
+        result = extract_and_replace_poster(
+            settings=request.app.state.settings,
+            master_key=request.app.state.master_key,
+            owner_id=user.id,
+            media_id=media_id,
+            at_sec=payload.at_sec,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail="대표 썸네일을 추출하지 못했습니다.") from exc
+    response.headers.update(NO_STORE_HEADERS)
+    return result
+
+
+@router.get("/api/v1/jobs/edit")
+@router.get("/api/jobs/edit")
+def list_edit_jobs(
+    request: Request,
+    response: Response,
+    limit: int = Query(default=30, ge=1, le=100),
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict[str, Any]:
+    worker = request.app.state.edit_worker
+    items = worker.list_jobs(user.id, limit=limit)
+    response.headers.update(NO_STORE_HEADERS)
+    return {"items": items}
+
+
+@router.post("/api/v1/jobs/edit/{job_id}/cancel")
+@router.post("/api/jobs/edit/{job_id}/cancel")
+def cancel_edit_job(
+    job_id: str,
+    request: Request,
+    response: Response,
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict[str, Any]:
+    worker = request.app.state.edit_worker
+    try:
+        job = worker.cancel_job(user.id, job_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    response.headers.update(NO_STORE_HEADERS)
+    return job
+
+
+@router.get("/api/v1/jobs/edit/stream")
+@router.get("/api/jobs/edit/stream")
+async def stream_edit_jobs(
+    request: Request,
+    user: AuthenticatedUser = Depends(require_user),
+) -> StreamingResponse:
+    """SSE stream for active edit jobs; closes cleanly when all jobs finish."""
+    worker = request.app.state.edit_worker
+    sub = worker.subscribe(user.id)
+    _loop, queue = sub
+
+    async def event_gen():
+        try:
+            initial = worker.list_jobs(user.id, limit=30)
+            yield f"event: snapshot\ndata: {json.dumps({'items': initial}, ensure_ascii=False)}\n\n"
+            if not any(j["status"] in ("queued", "running") for j in initial):
+                yield "event: idle\ndata: {}\n\n"
+                return
+
+            while True:
+                if await request.is_disconnected():
+                    break
+                try:
+                    msg = await asyncio.wait_for(queue.get(), timeout=15.0)
+                except asyncio.TimeoutError:
+                    if not worker.has_active_jobs(user.id):
+                        yield "event: idle\ndata: {}\n\n"
+                        break
+                    yield ": keepalive\n\n"
+                    continue
+
+                if msg.get("type") == "shutdown":
+                    break
+                if msg.get("type") == "job":
+                    yield f"event: job\ndata: {json.dumps(msg['job'], ensure_ascii=False)}\n\n"
+                    if not worker.has_active_jobs(user.id):
+                        yield "event: idle\ndata: {}\n\n"
+                        break
+        finally:
+            worker.unsubscribe(user.id, sub)
+
+    return StreamingResponse(
+        event_gen(),
+        media_type="text/event-stream",
+        headers={
+            **NO_STORE_HEADERS,
+            "X-Accel-Buffering": "no",
+            "Connection": "keep-alive",
+        },
+    )

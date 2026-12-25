@@ -52,7 +52,7 @@ def list_collections(
                 "SELECT ci.media_id, m.duration_sec "
                 "FROM collection_items ci "
                 "JOIN media_items m ON m.id = ci.media_id "
-                "WHERE ci.collection_id = ? "
+                "WHERE ci.collection_id = ? AND m.deleted_at IS NULL "
                 "ORDER BY ci.position ASC, ci.added_at ASC",
                 (cid,),
             ).fetchall()
@@ -169,7 +169,7 @@ def add_collection_item(
         if col is None:
             raise HTTPException(status_code=404, detail="컬렉션을 찾을 수 없습니다.")
         med = con.execute(
-            "SELECT id FROM media_items WHERE id = ? AND owner_id = ?",
+            "SELECT id FROM media_items WHERE id = ? AND owner_id = ? AND deleted_at IS NULL",
             (payload.media_id, user.id),
         ).fetchone()
         if med is None:
@@ -229,7 +229,7 @@ def list_channels(
     with db_conn(db_path) as con:
         rows = con.execute(
             "SELECT channel, COUNT(*) AS cnt FROM media_items "
-            "WHERE owner_id = ? AND channel != '' "
+            "WHERE owner_id = ? AND deleted_at IS NULL AND channel != '' "
             "GROUP BY channel ORDER BY cnt DESC, channel ASC",
             (user.id,),
         ).fetchall()
@@ -248,9 +248,10 @@ def list_tags(
     db_path: Path = request.app.state.settings.db_path
     with db_conn(db_path) as con:
         rows = con.execute(
-            "SELECT t.name, COUNT(mt.media_id) AS cnt "
+            "SELECT t.name, COUNT(m.id) AS cnt "
             "FROM tags t "
-            "LEFT JOIN media_tags mt ON mt.tag_id = t.id "
+            "JOIN media_tags mt ON mt.tag_id = t.id "
+            "JOIN media_items m ON m.id = mt.media_id AND m.deleted_at IS NULL "
             "WHERE t.owner_id = ? "
             "GROUP BY t.id HAVING cnt > 0 "
             "ORDER BY cnt DESC, t.name ASC",

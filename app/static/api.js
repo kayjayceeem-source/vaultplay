@@ -9,6 +9,10 @@
     csrfToken = token || "";
   }
 
+  function getCsrfToken() {
+    return csrfToken;
+  }
+
   function setUnauthorizedHandler(fn) {
     onUnauthorized = fn;
   }
@@ -67,8 +71,101 @@
     return str ? "?" + str : "";
   }
 
+  async function downloadZip(payload) {
+    const headers = { "Content-Type": "application/json" };
+    if (csrfToken) headers["X-CSRF-Token"] = csrfToken;
+    const resp = await fetch("/api/v1/export/zip", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: headers,
+      body: JSON.stringify(payload || {}),
+    });
+    if (resp.status === 401 && typeof onUnauthorized === "function") {
+      csrfToken = "";
+      onUnauthorized();
+    }
+    if (!resp.ok) {
+      let msg = "ZIP 다운로드 실패 (" + resp.status + ")";
+      try {
+        const d = await resp.json();
+        if (d && d.detail) msg = d.detail;
+      } catch (_err) {}
+      throw new Error(msg);
+    }
+    const cd = resp.headers.get("content-disposition") || "";
+    let filename = "vaultplay-export.zip";
+    const utf8Match = cd.match(/filename\*=UTF-8''([^;]+)/i);
+    const plainMatch = cd.match(/filename="([^"]+)"/i);
+    if (utf8Match) {
+      try {
+        filename = decodeURIComponent(utf8Match[1]);
+      } catch (_err) {}
+    } else if (plainMatch) {
+      filename = plainMatch[1];
+    }
+    const blob = await resp.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(function () {
+      URL.revokeObjectURL(url);
+    }, 30000);
+    return filename;
+  }
+
+  function uploadMedia(file, onProgress) {
+    const xhr = new XMLHttpRequest();
+    const promise = new Promise(function (resolve, reject) {
+      xhr.open("POST", "/api/v1/media/upload", true);
+      xhr.withCredentials = true;
+      if (csrfToken) {
+        xhr.setRequestHeader("X-CSRF-Token", csrfToken);
+      }
+      xhr.upload.addEventListener("progress", function (ev) {
+        if (ev.lengthComputable && typeof onProgress === "function") {
+          onProgress(ev.loaded, ev.total);
+        }
+      });
+      xhr.addEventListener("load", function () {
+        let data = null;
+        try {
+          data = JSON.parse(xhr.responseText || "null");
+        } catch (_err) {}
+        if (xhr.status === 401 && typeof onUnauthorized === "function") {
+          csrfToken = "";
+          onUnauthorized();
+        }
+        if (xhr.status >= 200 && xhr.status < 300) {
+          resolve(data || {});
+        } else {
+          const msg = (data && data.detail) || ("업로드 실패 (" + xhr.status + ")");
+          const err = new Error(msg);
+          err.status = xhr.status;
+          reject(err);
+        }
+      });
+      xhr.addEventListener("error", function () {
+        reject(new Error("네트워크 오류로 업로드에 실패했어요."));
+      });
+      xhr.addEventListener("abort", function () {
+        const err = new Error("업로드가 취소되었어요.");
+        err.aborted = true;
+        reject(err);
+      });
+      const fd = new FormData();
+      fd.append("file", file, file.name);
+      xhr.send(fd);
+    });
+    return { xhr: xhr, promise: promise };
+  }
+
   window.VP_API = {
     setCsrfToken: setCsrfToken,
+    getCsrfToken: getCsrfToken,
     setUnauthorizedHandler: setUnauthorizedHandler,
     me: function () {
       return request("/api/auth/me");
@@ -83,7 +180,7 @@
       return request("/api/auth/logout", { method: "POST" });
     },
     listMedia: function (params) {
-      return request("/api/media" + qs(params));
+      return request("/api/v1/media" + qs(params));
     },
     patchMedia: function (id, patch) {
       return request("/api/media/" + encodeURIComponent(id), {
@@ -91,9 +188,42 @@
         body: patch,
       });
     },
-    deleteMedia: function (id) {
-      return request("/api/media/" + encodeURIComponent(id), { method: "DELETE" });
+    deleteMedia: function (id, permanent) {
+      return request(
+        "/api/v1/media/" + encodeURIComponent(id) + (permanent ? "?permanent=1" : ""),
+        { method: "DELETE" }
+      );
     },
+    restoreMedia: function (id) {
+      return request("/api/v1/media/" + encodeURIComponent(id) + "/restore", {
+        method: "POST",
+      });
+    },
+    emptyTrash: function () {
+      return request("/api/v1/trash/empty", { method: "POST" });
+    },
+    createEditJob: function (mediaId, params) {
+      return request("/api/v1/media/" + encodeURIComponent(mediaId) + "/edit", {
+        method: "POST",
+        body: params,
+      });
+    },
+    setPoster: function (mediaId, atSec) {
+      return request("/api/v1/media/" + encodeURIComponent(mediaId) + "/poster", {
+        method: "POST",
+        body: { at_sec: atSec },
+      });
+    },
+    listEditJobs: function () {
+      return request("/api/v1/jobs/edit");
+    },
+    cancelEditJob: function (jobId) {
+      return request("/api/v1/jobs/edit/" + encodeURIComponent(jobId) + "/cancel", {
+        method: "POST",
+      });
+    },
+    downloadZip: downloadZip,
+    uploadMedia: uploadMedia,
     getProgress: function (id) {
       return request("/api/media/" + encodeURIComponent(id) + "/progress");
     },
@@ -142,6 +272,48 @@
     },
     listTags: function () {
       return request("/api/tags");
+    },
+    listComments: function (mediaId) {
+      return request("/api/videos/" + encodeURIComponent(mediaId) + "/comments");
+    },
+    createComment: function (mediaId, body, atSec) {
+      return request("/api/videos/" + encodeURIComponent(mediaId) + "/comments", {
+        method: "POST",
+        body: { body: body, at_sec: atSec },
+      });
+    },
+    updateComment: function (mediaId, commentId, body, atSec) {
+      return request(
+        "/api/videos/" + encodeURIComponent(mediaId) + "/comments/" + encodeURIComponent(commentId),
+        { method: "PATCH", body: { body: body, at_sec: atSec } }
+      );
+    },
+    deleteComment: function (mediaId, commentId) {
+      return request(
+        "/api/videos/" + encodeURIComponent(mediaId) + "/comments/" + encodeURIComponent(commentId),
+        { method: "DELETE" }
+      );
+    },
+    listFrames: function (mediaId) {
+      return request("/api/videos/" + encodeURIComponent(mediaId) + "/frames");
+    },
+    extractFrame: function (mediaId, atSec) {
+      return request("/api/videos/" + encodeURIComponent(mediaId) + "/frames/extract", {
+        method: "POST",
+        body: { at_sec: atSec },
+      });
+    },
+    createContactSheet: function (mediaId, count) {
+      return request("/api/videos/" + encodeURIComponent(mediaId) + "/frames/contact-sheet", {
+        method: "POST",
+        body: { count: count || 12 },
+      });
+    },
+    deleteFrame: function (mediaId, frameId) {
+      return request(
+        "/api/videos/" + encodeURIComponent(mediaId) + "/frames/" + encodeURIComponent(frameId),
+        { method: "DELETE" }
+      );
     },
     listIngestJobs: function () {
       return request("/api/ingest/jobs");

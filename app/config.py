@@ -28,6 +28,10 @@ def _env_int(name: str, default: int) -> int:
     return int(raw)
 
 
+def _clamp(value: int, lo: int, hi: int) -> int:
+    return max(lo, min(hi, value))
+
+
 @dataclass(frozen=True)
 class Settings:
     """Immutable application settings loaded from environment variables."""
@@ -47,6 +51,11 @@ class Settings:
     # Honor CF-Connecting-IP only behind Cloudflare Tunnel + Access (loopback peer).
     trust_cf_connecting_ip: bool = False
     argon2_max_concurrency: int = 2
+    # Separate high-concurrency worker pools for ingest and video editing.
+    ingest_workers: int = 4
+    edit_workers: int = 4
+    ffmpeg_threads: int = 3
+    ffmpeg_encoder: str = "auto"  # auto | nvenc | libx264
 
     @property
     def session_cookie_name(self) -> str:
@@ -86,4 +95,8 @@ class Settings:
             enable_worker=_env_bool("VAULTPLAY_ENABLE_WORKER", True),
             trust_cf_connecting_ip=_env_bool("VAULTPLAY_TRUST_CF_IP", False),
             argon2_max_concurrency=max(1, _env_int("VAULTPLAY_ARGON2_CONCURRENCY", 2)),
+            ingest_workers=_clamp(_env_int("VAULTPLAY_INGEST_WORKERS", 4), 1, 16),
+            edit_workers=_clamp(_env_int("VAULTPLAY_EDIT_WORKERS", 4), 1, 16),
+            ffmpeg_threads=_clamp(_env_int("VAULTPLAY_FFMPEG_THREADS", 3), 1, 16),
+            ffmpeg_encoder=os.environ.get("VAULTPLAY_FFMPEG_ENCODER", "auto").strip().lower() or "auto",
         )
