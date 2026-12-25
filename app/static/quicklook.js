@@ -827,12 +827,45 @@
         rh = vpRect.height;
         rw = rh * vr;
       }
+      // The <video> fills the viewport (object-fit: contain), so its element box is
+      // NOT the picture. At 90/270 the picture turns around the element centre and
+      // its on-screen width/height swap; crop coordinates are normalized to that
+      // rotated picture because the backend crops AFTER rotate/flip.
+      var rot = mode === "editor" ? ((editState.rotate % 360) + 360) % 360 : 0;
+      if (rot === 90 || rot === 270) {
+        var swap = rw;
+        rw = rh;
+        rh = swap;
+      }
       return {
         offsetX: (vpRect.width - rw) / 2,
         offsetY: (vpRect.height - rh) / 2,
         width: Math.max(64, rw),
         height: Math.max(64, rh),
       };
+    }
+
+    /** Re-fit a ratio-locked crop to the current picture bounds, keeping its centre. */
+    function refitLockedCrop() {
+      var ratio = getCropRatioValue(editState.cropAspect);
+      if (!ratio || !editState.crop) return;
+      var b = getVideoRenderBounds();
+      var c = editState.crop;
+      var cx = (c.x + c.w / 2) * b.width;
+      var cy = (c.y + c.h / 2) * b.height;
+      var w = c.w * b.width;
+      var h = w / ratio;
+      if (h > b.height) {
+        h = b.height;
+        w = h * ratio;
+      }
+      if (w > b.width) {
+        w = b.width;
+        h = w / ratio;
+      }
+      var left = clamp(cx - w / 2, 0, b.width - w);
+      var top = clamp(cy - h / 2, 0, b.height - h);
+      editState.crop = { x: left / b.width, y: top / b.height, w: w / b.width, h: h / b.height };
     }
 
     function applyCropAspect(aspectId) {
@@ -1356,7 +1389,7 @@
       renderCropBox();
       syncEditUi();
     });
-    if (edToolRotate) edToolRotate.addEventListener("click", function () { pushUndo(); editState.rotate = (editState.rotate + 90) % 360; applyVideoEditTransform(); syncEditUi(); });
+    if (edToolRotate) edToolRotate.addEventListener("click", function () { pushUndo(); editState.rotate = (editState.rotate + 90) % 360; applyVideoEditTransform(); refitLockedCrop(); syncEditUi(); });
     if (edToolFlipH) edToolFlipH.addEventListener("click", function () { pushUndo(); editState.flipH = !editState.flipH; applyVideoEditTransform(); syncEditUi(); });
     if (edToolFlipV) edToolFlipV.addEventListener("click", function () { pushUndo(); editState.flipV = !editState.flipV; applyVideoEditTransform(); syncEditUi(); });
     if (edToolMute) edToolMute.addEventListener("click", function () { pushUndo(); editState.mute = !editState.mute; applyVideoEditTransform(); syncEditUi(); });

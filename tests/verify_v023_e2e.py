@@ -325,6 +325,27 @@ def main() -> None:
                 # Screenshot 4: Apple Photos In-Place Video Editor
                 page.screenshot(path=str(SHOTS_DIR / "04-quicklook-editor.png"))
 
+                # Rotated 90°: crop box must stay inside the visually rotated picture and keep 9:16.
+                rot_crop = page.evaluate("""() => {
+                    const vp = document.getElementById('qlVideoViewport').getBoundingClientRect();
+                    const v = document.getElementById('qlVideoEl');
+                    const box = document.getElementById('edCropBox').getBoundingClientRect();
+                    const m = new DOMMatrixReadOnly(getComputedStyle(v).transform);
+                    const turned = Math.abs(m.b) > Math.abs(m.a);
+                    let rw = vp.height * (v.videoWidth / v.videoHeight);
+                    let rh = vp.height;
+                    if (rw > vp.width) { rw = vp.width; rh = rw * (v.videoHeight / v.videoWidth); }
+                    if (turned) { const t = rw; rw = rh; rh = t; }
+                    const pic = { left: vp.left + (vp.width - rw) / 2, top: vp.top + (vp.height - rh) / 2, right: vp.left + (vp.width + rw) / 2, bottom: vp.top + (vp.height + rh) / 2 };
+                    const inside = box.left >= pic.left - 1.5 && box.top >= pic.top - 1.5 && box.right <= pic.right + 1.5 && box.bottom <= pic.bottom + 1.5;
+                    return { turned, inside, ratio: box.width / box.height, vw: v.videoWidth, vh: v.videoHeight };
+                }""")
+                check(
+                    "Crop box stays inside the visually rotated (90°) picture and keeps 9:16",
+                    rot_crop["turned"] and rot_crop["inside"] and abs(rot_crop["ratio"] - 9 / 16) < 0.01,
+                    str(rot_crop),
+                )
+
                 # Minimize 6 different edits to test Cap=5 (3 visible + "+2개 더") and 6th overflow -> 작업 -> 임시저장!
                 page.mouse.click(10, 10)  # backdrop click in Edit mode minimizes!
                 page.wait_for_timeout(320)
