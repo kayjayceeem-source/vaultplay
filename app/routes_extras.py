@@ -11,18 +11,18 @@ from __future__ import annotations
 
 import json
 import math
-import os
 import shutil
 import subprocess
-import tempfile
 import uuid
 from pathlib import Path
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from .auth import AuthenticatedUser, require_user, utc_now_iso
+from .config import make_private_tempdir
+from .editor import FRAME_EXTRACT_SLOTS
 from .crypto import (
     VaultCryptoError,
     decrypt_all,
@@ -40,17 +40,20 @@ router = APIRouter(tags=["extras"])
 
 
 class CommentCreate(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
     body: str = Field(min_length=1, max_length=4000)
-    at_sec: Optional[float] = Field(default=None, ge=0.0)
+    at_sec: Optional[float] = Field(default=None, ge=0.0, allow_inf_nan=False)
 
 
 class CommentPatch(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
     body: str = Field(min_length=1, max_length=4000)
-    at_sec: Optional[float] = Field(default=None, ge=0.0)
+    at_sec: Optional[float] = Field(default=None, ge=0.0, allow_inf_nan=False)
 
 
 class FrameExtractRequest(BaseModel):
-    at_sec: float = Field(ge=0.0)
+    model_config = ConfigDict(allow_inf_nan=False)
+    at_sec: float = Field(ge=0.0, allow_inf_nan=False)
 
 
 class ContactSheetRequest(BaseModel):
@@ -322,8 +325,13 @@ def extract_single_frame(
     frame_aid = f"frm_{uuid.uuid4().hex}"
     frame_dst = asset_path(settings.vault_dir, frame_aid)
 
-    tmpdir = tempfile.mkdtemp(prefix="vp-frame-")
-    os.chmod(tmpdir, 0o700)
+    # L1: at most 2 frame/contact-sheet/poster extractions run at once.
+    FRAME_EXTRACT_SLOTS.acquire()
+    try:
+        tmpdir = make_private_tempdir(settings, "vp-frame-")
+    except BaseException:
+        FRAME_EXTRACT_SLOTS.release()
+        raise
     try:
         tmp_root = Path(tmpdir)
         plain_src = tmp_root / f"source{src_ext}"
@@ -361,6 +369,7 @@ def extract_single_frame(
         raise HTTPException(status_code=500, detail="프레임 암호화에 실패했습니다.") from exc
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
+        FRAME_EXTRACT_SLOTS.release()
 
     now = utc_now_iso()
     ts_list = [round(seek, 2)]
@@ -404,8 +413,12 @@ def create_contact_sheet(
     sheet_aid = f"sht_{uuid.uuid4().hex}"
     sheet_dst = asset_path(settings.vault_dir, sheet_aid)
 
-    tmpdir = tempfile.mkdtemp(prefix="vp-sheet-")
-    os.chmod(tmpdir, 0o700)
+    FRAME_EXTRACT_SLOTS.acquire()
+    try:
+        tmpdir = make_private_tempdir(settings, "vp-sheet-")
+    except BaseException:
+        FRAME_EXTRACT_SLOTS.release()
+        raise
     try:
         tmp_root = Path(tmpdir)
         plain_src = tmp_root / f"source{src_ext}"
@@ -437,6 +450,7 @@ def create_contact_sheet(
         raise HTTPException(status_code=500, detail="컨택트 시트 암호화에 실패했습니다.") from exc
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
+        FRAME_EXTRACT_SLOTS.release()
 
     now = utc_now_iso()
     with db_conn(settings.db_path) as con:

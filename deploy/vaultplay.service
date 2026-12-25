@@ -18,6 +18,9 @@ Environment=VAULTPLAY_DATA_DIR=/mnt/vault-nvme/vaultplay
 Environment=VAULTPLAY_DB=/mnt/vault-nvme/vaultplay/db/vaultplay.db
 Environment=VAULTPLAY_INBOX_DIR=/mnt/vault-nvme/vaultplay/inbox
 Environment=VAULTPLAY_VAULT_DIR=/mnt/vault-nvme/vaultplay/vault
+# Keep plaintext working copies and library temp spools on the 2nd NVMe, not /tmp.
+Environment=TMPDIR=/mnt/vault-nvme/vaultplay/.tmp
+Environment=VAULTPLAY_TMP_DIR=/mnt/vault-nvme/vaultplay/.tmp
 Environment=VAULTPLAY_COOKIE_SECURE=1
 Environment=VAULTPLAY_BIND_HOST=127.0.0.1
 Environment=VAULTPLAY_BIND_PORT=8095

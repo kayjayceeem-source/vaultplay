@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+import shutil
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -56,6 +58,19 @@ class Settings:
     edit_workers: int = 4
     ffmpeg_threads: int = 3
     ffmpeg_encoder: str = "auto"  # auto | nvenc | libx264
+    # Direct-upload ceiling (M1). Larger bodies are rejected with HTTP 413.
+    max_upload_bytes: int = 5 * 1024**3
+    # Private scratch space for plaintext working copies (M1/L2). None means
+    # "<vault_dir.parent>/.tmp" so it lives on the same (2nd NVMe) volume.
+    tmp_dir: Path | None = None
+    # Per-user cap on queued + running edit jobs (L1); exceeding it returns 429.
+    max_user_edit_jobs: int = 16
+    # Wall-clock limit for one ffmpeg edit run (L1); on expiry the job fails.
+    ffmpeg_timeout_sec: int = 1800
+
+    def __post_init__(self) -> None:
+        if self.tmp_dir is None:
+            object.__setattr__(self, "tmp_dir", self.vault_dir.parent / ".tmp")
 
     @property
     def session_cookie_name(self) -> str:
@@ -99,4 +114,49 @@ class Settings:
             edit_workers=_clamp(_env_int("VAULTPLAY_EDIT_WORKERS", 4), 1, 16),
             ffmpeg_threads=_clamp(_env_int("VAULTPLAY_FFMPEG_THREADS", 3), 1, 16),
             ffmpeg_encoder=os.environ.get("VAULTPLAY_FFMPEG_ENCODER", "auto").strip().lower() or "auto",
+            max_upload_bytes=max(1, _env_int("VAULTPLAY_MAX_UPLOAD_BYTES", 5 * 1024**3)),
+            tmp_dir=Path(tmp_env) if (tmp_env := os.environ.get("VAULTPLAY_TMP_DIR", "").strip()) else None,
+            max_user_edit_jobs=max(1, _env_int("VAULTPLAY_MAX_USER_EDIT_JOBS", 16)),
+            ffmpeg_timeout_sec=max(1, _env_int("VAULTPLAY_FFMPEG_TIMEOUT_SEC", 1800)),
         )
+
+
+def ensure_tmp_dir(settings: Settings) -> Path:
+    """Return settings.tmp_dir, creating it private (0700) when missing."""
+    tmp_dir = settings.tmp_dir
+    assert tmp_dir is not None  # __post_init__ always fills it.
+    tmp_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if not tmp_dir.is_symlink():
+        os.chmod(tmp_dir, 0o700)
+    return tmp_dir
+
+
+def make_private_tempdir(settings: Settings, prefix: str) -> str:
+    """Create a 0700 vp-* work directory inside settings.tmp_dir (never /tmp)."""
+    path = tempfile.mkdtemp(prefix=prefix, dir=str(ensure_tmp_dir(settings)))
+    os.chmod(path, 0o700)
+    return path
+
+
+def purge_stale_temp(settings: Settings) -> int:
+    """Remove leftover vp-* entries in settings.tmp_dir at startup; skip symlinks.
+
+    Only called before workers start, so nothing live is deleted. Returns the
+    number of removed entries.
+    """
+    tmp_dir = ensure_tmp_dir(settings)
+    if tmp_dir.is_symlink():
+        return 0
+    removed = 0
+    for child in tmp_dir.iterdir():
+        if not child.name.startswith("vp-") or child.is_symlink():
+            continue
+        try:
+            if child.is_dir():
+                shutil.rmtree(child)
+            else:
+                child.unlink()
+            removed += 1
+        except OSError:
+            continue
+    return removed

@@ -359,7 +359,10 @@ _generate_preview = generate_preview
 
 
 
-def _walk_inbox_candidates(inbox_root: Path) -> list[tuple[str, Path, int, int]]:
+def _walk_inbox_candidates(
+    inbox_root: Path,
+    max_depth: int = 16,
+) -> list[tuple[str, Path, int, int]]:
     """Recursively scan inbox_root for completed regular video files.
 
     Skips symlinks, hidden dot-files/dot-directories (e.g. .temp), and partial
@@ -367,7 +370,7 @@ def _walk_inbox_candidates(inbox_root: Path) -> list[tuple[str, Path, int, int]]
     """
     candidates: list[tuple[str, Path, int, int]] = []
 
-    def _visit(dir_path: Path) -> None:
+    def _visit(dir_path: Path, depth: int) -> None:
         try:
             with os.scandir(dir_path) as it:
                 for entry in it:
@@ -382,7 +385,9 @@ def _walk_inbox_candidates(inbox_root: Path) -> list[tuple[str, Path, int, int]]
                             resolved_dir.relative_to(inbox_root)
                         except (OSError, ValueError):
                             continue
-                        _visit(resolved_dir)
+                        # I2: bound recursion so a pathological tree cannot stall scans.
+                        if depth < max_depth:
+                            _visit(resolved_dir, depth + 1)
                         continue
                     if not _is_candidate_file(inbox_root, entry):
                         continue
@@ -401,7 +406,7 @@ def _walk_inbox_candidates(inbox_root: Path) -> list[tuple[str, Path, int, int]]
         except OSError:
             return
 
-    _visit(inbox_root)
+    _visit(inbox_root, 0)
     return candidates
 
 

@@ -3,19 +3,20 @@
 from __future__ import annotations
 
 import hashlib
-import os
 import shutil
-import tempfile
 from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import quote
 
 import anyio
-from fastapi import APIRouter, Depends, File, HTTPException, Request, Response, UploadFile
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
+from python_multipart import MultipartParser
+from python_multipart.multipart import parse_options_header
 
 from .auth import AuthenticatedUser, require_user
+from .config import make_private_tempdir
 from .crypto import decrypt_range, read_header
 from .db import db_conn
 from .ingest import (
@@ -162,45 +163,175 @@ def export_zip(
     )
 
 
+class _UploadTooLarge(Exception):
+    """Raised while streaming when the uploaded file exceeds max_upload_bytes."""
+
+
+class _UploadRejected(Exception):
+    """Raised for a malformed or unsupported multipart upload body."""
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(detail)
+        self.detail = detail
+
+
+def _too_large_response() -> JSONResponse:
+    return JSONResponse(
+        status_code=413,
+        content={"detail": "업로드 파일이 허용된 최대 크기를 초과했습니다."},
+        headers=NO_STORE_HEADERS,
+    )
+
+
+def _declared_length_exceeds(request: Request, limit: int) -> bool:
+    raw = request.headers.get("content-length")
+    if raw is None:
+        return False
+    try:
+        declared = int(raw.strip())
+    except ValueError:
+        return False
+    return declared > limit
+
+
+class _MultipartFileSink:
+    """Stream the `file` part of a multipart body straight into one open file.
+
+    Unlike Starlette's UploadFile, nothing is spooled to the system temp dir:
+    bytes go directly to the private work file, and the cumulative file size is
+    checked on every chunk so an oversized body is cut off early.
+    """
+
+    def __init__(self, out_fh: Any, limit: int) -> None:
+        self._out = out_fh
+        self._limit = limit
+        self.hasher = hashlib.sha256()
+        self.total_bytes = 0
+        self.filename: str | None = None
+        self._header_field = b""
+        self._header_value = b""
+        self._headers: dict[bytes, bytes] = {}
+        self._part_is_file = False
+        self._files_seen = 0
+
+    def on_part_begin(self) -> None:
+        self._headers = {}
+        self._part_is_file = False
+
+    def on_header_field(self, data: bytes, start: int, end: int) -> None:
+        self._header_field += data[start:end]
+
+    def on_header_value(self, data: bytes, start: int, end: int) -> None:
+        self._header_value += data[start:end]
+
+    def on_header_end(self) -> None:
+        self._headers[self._header_field.strip().lower()] = self._header_value.strip()
+        self._header_field = b""
+        self._header_value = b""
+
+    def on_headers_finished(self) -> None:
+        disposition, options = parse_options_header(self._headers.get(b"content-disposition", b""))
+        if disposition != b"form-data" or options.get(b"name") != b"file":
+            return
+        if b"filename" not in options:
+            return
+        self._files_seen += 1
+        if self._files_seen > 1:
+            raise _UploadRejected("한 번에 파일 1개만 업로드할 수 있습니다.")
+        self._part_is_file = True
+        self.filename = options[b"filename"].decode("utf-8", errors="replace")
+
+    def on_part_data(self, data: bytes, start: int, end: int) -> None:
+        if not self._part_is_file:
+            return
+        chunk = data[start:end]
+        self.total_bytes += len(chunk)
+        if self.total_bytes > self._limit:
+            raise _UploadTooLarge()
+        self.hasher.update(chunk)
+        self._out.write(chunk)
+
+    def on_part_end(self) -> None:
+        self._part_is_file = False
+
+
+async def _stream_multipart_file(request: Request, sink: _MultipartFileSink) -> None:
+    content_type = request.headers.get("content-type", "")
+    media_type, params = parse_options_header(content_type)
+    boundary = params.get(b"boundary")
+    if media_type != b"multipart/form-data" or not boundary:
+        raise _UploadRejected("multipart/form-data 형식의 업로드가 필요합니다.")
+    parser = MultipartParser(
+        boundary,
+        callbacks={
+            "on_part_begin": sink.on_part_begin,
+            "on_header_field": sink.on_header_field,
+            "on_header_value": sink.on_header_value,
+            "on_header_end": sink.on_header_end,
+            "on_headers_finished": sink.on_headers_finished,
+            "on_part_data": sink.on_part_data,
+            "on_part_end": sink.on_part_end,
+        },
+    )
+    try:
+        async for chunk in request.stream():
+            if chunk:
+                parser.write(chunk)
+        parser.finalize()
+    except (_UploadTooLarge, _UploadRejected):
+        raise
+    except Exception as exc:
+        raise _UploadRejected("업로드 본문을 해석할 수 없습니다.") from exc
+    finally:
+        parser.close()
+
+
 @router.post("/api/v1/media/upload", status_code=201)
 @router.post("/api/media/upload", status_code=201)
 async def upload_media(
     request: Request,
-    file: UploadFile = File(...),
     user: AuthenticatedUser = Depends(require_user),
 ) -> Response:
-    """Stream-upload a video directly into VaultPlay with source_sha256 dedupe."""
+    """Stream-upload a video directly into VaultPlay with source_sha256 dedupe.
+
+    The body is parsed as a stream and written once into a 0700 directory under
+    settings.tmp_dir (never /tmp). Bodies over settings.max_upload_bytes are
+    rejected with 413, either up front via Content-Length or mid-stream.
+    """
     settings = request.app.state.settings
     master_key: bytes = request.app.state.master_key
+    limit = settings.max_upload_bytes
 
-    orig_name = Path(file.filename or "upload.mp4").name
-    ext = Path(orig_name).suffix.lower()
-    if ext not in ALLOWED_EXTS:
-        raise HTTPException(
-            status_code=400,
-            detail="지원하지 않는 파일 형식입니다. (.mp4, .mkv, .webm, .mov, .m4v)",
-        )
+    if _declared_length_exceeds(request, limit):
+        return _too_large_response()
 
-    tmpdir = tempfile.mkdtemp(prefix="vp-upload-")
-    os.chmod(tmpdir, 0o700)
-    tmp_path = Path(tmpdir) / f"upload{ext}"
+    tmpdir = make_private_tempdir(settings, "vp-upload-")
+    tmp_root = Path(tmpdir)
+    tmp_path = tmp_root / "upload.bin"
     try:
-        hasher = hashlib.sha256()
-        total_bytes = 0
         with open(tmp_path, "wb") as out_fh:
-            while True:
-                chunk = await file.read(UPLOAD_CHUNK_SIZE)
-                if not chunk:
-                    break
-                hasher.update(chunk)
-                out_fh.write(chunk)
-                total_bytes += len(chunk)
-        await file.close()
+            sink = _MultipartFileSink(out_fh, limit)
+            try:
+                await _stream_multipart_file(request, sink)
+            except _UploadTooLarge:
+                return _too_large_response()
+            except _UploadRejected as exc:
+                raise HTTPException(status_code=400, detail=exc.detail) from exc
 
+        if sink.filename is None:
+            raise HTTPException(status_code=422, detail="업로드할 파일(file)이 없습니다.")
+        orig_name = Path(sink.filename or "upload.mp4").name
+        ext = Path(orig_name).suffix.lower()
+        if ext not in ALLOWED_EXTS:
+            raise HTTPException(
+                status_code=400,
+                detail="지원하지 않는 파일 형식입니다. (.mp4, .mkv, .webm, .mov, .m4v)",
+            )
+        total_bytes = sink.total_bytes
         if total_bytes <= 0:
             raise HTTPException(status_code=400, detail="빈 파일은 업로드할 수 없습니다.")
 
-        sha256_hex = hasher.hexdigest()
+        sha256_hex = sink.hasher.hexdigest()
 
         # Apply the exact same source_sha256-only dedupe rule as inbox ingest.
         existing_id = await anyio.to_thread.run_sync(

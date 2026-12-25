@@ -10,11 +10,10 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import json
+import math
 import logging
-import os
 import shutil
 import subprocess
-import tempfile
 import threading
 import uuid
 from dataclasses import dataclass
@@ -22,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from .auth import utc_now_iso
-from .config import Settings
+from .config import Settings, make_private_tempdir
 from .crypto import decrypt_range, encrypt_file, read_header
 from .db import db_conn
 from .ingest import (
@@ -35,6 +34,25 @@ from .ingest import (
 )
 
 logger = logging.getLogger("vaultplay.editor")
+
+# L1: at most 2 concurrent frame / contact-sheet / poster extractions process-wide,
+# so repeated clicks cannot pile up full-video plaintext decodes.
+FRAME_EXTRACT_SLOTS = threading.BoundedSemaphore(2)
+
+
+class EditQueueFull(Exception):
+    """Raised when a user already has max_user_edit_jobs queued or running jobs."""
+
+
+def _finite(value: Any, label: str) -> float:
+    """Convert to float and reject NaN / +-Infinity with ValueError."""
+    try:
+        num = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{label} 값이 올바른 숫자가 아닙니다.") from exc
+    if not math.isfinite(num):
+        raise ValueError(f"{label} 값은 유한한 숫자여야 합니다.")
+    return num
 
 
 @dataclass(frozen=True)
@@ -108,8 +126,8 @@ def validate_edit_params(raw: dict[str, Any], duration_sec: float) -> EditParams
     trim_start: float | None = None
     trim_end: float | None = None
     if raw_start is not None or raw_end is not None:
-        s = float(raw_start) if raw_start is not None else 0.0
-        e = float(raw_end) if raw_end is not None else duration_sec
+        s = _finite(raw_start, "시작 시간") if raw_start is not None else 0.0
+        e = _finite(raw_end, "끝 시간") if raw_end is not None else duration_sec
         if s < 0:
             raise ValueError("시작 시간은 0 이상이어야 합니다.")
         if duration_sec > 0 and e > duration_sec + 0.15:
@@ -128,10 +146,10 @@ def validate_edit_params(raw: dict[str, Any], duration_sec: float) -> EditParams
     if raw_crop is not None:
         if not isinstance(raw_crop, dict):
             raise ValueError("크롭 좌표 형식이 올바르지 않습니다.")
-        cx = float(raw_crop.get("x", 0.0))
-        cy = float(raw_crop.get("y", 0.0))
-        cw = float(raw_crop.get("w", 1.0))
-        ch = float(raw_crop.get("h", 1.0))
+        cx = _finite(raw_crop.get("x", 0.0), "크롭 x")
+        cy = _finite(raw_crop.get("y", 0.0), "크롭 y")
+        cw = _finite(raw_crop.get("w", 1.0), "크롭 w")
+        ch = _finite(raw_crop.get("h", 1.0), "크롭 h")
         if cx < 0.0 or cx >= 1.0 or cy < 0.0 or cy >= 1.0:
             raise ValueError("크롭 시작 좌표는 0 이상 1 미만이어야 합니다.")
         if cw < 0.05 or cw > 1.0 or ch < 0.05 or ch > 1.0:
@@ -367,8 +385,7 @@ def extract_and_replace_poster(
     new_thumb_aid = f"thb_{uuid.uuid4().hex}"
     new_thumb_dst = asset_path(settings.vault_dir, new_thumb_aid)
 
-    tmpdir = tempfile.mkdtemp(prefix="vp-poster-")
-    os.chmod(tmpdir, 0o700)
+    tmpdir = make_private_tempdir(settings, "vp-poster-")
     try:
         tmp_root = Path(tmpdir)
         plain_src = tmp_root / f"source{src_ext}"
@@ -378,7 +395,7 @@ def extract_and_replace_poster(
             plain_src,
             thumb_jpg,
             duration_sec,
-            at_sec=max(0.0, float(at_sec)),
+            at_sec=max(0.0, _finite(at_sec, "대표 프레임 시간")),
             threads=settings.ffmpeg_threads,
             codec=str(row["codec"] or ""),
         )
@@ -452,6 +469,14 @@ class EditWorker:
         self._subscribers: dict[int, set[tuple[asyncio.AbstractEventLoop, asyncio.Queue[dict[str, Any]]]]] = {}
 
     def start(self) -> None:
+        # Jobs left queued/running by a previous process can never finish; mark
+        # them failed so they neither linger in the tray nor count toward the cap.
+        with db_conn(self.settings.db_path) as con:
+            con.execute(
+                "UPDATE edit_jobs SET status = 'failed', error = ?, updated_at = ? "
+                "WHERE status IN ('queued', 'running')",
+                ("서버 재시작으로 중단됨", utc_now_iso()),
+            )
         with self._lock:
             if self._shutdown:
                 self._shutdown = False
@@ -567,7 +592,19 @@ class EditWorker:
         params = validate_edit_params(raw_params, float(src["duration_sec"] or 0.0))
         job_id = uuid.uuid4().hex
         now = utc_now_iso()
-        with db_conn(self.settings.db_path) as con:
+        # L1: enforce the per-user active+queued cap and insert in one critical
+        # section so concurrent submissions cannot slip past the limit.
+        with self._lock, db_conn(self.settings.db_path) as con:
+            active = con.execute(
+                "SELECT COUNT(*) FROM edit_jobs "
+                "WHERE owner_id = ? AND status IN ('queued', 'running')",
+                (owner_id,),
+            ).fetchone()[0]
+            if int(active) >= self.settings.max_user_edit_jobs:
+                raise EditQueueFull(
+                    f"진행 중인 편집 작업이 너무 많습니다 (최대 {self.settings.max_user_edit_jobs}개). "
+                    "작업이 끝난 뒤 다시 시도해 주세요."
+                )
             con.execute(
                 "INSERT INTO edit_jobs "
                 "(id, owner_id, source_media_id, result_media_id, save_mode, params_json, "
@@ -683,8 +720,7 @@ class EditWorker:
         source_media_id: str,
         params: EditParams,
     ) -> None:
-        tmpdir = tempfile.mkdtemp(prefix="vp-edit-")
-        os.chmod(tmpdir, 0o700)
+        tmpdir = make_private_tempdir(self.settings, "vp-edit-")
         written_assets: list[Path] = []
         try:
             if self._is_canceled(job_id):
@@ -748,6 +784,22 @@ class EditWorker:
                 with self._lock:
                     self._procs[job_id] = proc
                 last_pct = 8
+                # L1: overall wall-clock limit. A watchdog kills ffmpeg even when it
+                # stops emitting progress, which unblocks the stdout read below.
+                timed_out = threading.Event()
+
+                def _kill_on_timeout() -> None:
+                    timed_out.set()
+                    try:
+                        proc.kill()
+                    except OSError:
+                        pass
+
+                watchdog = threading.Timer(
+                    max(1, self.settings.ffmpeg_timeout_sec), _kill_on_timeout
+                )
+                watchdog.daemon = True
+                watchdog.start()
                 try:
                     assert proc.stdout is not None
                     for line in proc.stdout:
@@ -766,9 +818,23 @@ class EditWorker:
                                 if pct - last_pct >= 4:
                                     last_pct = pct
                                     self._update_job(job_id, owner_id, progress=pct)
-                    _, err_txt = proc.communicate(timeout=30)
+                    try:
+                        _, err_txt = proc.communicate(timeout=30)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        _, err_txt = proc.communicate()
+                    if timed_out.is_set():
+                        raise RuntimeError(
+                            f"ffmpeg 편집 시간 초과 ({self.settings.ffmpeg_timeout_sec}초)"
+                        )
                     return proc.returncode, err_txt or ""
                 finally:
+                    watchdog.cancel()
+                    if proc.poll() is None:
+                        try:
+                            proc.kill()
+                        except OSError:
+                            pass
                     with self._lock:
                         self._procs.pop(job_id, None)
 

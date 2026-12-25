@@ -8,26 +8,30 @@ from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from .auth import AuthenticatedUser, require_user
-from .editor import extract_and_replace_poster
+from .editor import FRAME_EXTRACT_SLOTS, EditQueueFull, extract_and_replace_poster
 from .routes_media import NO_STORE_HEADERS
 
 router = APIRouter(tags=["edit"])
 
 
 class CropPayload(BaseModel):
-    x: float = Field(ge=0.0, lt=1.0)
-    y: float = Field(ge=0.0, lt=1.0)
-    w: float = Field(ge=0.05, le=1.0)
-    h: float = Field(ge=0.05, le=1.0)
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    x: float = Field(ge=0.0, lt=1.0, allow_inf_nan=False)
+    y: float = Field(ge=0.0, lt=1.0, allow_inf_nan=False)
+    w: float = Field(ge=0.05, le=1.0, allow_inf_nan=False)
+    h: float = Field(ge=0.05, le=1.0, allow_inf_nan=False)
 
 
 class EditJobRequest(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+
     rotate: int = Field(default=0)
-    trim_start: Optional[float] = Field(default=None, ge=0.0)
-    trim_end: Optional[float] = Field(default=None, ge=0.0)
+    trim_start: Optional[float] = Field(default=None, ge=0.0, allow_inf_nan=False)
+    trim_end: Optional[float] = Field(default=None, ge=0.0, allow_inf_nan=False)
     trim_mode: str = Field(default="accurate")
     flip_h: bool = False
     flip_v: bool = False
@@ -38,7 +42,9 @@ class EditJobRequest(BaseModel):
 
 
 class PosterRequest(BaseModel):
-    at_sec: float = Field(ge=0.0)
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    at_sec: float = Field(ge=0.0, allow_inf_nan=False)
 
 
 @router.post("/api/v1/media/{media_id}/edit", status_code=202)
@@ -55,6 +61,8 @@ def create_edit_job(
         job = worker.submit_job(user.id, media_id, payload.model_dump())
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except EditQueueFull as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     response.headers.update(NO_STORE_HEADERS)
@@ -71,13 +79,15 @@ def set_poster_frame(
     user: AuthenticatedUser = Depends(require_user),
 ) -> dict[str, Any]:
     try:
-        result = extract_and_replace_poster(
-            settings=request.app.state.settings,
-            master_key=request.app.state.master_key,
-            owner_id=user.id,
-            media_id=media_id,
-            at_sec=payload.at_sec,
-        )
+        # L1: share the 2-slot extraction limit with frame/contact-sheet routes.
+        with FRAME_EXTRACT_SLOTS:
+            result = extract_and_replace_poster(
+                settings=request.app.state.settings,
+                master_key=request.app.state.master_key,
+                owner_id=user.id,
+                media_id=media_id,
+                at_sec=payload.at_sec,
+            )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except Exception as exc:

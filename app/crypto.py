@@ -444,6 +444,9 @@ def _is_systemd_credential_file(key_file: Path, st: os.stat_result) -> bool:
     cred_dir = os.environ.get("CREDENTIALS_DIRECTORY")
     if not cred_dir:
         return False
+    # I3: only an absolute $CREDENTIALS_DIRECTORY is trusted.
+    if not Path(cred_dir).is_absolute():
+        return False
     try:
         resolved_key = key_file.resolve(strict=True)
         resolved_dir = Path(cred_dir).resolve(strict=True)

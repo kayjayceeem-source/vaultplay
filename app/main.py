@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+import math
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from fastapi.responses import HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from . import __version__
 from .auth import SecurityHeadersMiddleware, configure_verify_concurrency, read_session_token
-from .config import Settings
+from .config import Settings, ensure_tmp_dir, purge_stale_temp
 from .crypto import load_master_key
 from .db import init_db
 from .editor import EditWorker
@@ -38,6 +42,7 @@ def create_app(
     )
     cfg.inbox_dir.mkdir(parents=True, exist_ok=True)
     cfg.vault_dir.mkdir(parents=True, exist_ok=True)
+    ensure_tmp_dir(cfg)
     init_db(cfg.db_path)
     configure_verify_concurrency(cfg.argon2_max_concurrency)
 
@@ -46,6 +51,8 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        # L2: drop plaintext vp-* leftovers from a previous crash before work starts.
+        purge_stale_temp(cfg)
         edit_worker.start()
         if cfg.enable_worker:
             worker.start()
@@ -69,6 +76,23 @@ def create_app(
     app.state.edit_worker = edit_worker
 
     app.add_middleware(SecurityHeadersMiddleware)
+
+    @app.exception_handler(RequestValidationError)
+    async def _validation_error(_request: Request, exc: RequestValidationError) -> JSONResponse:
+        # L3: error details echo the rejected input; NaN/Infinity are not valid
+        # JSON, so stringify them instead of failing with a 500.
+        errors = jsonable_encoder(exc.errors())
+
+        def _scrub(value):
+            if isinstance(value, float) and not math.isfinite(value):
+                return str(value)
+            if isinstance(value, dict):
+                return {k: _scrub(v) for k, v in value.items()}
+            if isinstance(value, list):
+                return [_scrub(v) for v in value]
+            return value
+
+        return JSONResponse(status_code=422, content={"detail": _scrub(errors)})
 
     @app.get("/healthz")
     def healthz() -> dict:
