@@ -13,7 +13,7 @@ from typing import Any, Literal, Optional, Union
 
 import anyio
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from .auth import (
     AuthenticatedUser,
@@ -38,6 +38,13 @@ from .routes_media import NO_STORE_HEADERS
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 
 _USERNAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$")
+MAX_QUOTA_MB = 100_000_000  # ~100 TB upper bound (prevents SQLite 64-bit int overflow)
+
+
+def _validate_quota_mb_upper(v: Any) -> Any:
+    if isinstance(v, int) and not isinstance(v, bool) and v > MAX_QUOTA_MB:
+        raise ValueError(f"용량 한도는 최대 {MAX_QUOTA_MB:,} MB 이하이어야 합니다.")
+    return v
 
 
 class AdminUserCreate(BaseModel):
@@ -45,6 +52,11 @@ class AdminUserCreate(BaseModel):
     password: str = Field(min_length=8, max_length=256)
     is_admin: bool = False
     quota_mb: Optional[Union[int, Literal["unlimited"]]] = None
+
+    @field_validator("quota_mb")
+    @classmethod
+    def _check_quota_mb(cls, v: Any) -> Any:
+        return _validate_quota_mb_upper(v)
 
 
 class AdminUserPatch(BaseModel):
@@ -58,10 +70,20 @@ class AdminUserPatch(BaseModel):
     quota_mode: Optional[Literal["default", "unlimited", "limit"]] = None
     quota_mb: Optional[Union[int, Literal["unlimited"]]] = None
 
+    @field_validator("quota_mb")
+    @classmethod
+    def _check_quota_mb(cls, v: Any) -> Any:
+        return _validate_quota_mb_upper(v)
+
 
 class AdminSettingsPatch(BaseModel):
     storage_quota_default_mb: Optional[Union[int, Literal[""]]] = None
     ytdlp_auto_update: Optional[bool] = None
+
+    @field_validator("storage_quota_default_mb")
+    @classmethod
+    def _check_default_quota_mb(cls, v: Any) -> Any:
+        return _validate_quota_mb_upper(v)
 
 
 def _serialize_admin_user(con: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
@@ -129,8 +151,8 @@ def admin_create_user(
             status_code=422,
             detail="사용자 이름은 영문·숫자·._- 2~64자로 입력해 주세요.",
         )
-    if isinstance(payload.quota_mb, int) and payload.quota_mb < 0:
-        raise HTTPException(status_code=422, detail="용량 한도는 0 이상이어야 합니다.")
+    if isinstance(payload.quota_mb, int) and (payload.quota_mb < 0 or payload.quota_mb > MAX_QUOTA_MB):
+        raise HTTPException(status_code=422, detail=f"용량 한도는 0 이상 {MAX_QUOTA_MB:,} MB 이하이어야 합니다.")
 
     pw_hash = hash_password(payload.password)
     now = utc_now_iso()
@@ -144,7 +166,7 @@ def admin_create_user(
             uid = int(cur.lastrowid)
             if payload.quota_mb == "unlimited" or payload.quota_mb == 0:
                 set_user_quota(con, uid, mode="unlimited")
-            elif isinstance(payload.quota_mb, int) and payload.quota_mb > 0:
+            elif isinstance(payload.quota_mb, int) and 0 < payload.quota_mb <= MAX_QUOTA_MB:
                 set_user_quota(con, uid, mode="limit", quota_mb=payload.quota_mb)
             row = con.execute(
                 "SELECT id, username, is_admin, is_active, created_at FROM users WHERE id = ?",
@@ -222,8 +244,8 @@ def admin_patch_user(
             elif payload.quota_mode == "unlimited":
                 set_user_quota(con, uid, mode="unlimited")
             elif payload.quota_mode == "limit":
-                if not isinstance(payload.quota_mb, int) or payload.quota_mb <= 0:
-                    raise HTTPException(status_code=422, detail="용량 한도(MB)는 양의 정수여야 합니다.")
+                if not isinstance(payload.quota_mb, int) or payload.quota_mb <= 0 or payload.quota_mb > MAX_QUOTA_MB:
+                    raise HTTPException(status_code=422, detail=f"용량 한도(MB)는 1 이상 {MAX_QUOTA_MB:,} 이하의 정수여야 합니다.")
                 set_user_quota(con, uid, mode="limit", quota_mb=payload.quota_mb)
         elif "quota_mb" in fields_set:
             if payload.quota_mb is None:
@@ -262,7 +284,7 @@ def admin_patch_settings(
             val = payload.storage_quota_default_mb
             if val is None or val == "" or val == 0:
                 set_default_quota_mb(con, None)
-            elif isinstance(val, int) and val > 0:
+            elif isinstance(val, int) and 0 < val <= MAX_QUOTA_MB:
                 set_default_quota_mb(con, val)
             else:
                 raise HTTPException(status_code=422, detail="기본 용량 한도는 양의 정수(MB)여야 합니다.")
@@ -299,6 +321,8 @@ async def admin_ytdlp_update(
 ) -> dict[str, Any]:
     worker = request.app.state.download_worker
     result = await anyio.to_thread.run_sync(worker.engine.update)
+    from .routes_system import invalidate_system_info_cache
+    invalidate_system_info_cache()
     response.headers.update(NO_STORE_HEADERS)
     return result
 
@@ -373,6 +397,8 @@ def admin_put_concurrency(
     ingest_worker = getattr(request.app.state, "ingest_worker", None)
     if ingest_worker is not None and hasattr(ingest_worker, "set_max_concurrent"):
         ingest_worker.set_max_concurrent(payload.ingest_max_concurrent)
+    from .routes_system import invalidate_system_info_cache
+    invalidate_system_info_cache()
 
     response.headers.update(NO_STORE_HEADERS)
     return {

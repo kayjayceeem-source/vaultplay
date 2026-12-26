@@ -70,6 +70,75 @@ def is_faststart_mp4(path: Path) -> bool:
     return moov >= 0 and (mdat < 0 or moov < mdat)
 
 
+def is_faststart_mp4_bytes(buf: bytes) -> bool | None:
+    """Inspect top-level MP4 atoms from an in-memory prefix buffer.
+
+    Returns True if moov precedes mdat, False if mdat precedes moov,
+    or None if neither atom was encountered within buf (caller should fall back).
+    """
+    n = len(buf)
+    offset = 0
+    while offset + 8 <= n:
+        size = int.from_bytes(buf[offset : offset + 4], "big")
+        kind = buf[offset + 4 : offset + 8]
+        header_len = 8
+        if size == 1:
+            if offset + 16 > n:
+                break
+            size = int.from_bytes(buf[offset + 8 : offset + 16], "big")
+            header_len = 16
+        elif size == 0:
+            size = n - offset
+        if kind == b"moov":
+            return True
+        if kind == b"mdat":
+            return False
+        if size < header_len:
+            break
+        offset += size
+    return None
+
+
+def _can_skip_proxy_without_full_decrypt(
+    settings: Settings,
+    master_key: bytes,
+    owner_id: int,
+    video_aid: str,
+    *,
+    source_name: str,
+    plain_size: int,
+    codec: str,
+    height: int,
+    mime_type: str,
+) -> bool:
+    """Fast pre-check using DB metadata + at most 64 KiB header decrypt (Opt 1)."""
+    if mime_type.startswith(("audio/", "image/")):
+        return True
+    if 0 < height < PROXY_MAX_HEIGHT:
+        return True
+    if height == PROXY_MAX_HEIGHT:
+        ext = Path(source_name or "").suffix.lower()
+        low_codec = (codec or "").lower()
+        browser_ok = (
+            (ext in (".mp4", ".m4v") and low_codec in ("h264", "av1", "vp9"))
+            or (ext == ".webm" and low_codec in ("vp8", "vp9", "av1"))
+        )
+        if browser_ok and 0 < plain_size <= SMALL_PROXY_MAX_BYTES:
+            if ext == ".webm":
+                return True
+            from .crypto import decrypt_range
+
+            enc_path = asset_path(settings.vault_dir, video_aid)
+            if enc_path.exists():
+                head_end = min(plain_size, 65536) - 1
+                header_buf = b"".join(
+                    decrypt_range(enc_path, 0, head_end, master_key, owner_id, video_aid)
+                )
+                if is_faststart_mp4_bytes(header_buf) is True:
+                    return True
+    return False
+
+
 def proxy_needed(plain_path: Path, probe, source_name: str, plain_size: int) -> bool:
     """Decide whether a 720p streaming proxy is worth building.
 
@@ -150,7 +219,7 @@ def generate_proxy_for_media(settings: Settings, master_key: bytes, media_id: st
     """Build + encrypt a proxy for one media item. Returns 'done', 'skipped', or 'failed'."""
     with db_conn(settings.db_path) as con:
         row = con.execute(
-            "SELECT owner_id, video_asset_id, source_name, plain_size, codec "
+            "SELECT owner_id, video_asset_id, source_name, plain_size, codec, height, mime_type "
             "FROM media_items WHERE id = ?",
             (media_id,),
         ).fetchone()
@@ -158,6 +227,22 @@ def generate_proxy_for_media(settings: Settings, master_key: bytes, media_id: st
         return "failed"
     owner_id = int(row["owner_id"])
     video_aid = str(row["video_asset_id"])
+    try:
+        if _can_skip_proxy_without_full_decrypt(
+            settings,
+            master_key,
+            owner_id,
+            video_aid,
+            source_name=str(row["source_name"] or ""),
+            plain_size=int(row["plain_size"] or 0),
+            codec=str(row["codec"] or ""),
+            height=int(row["height"] or 0),
+            mime_type=str(row["mime_type"] or ""),
+        ):
+            _store_proxy(settings, media_id, video_aid, PROXY_SKIPPED, None)
+            return "skipped"
+    except Exception:
+        pass
     tmpdir = Path(make_private_tempdir(settings, "vp-proxy-"))
     proxy_aid = f"prx_{uuid.uuid4().hex}"
     dst = asset_path(settings.vault_dir, proxy_aid)

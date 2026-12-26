@@ -23,6 +23,18 @@ _UNLOCK_LOCK = threading.Lock()
 _UNLOCK_ATTEMPTS: dict[str, list[float]] = {}
 _UNLOCK_MAX_ATTEMPTS = 5
 _UNLOCK_WINDOW_SEC = 60.0
+_UNLOCK_MAX_TRACKED_IPS = 2048
+
+# 60-second TTL cache for expensive static system probes (yt-dlp version, NVENC availability).
+_SYSINFO_CACHE_LOCK = threading.Lock()
+_SYSINFO_CACHE_TTL_SEC = 60.0
+_SYSINFO_CACHE: dict[int, tuple[float, dict[str, Any]]] = {}
+
+
+def invalidate_system_info_cache() -> None:
+    """Clear cached /api/system/info probes (called after yt-dlp update or admin runtime changes)."""
+    with _SYSINFO_CACHE_LOCK:
+        _SYSINFO_CACHE.clear()
 
 PATCH_NOTES: list[dict[str, Any]] = [
     {
@@ -34,7 +46,7 @@ PATCH_NOTES: list[dict[str, Any]] = [
             "내장 yt-dlp 듀얼 다운로더: 빠른 팝오버(4종) + 하이실링 다운로드 탭(9단계 화질, 채널·재생목록 자동 감지, 멀티 URL 일괄 붙여넣기, 암호화 cookies.txt, 안전한 추가 플래그, 스마트 YouTube 속도 조절 및 429 자동 백오프)",
             "대용량 기록에도 쾌적한 서버 페이지네이션(페이지당 10/25/50/100개) 및 목록/썸네일 보기 전환",
             "왼쪽 사이드바 작업 표시줄의 단일 다운로드 항목 + 클릭 시 오른쪽 상세 팝오버",
-            "통합 Quick Look 실시간 MP3 이퀄라이저 및 사이드바 최소화 연속 오디오 플레이어",
+            "통합 QuickView 실시간 MP3 이퀄라이저 및 사이드바 최소화 연속 오디오 플레이어",
             "멀티유저 지정 저장 용량 한도(GB) 및 관리자 동시성 실시간 튜닝 API",
             "OS 공용 암호화 키(표준 0600 키 파일 & 비밀번호 잠금 master.key.enc) 및 잠금 해제 화면",
             "움직이는 썸네일 기반 비동기 의미 검색(ml-svc) 통합(미연결 시 즉시 제목 검색 폴백)",
@@ -71,6 +83,13 @@ class UnlockRequest(BaseModel):
 def _check_unlock_rate_limit(ip: str) -> None:
     now = time.monotonic()
     with _UNLOCK_LOCK:
+        if len(_UNLOCK_ATTEMPTS) > _UNLOCK_MAX_TRACKED_IPS:
+            stale_ips = [
+                k for k, ts in _UNLOCK_ATTEMPTS.items()
+                if not ts or (now - ts[-1]) >= _UNLOCK_WINDOW_SEC
+            ]
+            for k in stale_ips:
+                _UNLOCK_ATTEMPTS.pop(k, None)
         bucket = [t for t in _UNLOCK_ATTEMPTS.get(ip, []) if (now - t) < _UNLOCK_WINDOW_SEC]
         if len(bucket) >= _UNLOCK_MAX_ATTEMPTS:
             _UNLOCK_ATTEMPTS[ip] = bucket
@@ -152,8 +171,23 @@ def get_system_info(
 ) -> dict[str, Any]:
     started_at = float(getattr(request.app.state, "started_at", time.monotonic()))
     uptime_sec = max(0, int(time.monotonic() - started_at))
-    dl_worker = request.app.state.download_worker
-    ytdlp_status = dl_worker.engine.get_status()
+    app_key = id(request.app)
+    now_m = time.monotonic()
+    cached_probes: dict[str, Any] | None = None
+    with _SYSINFO_CACHE_LOCK:
+        entry = _SYSINFO_CACHE.get(app_key)
+        if entry is not None and (now_m - entry[0]) < _SYSINFO_CACHE_TTL_SEC:
+            cached_probes = entry[1]
+    if cached_probes is None:
+        dl_worker = request.app.state.download_worker
+        ytdlp_status = dl_worker.engine.get_status()
+        cached_probes = {
+            "ytdlp_version": ytdlp_status.get("version"),
+            "nvenc_available": bool(detect_nvenc_available()),
+        }
+        with _SYSINFO_CACHE_LOCK:
+            _SYSINFO_CACHE[app_key] = (now_m, cached_probes)
+
     semantic = getattr(request.app.state, "semantic_service", None)
     sem_status = (
         semantic.get_status(owner_id=None if user.is_admin else user.id)
@@ -167,8 +201,8 @@ def get_system_info(
         "key_mode": str(getattr(request.app.state, "key_mode", "file")),
         "locked": bool(getattr(request.app.state, "vault_locked", False)),
         "uptime_sec": uptime_sec,
-        "ytdlp_version": ytdlp_status.get("version"),
-        "nvenc_available": bool(detect_nvenc_available()),
+        "ytdlp_version": cached_probes["ytdlp_version"],
+        "nvenc_available": cached_probes["nvenc_available"],
         "semantic_search": sem_status,
     }
 

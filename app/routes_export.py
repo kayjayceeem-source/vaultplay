@@ -445,6 +445,8 @@ async def upload_media(
 
         try:
             item = await anyio.to_thread.run_sync(_process_upload)
+        except HTTPException:
+            raise
         except ImageTooLargeError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except Exception as exc:

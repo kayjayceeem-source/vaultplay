@@ -247,6 +247,7 @@ def encrypt_file(
     *,
     key_ver: int = DEFAULT_KEY_VER,
     chunk_log2: int = DEFAULT_CHUNK_LOG2,
+    hasher: object | None = None,
 ) -> LFMEv2Header:
     """Stream-encrypt src_path to dst_path atomically with read-back verify."""
     if chunk_log2 < MIN_CHUNK_LOG2 or chunk_log2 > MAX_CHUNK_LOG2:
@@ -302,6 +303,8 @@ def encrypt_file(
                     chunk = in_fh.read(cs)
                     if not chunk:
                         raise VaultCryptoError("Source file shrank during encryption")
+                    if hasher is not None:
+                        hasher.update(chunk)  # type: ignore[attr-defined]
                     written += len(chunk)
                     is_last = idx == n_chunks - 1
                     nonce = _chunk_nonce(nonce_prefix, idx, is_last)
@@ -327,6 +330,31 @@ def encrypt_file(
         except OSError:
             pass
         raise
+
+
+def encrypt_file_with_sha256(
+    src_path: Path,
+    dst_path: Path,
+    master_key: bytes,
+    owner_id: int | str,
+    asset_id: str,
+    *,
+    key_ver: int = DEFAULT_KEY_VER,
+    chunk_log2: int = DEFAULT_CHUNK_LOG2,
+) -> tuple[LFMEv2Header, str]:
+    """Single-pass stream encryption + SHA-256 digest (eliminates double disk read)."""
+    h = hashlib.sha256()
+    hdr = encrypt_file(
+        src_path,
+        dst_path,
+        master_key,
+        owner_id,
+        asset_id,
+        key_ver=key_ver,
+        chunk_log2=chunk_log2,
+        hasher=h,
+    )
+    return hdr, h.hexdigest()
 
 
 def decrypt_range(

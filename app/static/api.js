@@ -378,6 +378,12 @@
     bulkDownloadAction: function (action) {
       return request("/api/downloads/bulk/" + encodeURIComponent(action), { method: "POST" });
     },
+    pauseAllDownloads: function () {
+      return request("/api/downloads/pause-all", { method: "POST" });
+    },
+    resumeAllDownloads: function () {
+      return request("/api/downloads/resume-all", { method: "POST" });
+    },
     getDownloadCookies: function () {
       return request("/api/downloads/cookies");
     },

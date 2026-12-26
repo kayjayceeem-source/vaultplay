@@ -22,8 +22,9 @@ from pathlib import Path
 
 from .auth import utc_now_iso
 from .config import Settings
-from .crypto import VaultCryptoError, encrypt_file, open_regular_nofollow
+from .crypto import VaultCryptoError, encrypt_file, encrypt_file_with_sha256, open_regular_nofollow
 from .db import db_conn
+from .quotas import serialized_quota_write
 
 logger = logging.getLogger("vaultplay.ingest")
 
@@ -363,6 +364,98 @@ def generate_preview(
 _generate_preview = generate_preview
 
 
+def generate_thumb_and_preview(
+    src_path: Path,
+    out_jpg: Path,
+    out_mp4: Path,
+    duration_sec: float,
+    *,
+    input_arg: str | None = None,
+    pass_fds: tuple[int, ...] = (),
+    threads: int = 2,
+    codec: str = "",
+) -> tuple[bool, bool]:
+    """Generate poster JPEG and muted sm summary preview in ONE ffmpeg invocation (Opt 3).
+
+    Automatically falls back to separate generate_thumb / generate_preview calls if the
+    combined command fails or leaves either output missing, so thumbnail/preview errors
+    never block encryption.
+    """
+    from .preview_clip import PREVIEW_FPS, compute_preview_segments, short_edge_scale
+
+    source = input_arg or str(src_path)
+    dec_args = av1_input_decoder_args(codec)
+    thumb_seek = min(max(duration_sec * 0.25, 0.0), 3.0) if duration_sec > 0.5 else 0.0
+    segments = compute_preview_segments(duration_sec)
+
+    cmd = ["ffmpeg", "-y", "-v", "error", "-threads", str(max(1, threads))]
+    for start, length in segments:
+        cmd += ["-ss", f"{start:.3f}", "-t", f"{length:.3f}", *dec_args, "-i", source]
+    thumb_idx = len(segments)
+    cmd += ["-ss", f"{thumb_seek:.3f}", *dec_args, "-i", source]
+
+    # Output 1: poster JPEG thumbnail
+    cmd += [
+        "-map", f"{thumb_idx}:v:0",
+        "-frames:v", "1",
+        "-vf", "scale='min(640,iw)':-2",
+        "-q:v", "3",
+        str(out_jpg),
+    ]
+
+    # Output 2: muted faststart summary preview MP4
+    chain = f"{short_edge_scale('sm')},fps={PREVIEW_FPS},setsar=1,format=yuv420p"
+    if len(segments) == 1:
+        cmd += ["-map", "0:v:0", "-vf", chain]
+    else:
+        parts = [f"[{i}:v:0]{chain}[v{i}]" for i in range(len(segments))]
+        joined = "".join(f"[v{i}]" for i in range(len(segments)))
+        graph = ";".join(parts) + f";{joined}concat=n={len(segments)}:v=1:a=0[v]"
+        cmd += ["-filter_complex", graph, "-map", "[v]"]
+    cmd += [
+        "-an",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "28",
+        "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+        str(out_mp4),
+    ]
+
+    try:
+        subprocess.run(cmd, capture_output=True, text=True, timeout=180, pass_fds=pass_fds)
+    except Exception:
+        pass
+
+    has_thumb = out_jpg.exists() and out_jpg.stat().st_size > 0
+    has_preview = out_mp4.exists() and out_mp4.stat().st_size > 0
+
+    if not has_thumb:
+        try:
+            generate_thumb(
+                src_path, out_jpg, duration_sec,
+                input_arg=input_arg, pass_fds=pass_fds,
+                threads=threads, codec=codec,
+            )
+            has_thumb = out_jpg.exists() and out_jpg.stat().st_size > 0
+        except Exception as thumb_exc:
+            logger.warning(
+                "Thumbnail generation skipped for %s (continuing ingest): %s",
+                src_path.name, sanitize_ingest_error(str(thumb_exc)),
+            )
+    if not has_preview:
+        try:
+            generate_preview(
+                src_path, out_mp4, duration_sec,
+                input_arg=input_arg, pass_fds=pass_fds,
+                threads=threads, codec=codec,
+            )
+            has_preview = out_mp4.exists() and out_mp4.stat().st_size > 0
+        except Exception as prev_exc:
+            logger.warning(
+                "Preview generation skipped for %s (continuing ingest): %s",
+                src_path.name, sanitize_ingest_error(str(prev_exc)),
+            )
+    return has_thumb, has_preview
+
+
 
 def _walk_inbox_candidates(
     inbox_root: Path,
@@ -489,7 +582,7 @@ def encrypt_and_register_video(
     src_path: Path,
     source_name: str,
     file_size: int,
-    sha256_hex: str,
+    sha256_hex: str | None = None,
     default_channel: str = "MeTube",
     job_id: str | None = None,
 ) -> str:
@@ -544,36 +637,19 @@ def encrypt_and_register_video(
             src_fd, _st = open_regular_nofollow(src_path)
             try:
                 fd_arg = _fd_proc_path(src_fd)
-                try:
-                    generate_thumb(
-                        src_path, thumb_tmp, probe.duration_sec,
-                        input_arg=fd_arg, pass_fds=(src_fd,),
-                        threads=settings.ffmpeg_threads,
-                        codec=probe.codec,
-                    )
-                    has_thumb = thumb_tmp.exists() and thumb_tmp.stat().st_size > 0
-                except Exception as thumb_exc:
-                    logger.warning(
-                        "Thumbnail generation skipped for %s (continuing ingest): %s",
-                        source_name, sanitize_ingest_error(str(thumb_exc)),
-                    )
-                try:
-                    generate_preview(
-                        src_path, preview_tmp, probe.duration_sec,
-                        input_arg=fd_arg, pass_fds=(src_fd,),
-                        threads=settings.ffmpeg_threads,
-                        codec=probe.codec,
-                    )
-                    has_preview = preview_tmp.exists() and preview_tmp.stat().st_size > 0
-                except Exception as prev_exc:
-                    logger.warning(
-                        "Preview generation skipped for %s (continuing ingest): %s",
-                        source_name, sanitize_ingest_error(str(prev_exc)),
-                    )
+                has_thumb, has_preview = generate_thumb_and_preview(
+                    src_path, thumb_tmp, preview_tmp, probe.duration_sec,
+                    input_arg=fd_arg, pass_fds=(src_fd,),
+                    threads=settings.ffmpeg_threads,
+                    codec=probe.codec,
+                )
             finally:
                 os.close(src_fd)
 
-            encrypt_file(src_path, video_dst, master_key, owner_id, video_asset_id)
+            if sha256_hex:
+                encrypt_file(src_path, video_dst, master_key, owner_id, video_asset_id)
+            else:
+                _, sha256_hex = encrypt_file_with_sha256(src_path, video_dst, master_key, owner_id, video_asset_id)
             written_assets.append(video_dst)
             if has_thumb:
                 encrypt_file(thumb_tmp, thumb_dst, master_key, owner_id, thumb_asset_id)
@@ -590,7 +666,13 @@ def encrypt_and_register_video(
         mime_type = MIME_BY_EXT.get(Path(source_name).suffix.lower(), "video/mp4")
         done_at = utc_now_iso()
 
-        with db_conn(settings.db_path) as con:
+        dup_existing = find_duplicate_by_source_sha256(settings.db_path, owner_id, sha256_hex) if sha256_hex else None
+        if dup_existing is not None:
+            for p in written_assets:
+                p.unlink(missing_ok=True)
+            return dup_existing
+
+        with serialized_quota_write(settings.db_path, owner_id, file_size) as con:
             con.execute(
                 "INSERT INTO media_items "
                 "(id, owner_id, title, channel, description, duration_sec, width, height, "
@@ -635,7 +717,7 @@ def _encrypt_and_register_image(
     src_path: Path,
     source_name: str,
     file_size: int,
-    sha256_hex: str,
+    sha256_hex: str | None = None,
     default_channel: str = "Direct Upload",
     job_id: str | None = None,
 ) -> str:
@@ -658,7 +740,10 @@ def _encrypt_and_register_image(
             os.chmod(tmpdir, 0o700)
             thumb_tmp = Path(tmpdir) / "thumb.jpg"
             probe = probe_and_thumb_photo(src_path, thumb_tmp)
-            encrypt_file(src_path, asset_dst, master_key, owner_id, video_asset_id)
+            if sha256_hex:
+                encrypt_file(src_path, asset_dst, master_key, owner_id, video_asset_id)
+            else:
+                _, sha256_hex = encrypt_file_with_sha256(src_path, asset_dst, master_key, owner_id, video_asset_id)
             written_assets.append(asset_dst)
             if thumb_tmp.exists() and thumb_tmp.stat().st_size > 0:
                 encrypt_file(thumb_tmp, thumb_dst, master_key, owner_id, thumb_asset_id)
@@ -670,7 +755,13 @@ def _encrypt_and_register_image(
         mime_type = MIME_BY_EXT.get(Path(source_name).suffix.lower(), "image/jpeg")
         done_at = utc_now_iso()
 
-        with db_conn(settings.db_path) as con:
+        dup_existing = find_duplicate_by_source_sha256(settings.db_path, owner_id, sha256_hex) if sha256_hex else None
+        if dup_existing is not None:
+            for p in written_assets:
+                p.unlink(missing_ok=True)
+            return dup_existing
+
+        with serialized_quota_write(settings.db_path, owner_id, file_size) as con:
             con.execute(
                 "INSERT INTO media_items "
                 "(id, owner_id, title, channel, description, duration_sec, width, height, "
@@ -782,7 +873,7 @@ def _encrypt_and_register_audio(
     src_path: Path,
     source_name: str,
     file_size: int,
-    sha256_hex: str,
+    sha256_hex: str | None = None,
     default_channel: str = "직접 업로드",
     job_id: str | None = None,
 ) -> str:
@@ -804,7 +895,10 @@ def _encrypt_and_register_audio(
         with tempfile.TemporaryDirectory(prefix="vp-audio-", dir=str(tmp_base)) as tmpdir:
             os.chmod(tmpdir, 0o700)
             cover_tmp = Path(tmpdir) / "cover.jpg"
-            encrypt_file(src_path, audio_dst, master_key, owner_id, audio_asset_id)
+            if sha256_hex:
+                encrypt_file(src_path, audio_dst, master_key, owner_id, audio_asset_id)
+            else:
+                _, sha256_hex = encrypt_file_with_sha256(src_path, audio_dst, master_key, owner_id, audio_asset_id)
             written_assets.append(audio_dst)
             if _extract_audio_cover(src_path, cover_tmp):
                 encrypt_file(cover_tmp, thumb_dst, master_key, owner_id, thumb_asset_id)
@@ -816,7 +910,13 @@ def _encrypt_and_register_audio(
         mime_type = MIME_BY_EXT.get(Path(source_name).suffix.lower(), "audio/mpeg")
         done_at = utc_now_iso()
 
-        with db_conn(settings.db_path) as con:
+        dup_existing = find_duplicate_by_source_sha256(settings.db_path, owner_id, sha256_hex) if sha256_hex else None
+        if dup_existing is not None:
+            for p in written_assets:
+                p.unlink(missing_ok=True)
+            return dup_existing
+
+        with serialized_quota_write(settings.db_path, owner_id, file_size) as con:
             con.execute(
                 "INSERT INTO media_items "
                 "(id, owner_id, title, channel, description, duration_sec, width, height, "

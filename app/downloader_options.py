@@ -46,10 +46,10 @@ MAX_COOKIE_BYTES = 512 * 1024  # 512 KiB
 
 _SUB_LANGS_RE = re.compile(r"^[a-zA-Z0-9,._-]{1,64}$")
 _PLAYLIST_ITEMS_RE = re.compile(r"^[0-9,: -]{1,64}$")
-_LIMIT_RATE_RE = re.compile(r"^[0-9]+(?:.[0-9]+)?[KMGkmg]?$")
+_LIMIT_RATE_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)?[KMGkmg]?$")
 _DATE_RE = re.compile(r"^[0-9]{8}$|^today(?:-[0-9]+(?:days?|weeks?|months?|years?))?$")
 _INT_RE = re.compile(r"^[0-9]{1,5}$")
-_FLOAT_RE = re.compile(r"^[0-9]+(?:.[0-9]+)?$")
+_FLOAT_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)?$")
 
 # Strictly allowlisted yt-dlp flags. Anything outside these sets is rejected with HTTP 400.
 SAFE_BOOL_FLAGS = frozenset(
@@ -60,8 +60,6 @@ SAFE_BOOL_FLAGS = frozenset(
         "--force-ipv4",
         "--prefer-free-formats",
         "--embed-chapters",
-        "--no-playlist",
-        "--yes-playlist",
         "--audio-multistreams",
         "--video-multistreams",
         "--embed-subs",
@@ -78,7 +76,6 @@ SAFE_VALUE_FLAGS = frozenset(
         "--age-limit",
         "--dateafter",
         "--datebefore",
-        "--playlist-items",
         "--limit-rate",
         "--sub-langs",
         "--sponsorblock-remove",
@@ -145,8 +142,6 @@ def _validate_flag_value(flag: str, val: str) -> str:
         raise ValueError(f"플래그 {flag} 값이 올바르지 않습니다.")
     if flag == "--sub-langs" and not _SUB_LANGS_RE.match(v):
         raise ValueError("--sub-langs 형식이 올바르지 않습니다 (예: ko,en).")
-    elif flag == "--playlist-items" and not _PLAYLIST_ITEMS_RE.match(v):
-        raise ValueError("--playlist-items 형식이 올바르지 않습니다 (예: 1-10).")
     elif flag == "--limit-rate" and not _LIMIT_RATE_RE.match(v):
         raise ValueError("--limit-rate 형식이 올바르지 않습니다 (예: 2M, 500K).")
     elif flag in ("--dateafter", "--datebefore") and not _DATE_RE.match(v):

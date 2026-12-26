@@ -20,6 +20,7 @@ from .auth import utc_now_iso
 from .config import Settings, ensure_tmp_dir
 from .crypto import decrypt_all, encrypt_file
 from .db import db_conn
+from .quotas import enforce_user_quota, serialized_quota_write
 
 logger = logging.getLogger("vaultplay.photo_edit")
 
@@ -334,7 +335,7 @@ def _edit_photo_locked(
         # save_mode == "copy"
         new_id = uuid.uuid4().hex
         base_title = (title or "").strip() or f"{src['title']} (편집본)"
-        with db_conn(settings.db_path) as con:
+        with serialized_quota_write(settings.db_path, owner_id, out_size) as con:
             con.execute(
                 "INSERT INTO media_items "
                 "(id, owner_id, title, channel, description, duration_sec, width, height, "

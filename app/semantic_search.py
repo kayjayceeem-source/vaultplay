@@ -1,11 +1,17 @@
-"""Decoupled background semantic search service (ml-svc adapter + per-user SQLite vectors).
+"""Asynchronous multimodal semantic search integration (ml-svc) for KeepPlay.
 
 Design guarantees:
-- Zero overhead when VAULTPLAY_ML_SVC_URL is unset.
-- Event-driven background worker: sleeps indefinitely when idle (zero idle CPU/DB polling).
-- Strict per-user isolation: every similarity query filters WHERE owner_user_id = ?.
-- Short timeout + circuit breaker: if ml-svc is unreachable, search falls back silently
-  and instantaneously to lexical search.
+- Strictly optional: if VAULTPLAY_ML_SVC_URL is empty, indexing and semantic queries
+  are completely idle (zero background threads, zero HTTP calls) and search falls back
+  to instant SQLite title/channel search.
+- Strict per-user isolation: every embedding row stores owner_user_id and every query
+  joins media_items with WHERE owner_user_id = ? AND m.owner_id = ? AND m.deleted_at IS NULL.
+  The in-memory VectorIndex maintains a completely separate bucket per owner_user_id.
+- Lazy-loaded VectorIndex: 0 idle RAM when unused; loads an owner's L2-normalized float32
+  matrix on first search, uses numpy BLAS dot product + argpartition top-k when numpy is
+  installed (pure-Python fallback otherwise), and stays in sync on upsert/delete/restore/reindex.
+- Circuit breaker: 3 consecutive failures open the breaker for 30s so ml-svc downtime
+  never slows down or breaks the app.
 """
 
 from __future__ import annotations
@@ -18,9 +24,14 @@ import struct
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
-from pathlib import Path
 from typing import Any, Callable
+
+try:
+    import numpy as np  # type: ignore[import-not-found]
+except ImportError:  # pragma: no cover - pure-Python fallback
+    np = None  # type: ignore[assignment]
 
 from .auth import utc_now_iso
 from .config import Settings
@@ -31,16 +42,25 @@ from .ingest import asset_path
 logger = logging.getLogger("vaultplay.semantic")
 
 HttpClientFn = Callable[[str, dict[str, Any], dict[str, str], float], dict[str, Any]]
+MAX_ML_RESPONSE_BYTES = 2 * 1024 * 1024  # 2 MiB safety cap
 
 
 def _pack_vector(vec: list[float]) -> bytes:
-    return struct.pack(f"<{len(vec)}f", *(float(x) for x in vec))
+    return struct.pack(f"<{len(vec)}f", *vec)
 
 
 def _unpack_vector(blob: bytes, dim: int) -> tuple[float, ...]:
     if dim <= 0 or len(blob) != dim * 4:
         return ()
     return struct.unpack(f"<{dim}f", blob)
+
+
+def _normalize_py(vec: list[float] | tuple[float, ...]) -> tuple[float, ...] | None:
+    norm_sq = sum(x * x for x in vec)
+    if norm_sq <= 1e-24:
+        return None
+    inv = 1.0 / math.sqrt(norm_sq)
+    return tuple(x * inv for x in vec)
 
 
 def _cosine_similarity(a: tuple[float, ...] | list[float], b: tuple[float, ...] | list[float]) -> float:
@@ -65,16 +85,270 @@ def _default_http_post(
     headers: dict[str, str],
     timeout: float,
 ) -> dict[str, Any]:
+    parsed = urllib.parse.urlsplit(url)
+    if (parsed.scheme or "").lower() not in ("http", "https"):
+        raise ValueError("ml-svc URL은 http:// 또는 https:// 스킴만 허용됩니다.")
     body = json.dumps(payload).encode("utf-8")
     req_headers = {"Content-Type": "application/json", **headers}
     req = urllib.request.Request(url, data=body, headers=req_headers, method="POST")
     with urllib.request.urlopen(req, timeout=timeout) as resp:
-        raw = resp.read().decode("utf-8")
-        return json.loads(raw)
+        raw_bytes = resp.read(MAX_ML_RESPONSE_BYTES + 1)
+        if len(raw_bytes) > MAX_ML_RESPONSE_BYTES:
+            raise ValueError("ml-svc 응답 크기가 허용 한도(2MB)를 초과했습니다.")
+        return json.loads(raw_bytes.decode("utf-8"))
+
+
+class _OwnerVectorBucket:
+    """Contiguous L2-normalized vector storage for a single owner_user_id."""
+
+    def __init__(self, dim: int, *, use_numpy: bool) -> None:
+        self.dim = dim
+        self.use_numpy = bool(use_numpy and np is not None)
+        self.ids: list[str] = []
+        self.id_to_pos: dict[str, int] = {}
+        self.count = 0
+        if self.use_numpy:
+            self._cap = 16
+            self.matrix: Any = np.empty((self._cap, dim), dtype=np.float32)
+            self.vectors: list[tuple[float, ...]] = []
+        else:
+            self._cap = 0
+            self.matrix = None
+            self.vectors = []
+
+    def _ensure_cap(self, needed: int) -> None:
+        if not self.use_numpy or needed <= self._cap:
+            return
+        new_cap = max(needed, self._cap * 2)
+        grown = np.empty((new_cap, self.dim), dtype=np.float32)
+        if self.count > 0:
+            grown[: self.count] = self.matrix[: self.count]
+        self.matrix = grown
+        self._cap = new_cap
+
+    def upsert(self, media_id: str, vec: list[float] | tuple[float, ...]) -> bool:
+        """Insert or update one normalized vector. Returns False if dim mismatch."""
+        if len(vec) != self.dim:
+            return False
+        if self.use_numpy:
+            arr = np.asarray(vec, dtype=np.float32)
+            norm = float(np.linalg.norm(arr))
+            if norm <= 1e-12 or not math.isfinite(norm):
+                self.remove(media_id)
+                return True
+            arr = arr / np.float32(norm)
+            pos = self.id_to_pos.get(media_id)
+            if pos is not None:
+                self.matrix[pos] = arr
+                return True
+            self._ensure_cap(self.count + 1)
+            pos = self.count
+            self.matrix[pos] = arr
+            self.ids.append(media_id)
+            self.id_to_pos[media_id] = pos
+            self.count += 1
+            return True
+
+        normed = _normalize_py(vec)
+        if normed is None:
+            self.remove(media_id)
+            return True
+        pos = self.id_to_pos.get(media_id)
+        if pos is not None:
+            self.vectors[pos] = normed
+            return True
+        pos = self.count
+        self.vectors.append(normed)
+        self.ids.append(media_id)
+        self.id_to_pos[media_id] = pos
+        self.count += 1
+        return True
+
+    def remove(self, media_id: str) -> None:
+        pos = self.id_to_pos.pop(media_id, None)
+        if pos is None:
+            return
+        last = self.count - 1
+        if pos != last:
+            moved_id = self.ids[last]
+            self.ids[pos] = moved_id
+            self.id_to_pos[moved_id] = pos
+            if self.use_numpy:
+                self.matrix[pos] = self.matrix[last]
+            else:
+                self.vectors[pos] = self.vectors[last]
+        self.ids.pop()
+        if not self.use_numpy:
+            self.vectors.pop()
+        self.count = last
+
+    def search(
+        self,
+        q_vec: list[float] | tuple[float, ...],
+        *,
+        top_k: int,
+        min_score: float,
+    ) -> list[tuple[str, float]]:
+        if self.count == 0 or len(q_vec) != self.dim or top_k <= 0:
+            return []
+        if self.use_numpy:
+            q_arr = np.asarray(q_vec, dtype=np.float32)
+            q_norm = float(np.linalg.norm(q_arr))
+            if q_norm <= 1e-12 or not math.isfinite(q_norm):
+                return []
+            q_arr = q_arr / np.float32(q_norm)
+            scores = self.matrix[: self.count] @ q_arr
+            qualifying = np.flatnonzero(scores >= np.float32(min_score))
+            if qualifying.size == 0:
+                return []
+            if qualifying.size > top_k:
+                q_scores = scores[qualifying]
+                part_idx = np.argpartition(q_scores, -top_k)[-top_k:]
+                top_indices = qualifying[part_idx]
+            else:
+                top_indices = qualifying
+            order = np.argsort(scores[top_indices])[::-1]
+            ordered = top_indices[order]
+            return [(self.ids[int(i)], float(scores[int(i)])) for i in ordered]
+
+        q_normed = _normalize_py(q_vec)
+        if q_normed is None:
+            return []
+        scored: list[tuple[str, float]] = []
+        for idx in range(self.count):
+            dot = sum(a * b for a, b in zip(q_normed, self.vectors[idx]))
+            if dot >= min_score:
+                scored.append((self.ids[idx], dot))
+        scored.sort(key=lambda pair: pair[1], reverse=True)
+        return scored[:top_k]
+
+
+class VectorIndex:
+    """Thread-safe, strictly per-owner isolated, lazy-loaded in-memory vector index."""
+
+    def __init__(self, *, use_numpy: bool | None = None) -> None:
+        self._use_numpy = (np is not None) if use_numpy is None else bool(use_numpy and np is not None)
+        self._lock = threading.RLock()
+        self._buckets: dict[int, _OwnerVectorBucket | None] = {}
+
+    @property
+    def backend(self) -> str:
+        return "numpy" if self._use_numpy else "python"
+
+    def is_loaded(self, owner_id: int) -> bool:
+        with self._lock:
+            return owner_id in self._buckets
+
+    def load_owner_rows(
+        self,
+        owner_id: int,
+        rows: list[tuple[str, int, bytes]],
+    ) -> _OwnerVectorBucket | None:
+        """Build an owner's bucket from raw (media_id, dim, vector_blob) rows."""
+        if not rows:
+            with self._lock:
+                self._buckets[owner_id] = None
+            return None
+
+        # Choose the most recent/common positive dimension; ignore mismatched legacy blobs.
+        dim = int(rows[0][1])
+        if dim <= 0:
+            with self._lock:
+                self._buckets[owner_id] = None
+            return None
+
+        valid_ids: list[str] = []
+        valid_blobs: list[bytes] = []
+        expected_len = dim * 4
+        for mid, rdim, blob in rows:
+            if int(rdim) == dim and len(blob) == expected_len:
+                valid_ids.append(str(mid))
+                valid_blobs.append(blob)
+
+        if not valid_ids:
+            with self._lock:
+                self._buckets[owner_id] = None
+            return None
+
+        bucket = _OwnerVectorBucket(dim, use_numpy=self._use_numpy)
+        if bucket.use_numpy:
+            joined = b"".join(valid_blobs)
+            raw_mat = np.frombuffer(joined, dtype="<f4").reshape(len(valid_ids), dim).astype(np.float32, copy=True)
+            norms = np.linalg.norm(raw_mat, axis=1)
+            mask = np.isfinite(norms) & (norms > 1e-12)
+            kept_mat = raw_mat[mask]
+            kept_norms = norms[mask][:, np.newaxis]
+            kept_mat /= kept_norms
+            kept_ids = [mid for mid, ok in zip(valid_ids, mask.tolist()) if ok]
+            n = len(kept_ids)
+            bucket._cap = max(16, n)
+            bucket.matrix = np.empty((bucket._cap, dim), dtype=np.float32)
+            if n > 0:
+                bucket.matrix[:n] = kept_mat
+            bucket.ids = kept_ids
+            bucket.id_to_pos = {mid: i for i, mid in enumerate(kept_ids)}
+            bucket.count = n
+        else:
+            for mid, blob in zip(valid_ids, valid_blobs):
+                vec = _unpack_vector(blob, dim)
+                if vec:
+                    bucket.upsert(mid, vec)
+
+        with self._lock:
+            self._buckets[owner_id] = bucket
+        return bucket
+
+    def upsert(self, owner_id: int, media_id: str, vec: list[float] | tuple[float, ...]) -> None:
+        """Incrementally update an owner's bucket ONLY if it is already loaded in memory."""
+        with self._lock:
+            if owner_id not in self._buckets:
+                return
+            bucket = self._buckets[owner_id]
+            if bucket is None:
+                bucket = _OwnerVectorBucket(len(vec), use_numpy=self._use_numpy)
+                self._buckets[owner_id] = bucket
+            if not bucket.upsert(media_id, vec):
+                # Dimension changed (e.g., new ml-svc model) -> reload lazily on next search.
+                self._buckets.pop(owner_id, None)
+
+    def remove(self, owner_id: int, media_id: str) -> None:
+        with self._lock:
+            bucket = self._buckets.get(owner_id)
+            if bucket is not None:
+                bucket.remove(media_id)
+
+    def invalidate_owner(self, owner_id: int) -> None:
+        with self._lock:
+            self._buckets.pop(owner_id, None)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._buckets.clear()
+
+    def search(
+        self,
+        owner_id: int,
+        q_vec: list[float] | tuple[float, ...],
+        *,
+        top_k: int = 50,
+        min_score: float = 0.25,
+        loader: Callable[[int], list[tuple[str, int, bytes]]] | None = None,
+    ) -> list[tuple[str, float]]:
+        with self._lock:
+            loaded = owner_id in self._buckets
+            bucket = self._buckets.get(owner_id)
+        if not loaded and loader is not None:
+            rows = loader(owner_id)
+            bucket = self.load_owner_rows(owner_id, rows)
+        with self._lock:
+            bucket = self._buckets.get(owner_id)
+            if bucket is None:
+                return []
+            return bucket.search(q_vec, top_k=top_k, min_score=min_score)
 
 
 class SemanticSearchService:
-    """Client + per-user SQLite vector store + event-driven background indexer."""
+    """Client + per-user SQLite vector store + lazy in-memory VectorIndex + background indexer."""
 
     def __init__(
         self,
@@ -95,6 +369,7 @@ class SemanticSearchService:
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self.vector_index = VectorIndex()
 
     @property
     def enabled(self) -> bool:
@@ -129,6 +404,14 @@ class SemanticSearchService:
     def notify(self) -> None:
         if self.enabled:
             self._wake.set()
+
+    def remove_media(self, owner_id: int, media_id: str) -> None:
+        """Remove a trashed or deleted media item from owner_id's in-memory vector bucket."""
+        self.vector_index.remove(owner_id, media_id)
+
+    def invalidate_owner(self, owner_id: int) -> None:
+        """Drop owner_id's cached vector bucket so the next search reloads from SQLite."""
+        self.vector_index.invalidate_owner(owner_id)
 
     def _headers(self) -> dict[str, str]:
         tok = (self.settings.ml_svc_token or "").strip()
@@ -177,6 +460,18 @@ class SemanticSearchService:
         self._record_failure()
         return None
 
+    def _load_owner_vectors_from_db(self, owner_id: int) -> list[tuple[str, int, bytes]]:
+        with db_conn(self.settings.db_path) as con:
+            rows = con.execute(
+                "SELECT e.media_id, e.dim, e.vector "
+                "FROM media_embeddings e "
+                "JOIN media_items m ON m.id = e.media_id "
+                "WHERE e.owner_user_id = ? AND m.owner_id = ? AND m.deleted_at IS NULL "
+                "ORDER BY e.updated_at DESC",
+                (owner_id, owner_id),
+            ).fetchall()
+        return [(str(r["media_id"]), int(r["dim"]), bytes(r["vector"])) for r in rows]
+
     def index_media_item(self, media_id: str) -> bool:
         """Index one media item using its encrypted moving preview / thumb + metadata."""
         if not self.enabled or self.master_key is None:
@@ -201,7 +496,6 @@ class SemanticSearchService:
             "text": text_summary,
         }
 
-        # Reuse existing length-adaptive moving preview thumbnail (or still thumb) for multimodal video/image.
         preview_aid = str(row["preview_asset_id"] or "")
         thumb_aid = str(row["thumb_asset_id"] or "")
         chosen_aid = preview_aid or thumb_aid
@@ -231,6 +525,7 @@ class SemanticSearchService:
                 "dim = excluded.dim, vector = excluded.vector, updated_at = excluded.updated_at",
                 (media_id, owner_id, model, len(vec), blob, now),
             )
+        self.vector_index.upsert(owner_id, media_id, vec)
         return True
 
     def index_pending_once(self, batch_size: int = 20) -> int:
@@ -254,16 +549,16 @@ class SemanticSearchService:
         return count
 
     def reindex_all(self) -> int:
-        """Clear existing embeddings and wake background worker to re-index."""
+        """Clear existing embeddings + in-memory index and wake background worker to re-index."""
         with db_conn(self.settings.db_path) as con:
             cur = con.execute("DELETE FROM media_embeddings")
             cleared = int(cur.rowcount or 0)
+        self.vector_index.clear()
         self.notify()
         return cleared
 
     def _worker_loop(self) -> None:
         while not self._stop.is_set():
-            # Sleep completely idle until notified (zero idle CPU or DB polling).
             self._wake.wait()
             self._wake.clear()
             if self._stop.is_set():
@@ -284,7 +579,7 @@ class SemanticSearchService:
         top_k: int = 50,
         min_score: float = 0.25,
     ) -> list[tuple[str, float]]:
-        """Return [(media_id, score), ...] strictly scoped to owner_id."""
+        """Return [(media_id, score), ...] strictly scoped to owner_id via per-owner VectorIndex."""
         clean_q = (query or "").strip()
         if not clean_q or not self.enabled or self._breaker_open():
             return []
@@ -292,29 +587,13 @@ class SemanticSearchService:
         if res is None:
             return []
         q_vec, _ = res
-        q_dim = len(q_vec)
-
-        with db_conn(self.settings.db_path) as con:
-            rows = con.execute(
-                "SELECT e.media_id, e.dim, e.vector "
-                "FROM media_embeddings e "
-                "JOIN media_items m ON m.id = e.media_id "
-                "WHERE e.owner_user_id = ? AND m.owner_id = ? AND m.deleted_at IS NULL",
-                (owner_id, owner_id),
-            ).fetchall()
-
-        scored: list[tuple[str, float]] = []
-        for r in rows:
-            dim = int(r["dim"])
-            if dim != q_dim:
-                continue
-            vec = _unpack_vector(bytes(r["vector"]), dim)
-            score = _cosine_similarity(q_vec, vec)
-            if score >= min_score:
-                scored.append((str(r["media_id"]), score))
-
-        scored.sort(key=lambda pair: pair[1], reverse=True)
-        return scored[:top_k]
+        return self.vector_index.search(
+            owner_id,
+            q_vec,
+            top_k=top_k,
+            min_score=min_score,
+            loader=self._load_owner_vectors_from_db,
+        )
 
     def get_status(self, owner_id: int | None = None) -> dict[str, Any]:
         with db_conn(self.settings.db_path) as con:
@@ -344,4 +623,5 @@ class SemanticSearchService:
             "healthy": healthy,
             "indexed_count": indexed,
             "total_count": total,
+            "vector_backend": self.vector_index.backend,
         }

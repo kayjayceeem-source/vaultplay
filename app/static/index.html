@@ -165,7 +165,7 @@
               <div id="miniAudioTitle" class="tb-audio-title">오디오</div>
               <div id="miniAudioSub" class="tb-audio-sub">MP3</div>
             </div>
-            <button id="miniAudioExpandBtn" type="button" class="icon-btn tiny" title="Quick Look으로 펼치기" aria-label="Quick Look으로 펼치기">
+            <button id="miniAudioExpandBtn" type="button" class="icon-btn tiny" title="QuickView로 펼치기" aria-label="QuickView로 펼치기">
               <svg><use href="#i-chev-up"/></svg>
             </button>
             <button id="miniAudioCloseBtn" type="button" class="icon-btn tiny" title="재생 닫기" aria-label="재생 닫기">
@@ -366,6 +366,7 @@
                 </button>
               </div>
               <div class="dl-preset-right">
+                <button id="dlPauseAllBtn" type="button" class="btn-ghost tiny dl-pause-all-btn" aria-pressed="false">전체 일시정지</button>
                 <select id="dlTabCollection" class="minimal-select" aria-label="저장 컬렉션">
                   <option value="">다운로드 (기본)</option>
                 </select>
@@ -671,6 +672,7 @@
       <div class="vp-popover-head">
         <span id="downloadQueueTitle" class="vp-popover-title">다운로드 대기열</span>
         <div class="quick-dl-head-right">
+          <button id="downloadQueuePauseBtn" type="button" class="btn-ghost tiny dl-pause-all-btn" aria-pressed="false">전체 일시정지</button>
           <button id="downloadQueueOpenTabBtn" type="button" class="btn-ghost tiny">전체 보기</button>
           <button id="downloadQueueClearBtn" type="button" class="btn-ghost tiny" hidden>완료 정리</button>
         </div>

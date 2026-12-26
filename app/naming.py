@@ -97,9 +97,23 @@ def sanitize_export_filename(name: str, ext: str = "") -> str:
     if is_windows_reserved_name(stem):
         stem = f"_{stem}"
 
-    max_stem = max(1, MAX_NAME_LEN - len(ext_clean))
-    if len(stem) > max_stem:
-        stem = stem[:max_stem].rstrip(". ") or "file"
+    # Enforce both <= MAX_NAME_LEN chars and <= MAX_NAME_LEN UTF-8 bytes
+    # (Linux ext4/XFS and macOS APFS limit filenames to 255 UTF-8 bytes).
+    ext_bytes = len(ext_clean.encode("utf-8"))
+    max_stem_bytes = max(1, MAX_NAME_LEN - ext_bytes)
+    max_stem_chars = max(1, MAX_NAME_LEN - len(ext_clean))
+    if len(stem) > max_stem_chars or len(stem.encode("utf-8")) > max_stem_bytes:
+        kept: list[str] = []
+        used_bytes = 0
+        for ch in stem:
+            if len(kept) >= max_stem_chars:
+                break
+            ch_b = len(ch.encode("utf-8"))
+            if used_bytes + ch_b > max_stem_bytes:
+                break
+            kept.append(ch)
+            used_bytes += ch_b
+        stem = "".join(kept).rstrip(". ") or "file"
 
     return f"{stem}{ext_clean}"
 

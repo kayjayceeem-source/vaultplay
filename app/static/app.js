@@ -320,6 +320,7 @@
     onCancelDownload: function (id) { if (downloader) downloader.cancelJob(id); },
     onRetryDownload: function (id) { if (downloader) downloader.retryJob(id); },
     onClearDownloads: function () { if (downloader) downloader.clearDone(); },
+    onTogglePauseAllDownloads: function () { if (downloader) downloader.togglePauseAll(); },
   });
 
   var miniAudioBar = window.VP_AUDIO_EQ ? window.VP_AUDIO_EQ.createMiniAudioBar({

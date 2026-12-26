@@ -183,6 +183,28 @@ def bulk_cancel_active(
     return {"ok": True, "canceled": canceled}
 
 
+@router.post("/pause-all")
+def pause_all_downloads(
+    request: Request,
+    response: Response,
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict:
+    res = request.app.state.download_worker.pause_all(user.id)
+    response.headers.update(NO_STORE_HEADERS)
+    return res
+
+
+@router.post("/resume-all")
+def resume_all_downloads(
+    request: Request,
+    response: Response,
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict:
+    res = request.app.state.download_worker.resume_all(user.id)
+    response.headers.update(NO_STORE_HEADERS)
+    return res
+
+
 @router.post("/bulk/retry-failed")
 def bulk_retry_failed(
     request: Request,

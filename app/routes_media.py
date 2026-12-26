@@ -695,6 +695,9 @@ def delete_media(
                     "UPDATE media_items SET deleted_at = ? WHERE id = ? AND owner_id = ?",
                     (now, media_id, user.id),
                 )
+        sem = getattr(request.app.state, "semantic_service", None)
+        if sem is not None:
+            sem.remove_media(user.id, media_id)
         response.headers.update(NO_STORE_HEADERS)
         return {"ok": True, "id": media_id, "trashed": True, "deleted_at": now}
 
@@ -728,6 +731,9 @@ def delete_media(
     for cached in cache_paths:
         cached.unlink(missing_ok=True)
 
+    sem = getattr(request.app.state, "semantic_service", None)
+    if sem is not None:
+        sem.remove_media(user.id, media_id)
     response.headers.update(NO_STORE_HEADERS)
     return {"ok": True, "id": media_id, "permanent": True}
 
@@ -755,6 +761,9 @@ def restore_media(
     from .proxy import notify_proxy_workers
 
     notify_proxy_workers()  # a restored item may still lack its proxy
+    sem = getattr(request.app.state, "semantic_service", None)
+    if sem is not None:
+        sem.invalidate_owner(user.id)
     response.headers.update(NO_STORE_HEADERS)
     return {"ok": True, "id": media_id, "restored": True}
 
@@ -808,6 +817,9 @@ def empty_trash(
         cached.unlink(missing_ok=True)
 
 
+    sem = getattr(request.app.state, "semantic_service", None)
+    if sem is not None:
+        sem.invalidate_owner(user.id)
     response.headers.update(NO_STORE_HEADERS)
     return {"ok": True, "deleted_count": deleted_count}
 

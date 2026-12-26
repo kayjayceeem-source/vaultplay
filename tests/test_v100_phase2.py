@@ -192,7 +192,7 @@ def test_granular_presets_and_url_detection(tmp_path: Path):
 
 def test_safe_extra_flags_allowlist_and_blocks(p2_env):
     ok_flags = parse_safe_extra_flags(
-        "--limit-rate 5M --embed-chapters --playlist-items 1-5 --sleep-requests 1 --dateafter 20250101"
+        "--limit-rate 5M --embed-chapters --sleep-requests 1 --dateafter 20250101"
     )
     assert "--limit-rate" in ok_flags and "5M" in ok_flags
     assert "--sleep-requests" in ok_flags and "1" in ok_flags

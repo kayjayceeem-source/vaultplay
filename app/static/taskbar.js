@@ -26,6 +26,7 @@
     var dlPopList = document.getElementById("downloadQueueList");
     var dlPopClearBtn = document.getElementById("downloadQueueClearBtn");
     var dlPopOpenTabBtn = document.getElementById("downloadQueueOpenTabBtn");
+    var dlPopPauseBtn = document.getElementById("downloadQueuePauseBtn");
 
     var minimizedEdits = [];
     var activeExportJobs = [];
@@ -34,7 +35,7 @@
     var autoClearTimer = 0;
 
     var downloadJobs = []; // recent + active download jobs
-    var downloadCounts = { active: 0, completed: 0, failed: 0 };
+    var downloadCounts = { active: 0, paused: 0, allPaused: false, completed: 0, failed: 0 };
     var dlPopupOpen = false;
     var miniAudioOpen = false;
 
@@ -71,6 +72,12 @@
         if (typeof opts.onClearDownloads === "function") opts.onClearDownloads();
       });
     }
+    if (dlPopPauseBtn) {
+      dlPopPauseBtn.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        if (typeof opts.onTogglePauseAllDownloads === "function") opts.onTogglePauseAllDownloads();
+      });
+    }
     if (dlPopOpenTabBtn) {
       dlPopOpenTabBtn.addEventListener("click", function (ev) {
         ev.stopPropagation();
@@ -87,7 +94,7 @@
       var sumPct = 0;
       var actCnt = 0;
       downloadJobs.forEach(function (j) {
-        if (j.status === "queued" || j.status === "downloading" || j.status === "ingesting") {
+        if (j.status === "queued" || j.status === "paused" || j.status === "downloading" || j.status === "ingesting") {
           actCnt += 1;
           sumPct += clamp(Number(j.progress_pct) || 0, 0, 100);
         } else if (j.status === "done") {
@@ -116,6 +123,12 @@
         else if (sum.failed > 0) dlPopTitle.textContent = "다운로드 · 실패 " + sum.failed + "건";
         else dlPopTitle.textContent = "다운로드 완료 (" + sum.done + "건)";
       }
+      if (dlPopPauseBtn) {
+        var isAllPaused = !!downloadCounts.allPaused;
+        dlPopPauseBtn.textContent = isAllPaused ? "전체 재개" : "전체 일시정지";
+        dlPopPauseBtn.setAttribute("aria-pressed", isAllPaused ? "true" : "false");
+        dlPopPauseBtn.classList.toggle("is-paused", isAllPaused);
+      }
       if (dlPopClearBtn) {
         dlPopClearBtn.hidden = !sum || (sum.done === 0);
       }
@@ -139,9 +152,10 @@
         name.title = job.title || job.url || "";
         var badge = document.createElement("span");
         badge.className = "upq-badge";
-        var isAct = job.status === "queued" || job.status === "downloading" || job.status === "ingesting";
+        var isAct = job.status === "queued" || job.status === "paused" || job.status === "downloading" || job.status === "ingesting";
         if (job.status === "downloading") badge.textContent = Math.round(job.progress_pct || 0) + "%";
         else if (job.status === "ingesting") badge.textContent = "암호화";
+        else if (job.status === "paused") badge.textContent = "일시정지";
         else if (job.status === "queued") badge.textContent = "대기";
         else if (job.status === "done") badge.textContent = "완료";
         else if (job.status === "canceled") badge.textContent = "취소";

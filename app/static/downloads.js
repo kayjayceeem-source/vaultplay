@@ -57,6 +57,7 @@
 
   function statusLabel(job) {
     if (job.status === "queued") return "대기 중";
+    if (job.status === "paused") return "일시정지";
     if (job.status === "downloading") return "받는 중";
     if (job.status === "ingesting") return "암호화 저장 중";
     if (job.status === "done") return "완료";
@@ -119,6 +120,7 @@
     var activeCountEl = document.getElementById("dlActiveCount");
     var activeListEl = document.getElementById("dlActiveList");
     var cancelActiveBtn = document.getElementById("dlCancelActiveBtn");
+    var pauseAllBtn = document.getElementById("dlPauseAllBtn");
 
     var doneSection = document.getElementById("dlDoneSection");
     var doneCountEl = document.getElementById("dlDoneCount");
@@ -143,7 +145,9 @@
 
     var activeJobs = [];
     var historyJobs = [];
-    var counts = { active: 0, completed: 0, failed: 0, totalHistory: 0 };
+    var counts = { active: 0, paused: 0, completed: 0, failed: 0, totalHistory: 0 };
+    var allPaused = false;
+    var pauseBusy = false;
     var pageSize = 25;
     var currentPage = 1;
     var historyViewMode = "list"; // "list" | "thumb"
@@ -533,6 +537,45 @@
         .catch(function (err) { showToast(err.message || "삭제 실패", true); });
     }
 
+    function renderPauseAllButton() {
+      if (!pauseAllBtn) return;
+      pauseAllBtn.textContent = allPaused ? "전체 재개" : "전체 일시정지";
+      pauseAllBtn.setAttribute("aria-pressed", allPaused ? "true" : "false");
+      pauseAllBtn.classList.toggle("is-paused", allPaused);
+      pauseAllBtn.disabled = pauseBusy;
+    }
+
+    function togglePauseAll() {
+      if (pauseBusy) return Promise.resolve();
+      var targetPause = !allPaused;
+      pauseBusy = true;
+      allPaused = targetPause;
+      renderPauseAllButton();
+      syncBadgesAndTaskbar();
+      var req = targetPause
+        ? window.VP_API.pauseAllDownloads()
+        : window.VP_API.resumeAllDownloads();
+      return req
+        .then(function (res) {
+          allPaused = !!(res && res.all_paused);
+          showToast(allPaused ? "모든 다운로드를 일시정지했어요." : "다운로드를 다시 시작했어요.");
+          return refresh();
+        })
+        .catch(function (err) {
+          allPaused = !targetPause;
+          showToast((err && err.message) || "일시정지 상태 변경 실패", true);
+        })
+        .finally(function () {
+          pauseBusy = false;
+          renderPauseAllButton();
+          syncBadgesAndTaskbar();
+        });
+    }
+
+    if (pauseAllBtn) {
+      pauseAllBtn.addEventListener("click", function () { togglePauseAll(); });
+    }
+
     // In-place update for active jobs (zero flicker, does not touch history DOM!)
     function renderActiveJobs() {
       if (!activeSection || !activeListEl) return;
@@ -688,9 +731,14 @@
       } else {
         var ph = document.createElement("div");
         ph.className = "dl-thumb-placeholder" + (isAudio ? " is-audio" : (job.status !== "done" ? " is-failed" : ""));
-        ph.innerHTML = isAudio
-          ? '<svg><use href="#i-music"/></svg><span>' + (job.format_label || "MP3") + '</span>'
-          : '<svg><use href="#i-download"/></svg><span>' + statusLabel(job) + '</span>';
+        var phSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+        var phUse = document.createElementNS("http://www.w3.org/2000/svg", "use");
+        phUse.setAttribute("href", isAudio ? "#i-music" : "#i-download");
+        phSvg.appendChild(phUse);
+        var phSpan = document.createElement("span");
+        phSpan.textContent = isAudio ? (job.format_label || "MP3") : statusLabel(job);
+        ph.appendChild(phSvg);
+        ph.appendChild(phSpan);
         thumbWrap.appendChild(ph);
       }
 
@@ -794,6 +842,8 @@
       var combined = activeJobs.concat(historyJobs.slice(0, 8));
       onTaskbarSync(combined, {
         active: counts.active,
+        paused: counts.paused,
+        allPaused: allPaused,
         completed: counts.completed,
         failed: counts.failed,
       });
@@ -814,7 +864,10 @@
           activeJobs = Array.isArray(data && data.items) ? data.items : [];
           var prevCompleted = counts.completed;
           counts.active = Number(data && data.active_count) || 0;
+          counts.paused = Number(data && data.paused_count) || 0;
+          if (typeof (data && data.all_paused) === "boolean") allPaused = data.all_paused;
           counts.completed = Number(data && data.completed_count) || 0;
+          renderPauseAllButton();
           counts.failed = Number(data && data.failed_count) || 0;
           counts.totalHistory = Number(data && data.total_history) || 0;
           renderActiveJobs();
@@ -867,7 +920,10 @@
         activeJobs = Array.isArray(actData.items) ? actData.items : [];
         historyJobs = Array.isArray(hisData.items) ? hisData.items : [];
         counts.active = Number(actData.active_count) || 0;
+        counts.paused = Number(actData.paused_count) || 0;
+        if (typeof actData.all_paused === "boolean") allPaused = actData.all_paused;
         counts.completed = Number(hisData.completed_count) || 0;
+        renderPauseAllButton();
         counts.failed = Number(hisData.failed_count) || 0;
         counts.totalHistory = Number(hisData.total_history) || 0;
 
@@ -922,7 +978,10 @@
       pollTimer = 0;
       activeJobs = [];
       historyJobs = [];
-      counts = { active: 0, completed: 0, failed: 0, totalHistory: 0 };
+      counts = { active: 0, paused: 0, completed: 0, failed: 0, totalHistory: 0 };
+      allPaused = false;
+      pauseBusy = false;
+      renderPauseAllButton();
       knownDoneIds = {};
       lastHistorySig = "";
       userKey = "anon";
@@ -941,6 +1000,7 @@
       syncQuotaText: syncQuotaText,
       cancelJob: cancelJob,
       retryJob: retryJob,
+      togglePauseAll: togglePauseAll,
       clearDone: function () {
         return window.VP_API.bulkDownloadAction("clear-done").then(function () { currentPage = 1; return refresh(); });
       },

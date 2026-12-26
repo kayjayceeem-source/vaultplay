@@ -194,7 +194,7 @@ CREATE TABLE IF NOT EXISTS download_jobs (
     options_json TEXT NOT NULL DEFAULT '{}',
     collection_id TEXT REFERENCES collections(id) ON DELETE SET NULL,
     status TEXT NOT NULL DEFAULT 'queued'
-        CHECK(status IN ('queued', 'downloading', 'ingesting', 'done', 'failed', 'canceled')),
+        CHECK(status IN ('queued', 'paused', 'downloading', 'ingesting', 'done', 'failed', 'canceled')),
     progress_pct REAL NOT NULL DEFAULT 0,
     speed_text TEXT NOT NULL DEFAULT '',
     eta_text TEXT NOT NULL DEFAULT '',
@@ -443,6 +443,56 @@ def _migrate_schema(con: sqlite3.Connection) -> None:
         con.execute(
             "CREATE INDEX IF NOT EXISTS idx_ingest_jobs_updated "
             "ON ingest_jobs(updated_at DESC)"
+        )
+
+    # Upgrade download_jobs CHECK constraint if it lacks 'paused' (v1.0.0 Pause All).
+    dj_sql_row = con.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'download_jobs'"
+    ).fetchone()
+    dj_sql = str(dj_sql_row["sql"]) if dj_sql_row and dj_sql_row["sql"] else ""
+    if dj_sql and "'paused'" not in dj_sql:
+        con.execute(
+            """
+            CREATE TABLE download_jobs_new (
+                id TEXT PRIMARY KEY,
+                owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                url TEXT NOT NULL,
+                preset TEXT NOT NULL DEFAULT 'best',
+                options_json TEXT NOT NULL DEFAULT '{}',
+                collection_id TEXT REFERENCES collections(id) ON DELETE SET NULL,
+                status TEXT NOT NULL DEFAULT 'queued'
+                    CHECK(status IN ('queued', 'paused', 'downloading', 'ingesting', 'done', 'failed', 'canceled')),
+                progress_pct REAL NOT NULL DEFAULT 0,
+                speed_text TEXT NOT NULL DEFAULT '',
+                eta_text TEXT NOT NULL DEFAULT '',
+                title TEXT NOT NULL DEFAULT '',
+                format_label TEXT NOT NULL DEFAULT '',
+                media_ids_json TEXT NOT NULL DEFAULT '[]',
+                error_message TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        con.execute(
+            "INSERT INTO download_jobs_new "
+            "(id, owner_id, url, preset, options_json, collection_id, status, "
+            " progress_pct, speed_text, eta_text, title, format_label, "
+            " media_ids_json, error_message, created_at, updated_at) "
+            "SELECT id, owner_id, url, preset, options_json, collection_id, status, "
+            " progress_pct, speed_text, eta_text, title, format_label, "
+            " media_ids_json, error_message, created_at, updated_at "
+            "FROM download_jobs"
+        )
+        con.execute("DROP TABLE download_jobs")
+        con.execute("ALTER TABLE download_jobs_new RENAME TO download_jobs")
+        con.execute(
+            "CREATE INDEX IF NOT EXISTS idx_download_jobs_owner_created "
+            "ON download_jobs(owner_id, created_at DESC)"
+        )
+        con.execute(
+            "CREATE INDEX IF NOT EXISTS idx_download_jobs_owner_status "
+            "ON download_jobs(owner_id, status, created_at DESC)"
         )
 
 

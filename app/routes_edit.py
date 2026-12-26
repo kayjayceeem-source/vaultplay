@@ -11,6 +11,8 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from .auth import AuthenticatedUser, require_user
+from .db import db_conn
+from .quotas import enforce_user_quota
 from .editor import FRAME_EXTRACT_SLOTS, EditQueueFull, extract_and_replace_poster
 from .photo_edit import PHOTO_EDIT_SLOTS, ImageTooLargeError, edit_photo
 from .routes_media import NO_STORE_HEADERS
@@ -58,6 +60,9 @@ def create_edit_job(
     response: Response,
     user: AuthenticatedUser = Depends(require_user),
 ) -> dict[str, Any]:
+    if payload.save_mode == "copy":
+        with db_conn(request.app.state.settings.db_path) as con:
+            enforce_user_quota(con, user.id, 0)
     worker = request.app.state.edit_worker
     try:
         job = worker.submit_job(user.id, media_id, payload.model_dump())
@@ -229,6 +234,9 @@ def edit_photo_route(
     user: AuthenticatedUser = Depends(require_user),
 ) -> dict[str, Any]:
     """Synchronously apply EXIF-safe rotate/flip/crop to an encrypted photo."""
+    if payload.save_mode == "copy":
+        with db_conn(request.app.state.settings.db_path) as con:
+            enforce_user_quota(con, user.id, 0)
     try:
         with PHOTO_EDIT_SLOTS:
             item = edit_photo(

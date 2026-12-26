@@ -58,10 +58,12 @@ from .quotas import (
     SETTING_YTDLP_LAST_CHECKED,
     SETTING_YTDLP_LAST_STATUS,
     enforce_user_quota,
+    get_remaining_quota_bytes,
     get_app_setting,
     get_ytdlp_auto_update_enabled,
     set_app_setting,
 )
+from .ytdlp_guard import is_forbidden_ip as _guard_is_forbidden_ip
 from .upload_collections import (
     ensure_named_collection,
     find_owned_collection,
@@ -103,20 +105,7 @@ class URLValidationError(ValueError):
 
 
 def _is_forbidden_ip(ip_str: str) -> bool:
-    try:
-        ip = ipaddress.ip_address(ip_str)
-    except ValueError:
-        return True
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-        ip = ip.ipv4_mapped
-    return bool(
-        ip.is_loopback
-        or ip.is_private
-        or ip.is_link_local
-        or ip.is_multicast
-        or ip.is_unspecified
-        or ip.is_reserved
-    )
+    return _guard_is_forbidden_ip(ip_str)
 
 
 def validate_download_url(
@@ -144,6 +133,12 @@ def validate_download_url(
     if host in _FORBIDDEN_HOSTNAMES or host.endswith(".local") or host.endswith(".internal"):
         raise URLValidationError("내부 네트워크 주소는 다운로드할 수 없습니다.")
 
+    try:
+        parsed_port = parsed.port
+    except ValueError as exc:
+        raise URLValidationError("URL 포트 번호가 올바르지 않습니다.") from exc
+    port = parsed_port or (443 if scheme == "https" else 80)
+
     # Direct IP literal check before DNS lookup.
     try:
         literal_ip = ipaddress.ip_address(host)
@@ -153,8 +148,6 @@ def validate_download_url(
         if _is_forbidden_ip(host):
             raise URLValidationError("내부 네트워크 IP 주소는 다운로드할 수 없습니다.")
         return url
-
-    port = parsed.port or (443 if scheme == "https" else 80)
     resolve_fn = resolver or socket.getaddrinfo
     try:
         infos = resolve_fn(host, port, type=socket.SOCK_STREAM)
@@ -203,6 +196,23 @@ def _is_rate_limit_error(text: str) -> bool:
     return any(marker in low for marker in _RATE_LIMIT_MARKERS)
 
 
+_YTDLP_GUARD_SCRIPT = Path(__file__).resolve().with_name("ytdlp_guard.py")
+
+
+def _dir_size_bytes(directory: Path) -> int:
+    total = 0
+    try:
+        for root_dir, _dirs, files in os.walk(directory):
+            for fname in files:
+                try:
+                    total += os.path.getsize(os.path.join(root_dir, fname))
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    return total
+
+
 def build_ytdlp_command(
     python_path: Path,
     url: str,
@@ -212,19 +222,24 @@ def build_ytdlp_command(
     *,
     cookies_path: Path | None = None,
     smart_pacing_sleep: bool = False,
+    max_filesize_bytes: int | None = None,
 ) -> list[str]:
-    """Build hardened yt-dlp argv list (shell=False, no --download-archive)."""
+    """Build hardened yt-dlp argv list (shell=False, socket SSRF guard, no --download-archive)."""
     opts = normalize_options(preset, options)
-    prefix = opts.get("filename_prefix") or ""
+    prefix = (opts.get("filename_prefix") or "").replace("%", "%%")
     tpl_name = f"{prefix} - %(title).110B [%(id)s].%(ext)s" if prefix else "%(title).120B [%(id)s].%(ext)s"
     out_tpl = str(out_dir / tpl_name)
 
     cmd = [
         str(python_path),
-        "-m",
-        "yt_dlp",
+        str(_YTDLP_GUARD_SCRIPT),
         "--ignore-config",
         "--no-exec",
+        "--proto",
+        "-all,http,https",
+        "--socket-timeout",
+        "30",
+        "--continue",
         "--restrict-filenames",
         "--no-write-playlist-metafiles",
         "--newline",
@@ -233,6 +248,8 @@ def build_ytdlp_command(
         "-o",
         out_tpl,
     ]
+    if max_filesize_bytes is not None and max_filesize_bytes > 0:
+        cmd.extend(["--max-filesize", str(int(max_filesize_bytes))])
 
     if opts["allow_playlist"]:
         cmd.extend(["--yes-playlist", "--playlist-end", str(opts["max_items"])])
@@ -653,6 +670,8 @@ class DownloadWorker:
         self._slot_cond = threading.Condition(self._lock)
         self._procs: dict[str, subprocess.Popen] = {}
         self._canceled: set[str] = set()
+        self._paused_users: set[int] = set()
+        self._paused_jobs: set[str] = set()
         self._queued_by_user: dict[int, set[str]] = {}
         self._running_by_user: dict[int, set[str]] = {}
         self._running_global = 0
@@ -830,13 +849,18 @@ class DownloadWorker:
             fmt_label = format_label_for(preset, opts)
             # Strip derived extra_flags_list when persisting JSON
             persisted_opts = {k: v for k, v in opts.items() if k != "extra_flags_list"}
+            with self._lock:
+                start_paused = owner_id in self._paused_users
+                if start_paused:
+                    self._paused_jobs.add(job_id)
+            initial_status = "paused" if start_paused else "queued"
             try:
                 con.execute(
                     "INSERT INTO download_jobs "
                     "(id, owner_id, url, preset, options_json, collection_id, status, "
                     " progress_pct, speed_text, eta_text, title, format_label, media_ids_json, "
                     " error_message, created_at, updated_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, 'queued', 0, '', '', '', ?, '[]', '', ?, ?)",
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, 0, '', '', '', ?, '[]', '', ?, ?)",
                     (
                         job_id,
                         owner_id,
@@ -844,6 +868,7 @@ class DownloadWorker:
                         preset,
                         json.dumps(persisted_opts),
                         collection_id,
+                        initial_status,
                         fmt_label,
                         now,
                         now,
@@ -854,9 +879,11 @@ class DownloadWorker:
                 with self._lock:
                     self._queued_by_user.get(owner_id, set()).discard(job_id)
                     self._active_yt_jobs.discard(job_id)
+                    self._paused_jobs.discard(job_id)
                 raise
 
-        self._pool.submit(self._run_job, job_id, owner_id, clean_url, preset, opts, collection_id, url_info)
+        if not start_paused:
+            self._pool.submit(self._run_job, job_id, owner_id, clean_url, preset, opts, collection_id, url_info)
         return _serialize_job(row)
 
     def list_jobs(self, owner_id: int, limit: int = 100) -> list[dict[str, Any]]:
@@ -885,7 +912,8 @@ class DownloadWorker:
         with db_conn(self.settings.db_path) as con:
             counts_row = con.execute(
                 "SELECT "
-                "  SUM(CASE WHEN status IN ('queued','downloading','ingesting') THEN 1 ELSE 0 END) AS active_count, "
+                "  SUM(CASE WHEN status IN ('queued','paused','downloading','ingesting') THEN 1 ELSE 0 END) AS active_count, "
+                "  SUM(CASE WHEN status = 'paused' THEN 1 ELSE 0 END) AS paused_count, "
                 "  SUM(CASE WHEN status = 'done' THEN 1 ELSE 0 END) AS completed_count, "
                 "  SUM(CASE WHEN status IN ('failed','canceled') THEN 1 ELSE 0 END) AS failed_count, "
                 "  SUM(CASE WHEN status IN ('done','failed','canceled') THEN 1 ELSE 0 END) AS total_history, "
@@ -895,7 +923,7 @@ class DownloadWorker:
             ).fetchone()
 
             if st_filter == "active":
-                where_sql = "owner_id = ? AND status IN ('queued','downloading','ingesting')"
+                where_sql = "owner_id = ? AND status IN ('queued','paused','downloading','ingesting')"
                 total_for_view = int(counts_row["active_count"] or 0)
             elif st_filter == "history":
                 where_sql = "owner_id = ? AND status IN ('done','failed','canceled')"
@@ -921,6 +949,8 @@ class DownloadWorker:
             "jobs": serialized,
             "items": serialized,
             "active_count": active_count,
+            "paused_count": int(counts_row["paused_count"] or 0),
+            "all_paused": self.is_all_paused(owner_id),
             "completed_count": completed_count,
             "failed_count": failed_count,
             "total_history": total_history,
@@ -939,11 +969,99 @@ class DownloadWorker:
             )
             return int(cur.rowcount or 0)
 
+    def is_all_paused(self, owner_id: int) -> bool:
+        with self._lock:
+            return owner_id in self._paused_users
+
+    def _is_paused(self, job_id: str) -> bool:
+        with self._lock:
+            return job_id in self._paused_jobs
+
+    def pause_all(self, owner_id: int) -> dict[str, Any]:
+        """Pause all queued/downloading jobs for owner_id and block new dispatches."""
+        now = utc_now_iso()
+        with db_conn(self.settings.db_path) as con:
+            rows = con.execute(
+                "SELECT id FROM download_jobs WHERE owner_id = ? "
+                "AND status IN ('queued','downloading')",
+                (owner_id,),
+            ).fetchall()
+            job_ids = [str(r["id"]) for r in rows]
+            if job_ids:
+                placeholders = ",".join("?" for _ in job_ids)
+                con.execute(
+                    f"UPDATE download_jobs SET status = 'paused', speed_text = '', eta_text = '', "
+                    f"error_message = '', updated_at = ? WHERE id IN ({placeholders})",
+                    (now, *job_ids),
+                )
+
+        procs_to_stop: list[subprocess.Popen] = []
+        with self._slot_cond:
+            self._paused_users.add(owner_id)
+            for jid in job_ids:
+                self._paused_jobs.add(jid)
+                proc = self._procs.get(jid)
+                if proc is not None:
+                    procs_to_stop.append(proc)
+            self._slot_cond.notify_all()
+
+        for proc in procs_to_stop:
+            self._terminate_proc(proc)
+        return {"ok": True, "all_paused": True, "paused_count": len(job_ids)}
+
+    def resume_all(self, owner_id: int) -> dict[str, Any]:
+        """Resume all paused jobs for owner_id and re-dispatch to worker pool."""
+        now = utc_now_iso()
+        to_submit: list[tuple[str, str, str, dict[str, Any], str | None, dict[str, Any]]] = []
+        with db_conn(self.settings.db_path) as con:
+            rows = con.execute(
+                "SELECT id, url, preset, options_json, collection_id "
+                "FROM download_jobs WHERE owner_id = ? AND status = 'paused' "
+                "ORDER BY created_at ASC, id ASC",
+                (owner_id,),
+            ).fetchall()
+            job_ids = [str(r["id"]) for r in rows]
+            if job_ids:
+                placeholders = ",".join("?" for _ in job_ids)
+                con.execute(
+                    f"UPDATE download_jobs SET status = 'queued', error_message = '', updated_at = ? "
+                    f"WHERE id IN ({placeholders})",
+                    (now, *job_ids),
+                )
+            for r in rows:
+                jid = str(r["id"])
+                url = str(r["url"])
+                preset = str(r["preset"])
+                try:
+                    raw_opts = json.loads(r["options_json"] or "{}")
+                except json.JSONDecodeError:
+                    raw_opts = {}
+                try:
+                    opts = normalize_options(preset, raw_opts)
+                except ValueError:
+                    opts = normalize_options(preset, {})
+                url_info = detect_url_kind(url)
+                to_submit.append((jid, url, preset, opts, r["collection_id"], url_info))
+
+        with self._slot_cond:
+            self._paused_users.discard(owner_id)
+            user_queued = self._queued_by_user.setdefault(owner_id, set())
+            for jid, _url, _preset, _opts, _col, url_info in to_submit:
+                self._paused_jobs.discard(jid)
+                user_queued.add(jid)
+                if url_info.get("is_youtube"):
+                    self._active_yt_jobs.add(jid)
+            self._slot_cond.notify_all()
+
+        for jid, url, preset, opts, col_id, url_info in to_submit:
+            self._pool.submit(self._run_job, jid, owner_id, url, preset, opts, col_id, url_info)
+        return {"ok": True, "all_paused": False, "resumed_count": len(to_submit)}
+
     def cancel_active(self, owner_id: int) -> int:
         with db_conn(self.settings.db_path) as con:
             rows = con.execute(
                 "SELECT id FROM download_jobs WHERE owner_id = ? "
-                "AND status IN ('queued','downloading','ingesting')",
+                "AND status IN ('queued','paused','downloading','ingesting')",
                 (owner_id,),
             ).fetchall()
         canceled = 0
@@ -1070,7 +1188,12 @@ class DownloadWorker:
 
     def _acquire_run_slot(self, owner_id: int, job_id: str) -> bool:
         with self._slot_cond:
-            while not self._stop_event.is_set() and job_id not in self._canceled:
+            while (
+                not self._stop_event.is_set()
+                and job_id not in self._canceled
+                and job_id not in self._paused_jobs
+                and owner_id not in self._paused_users
+            ):
                 user_running = len(self._running_by_user.get(owner_id, ()))
                 if self._running_global < self._max_global and user_running < self._max_per_user:
                     self._running_global += 1
@@ -1110,6 +1233,7 @@ class DownloadWorker:
         *,
         cookies_path: Path | None = None,
         smart_pacing_sleep: bool = False,
+        max_filesize_bytes: int | None = None,
     ) -> None:
         py_path, _ = resolve_ytdlp_python(self.settings)
         cmd = build_ytdlp_command(
@@ -1120,6 +1244,7 @@ class DownloadWorker:
             options,
             cookies_path=cookies_path,
             smart_pacing_sleep=smart_pacing_sleep,
+            max_filesize_bytes=max_filesize_bytes,
         )
         proc = subprocess.Popen(
             cmd,
@@ -1133,19 +1258,42 @@ class DownloadWorker:
         with self._lock:
             self._procs[job_id] = proc
 
+        timed_out = threading.Event()
+        quota_exceeded = threading.Event()
+
+        def _on_timeout() -> None:
+            timed_out.set()
+            self._terminate_proc(proc)
+
+        watchdog = threading.Timer(float(self.settings.download_timeout_sec), _on_timeout)
+        watchdog.daemon = True
+        watchdog.start()
+
         started = time.monotonic()
         last_push = 0.0
+        last_size_check = 0.0
         last_err_line = ""
         detected_title = ""
         try:
             assert proc.stdout is not None
             for raw_line in proc.stdout:
-                if self._is_canceled(job_id):
+                if self._is_canceled(job_id) or self._is_paused(job_id):
                     self._terminate_proc(proc)
                     return
-                if (time.monotonic() - started) > self.settings.download_timeout_sec:
+                now_m = time.monotonic()
+                if timed_out.is_set() or (now_m - started) > self.settings.download_timeout_sec:
+                    timed_out.set()
                     self._terminate_proc(proc)
                     raise RuntimeError("다운로드 제한 시간을 초과했습니다.")
+                if max_filesize_bytes is not None and (now_m - last_size_check) >= 0.5:
+                    last_size_check = now_m
+                    if _dir_size_bytes(out_dir) > max_filesize_bytes:
+                        quota_exceeded.set()
+                        self._terminate_proc(proc)
+                        raise HTTPException(
+                            status_code=413,
+                            detail="저장 공간 한도를 초과하여 다운로드를 중단했습니다.",
+                        )
 
                 line = raw_line.strip()
                 if not line:
@@ -1158,7 +1306,6 @@ class DownloadWorker:
                     self._update_job(job_id, title=detected_title)
                 m_prog = _PROGRESS_RE.search(line)
                 if m_prog:
-                    now_m = time.monotonic()
                     if (now_m - last_push) >= 0.4:
                         pct = min(99.0, max(0.0, float(m_prog.group(1))))
                         spd = (m_prog.group(2) or "")[:40]
@@ -1167,12 +1314,25 @@ class DownloadWorker:
                         last_push = now_m
 
             rc = proc.wait()
-            if self._is_canceled(job_id):
+            if self._is_canceled(job_id) or self._is_paused(job_id):
                 return
+            if timed_out.is_set():
+                raise RuntimeError("다운로드 제한 시간을 초과했습니다.")
+            if quota_exceeded.is_set():
+                raise HTTPException(
+                    status_code=413,
+                    detail="저장 공간 한도를 초과하여 다운로드를 중단했습니다.",
+                )
+            if max_filesize_bytes is not None and _dir_size_bytes(out_dir) > max_filesize_bytes:
+                raise HTTPException(
+                    status_code=413,
+                    detail="저장 공간 한도를 초과하여 다운로드를 중단했습니다.",
+                )
             if rc != 0:
                 msg = last_err_line or f"yt-dlp가 오류 코드 {rc}로 종료되었습니다."
                 raise RuntimeError(msg)
         finally:
+            watchdog.cancel()
             with self._lock:
                 self._procs.pop(job_id, None)
 
@@ -1196,7 +1356,7 @@ class DownloadWorker:
             if not self._acquire_run_slot(owner_id, job_id):
                 return
             acquired_slot = True
-            if self._is_canceled(job_id):
+            if self._is_canceled(job_id) or self._is_paused(job_id):
                 return
 
             if self.master_key is None:
@@ -1214,7 +1374,7 @@ class DownloadWorker:
             if use_yt_batch:
                 self._yt_batch_sem.acquire()
                 acquired_yt_sem = True
-                if self._is_canceled(job_id):
+                if self._is_canceled(job_id) or self._is_paused(job_id):
                     return
 
             self._update_job(job_id, status="downloading", progress_pct=1.0)
@@ -1246,6 +1406,10 @@ class DownloadWorker:
                         report_progress=_report_progress,
                     )
                 else:
+                    with db_conn(self.settings.db_path) as con:
+                        remaining_quota = get_remaining_quota_bytes(con, owner_id)
+                        if remaining_quota is not None and remaining_quota <= 0:
+                            enforce_user_quota(con, owner_id, incoming_bytes=1)
                     self._run_subprocess_download(
                         job_id,
                         url,
@@ -1254,6 +1418,7 @@ class DownloadWorker:
                         out_dir,
                         cookies_path=cookies_path,
                         smart_pacing_sleep=use_yt_batch,
+                        max_filesize_bytes=remaining_quota,
                     )
             finally:
                 # ALWAYS delete decrypted cookies immediately after yt-dlp finishes.
@@ -1261,7 +1426,7 @@ class DownloadWorker:
                     cookies_path.unlink(missing_ok=True)
                     cookies_path = None
 
-            if self._is_canceled(job_id):
+            if self._is_canceled(job_id) or self._is_paused(job_id):
                 return
 
             if url_info.get("is_youtube"):
@@ -1276,26 +1441,21 @@ class DownloadWorker:
             first_title = ""
 
             for fpath in files:
-                if self._is_canceled(job_id):
+                if self._is_canceled(job_id) or self._is_paused(job_id):
                     return
                 fsize = fpath.stat().st_size
-                sha = _sha256_file(fpath)
-                dup_id = find_duplicate_by_source_sha256(self.settings.db_path, owner_id, sha)
-                with db_conn(self.settings.db_path) as con:
-                    enforce_user_quota(con, owner_id, incoming_bytes=0 if dup_id else fsize)
-                if dup_id:
-                    mid = dup_id
-                else:
-                    mid = encrypt_and_register_video(
-                        settings=self.settings,
-                        master_key=self.master_key,
-                        owner_id=owner_id,
-                        src_path=fpath,
-                        source_name=fpath.name,
-                        file_size=fsize,
-                        sha256_hex=sha,
-                        default_channel="다운로드",
-                    )
+                # Opt 2: compute SHA-256 inline during LFME2 encryption (single disk read),
+                # then check duplicate & enforce quota atomically inside serialized_quota_write.
+                mid = encrypt_and_register_video(
+                    settings=self.settings,
+                    master_key=self.master_key,
+                    owner_id=owner_id,
+                    src_path=fpath,
+                    source_name=fpath.name,
+                    file_size=fsize,
+                    sha256_hex=None,
+                    default_channel="다운로드",
+                )
                 if not first_title:
                     first_title = fpath.stem[:120]
                 media_ids.append(mid)
@@ -1333,7 +1493,7 @@ class DownloadWorker:
                 upd_fields["title"] = first_title
             self._update_job(job_id, **upd_fields)
         except HTTPException as exc:
-            if not self._is_canceled(job_id):
+            if not self._is_canceled(job_id) and not self._is_paused(job_id):
                 self._update_job(
                     job_id,
                     status="failed",
@@ -1342,7 +1502,7 @@ class DownloadWorker:
                     error_message=str(exc.detail)[:240],
                 )
         except Exception as exc:
-            if not self._is_canceled(job_id):
+            if not self._is_canceled(job_id) and not self._is_paused(job_id):
                 raw_msg = str(exc)
                 if url_info.get("is_youtube") and _is_rate_limit_error(raw_msg):
                     delay = self._record_youtube_rate_limit()

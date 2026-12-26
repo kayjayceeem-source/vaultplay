@@ -25,6 +25,7 @@ from .auth import utc_now_iso
 from .config import Settings, make_private_tempdir
 from .crypto import decrypt_range, encrypt_file, read_header
 from .db import db_conn
+from .quotas import serialized_quota_write
 from .proxy import notify_proxy_workers, proxy_asset_id
 from .ingest import (
     asset_path,
@@ -1048,7 +1049,7 @@ class EditWorker:
                 new_media_id = uuid.uuid4().hex
                 new_title = params.title or f"{src['title']} (편집)"
                 new_source_name = f"{Path(str(src['source_name'] or 'video')).stem}_edited{out_ext}"
-                with db_conn(self.settings.db_path) as con:
+                with serialized_quota_write(self.settings.db_path, owner_id, out_size) as con:
                     con.execute(
                         "INSERT INTO media_items "
                         "(id, owner_id, title, channel, description, duration_sec, width, height, "

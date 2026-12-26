@@ -10,11 +10,15 @@ Quota semantics in `user_quotas.quota_bytes`:
 from __future__ import annotations
 
 import sqlite3
-from typing import Literal
+import threading
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Iterator, Literal
 
 from fastapi import HTTPException
 
 from .auth import utc_now_iso
+from .db import db_conn
 
 SETTING_DEFAULT_QUOTA_MB = "storage_quota_default_mb"
 SETTING_YTDLP_AUTO_UPDATE = "ytdlp_auto_update"
@@ -164,3 +168,40 @@ def enforce_user_quota(
                 f"남은 용량 {format_bytes_ko(remaining)})"
             ),
         )
+
+
+_USER_QUOTA_LOCKS_GUARD = threading.Lock()
+_USER_QUOTA_LOCKS: dict[int, threading.Lock] = {}
+
+
+def get_user_quota_lock(user_id: int) -> threading.Lock:
+    """Return a per-user lock to serialize final quota checks + media_items writes."""
+    with _USER_QUOTA_LOCKS_GUARD:
+        lock = _USER_QUOTA_LOCKS.get(user_id)
+        if lock is None:
+            lock = threading.Lock()
+            _USER_QUOTA_LOCKS[user_id] = lock
+        return lock
+
+
+def get_remaining_quota_bytes(con: sqlite3.Connection, user_id: int) -> int | None:
+    """Return remaining bytes available under user_id's effective quota, or None if unlimited."""
+    effective = get_effective_quota_bytes(con, user_id)
+    if effective is None:
+        return None
+    used = get_user_used_bytes(con, user_id)
+    return max(0, effective - used)
+
+
+@contextmanager
+def serialized_quota_write(
+    db_path: Path,
+    user_id: int,
+    incoming_bytes: int,
+) -> Iterator[sqlite3.Connection]:
+    """Serialize final quota enforcement + media_items INSERT per user with BEGIN IMMEDIATE."""
+    with get_user_quota_lock(user_id):
+        with db_conn(db_path) as con:
+            con.execute("BEGIN IMMEDIATE")
+            enforce_user_quota(con, user_id, incoming_bytes)
+            yield con

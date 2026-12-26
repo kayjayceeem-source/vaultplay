@@ -1,7 +1,7 @@
 # KeepPlay (v1.0.0)
 
 크로스 플랫폼(**Linux / macOS / Windows**) 자가 호스팅 **암호화 미디어 볼트 & 내장 `yt-dlp` 다운로더**입니다.
-영상·MP3·사진·문서를 **LFMEv2 (AES-256-GCM, 64 KiB 청크 STREAM AEAD)** 로 암호화·읽기 검증 후 보관하며, 평문 디스크 유출 없이 메모리 내 Range 복호화 스트리밍·통합 Quick Look·비파괴 편집·멀티유저 용량 관리를 제공합니다.
+영상·MP3·사진·문서를 **LFMEv2 (AES-256-GCM, 64 KiB 청크 STREAM AEAD)** 로 암호화·읽기 검증 후 보관하며, 평문 디스크 유출 없이 메모리 내 Range 복호화 스트리밍·통합 QuickView·비파괴 편집·멀티유저 용량 관리를 제공합니다.
 
 ## 핵심 특징
 - **완전 암호화 볼트 (LFMEv2):** 64 KiB 청크 단위 AES-256-GCM, 헤더 40B + 컨텍스트 AAD, 원자적 임시파일 → `fsync` → 전체 읽기 검증 → `os.replace`.
@@ -9,7 +9,7 @@
 - **내장 `yt-dlp` 듀얼 다운로더:**
   - **Low Floor:** 상단 바 빠른 `[다운로드]` 팝오버(4종 프리셋).
   - **High Ceiling:** 전용 `다운로드` 탭 — 9단계 화질 프리셋(`best`~360p, `audio_best`, `MP3`), 멀티 URL 일괄 붙여넣기, YouTube 채널/재생목록 자동 감지, 스마트 YouTube 속도 조절 & HTTP 429 지수 백오프, 사용자별 LFME2 암호화 `cookies.txt`, 안전 허용목록 `yt-dlp` 플래그, 서버 페이지네이션(`10/25/50/100`), 목록/썸네일 보기 전환 및 즉시 줌.
-- **통합 Quick Look & 실시간 MP3 이퀄라이저:** Web Audio API `AnalyserNode` 실시간 이퀄라이저(유휴 CPU 0%), 원클릭 좌측 사이드바 작업 표시줄 최소화(미니 이퀄라이저 & 연속 재생).
+- **통합 QuickView & 실시간 MP3 이퀄라이저:** Web Audio API `AnalyserNode` 실시간 이퀄라이저(유휴 CPU 0%), 원클릭 좌측 사이드바 작업 표시줄 최소화(미니 이퀄라이저 & 연속 재생).
 - **멀티유저 격리 & 관리자 튜닝:** 사용자별 지정 저장 용량 한도(GB, 숫자 통계만 노출), 재시작 없는 실시간 동시성 튜닝 API, `yt-dlp` 자동 업데이트, 선택적 `ml-svc` 의미 검색(미연결 시 즉시 제목/태그 검색 폴백), 크로스 OS 255자 안전 이름 규칙.
 
 ## Visual Tour (v1.0.0)
@@ -32,9 +32,9 @@
 ![KeepPlay Sidebar Taskbar Download Popover](docs/screenshots/05-sidebar-taskbar-download-popover.png)
 *Single compact download status item inside the left-sidebar taskbar with a click-to-open floating details popover.*
 
-### Unified Quick Look MP3 Player & Real-Time Equalizer
-![KeepPlay Quick Look MP3 Equalizer](docs/screenshots/06-quicklook-mp3-equalizer.png)
-*Real-time Web Audio API equalizer rendered directly inside KeepPlay's unified Quick Look overlay, with one-click minimize to the sidebar taskbar.*
+### Unified QuickView MP3 Player & Real-Time Equalizer
+![KeepPlay QuickView MP3 Equalizer](docs/screenshots/06-quicklook-mp3-equalizer.png)
+*Real-time Web Audio API equalizer rendered directly inside KeepPlay's unified QuickView overlay, with one-click minimize to the sidebar taskbar.*
 
 ### Minimized Sidebar Audio Player with Live Equalizer
 ![KeepPlay Sidebar Minimized MP3 Equalizer](docs/screenshots/07-sidebar-minimized-mp3-equalizer.png)
