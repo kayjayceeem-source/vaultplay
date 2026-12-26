@@ -214,7 +214,8 @@ def test_lan_same_origin_csrf_ok_and_cross_origin_rejected(tmp_path, master_key)
 
         out = client.post("/api/auth/logout", headers={"X-CSRF-Token": csrf, "Origin": LAN_ORIGIN})
         assert out.status_code == 200
-        assert out.headers.get("set-cookie", "").startswith("vp_session=")
+        cleared = _deleted_cookie_headers(out)
+        assert set(cleared) == {"__Host-vp_session", "vp_session"}
         assert client.get("/api/auth/me").status_code == 401
 
 
@@ -222,3 +223,110 @@ def test_uvicorn_factory_entry_still_exists() -> None:
     from app.main import app_factory
 
     assert callable(app_factory)
+
+
+# ===== L1: logout ends both scheme sessions (security review v0.2.5) =====
+
+def _cookie_value(set_cookie: str) -> str:
+    return set_cookie.split(";", 1)[0].split("=", 1)[1]
+
+
+def _deleted_cookie_headers(resp) -> dict[str, str]:
+    headers = {}
+    for value in resp.headers.get_list("set-cookie"):
+        headers[value.split("=", 1)[0]] = value
+    return headers
+
+
+HOST = f"{LAN_IP}:8095"
+
+
+def _dual_scheme_sessions(client: TestClient) -> tuple[str, str, str, str]:
+    """Log in over HTTP and over HTTPS on the same host.
+
+    Returns (http_token, http_csrf, https_token, https_csrf).
+    """
+    http_login = client.post(f"http://{HOST}/api/auth/login", json=LOGIN)
+    assert http_login.status_code == 200, http_login.text
+    http_cookie = http_login.headers.get("set-cookie", "")
+    assert http_cookie.startswith("vp_session=")
+
+    https_login = client.post(f"https://{HOST}/api/auth/login", json=LOGIN)
+    assert https_login.status_code == 200, https_login.text
+    https_cookie = https_login.headers.get("set-cookie", "")
+    assert https_cookie.startswith("__Host-vp_session=")
+    return (
+        _cookie_value(http_cookie),
+        http_login.json()["csrf_token"],
+        _cookie_value(https_cookie),
+        https_login.json()["csrf_token"],
+    )
+
+
+def _me(client: TestClient, scheme: str, cookie: str) -> int:
+    name = "__Host-vp_session" if scheme == "https" else "vp_session"
+    return client.get(f"{scheme}://{HOST}/api/auth/me", headers={"Cookie": cookie and f"{name}={cookie}"}).status_code
+
+
+@pytest.mark.parametrize("logout_scheme", ["https", "http"])
+def test_auto_logout_revokes_both_scheme_sessions(tmp_path, master_key, logout_scheme) -> None:
+    with _client(tmp_path, master_key, "auto", LAN_IP, LAN_ORIGIN) as client:
+        http_token, http_csrf, https_token, https_csrf = _dual_scheme_sessions(client)
+        client.cookies.clear()
+        assert _me(client, "http", http_token) == 200
+        assert _me(client, "https", https_token) == 200
+
+        # A browser sends the non-Secure cookie over HTTPS too; send both names
+        # so the server sees every session this browser holds.
+        both = f"vp_session={http_token}; __Host-vp_session={https_token}"
+        csrf = https_csrf if logout_scheme == "https" else http_csrf
+        out = client.post(
+            f"{logout_scheme}://{HOST}/api/auth/logout",
+            headers={"Cookie": both, "X-CSRF-Token": csrf},
+        )
+        assert out.status_code == 200, out.text
+
+        deleted = _deleted_cookie_headers(out)
+        assert set(deleted) == {"__Host-vp_session", "vp_session"}
+        for value in deleted.values():
+            assert "Max-Age=0" in value
+        assert "Secure" in deleted["__Host-vp_session"]
+        assert "Secure" not in deleted["vp_session"]
+
+        client.cookies.clear()
+        assert _me(client, "http", http_token) == 401
+        assert _me(client, "https", https_token) == 401
+
+
+def test_auto_http_logout_cannot_see_secure_cookie_but_clears_both_names(tmp_path, master_key) -> None:
+    """Browsers never send a Secure __Host- cookie over plain HTTP.
+
+    The server cannot revoke a token it does not receive, but it still expires
+    both cookie names on the response.
+    """
+    with _client(tmp_path, master_key, "auto", LAN_IP, LAN_ORIGIN) as client:
+        http_token, http_csrf, _, _ = _dual_scheme_sessions(client)
+        client.cookies.clear()
+        out = client.post(
+            f"http://{HOST}/api/auth/logout",
+            headers={"Cookie": f"vp_session={http_token}", "X-CSRF-Token": http_csrf},
+        )
+        assert out.status_code == 200, out.text
+        assert set(_deleted_cookie_headers(out)) == {"__Host-vp_session", "vp_session"}
+        client.cookies.clear()
+        assert _me(client, "http", http_token) == 401
+
+
+# ===== L2: launcher must not let uvicorn rewrite scheme/client =====
+
+def test_launcher_disables_uvicorn_proxy_headers(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("VAULTPLAY_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("FORWARDED_ALLOW_IPS", "*")
+    calls: list[dict] = []
+    monkeypatch.setattr(launcher, "create_app", lambda settings: object())
+    monkeypatch.setattr(launcher.uvicorn, "run", lambda app, **kwargs: calls.append(kwargs))
+
+    assert launcher.main(["--listen"]) == 0
+    assert len(calls) == 1
+    assert calls[0]["proxy_headers"] is False
+    assert calls[0]["host"] == "0.0.0.0"

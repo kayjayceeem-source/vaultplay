@@ -318,14 +318,37 @@ def set_session_cookie(
     )
 
 
-def clear_session_cookie(response: Response, *, secure: bool) -> None:
+def clear_session_cookies(response: Response) -> None:
+    """Expire both session cookie names so neither scheme keeps a cookie.
+
+    In "auto" mode one host can hold an HTTPS session (__Host-vp_session) and
+    an HTTP session (vp_session) at the same time. A __Host- cookie is only
+    accepted by browsers when it carries Secure, so its deletion does too.
+    """
     response.delete_cookie(
-        key=session_cookie_name(secure),
+        key=HOST_SESSION_COOKIE,
         httponly=True,
         samesite="lax",
-        secure=secure,
+        secure=True,
         path="/",
     )
+    response.delete_cookie(
+        key=SESSION_COOKIE,
+        httponly=True,
+        samesite="lax",
+        secure=False,
+        path="/",
+    )
+
+
+def session_token_hashes_in_cookies(request: Request) -> list[str]:
+    """Hashes of every session token the request carries, under either name."""
+    hashes: list[str] = []
+    for name in (HOST_SESSION_COOKIE, SESSION_COOKIE):
+        raw_token = request.cookies.get(name)
+        if raw_token:
+            hashes.append(hash_token(raw_token))
+    return hashes
 
 
 def require_user(request: Request) -> AuthenticatedUser:

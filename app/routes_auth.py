@@ -9,7 +9,8 @@ from .auth import (
     request_cookie_secure,
     AuthenticatedUser,
     authenticate_user,
-    clear_session_cookie,
+    clear_session_cookies,
+    session_token_hashes_in_cookies,
     create_session,
     delete_session,
     require_user,
@@ -54,8 +55,12 @@ def logout(
     user: AuthenticatedUser = Depends(require_user),
 ) -> dict:
     settings = request.app.state.settings
+    # Revoke the authenticated session and any session held under the other
+    # cookie name, so logging out on one scheme also ends the other.
     delete_session(settings.db_path, user.token_hash)
-    clear_session_cookie(response, secure=request_cookie_secure(request))
+    for token_hash in session_token_hashes_in_cookies(request):
+        delete_session(settings.db_path, token_hash)
+    clear_session_cookies(response)
     response.headers["Cache-Control"] = "private, no-store"
     return {"ok": True}
 
