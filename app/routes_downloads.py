@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import shutil
 from pathlib import Path
@@ -144,26 +145,31 @@ async def create_download_batch(
     payload = await _read_batch_payload(request)
     worker = request.app.state.download_worker
     opts = _extract_options(payload)
-    jobs = []
-    skipped = []
-    # One DNS/SSRF verdict per (host, port) for the whole batch.
-    host_cache: dict = {}
-    for raw_url in payload.urls:
-        clean = (raw_url or "").strip()
-        if not clean:
-            continue
-        job = worker.enqueue(
-            owner_id=user.id,
-            url=clean,
-            preset=payload.preset,
-            options=opts,
-            collection_id=payload.collection_id,
-            host_cache=host_cache,
-        )
-        if job.get("duplicate"):
-            skipped.append(job)
-        else:
-            jobs.append(job)
+    def _enqueue_all() -> tuple[list, list]:
+        jobs: list = []
+        skipped: list = []
+        # One DNS/SSRF verdict per (host, port) for the whole batch.
+        host_cache: dict = {}
+        for raw_url in payload.urls:
+            clean = (raw_url or "").strip()
+            if not clean:
+                continue
+            job = worker.enqueue(
+                owner_id=user.id,
+                url=clean,
+                preset=payload.preset,
+                options=opts,
+                collection_id=payload.collection_id,
+                host_cache=host_cache,
+            )
+            if job.get("duplicate"):
+                skipped.append(job)
+            else:
+                jobs.append(job)
+        return jobs, skipped
+
+    # enqueue does blocking SQLite writes and DNS lookups; keep them off the event loop (R-M1).
+    jobs, skipped = await asyncio.to_thread(_enqueue_all)
     if not jobs and not skipped:
         raise HTTPException(status_code=400, detail="유효한 URL이 없습니다.")
     response.headers.update(NO_STORE_HEADERS)
