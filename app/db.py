@@ -82,6 +82,9 @@ CREATE TABLE IF NOT EXISTS collection_items (
     PRIMARY KEY (collection_id, media_id)
 );
 
+CREATE INDEX IF NOT EXISTS idx_collection_items_media_id
+    ON collection_items(media_id);
+
 CREATE TABLE IF NOT EXISTS tags (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,

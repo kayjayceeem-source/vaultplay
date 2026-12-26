@@ -55,9 +55,9 @@ def list_collections(
                 "FROM collection_items ci "
                 "JOIN collections c ON c.id = ci.collection_id AND c.owner_id = ? "
                 "JOIN media_items m ON m.id = ci.media_id "
-                "WHERE m.deleted_at IS NULL "
+                "WHERE m.deleted_at IS NULL AND m.owner_id = ? "
                 "ORDER BY ci.position ASC, ci.added_at DESC",
-                (user.id,),
+                (user.id, user.id),
             ).fetchall()
             for r in all_rows:
                 items_by_col.setdefault(str(r["collection_id"]), []).append(r)

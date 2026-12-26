@@ -97,6 +97,13 @@
     var expandedJobIds = new Set();
 
     var draftsUserId = null; // set by app.js after login; null means no drafts are read or written
+    // Upload session guard (M1): every in-flight upload XHR is tracked, and each
+    // upload remembers the generation + user it started under. Logout / 401 /
+    // user switch bumps the generation and aborts the XHRs, so late callbacks
+    // from the previous user can never repaint the taskbar or upload queue.
+    var activeUploadXhrs = new Set();
+    var uploadSessionGen = 0;
+    var activeUploadUserId = null;
     var syncSeq = 0; // ignores edit-job responses that arrive after logout / user switch
 
     function draftsKey() {
@@ -465,8 +472,25 @@
       }).catch(function () {});
     }
 
+    function isUploadSessionCurrent(gen, userId) {
+      return gen === uploadSessionGen && userId !== null && userId === activeUploadUserId;
+    }
+
+    // Abort every in-flight upload and invalidate its callbacks.
+    function resetUploadSession() {
+      uploadSessionGen++;
+      activeUploadXhrs.forEach(function (xhr) {
+        try { xhr.abort(); } catch (_e) {}
+      });
+      activeUploadXhrs.clear();
+      if (typeof hooks.onUploadsCleared === "function") hooks.onUploadsCleared();
+    }
+
     function bindJobsUser(userId) {
-      draftsUserId = (userId === null || userId === undefined) ? null : String(userId);
+      var nextUserId = (userId === null || userId === undefined) ? null : String(userId);
+      if (nextUserId !== activeUploadUserId) resetUploadSession();
+      activeUploadUserId = nextUserId;
+      draftsUserId = nextUserId;
       removeLegacyDraftsKey();
       editJobs = new Map();
       uploads = new Map();
@@ -476,6 +500,8 @@
 
     function clearJobsSession() {
       syncSeq++;
+      resetUploadSession();
+      activeUploadUserId = null;
       if (sse) { sse.close(); sse = null; }
       removeAllDraftsKeys();
       draftsUserId = null;
@@ -501,6 +527,8 @@
 
     function trackUpload(file) {
       var id = "up-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6);
+      var gen = uploadSessionGen;
+      var owner = activeUploadUserId;
       var entry = {
         id: id,
         kind: "upload",
@@ -515,44 +543,52 @@
         sortTs: Date.now(),
       };
       uploads.set(id, entry);
-      if (typeof hooks.onUploadItem === "function") {
-        hooks.onUploadItem({ id: id, name: file.name, status: "uploading", progress: 0, error: "" });
-      }
+      notifyUploadItem({ id: id, name: file.name, status: "uploading", progress: 0, error: "" });
       renderTray();
       renderView();
 
       var startMs = Date.now();
-      return window.VP_API.uploadMedia(file, function (pct) {
+      // api.js uploadMedia() resolves (loaded, total) bytes, not a percentage.
+      var handle = window.VP_API.uploadMedia(file, function (loaded, total) {
+        if (!isUploadSessionCurrent(gen, owner)) return;
+        var pct = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 0;
         entry.progress = pct;
         if (pct >= 100) entry.status = "encrypting";
-        if (typeof hooks.onUploadItem === "function") {
-          hooks.onUploadItem({ id: id, name: file.name, status: entry.status, progress: pct, error: "" });
-        }
+        notifyUploadItem({ id: id, name: file.name, status: entry.status, progress: pct, error: "" });
         renderTray();
         renderView();
-      }).then(function (res) {
+      });
+      var xhr = handle.xhr;
+      activeUploadXhrs.add(xhr);
+
+      // uploadMedia() returns { xhr, promise }; chain on the promise itself.
+      return handle.promise.then(function (res) {
+        if (!isUploadSessionCurrent(gen, owner)) return;
         entry.status = res.duplicate ? "duplicate" : "done";
         entry.progress = 100;
-        entry.mediaId = res.media ? res.media.id : (res.id || null);
+        entry.mediaId = res.media ? res.media.id : (res.id || (res.item && res.item.id) || null);
         entry.updatedAt = new Date().toISOString();
         entry.durationMs = Date.now() - startMs;
-        if (typeof hooks.onUploadItem === "function") {
-          hooks.onUploadItem({ id: id, name: file.name, status: entry.status, progress: 100, error: "" });
-        }
+        notifyUploadItem({ id: id, name: file.name, status: entry.status, progress: 100, error: "" });
         renderTray();
         renderView();
         if (typeof hooks.onUploadDone === "function") hooks.onUploadDone(res);
       }).catch(function (err) {
+        if (!isUploadSessionCurrent(gen, owner)) return;
         entry.status = "failed";
         entry.error = err.message || "업로드 실패";
         entry.updatedAt = new Date().toISOString();
         entry.durationMs = Date.now() - startMs;
-        if (typeof hooks.onUploadItem === "function") {
-          hooks.onUploadItem({ id: id, name: file.name, status: "failed", progress: 100, error: entry.error });
-        }
+        notifyUploadItem({ id: id, name: file.name, status: "failed", progress: 100, error: entry.error });
         renderTray();
         renderView();
+      }).finally(function () {
+        activeUploadXhrs.delete(xhr);
       });
+    }
+
+    function notifyUploadItem(item) {
+      if (typeof hooks.onUploadItem === "function") hooks.onUploadItem(item);
     }
 
     // Bind filter chips

@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .auth import AuthenticatedUser, require_user
 from .editor import FRAME_EXTRACT_SLOTS, EditQueueFull, extract_and_replace_poster
-from .photo_edit import PHOTO_EDIT_SLOTS, edit_photo
+from .photo_edit import PHOTO_EDIT_SLOTS, ImageTooLargeError, edit_photo
 from .routes_media import NO_STORE_HEADERS
 
 router = APIRouter(tags=["edit"])
@@ -245,6 +245,8 @@ def edit_photo_route(
             )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ImageTooLargeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     response.headers.update(NO_STORE_HEADERS)

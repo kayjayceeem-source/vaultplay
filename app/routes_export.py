@@ -19,6 +19,7 @@ from .auth import AuthenticatedUser, require_user
 from .config import make_private_tempdir
 from .crypto import decrypt_range, read_header
 from .db import db_conn
+from .photo_edit import ImageTooLargeError
 from .ingest import (
     ALLOWED_EXTS,
     asset_path,
@@ -325,7 +326,7 @@ async def upload_media(
         if ext not in ALLOWED_EXTS:
             raise HTTPException(
                 status_code=400,
-                detail="지원하지 않는 파일 형식입니다. (.mp4, .mkv, .webm, .mov, .m4v)",
+                detail="지원하지 않는 파일 형식입니다. (.mp4, .mkv, .webm, .mov, .m4v, .jpg, .jpeg, .png, .webp)",
             )
         total_bytes = sink.total_bytes
         if total_bytes <= 0:
@@ -374,11 +375,13 @@ async def upload_media(
 
         try:
             item = await anyio.to_thread.run_sync(_process_upload)
+        except ImageTooLargeError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         except Exception as exc:
             detail = sanitize_ingest_error(str(exc))[:240]
             raise HTTPException(
                 status_code=400,
-                detail=f"유효한 동영상 파일이 아닙니다: {detail}",
+                detail=f"유효한 미디어 파일이 아닙니다: {detail}",
             ) from exc
 
         return JSONResponse(

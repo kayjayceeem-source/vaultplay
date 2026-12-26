@@ -263,3 +263,198 @@ def test_batched_collections_cover_media_ids_and_proxy_1080p(vp_env, tmp_path: P
     assert len(match["cover_media_ids"]) == 4
     assert len(match["cover_thumb_urls"]) == 4
     assert all("?r=" in u for u in match["cover_thumb_urls"])
+
+
+# ===== v0.2.4 security review fixes (L1, L2, L3 + index) =====
+
+def _make_big_png(path: Path, width: int, height: int) -> None:
+    """Solid PNG with the given dimensions (compresses to a few hundred KB)."""
+    Image.new("RGB", (width, height), (90, 120, 150)).save(path, format="PNG", compress_level=1)
+
+
+def _vault_files(settings) -> set[str]:
+    return {p.name for p in settings.vault_dir.rglob("*.lfme2")}
+
+
+def _referenced_assets(settings) -> set[str]:
+    refs: set[str] = set()
+    with db_conn(settings.db_path) as con:
+        rows = con.execute(
+            "SELECT video_asset_id, thumb_asset_id, preview_asset_id FROM media_items"
+        ).fetchall()
+    for row in rows:
+        for col in ("video_asset_id", "thumb_asset_id", "preview_asset_id"):
+            if row[col]:
+                refs.add(f"{row[col]}.lfme2")
+    return refs
+
+
+def test_l1_over_80mp_photo_rejected_on_upload_and_edit(vp_env, tmp_path: Path) -> None:
+    import uuid
+
+    from app.crypto import encrypt_file
+
+    client = vp_env["client"]
+    csrf = _login(vp_env)
+    settings = vp_env["settings"]
+
+    # 10000x9000 = 90MP: above 80MP but below Pillow's 160MP error threshold.
+    big = tmp_path / "huge-90mp.png"
+    _make_big_png(big, 10000, 9000)
+    r = _upload_file(client, csrf, big, "image/png")
+    assert r.status_code == 400, r.text
+    assert "80MP" in r.text
+    assert _vault_files(settings) == set()
+
+    # Exactly 80MP is still allowed (limit is "exceeds").
+    ok = tmp_path / "exact-80mp.png"
+    _make_big_png(ok, 10000, 8000)
+    assert _upload_file(client, csrf, ok, "image/png").status_code == 201
+
+    # Edit path: plant an encrypted 90MP photo directly (legacy rows may predate the cap).
+    media_id = uuid.uuid4().hex
+    asset_id = f"vid_{uuid.uuid4().hex}"
+    encrypt_file(big, asset_path(settings.vault_dir, asset_id), vp_env["master_key"], vp_env["user_id"], asset_id)
+    with db_conn(settings.db_path) as con:
+        con.execute(
+            "INSERT INTO media_items (id, owner_id, title, mime_type, video_asset_id, thumb_asset_id, "
+            "preview_asset_id, created_at, ingested_at) "
+            "VALUES (?, ?, 'big', 'image/png', ?, '', '', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+            (media_id, vp_env["user_id"], asset_id),
+        )
+    ed = client.post(
+        f"/api/v1/media/{media_id}/edit-photo",
+        json={"rotate": 90, "save_mode": "copy"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert ed.status_code == 400, ed.text
+    assert "80MP" in ed.text
+    assert list(settings.tmp_dir.glob("vp-photo-*")) == []
+
+
+def test_l1_photo_upload_decode_shares_two_slots(vp_env, tmp_path: Path, monkeypatch) -> None:
+    import threading
+    import time
+
+    from app import photo_edit
+
+    client = vp_env["client"]
+    csrf = _login(vp_env)
+    active = 0
+    peak = 0
+    guard = threading.Lock()
+    real_thumb = photo_edit._make_jpeg_thumb
+
+    def slow_thumb(img, out_jpg, max_w=640):
+        nonlocal active, peak
+        with guard:
+            active += 1
+            peak = max(peak, active)
+        try:
+            time.sleep(0.3)
+            real_thumb(img, out_jpg, max_w)
+        finally:
+            with guard:
+                active -= 1
+
+    monkeypatch.setattr(photo_edit, "_make_jpeg_thumb", slow_thumb)
+    paths = []
+    for i in range(4):
+        p = tmp_path / f"slot-{i}.png"
+        Image.new("RGB", (300 + i, 200), (10 * i, 80, 160)).save(p, format="PNG")
+        paths.append(p)
+
+    results: list[int] = []
+
+    def upload(p: Path) -> None:
+        results.append(_upload_file(client, csrf, p, "image/png").status_code)
+
+    threads = [threading.Thread(target=upload, args=(p,)) for p in paths]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=60)
+    assert sorted(results) == [201, 201, 201, 201]
+    assert peak <= 2, f"photo decode concurrency peaked at {peak}"
+
+
+def test_l2_overwrite_updates_source_sha256_so_original_reupload_succeeds(vp_env, tmp_path: Path) -> None:
+    import hashlib
+
+    client = vp_env["client"]
+    csrf = _login(vp_env)
+    settings = vp_env["settings"]
+
+    jpg = tmp_path / "orig.jpg"
+    _make_exif6_jpeg(jpg)
+    original_bytes = jpg.read_bytes()
+    media = _upload_media(client, csrf, jpg, "image/jpeg")
+
+    ed = client.post(
+        f"/api/v1/media/{media['id']}/edit-photo",
+        json={"rotate": 90, "save_mode": "overwrite"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert ed.status_code == 200, ed.text
+
+    with db_conn(settings.db_path) as con:
+        row = con.execute(
+            "SELECT video_asset_id, source_sha256 FROM media_items WHERE id = ?",
+            (media["id"],),
+        ).fetchone()
+    stored = decrypt_all(
+        asset_path(settings.vault_dir, row["video_asset_id"]),
+        vp_env["master_key"],
+        vp_env["user_id"],
+        row["video_asset_id"],
+    )
+    assert row["source_sha256"] == hashlib.sha256(stored).hexdigest()
+    assert row["source_sha256"] != hashlib.sha256(original_bytes).hexdigest()
+
+    again = _upload_file(client, csrf, jpg, "image/jpeg")
+    assert again.status_code == 201, again.text
+    assert again.json()["duplicate"] is False
+
+
+def test_l3_concurrent_overwrites_leave_no_orphan_vault_files(vp_env, tmp_path: Path) -> None:
+    import threading
+
+    client = vp_env["client"]
+    csrf = _login(vp_env)
+    settings = vp_env["settings"]
+
+    png = tmp_path / "race.png"
+    Image.new("RGB", (640, 480), (200, 90, 40)).save(png, format="PNG")
+    media = _upload_media(client, csrf, png, "image/png")
+
+    statuses: list[int] = []
+    barrier = threading.Barrier(4)
+
+    def overwrite(i: int) -> None:
+        barrier.wait(timeout=10)
+        resp = client.post(
+            f"/api/v1/media/{media['id']}/edit-photo",
+            json={"rotate": 90, "crop": {"x": 0.0, "y": 0.0, "w": 1.0, "h": 0.9 - i * 0.05}, "save_mode": "overwrite"},
+            headers={"X-CSRF-Token": csrf},
+        )
+        statuses.append(resp.status_code)
+
+    threads = [threading.Thread(target=overwrite, args=(i,)) for i in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=120)
+    assert sorted(statuses) == [200, 200, 200, 200], statuses
+
+    orphans = _vault_files(settings) - _referenced_assets(settings)
+    assert orphans == set(), f"orphan vault files: {len(orphans)}"
+
+    from app import photo_edit
+
+    assert photo_edit._item_locks == {}
+
+
+def test_collection_items_media_id_index_exists(vp_env) -> None:
+    with db_conn(vp_env["settings"].db_path) as con:
+        names = {r["name"] for r in con.execute("PRAGMA index_list(collection_items)").fetchall()}
+    assert "idx_collection_items_media_id" in names

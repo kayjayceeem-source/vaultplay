@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
 import tempfile
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,7 +27,55 @@ logger = logging.getLogger("vaultplay.photo_edit")
 PHOTO_EDIT_SLOTS = threading.Semaphore(2)
 
 # Cap decoded image size (~80MP) to guard against decompression bombs.
-Image.MAX_IMAGE_PIXELS = 80_000_000
+# Pillow only raises DecompressionBombError above 2x this value, so every
+# Image.open() path must also call ensure_pixel_limit() explicitly.
+MAX_IMAGE_PIXELS = 80_000_000
+Image.MAX_IMAGE_PIXELS = MAX_IMAGE_PIXELS
+
+
+class ImageTooLargeError(ValueError):
+    """Raised when an image exceeds MAX_IMAGE_PIXELS; mapped to HTTP 400."""
+
+
+def ensure_pixel_limit(img: Image.Image) -> None:
+    """Reject images over 80MP using header dimensions, before any decode."""
+    if int(img.width) * int(img.height) > MAX_IMAGE_PIXELS:
+        raise ImageTooLargeError("Image exceeds 80MP limit")
+
+
+# Per-media locks serialize photo overwrite saves of the same item so two
+# concurrent overwrites cannot each delete only the asset they first read
+# and leave the other's superseded file orphaned in the vault.
+_item_locks_guard = threading.Lock()
+_item_locks: dict[str, list] = {}  # media_id -> [threading.Lock, refcount]
+
+
+@contextmanager
+def photo_item_lock(media_id: str) -> Iterator[None]:
+    """Hold the lock for one media item; drop the entry once nobody uses it."""
+    with _item_locks_guard:
+        entry = _item_locks.get(media_id)
+        if entry is None:
+            entry = [threading.Lock(), 0]
+            _item_locks[media_id] = entry
+        entry[1] += 1
+    entry[0].acquire()
+    try:
+        yield
+    finally:
+        entry[0].release()
+        with _item_locks_guard:
+            entry[1] -= 1
+            if entry[1] == 0 and _item_locks.get(media_id) is entry:
+                del _item_locks[media_id]
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 _MIME_TO_FORMAT = {
     "image/jpeg": ("JPEG", ".jpg"),
@@ -58,7 +109,9 @@ def _make_jpeg_thumb(img: Image.Image, out_jpg: Path, max_w: int = 640) -> None:
 
 def probe_and_thumb_photo(src_path: Path, out_thumb_jpg: Path) -> PhotoProbe:
     """Read an image with EXIF orientation applied and emit a JPEG thumbnail."""
-    with Image.open(src_path) as raw:
+    # Share the 2 photo slots with edits so concurrent large uploads cannot spike RAM.
+    with PHOTO_EDIT_SLOTS, Image.open(src_path) as raw:
+        ensure_pixel_limit(raw)
         fmt = (raw.format or Path(src_path).suffix.lstrip(".") or "image").lower()
         img = ImageOps.exif_transpose(raw)
         w, h = int(img.width), int(img.height)
@@ -111,13 +164,45 @@ def edit_photo(
     title: str | None = None,
 ) -> dict[str, Any]:
     """Apply EXIF-safe rotate/flip/crop to an encrypted photo and persist copy or overwrite."""
-    from .ingest import asset_path
-    from .routes_media import _load_collections_map, _load_tags_map, _serialize_media
-
     if rotate not in (0, 90, 180, 270):
         raise ValueError("rotate는 0, 90, 180, 270 중 하나여야 합니다.")
     if save_mode not in ("copy", "overwrite"):
         raise ValueError("save_mode는 copy 또는 overwrite여야 합니다.")
+
+    # Overwrite reads the source, writes new assets, and swaps them under a
+    # per-item lock, so a concurrent overwrite starts from this one's result.
+    item_lock = photo_item_lock(media_id) if save_mode == "overwrite" else nullcontext()
+    with item_lock:
+        return _edit_photo_locked(
+            settings=settings,
+            master_key=master_key,
+            owner_id=owner_id,
+            media_id=media_id,
+            rotate=rotate,
+            flip_h=flip_h,
+            flip_v=flip_v,
+            crop=crop,
+            save_mode=save_mode,
+            title=title,
+        )
+
+
+def _edit_photo_locked(
+    *,
+    settings: Settings,
+    master_key: bytes,
+    owner_id: int,
+    media_id: str,
+    rotate: int,
+    flip_h: bool,
+    flip_v: bool,
+    crop: dict[str, float] | None,
+    save_mode: str,
+    title: str | None,
+) -> dict[str, Any]:
+    """Do the photo edit; caller holds the per-item lock for overwrite saves."""
+    from .ingest import asset_path
+    from .routes_media import _load_collections_map, _load_tags_map, _serialize_media
 
     with db_conn(settings.db_path) as con:
         src = con.execute(
@@ -155,6 +240,7 @@ def edit_photo(
             src_plain.write_bytes(decrypt_all(src_enc_path, master_key, owner_id, src_asset_id))
 
             with Image.open(src_plain) as raw:
+                ensure_pixel_limit(raw)
                 # 1. Always normalize EXIF orientation BEFORE any transform/crop.
                 img = ImageOps.exif_transpose(raw)
                 img.load()
@@ -190,6 +276,8 @@ def edit_photo(
             _save_edited_image(img, out_plain, mime_type)
             _make_jpeg_thumb(img, out_thumb)
             out_size = out_plain.stat().st_size
+            # Hash of the bytes actually stored, so overwrite dedupe matches them.
+            out_sha256 = _sha256_file(out_plain)
 
             settings.vault_dir.mkdir(parents=True, exist_ok=True)
             encrypt_file(out_plain, new_asset_dst, master_key, owner_id, new_asset_id)
@@ -201,14 +289,26 @@ def edit_photo(
         old_files: list[Path] = []
 
         if save_mode == "overwrite":
-            old_asset = asset_path(settings.vault_dir, src_asset_id)
-            old_thumb = asset_path(settings.vault_dir, str(src["thumb_asset_id"])) if src["thumb_asset_id"] else None
             with db_conn(settings.db_path) as con:
+                # Read the assets the row points at NOW, right before replacing
+                # them, so whichever files this save supersedes get deleted.
+                current = con.execute(
+                    "SELECT video_asset_id, thumb_asset_id, deleted_at FROM media_items "
+                    "WHERE id = ? AND owner_id = ?",
+                    (media_id, owner_id),
+                ).fetchone()
+                if current is None or current["deleted_at"] is not None:
+                    raise LookupError("사진을 찾을 수 없습니다.")
+                old_asset_id = str(current["video_asset_id"] or "")
+                old_thumb_id = str(current["thumb_asset_id"] or "")
                 con.execute(
                     "UPDATE media_items SET width = ?, height = ?, plain_size = ?, "
-                    "video_asset_id = ?, thumb_asset_id = ?, edited_at = ? "
+                    "video_asset_id = ?, thumb_asset_id = ?, edited_at = ?, source_sha256 = ? "
                     "WHERE id = ? AND owner_id = ?",
-                    (out_w, out_h, out_size, new_asset_id, new_thumb_id, now, media_id, owner_id),
+                    (
+                        out_w, out_h, out_size, new_asset_id, new_thumb_id, now, out_sha256,
+                        media_id, owner_id,
+                    ),
                 )
                 row = con.execute(
                     "SELECT m.*, mp.title AS parent_title, wp.position_sec, wp.updated_at AS progress_updated_at "
@@ -220,9 +320,10 @@ def edit_photo(
                 ).fetchone()
                 tags = _load_tags_map(con, [media_id]).get(media_id, [])
                 cols = _load_collections_map(con, [media_id]).get(media_id, [])
-            old_files.append(old_asset)
-            if old_thumb:
-                old_files.append(old_thumb)
+            if old_asset_id and old_asset_id != new_asset_id:
+                old_files.append(asset_path(settings.vault_dir, old_asset_id))
+            if old_thumb_id and old_thumb_id != new_thumb_id:
+                old_files.append(asset_path(settings.vault_dir, old_thumb_id))
             for p in old_files:
                 try:
                     p.unlink(missing_ok=True)

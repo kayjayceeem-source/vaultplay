@@ -599,6 +599,13 @@
         openUploadPopup(tile);
       },
       closeUploadPopup: closeUploadPopup,
+      // Drop only upload entries (logout / user switch) and close the queue popup.
+      clearUploads: function () {
+        clearTimeout(autoClearTimer);
+        uploadItems = [];
+        closeUploadPopup();
+        render();
+      },
       clear: function () {
         clearTimeout(autoClearTimer);
         minimizedEdits = [];

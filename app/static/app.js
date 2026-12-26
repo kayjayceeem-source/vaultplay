@@ -292,6 +292,9 @@
     onUploadItem: function (upItem) {
       taskbar.upsertUploadItem(upItem);
     },
+    onUploadsCleared: function () {
+      taskbar.clearUploads();
+    },
     onCountChange: function (cnt) {
       if (state.view === "jobs") viewCount.textContent = cnt + "건";
     },

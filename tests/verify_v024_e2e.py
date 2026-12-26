@@ -62,6 +62,94 @@ def _make_gradient_img(path: Path, w: int, h: int, c1: tuple[int, int, int], c2:
         img.save(path, format="PNG")
 
 
+def _login_as(page, base_url: str, username: str, password: str) -> None:
+    page.wait_for_selector("#loginView:not([hidden])", timeout=5000)
+    page.fill("#loginUsername", username)
+    page.fill("#loginPassword", password)
+    page.click("#loginSubmit")
+    page.wait_for_selector("#appShell:not([hidden])", timeout=10000)
+
+
+def _upload_ui_text(page) -> str:
+    """All text in the sidebar taskbar plus the upload queue popup (even if hidden)."""
+    parts = []
+    for sel in ("#sidebarTaskbarList", "#uploadQueueList"):
+        parts.append(page.locator(sel).text_content() or "")
+    return "\n".join(parts)
+
+
+def verify_upload_completion_and_logout_isolation(browser, base_url: str, settings, fixtures: Path) -> None:
+    create_user(settings.db_path, "alice-e2e", "AlicePass123!", is_admin=False)
+    create_user(settings.db_path, "bob-e2e", "BobPass123!", is_admin=False)
+    photo = fixtures / "upload-normal.png"
+    _make_gradient_img(photo, 320, 200, (120, 160, 200), (40, 60, 90))
+
+    ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+    page = ctx.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.goto(base_url, wait_until="networkidle")
+
+    # I3: a normal upload must leave "암호화 중" and reach the completed state.
+    _login_as(page, base_url, "alice-e2e", "AlicePass123!")
+    page.set_input_files("#uploadFileInput", str(photo))
+    page.wait_for_selector('#sidebarTaskbarList .tb-tile[data-upload-batch="1"]', timeout=10000)
+    page.click('#sidebarTaskbarList .tb-tile[data-upload-batch="1"]')
+    page.wait_for_selector("#uploadQueuePopover:not([hidden])", timeout=3000)
+    page.wait_for_function(
+        """() => {
+            const rows = document.querySelectorAll('#uploadQueueList .upq-row');
+            return rows.length === 1 && rows[0].classList.contains('status-done');
+        }""",
+        timeout=15000,
+    )
+    done_text = page.locator("#uploadQueueList .upq-row").first.text_content() or ""
+    assert "성공" in done_text and "암호화 중" not in done_text, f"upload stuck: {done_text!r}"
+    page.keyboard.press("Escape")
+    page.click("#logoutBtn")
+    page.wait_for_selector("#loginView:not([hidden])", timeout=5000)
+
+    # M1: hold alice's upload in flight, log out, then bob logs in on the same tab.
+    release = threading.Event()
+
+    def hold_upload(route):
+        release.wait(timeout=30)
+        try:
+            route.continue_()
+        except Exception:
+            pass
+
+    page.route("**/api/v1/media/upload", hold_upload)
+    page.route("**/api/media/upload", hold_upload)
+    _login_as(page, base_url, "alice-e2e", "AlicePass123!")
+    slow = fixtures / "alice-slow-inflight.png"
+    _make_gradient_img(slow, 300, 220, (200, 120, 80), (60, 40, 90))
+    page.set_input_files("#uploadFileInput", str(slow))
+    page.wait_for_selector('#sidebarTaskbarList .tb-tile[data-upload-batch="1"]', timeout=10000)
+
+    page.click("#logoutBtn")
+    page.wait_for_selector("#loginView:not([hidden])", timeout=5000)
+    _login_as(page, base_url, "bob-e2e", "BobPass123!")
+    release.set()
+    page.wait_for_timeout(2500)
+
+    tile = page.locator('#sidebarTaskbarList .tb-tile[data-upload-batch="1"]')
+    if tile.count() > 0:
+        tile.first.click()
+        page.wait_for_timeout(300)
+    leaked = _upload_ui_text(page)
+    leaked += page.locator("#jobsTrayList").text_content() or ""
+    leaked += page.locator("#jobsViewList").text_content() or ""
+    assert "alice-slow-inflight" not in leaked, "previous user's upload filename leaked to next user"
+    assert page.locator('#sidebarTaskbarList .tb-tile[data-upload-batch="1"]').count() == 0, (
+        "bob's taskbar shows an upload tile from alice"
+    )
+    assert page.locator("#uploadQueuePopover").is_hidden(), "upload queue popup reopened for bob"
+    assert not errors, f"Page errors during upload checks: {errors}"
+    ctx.close()
+    print("M1 + I3 upload isolation/completion checks PASSED")
+
+
 def run_e2e() -> None:
     with tempfile.TemporaryDirectory(prefix="vp024-e2e-") as td:
         tmp = Path(td)
@@ -430,6 +518,10 @@ def run_e2e() -> None:
                 page.click("#themePopover", position={"x": 5, "y": 5})
                 page.wait_for_timeout(250)
                 page.screenshot(path=str(SHOTS_DIR / "07-dark-theme-check.png"))
+
+                # Security M1 + Info I3: upload completion state, and no cross-user
+                # upload leakage when logout happens mid-upload in the same tab.
+                verify_upload_completion_and_logout_isolation(browser, base_url, settings, fixtures)
 
                 browser.close()
         finally:
