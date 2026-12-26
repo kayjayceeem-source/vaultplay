@@ -392,6 +392,7 @@
     onOpenMedia: function (mediaId) {
       window.VP_API.getMedia(mediaId).then(function (m) { openMediaItem(m); }).catch(function () {});
     },
+    onReeditStudioJob: function (jobId) { reeditStudioJob(jobId); },
     onRestoreDraft: function (draft) {
       jobsMgr.removeDraft(draft.mediaId);
       quickLook.restoreDraft(draft);
@@ -508,6 +509,14 @@
     }
   }
 
+  // The local cache carries the server project id it belongs to (_projectId) so a
+  // stale cache from another project never overwrites the active project.
+  function stripProjectId(draft) {
+    var copy = Object.assign({}, draft || {});
+    delete copy._projectId;
+    return copy;
+  }
+
   function writeLocalStudioDraft(draft) {
     var key = studioDraftKey();
     if (!key) return;
@@ -516,7 +525,7 @@
     } catch (_err) {}
     // Mirror to the per-user server draft so it survives logout (local copy is wiped then).
     if (window.VP_API.saveStudioDraft) {
-      window.VP_API.saveStudioDraft(draft).catch(function () {});
+      window.VP_API.saveStudioDraft(stripProjectId(draft)).catch(function () {});
     }
   }
 
@@ -535,7 +544,9 @@
       try {
         // A local copy written during this session is newer; never overwrite it.
         if (localStorage.getItem(key) !== null) return;
-        localStorage.setItem(key, JSON.stringify(res.draft));
+        var cached = Object.assign({}, res.draft);
+        if (res.project_id) cached._projectId = res.project_id;
+        localStorage.setItem(key, JSON.stringify(cached));
       } catch (_err) {}
       updateStudioNavBadge();
     }).catch(function () {});
@@ -550,7 +561,7 @@
     }
     if (!draft) draft = readLocalStudioDraft();
     if (!draft) return Promise.resolve();
-    return window.VP_API.saveStudioDraft(draft).catch(function () {});
+    return window.VP_API.saveStudioDraft(stripProjectId(draft)).catch(function () {});
   }
 
   function clearLocalStudioDrafts() {
@@ -671,6 +682,107 @@
     if (vCount > 0) parts.push("영상·사진 " + vCount + "개");
     if (aCount > 0) parts.push("오디오 " + aCount + "개");
     showToast(parts.join(" · ") + "를 편집실에 추가했습니다");
+  }
+
+  // 작업 > 다시 편집: open 편집실 (lazy-loading it if needed) and restore that export's
+  // timeline as a NEW project. The project that was active before is saved first.
+  function reeditStudioJob(jobId) {
+    if (!state.user || !jobId) return;
+    var gen = window.VP_API.getSessionGen ? window.VP_API.getSessionGen() : 0;
+    var uid = state.user.id;
+    function current() {
+      return (!window.VP_API.getSessionGen || window.VP_API.getSessionGen() === gen) && state.user && state.user.id === uid;
+    }
+    window.VP_API.getStudioJobSnapshot(jobId).then(function (data) {
+      if (!current()) return null;
+      if (!data || !data.snapshot) {
+        showToast("이 작업에는 다시 편집할 편집 내용이 없습니다", true);
+        return null;
+      }
+      switchView("studio");
+      return Promise.all([ensureStudioLoaded(), studioDraftHydration]).then(function (loaded) {
+        var studio = loaded[0];
+        if (!current() || !studio) return;
+        if (state.view === "studio" && studioView && typeof studio.mount === "function") {
+          studio.mount(studioView, studioMountHooks());
+        }
+        return studio.restoreJobSnapshot(data.snapshot, data.skipped_count || 0);
+      });
+    }).catch(function (err) {
+      if (current()) showToast((err && err.message) || "편집을 불러오지 못했습니다", true);
+    });
+  }
+
+  function studioMountHooks() {
+    return {
+      user: state.user,
+      onToast: showToast,
+      onBadgeChange: updateStudioNavBadge,
+      onOpenLibrary: function () { switchView("library"); },
+      onMediaCreated: function () { refreshUserQuota(); },
+      onPreviewReady: openStudioPreview,
+    };
+  }
+
+  // 편집 완료 -> preview in QuickView. Nothing is saved to the Library until
+  // the user presses 보관함에 저장 inside QuickView; closing it saves nothing.
+  var studioPreviewBtn = null;
+  var studioPreviewObserver = null;
+
+  function clearStudioPreviewUi() {
+    if (studioPreviewBtn) { studioPreviewBtn.remove(); studioPreviewBtn = null; }
+    if (studioPreviewObserver) { studioPreviewObserver.disconnect(); studioPreviewObserver = null; }
+    var overlay = document.getElementById("quickLookOverlay");
+    if (overlay) overlay.classList.remove("studio-preview-mode");
+  }
+
+  function openStudioPreview(info) {
+    if (!info || !info.jobId) return;
+    clearStudioPreviewUi();
+    var meta = info.meta || {};
+    var media = {
+      id: "studio-preview-" + info.jobId,
+      title: info.title || "편집실 미리보기",
+      mime_type: "video/mp4",
+      media_kind: "video",
+      duration_sec: Number(meta.duration_sec) || 0,
+      width: Number(meta.width) || 0,
+      height: Number(meta.height) || 0,
+      has_proxy: false,
+      stream_url: info.previewUrl,
+      download_url: info.previewUrl,
+    };
+    quickLook.openVideo(media);
+    var stage = document.getElementById("qlVideoStage");
+    var overlay = document.getElementById("quickLookOverlay");
+    if (!stage) return;
+    if (overlay) overlay.classList.add("studio-preview-mode");
+    var btn = document.createElement("button");
+    btn.type = "button";
+    btn.id = "qlStudioSaveBtn";
+    btn.className = "ql-studio-save-btn";
+    btn.textContent = "보관함에 저장";
+    btn.addEventListener("click", function () {
+      btn.disabled = true;
+      btn.textContent = "저장하는 중...";
+      window.VP_API.saveStudioPreview(info.jobId).then(function () {
+        btn.textContent = "✓ 보관함에 저장됨";
+        showToast("보관함에 저장했습니다 · 이 편집이 저장된 기준이 됩니다");
+        refreshUserQuota();
+      }).catch(function (err) {
+        btn.disabled = false;
+        btn.textContent = "보관함에 저장";
+        showToast((err && err.message) || "보관함에 저장하지 못했습니다", true);
+      });
+    });
+    stage.appendChild(btn);
+    studioPreviewBtn = btn;
+    if (overlay) {
+      studioPreviewObserver = new MutationObserver(function () {
+        if (overlay.hidden) clearStudioPreviewUi();
+      });
+      studioPreviewObserver.observe(overlay, { attributes: true, attributeFilter: ["hidden"] });
+    }
   }
 
   function prewarmStudioAssets() {
@@ -1506,13 +1618,7 @@
         Promise.all([ensureStudioLoaded(), studioDraftHydration]).then(function (loaded) {
           var studio = loaded[0];
           if (state.view !== "studio" || !state.user || !studio) return;
-          studio.mount(studioView, {
-            user: state.user,
-            onToast: showToast,
-            onBadgeChange: updateStudioNavBadge,
-            onOpenLibrary: function () { switchView("library"); },
-            onMediaCreated: function () { refreshUserQuota(); },
-          });
+          studio.mount(studioView, studioMountHooks());
         }).catch(function (err) {
           if (studioView) studioView.innerHTML = '<div class="empty-state"><p class="empty-title">편집실을 불러오지 못했습니다</p></div>';
           showToast((err && err.message) || "편집실 로드 실패", true);
@@ -1523,6 +1629,7 @@
     } else if (nextView === "jobs") {
       viewTitle.textContent = "작업";
       jobsMgr.syncEditJobs();
+      jobsMgr.syncStudioJobs();
       jobsMgr.renderView();
     } else if (nextView === "downloads") {
       viewTitle.textContent = "다운로드";

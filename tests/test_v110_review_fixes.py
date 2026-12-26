@@ -347,7 +347,8 @@ def test_l2_ffmpeg_and_ffprobe_stderr_not_exposed(client, tmp_path, monkeypatch)
             return subprocess.CompletedProcess(cmd, 1, "", f"boom {SECRET}/x.mp4")
         return real_run(cmd, *a, **kw)
 
-    monkeypatch.setattr("app.studio_render.subprocess.run", fake_run)
+    # v1.1.0: Studio renders run FFmpeg via Popen (cancellable), so patch that seam.
+    monkeypatch.setattr("app.studio_render.run_cancellable", lambda cmd, **kw: fake_run(cmd))
     r = client.post(
         "/api/v1/studio/render",
         json={"title": "실패", "clips": [{"media_id": mid, "in_sec": 0, "out_sec": 1.0}], "mode": "save"},

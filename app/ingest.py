@@ -672,29 +672,44 @@ def encrypt_and_register_video(
                 p.unlink(missing_ok=True)
             return dup_existing
 
+        raced_dup: str | None = None
         with serialized_quota_write(settings.db_path, owner_id, file_size) as con:
-            con.execute(
-                "INSERT INTO media_items "
-                "(id, owner_id, title, channel, description, duration_sec, width, height, "
-                " fps, codec, mime_type, plain_size, video_asset_id, thumb_asset_id, "
-                " preview_asset_id, source_name, source_sha256, parent_media_id, deleted_at, "
-                " favorite, created_at, ingested_at, preview_summary) "
-                "VALUES (?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, 0, ?, ?, ?)",
-                (
-                    media_id, owner_id, title, channel,
-                    probe.duration_sec, probe.width, probe.height,
-                    probe.fps, probe.codec, mime_type, file_size,
-                    video_asset_id, thumb_asset_id, preview_asset_id,
-                    source_name, sha256_hex, done_at, done_at,
-                    1 if has_preview else 0,
-                ),
-            )
-            if job_id is not None:
+            # Re-check inside the per-user BEGIN IMMEDIATE section so concurrent identical
+            # downloads cannot both pass the earlier check and hit the UNIQUE index.
+            if sha256_hex:
+                row = con.execute(
+                    "SELECT id FROM media_items WHERE owner_id = ? AND source_sha256 = ? AND source_sha256 != '' LIMIT 1",
+                    (owner_id, sha256_hex),
+                ).fetchone()
+                if row is not None:
+                    raced_dup = str(row["id"])
+            if raced_dup is None:
                 con.execute(
-                    "UPDATE ingest_jobs SET status = 'done', media_id = ?, error = '', updated_at = ? "
-                    "WHERE id = ?",
-                    (media_id, done_at, job_id),
+                  "INSERT INTO media_items "
+                  "(id, owner_id, title, channel, description, duration_sec, width, height, "
+                  " fps, codec, mime_type, plain_size, video_asset_id, thumb_asset_id, "
+                  " preview_asset_id, source_name, source_sha256, parent_media_id, deleted_at, "
+                  " favorite, created_at, ingested_at, preview_summary) "
+                  "VALUES (?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, 0, ?, ?, ?)",
+                  (
+                      media_id, owner_id, title, channel,
+                      probe.duration_sec, probe.width, probe.height,
+                      probe.fps, probe.codec, mime_type, file_size,
+                      video_asset_id, thumb_asset_id, preview_asset_id,
+                      source_name, sha256_hex, done_at, done_at,
+                      1 if has_preview else 0,
+                  ),
                 )
+                if job_id is not None:
+                  con.execute(
+                      "UPDATE ingest_jobs SET status = 'done', media_id = ?, error = '', updated_at = ? "
+                      "WHERE id = ?",
+                      (media_id, done_at, job_id),
+                  )
+        if raced_dup is not None:
+            for p in written_assets:
+                p.unlink(missing_ok=True)
+            return raced_dup
         from .proxy import notify_proxy_workers  # lazy: proxy imports ingest
 
         notify_proxy_workers()
@@ -761,28 +776,43 @@ def _encrypt_and_register_image(
                 p.unlink(missing_ok=True)
             return dup_existing
 
+        raced_dup: str | None = None
         with serialized_quota_write(settings.db_path, owner_id, file_size) as con:
-            con.execute(
-                "INSERT INTO media_items "
-                "(id, owner_id, title, channel, description, duration_sec, width, height, "
-                " fps, codec, mime_type, plain_size, video_asset_id, thumb_asset_id, "
-                " preview_asset_id, source_name, source_sha256, parent_media_id, deleted_at, "
-                " favorite, created_at, ingested_at, preview_summary) "
-                "VALUES (?, ?, ?, ?, '', 0.0, ?, ?, 0.0, ?, ?, ?, ?, ?, '', ?, ?, NULL, NULL, 0, ?, ?, 0)",
-                (
-                    media_id, owner_id, title, channel,
-                    probe.width, probe.height,
-                    probe.codec, mime_type, file_size,
-                    video_asset_id, thumb_asset_id,
-                    source_name, sha256_hex, done_at, done_at,
-                ),
-            )
-            if job_id is not None:
+            # Re-check inside the per-user BEGIN IMMEDIATE section so concurrent identical
+            # downloads cannot both pass the earlier check and hit the UNIQUE index.
+            if sha256_hex:
+                row = con.execute(
+                    "SELECT id FROM media_items WHERE owner_id = ? AND source_sha256 = ? AND source_sha256 != '' LIMIT 1",
+                    (owner_id, sha256_hex),
+                ).fetchone()
+                if row is not None:
+                    raced_dup = str(row["id"])
+            if raced_dup is None:
                 con.execute(
-                    "UPDATE ingest_jobs SET status = 'done', media_id = ?, error = '', updated_at = ? "
-                    "WHERE id = ?",
-                    (media_id, done_at, job_id),
+                  "INSERT INTO media_items "
+                  "(id, owner_id, title, channel, description, duration_sec, width, height, "
+                  " fps, codec, mime_type, plain_size, video_asset_id, thumb_asset_id, "
+                  " preview_asset_id, source_name, source_sha256, parent_media_id, deleted_at, "
+                  " favorite, created_at, ingested_at, preview_summary) "
+                  "VALUES (?, ?, ?, ?, '', 0.0, ?, ?, 0.0, ?, ?, ?, ?, ?, '', ?, ?, NULL, NULL, 0, ?, ?, 0)",
+                  (
+                      media_id, owner_id, title, channel,
+                      probe.width, probe.height,
+                      probe.codec, mime_type, file_size,
+                      video_asset_id, thumb_asset_id,
+                      source_name, sha256_hex, done_at, done_at,
+                  ),
                 )
+                if job_id is not None:
+                  con.execute(
+                      "UPDATE ingest_jobs SET status = 'done', media_id = ?, error = '', updated_at = ? "
+                      "WHERE id = ?",
+                      (media_id, done_at, job_id),
+                  )
+        if raced_dup is not None:
+            for p in written_assets:
+                p.unlink(missing_ok=True)
+            return raced_dup
         return media_id
     except Exception:
         for p in written_assets:
@@ -916,37 +946,52 @@ def _encrypt_and_register_audio(
                 p.unlink(missing_ok=True)
             return dup_existing
 
+        raced_dup: str | None = None
         with serialized_quota_write(settings.db_path, owner_id, file_size) as con:
-            con.execute(
-                "INSERT INTO media_items "
-                "(id, owner_id, title, channel, description, duration_sec, width, height, "
-                " fps, codec, mime_type, plain_size, video_asset_id, thumb_asset_id, "
-                " preview_asset_id, source_name, source_sha256, parent_media_id, deleted_at, "
-                " favorite, created_at, ingested_at, preview_summary) "
-                "VALUES (?, ?, ?, ?, '', ?, 0, 0, 0.0, ?, ?, ?, ?, ?, '', ?, ?, NULL, NULL, 0, ?, ?, 0)",
-                (
-                    media_id,
-                    owner_id,
-                    title,
-                    channel,
-                    probe.duration_sec,
-                    probe.codec,
-                    mime_type,
-                    file_size,
-                    audio_asset_id,
-                    thumb_asset_id,
-                    source_name,
-                    sha256_hex,
-                    done_at,
-                    done_at,
-                ),
-            )
-            if job_id is not None:
+            # Re-check inside the per-user BEGIN IMMEDIATE section so concurrent identical
+            # downloads cannot both pass the earlier check and hit the UNIQUE index.
+            if sha256_hex:
+                row = con.execute(
+                    "SELECT id FROM media_items WHERE owner_id = ? AND source_sha256 = ? AND source_sha256 != '' LIMIT 1",
+                    (owner_id, sha256_hex),
+                ).fetchone()
+                if row is not None:
+                    raced_dup = str(row["id"])
+            if raced_dup is None:
                 con.execute(
-                    "UPDATE ingest_jobs SET status = 'done', media_id = ?, error = '', updated_at = ? "
-                    "WHERE id = ?",
-                    (media_id, done_at, job_id),
+                  "INSERT INTO media_items "
+                  "(id, owner_id, title, channel, description, duration_sec, width, height, "
+                  " fps, codec, mime_type, plain_size, video_asset_id, thumb_asset_id, "
+                  " preview_asset_id, source_name, source_sha256, parent_media_id, deleted_at, "
+                  " favorite, created_at, ingested_at, preview_summary) "
+                  "VALUES (?, ?, ?, ?, '', ?, 0, 0, 0.0, ?, ?, ?, ?, ?, '', ?, ?, NULL, NULL, 0, ?, ?, 0)",
+                  (
+                      media_id,
+                      owner_id,
+                      title,
+                      channel,
+                      probe.duration_sec,
+                      probe.codec,
+                      mime_type,
+                      file_size,
+                      audio_asset_id,
+                      thumb_asset_id,
+                      source_name,
+                      sha256_hex,
+                      done_at,
+                      done_at,
+                  ),
                 )
+                if job_id is not None:
+                  con.execute(
+                      "UPDATE ingest_jobs SET status = 'done', media_id = ?, error = '', updated_at = ? "
+                      "WHERE id = ?",
+                      (media_id, done_at, job_id),
+                  )
+        if raced_dup is not None:
+            for p in written_assets:
+                p.unlink(missing_ok=True)
+            return raced_dup
         return media_id
     except Exception:
         for p in written_assets:

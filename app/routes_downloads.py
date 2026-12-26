@@ -31,7 +31,7 @@ class DownloadCreateRequest(BaseModel):
     collection_id: Optional[str] = Field(default=None, max_length=128)
     audio_bitrate: str = Field(default="192k", pattern="^(320k|256k|192k|128k)$")
     allow_playlist: Optional[bool] = None
-    max_items: int = Field(default=20, ge=1, le=100)
+    max_items: Optional[int] = Field(default=None, ge=1)
     playlist_items: str = Field(default="", max_length=64)
     container: str = Field(default="auto", pattern="^(auto|mp4|mkv|webm)$")
     video_codec: str = Field(default="auto", pattern="^(auto|h264|vp9|av1)$")
@@ -46,12 +46,12 @@ class DownloadCreateRequest(BaseModel):
 
 
 class DownloadBatchRequest(BaseModel):
-    urls: list[str] = Field(min_length=1, max_length=20)
+    urls: list[str] = Field(min_length=1)
     preset: str = Field(default="best", pattern=_PRESET_PATTERN)
     collection_id: Optional[str] = Field(default=None, max_length=128)
     audio_bitrate: str = Field(default="192k", pattern="^(320k|256k|192k|128k)$")
     allow_playlist: Optional[bool] = None
-    max_items: int = Field(default=20, ge=1, le=100)
+    max_items: Optional[int] = Field(default=None, ge=1)
     playlist_items: str = Field(default="", max_length=64)
     container: str = Field(default="auto", pattern="^(auto|mp4|mkv|webm)$")
     video_codec: str = Field(default="auto", pattern="^(auto|h264|vp9|av1)$")
@@ -115,23 +115,31 @@ def create_download_batch(
     worker = request.app.state.download_worker
     opts = _extract_options(payload)
     jobs = []
+    skipped = []
     for raw_url in payload.urls:
         clean = (raw_url or "").strip()
         if not clean:
             continue
-        jobs.append(
-            worker.enqueue(
-                owner_id=user.id,
-                url=clean,
-                preset=payload.preset,
-                options=opts,
-                collection_id=payload.collection_id,
-            )
+        job = worker.enqueue(
+            owner_id=user.id,
+            url=clean,
+            preset=payload.preset,
+            options=opts,
+            collection_id=payload.collection_id,
         )
-    if not jobs:
+        if job.get("duplicate"):
+            skipped.append(job)
+        else:
+            jobs.append(job)
+    if not jobs and not skipped:
         raise HTTPException(status_code=400, detail="유효한 URL이 없습니다.")
     response.headers.update(NO_STORE_HEADERS)
-    return {"jobs": jobs, "count": len(jobs)}
+    return {
+        "jobs": jobs,
+        "count": len(jobs),
+        "skipped_duplicates": skipped,
+        "skipped_count": len(skipped),
+    }
 
 
 @router.get("")

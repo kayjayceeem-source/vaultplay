@@ -14,6 +14,7 @@ import ipaddress
 import json
 import logging
 import os
+import random
 import re
 import shutil
 import signal
@@ -26,7 +27,7 @@ import urllib.parse
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Optional
 
 from fastapi import HTTPException
 
@@ -72,6 +73,7 @@ from .upload_collections import (
 
 logger = logging.getLogger("vaultplay.downloader")
 
+
 DEFAULT_ISOLATED_YTDLP_PYTHON = Path("/opt/vaultplay/ytdlp-venv/bin/python")
 DOWNLOAD_COLLECTION_NAME = "다운로드"
 
@@ -79,7 +81,35 @@ SETTING_DL_MAX_GLOBAL = "download_max_concurrent_global"
 SETTING_DL_MAX_PER_USER = "download_max_concurrent_per_user"
 SETTING_INGEST_MAX = "ingest_max_concurrent"
 
-DEFAULT_DL_MAX_GLOBAL = 2
+DEFAULT_DL_MAX_GLOBAL = 4
+
+
+def _env_floats(name: str, default: tuple[float, ...]) -> tuple[float, ...]:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        vals = tuple(float(x) for x in raw.split(",") if x.strip())
+        return vals or default
+    except ValueError:
+        return default
+
+
+def _env_float(name: str, default: float) -> float:
+    try:
+        return float(os.environ.get(name, "") or default)
+    except ValueError:
+        return default
+
+
+# Sleeping (잠시 휴식) backoff after YouTube 429: 60s -> 180s -> 420s -> 900s, cap 15 min, ±15% jitter.
+SLEEP_BACKOFF_SCHEDULE = _env_floats("KEEPPLAY_DL_SLEEP_BACKOFF", (60.0, 180.0, 420.0, 900.0))
+SLEEP_BACKOFF_CAP_SEC = _env_float("KEEPPLAY_DL_SLEEP_CAP", 900.0)
+SLEEP_JITTER_RATIO = 0.15
+SLEEP_TIME_SCALE = _env_float("KEEPPLAY_DL_SLEEP_SCALE", 1.0)  # tests shrink this
+WAKE_POLL_SEC = _env_float("KEEPPLAY_DL_WAKE_POLL", 2.0)
+# Small randomized gap between consecutive bulk dispatches from the same user.
+BULK_DISPATCH_JITTER_SEC = (_env_float("KEEPPLAY_DL_JITTER_MIN", 1.0), _env_float("KEEPPLAY_DL_JITTER_MAX", 3.0))
 DEFAULT_DL_MAX_PER_USER = 1
 DEFAULT_INGEST_MAX = 2
 
@@ -198,6 +228,15 @@ def _codec_filter_clause(video_codec: str) -> str:
     return ""
 
 
+_RETRY_AFTER_RE = re.compile(r"retry[- ]after\s*[:=]?\s*(\d+(?:\.\d+)?)", re.IGNORECASE)
+
+
+def _parse_retry_after(text: str) -> float | None:
+    """Extract Retry-After seconds from an error message if present."""
+    m = _RETRY_AFTER_RE.search(text or "")
+    return float(m.group(1)) if m else None
+
+
 def _is_rate_limit_error(text: str) -> bool:
     low = (text or "").lower()
     return any(marker in low for marker in _RATE_LIMIT_MARKERS)
@@ -259,7 +298,10 @@ def build_ytdlp_command(
         cmd.extend(["--max-filesize", str(int(max_filesize_bytes))])
 
     if opts["allow_playlist"]:
-        cmd.extend(["--yes-playlist", "--playlist-end", str(opts["max_items"])])
+        cmd.append("--yes-playlist")
+        # max_items None/0 means unlimited: omit --playlist-end entirely.
+        if opts.get("max_items"):
+            cmd.extend(["--playlist-end", str(opts["max_items"])])
         if opts["playlist_items"]:
             cmd.extend(["--playlist-items", opts["playlist_items"]])
     else:
@@ -312,12 +354,15 @@ def build_ytdlp_command(
     extra = list(opts.get("extra_flags_list") or [])
     if smart_pacing_sleep:
         existing_flags = set(extra)
+        # yt-dlp community pacing for bulk queues (4+ items / playlists).
         if "--sleep-interval" not in existing_flags:
-            cmd.extend(["--sleep-interval", "5"])
+            cmd.extend(["--sleep-interval", "4"])
         if "--max-sleep-interval" not in existing_flags:
-            cmd.extend(["--max-sleep-interval", "15"])
+            cmd.extend(["--max-sleep-interval", "10"])
         if "--sleep-requests" not in existing_flags:
-            cmd.extend(["--sleep-requests", "1"])
+            cmd.extend(["--sleep-requests", "1.5"])
+        if opts["embed_subs"] and preset not in ("mp3", "audio_best") and "--sleep-subtitles" not in existing_flags:
+            cmd.extend(["--sleep-subtitles", "2"])
 
     if extra:
         cmd.extend(extra)
@@ -610,6 +655,109 @@ def _sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+_YT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{6,20}$")
+_TRACKING_PARAMS = {"si", "feature", "pp", "ab_channel", "themeRefresh"}
+
+
+def canonical_download_url(url: str, allow_playlist: bool = False) -> str:
+    """Canonical key for duplicate detection.
+
+    YouTube watch / youtu.be / shorts / embed / live links for the same video map to
+    one key. When playlist mode is on and a list id is present, the playlist id is
+    part of the key. Other sites keep scheme/host/path and query minus tracking params.
+    """
+    raw = (url or "").strip()
+    try:
+        parsed = urllib.parse.urlsplit(raw)
+    except ValueError:
+        return raw
+    host = (parsed.hostname or "").lower().rstrip(".")
+    query = urllib.parse.parse_qs(parsed.query, keep_blank_values=False)
+    if is_youtube_url(raw):
+        parts = [p for p in parsed.path.split("/") if p]
+        video_id = ""
+        if host == "youtu.be" and parts:
+            video_id = parts[0]
+        elif parts and parts[0] == "watch":
+            video_id = (query.get("v") or [""])[0]
+        elif len(parts) >= 2 and parts[0] in ("shorts", "embed", "live", "v"):
+            video_id = parts[1]
+        list_id = (query.get("list") or [""])[0]
+        if allow_playlist and list_id:
+            return f"youtube:list:{list_id}"
+        if video_id and _YT_ID_RE.match(video_id):
+            return f"youtube:{video_id}"
+        if list_id:
+            return f"youtube:list:{list_id}"
+    kept = sorted(
+        (k, v)
+        for k, vals in query.items()
+        if k not in _TRACKING_PARAMS and not k.lower().startswith("utm_")
+        for v in vals
+    )
+    path = parsed.path.rstrip("/") or "/"
+    scheme = (parsed.scheme or "https").lower()
+    return urllib.parse.urlunsplit((scheme, host, path, urllib.parse.urlencode(kept), ""))
+
+
+def download_quality_key(preset: str, opts: dict[str, Any]) -> str:
+    """Preset/resolution identity: same URL with a different preset or quality is not a duplicate."""
+    preset = str(preset or "best")
+    bits = [preset]
+    if preset in ("mp3", "audio_best"):
+        bits.append(str(opts.get("audio_bitrate") or "192k") if preset == "mp3" else "")
+    else:
+        bits.append(str(opts.get("container") or "auto"))
+        bits.append(str(opts.get("video_codec") or "auto"))
+    bits.append("playlist" if opts.get("allow_playlist") else "single")
+    if opts.get("allow_playlist"):
+        bits.append(str(opts.get("max_items") or "all"))
+        bits.append(str(opts.get("playlist_items") or ""))
+    return "|".join(bits)
+
+
+def make_dedup_key(url: str, preset: str, options_json: str | dict[str, Any]) -> str:
+    """Precomputed duplicate key stored on download_jobs.dedup_key."""
+    if isinstance(options_json, dict):
+        opts = options_json
+    else:
+        try:
+            opts = json.loads(options_json or "{}")
+        except json.JSONDecodeError:
+            opts = {}
+    if not isinstance(opts, dict):
+        opts = {}
+    url_key = canonical_download_url(url, bool(opts.get("allow_playlist")))
+    return url_key + "\x1f" + download_quality_key(preset, opts)
+
+
+def _find_duplicate_job(con: Any, owner_id: int, dedup_key: str) -> Optional[Any]:
+    """Indexed lookup: queued/active job, or done job whose media still exists outside trash."""
+    rows = con.execute(
+        "SELECT * FROM download_jobs WHERE owner_id = ? AND dedup_key = ? "
+        "AND status IN ('queued','paused','sleeping','downloading','ingesting','done') "
+        "ORDER BY created_at DESC",
+        (owner_id, dedup_key),
+    ).fetchall()
+    for row in rows:
+        if str(row["status"]) == "done":
+            try:
+                media_ids = json.loads(row["media_ids_json"] or "[]")
+            except json.JSONDecodeError:
+                media_ids = []
+            if not media_ids:
+                continue
+            placeholders = ",".join("?" for _ in media_ids)
+            alive = con.execute(
+                f"SELECT 1 FROM media_items WHERE owner_id = ? AND deleted_at IS NULL AND id IN ({placeholders}) LIMIT 1",
+                [owner_id, *[str(m) for m in media_ids]],
+            ).fetchone()
+            if alive is None:
+                continue
+        return row
+    return None
+
+
 def _serialize_job(row: Any) -> dict[str, Any]:
     try:
         options = json.loads(row["options_json"] or "{}")
@@ -678,8 +826,22 @@ class DownloadWorker:
         self._procs: dict[str, subprocess.Popen] = {}
         self._canceled: set[str] = set()
         self._paused_users: set[int] = set()
+        # Jobs/users paused by YouTube 429 auto-backoff (safe to auto-resume). Manual pauses are never auto-resumed.
+        self._auto_paused_jobs: set[str] = set()
+        self._sleeping_jobs: set[str] = set()
+        self._canary_job_id: str | None = None
+        self._canary_verified = False
+        self._wake_thread: threading.Thread | None = None
+        self._last_dispatch_by_user: dict[int, float] = {}
+        self._pending_by_user: dict[int, list[tuple[Any, ...]]] = {}
+        self._dispatch_thread: threading.Thread | None = None
+        self._auto_paused_users: set[int] = set()
+        # Fair-share dispatch: waiting job ids per user (FIFO) and round-robin cursor.
+        self._waiting_by_user: dict[int, list[str]] = {}
+        self._rr_last_user: int | None = None
         self._paused_jobs: set[str] = set()
         self._queued_by_user: dict[int, set[str]] = {}
+        self._enqueue_lock = threading.Lock()
         self._running_by_user: dict[int, set[str]] = {}
         self._running_global = 0
         self._active_yt_jobs: set[str] = set()
@@ -840,13 +1002,31 @@ class DownloadWorker:
                 if owned is None:
                     raise HTTPException(status_code=404, detail="선택한 컬렉션을 찾을 수 없습니다.")
 
+            # Pre-download duplicate detection: same canonical URL + same preset/quality.
+            dedup_key = make_dedup_key(clean_url, preset, opts)
+            with self._enqueue_lock:
+                dup = _find_duplicate_job(con, owner_id, dedup_key)
+                if dup is not None:
+                    existing = _serialize_job(dup)
+                    existing["duplicate"] = True
+                    return existing
+                return self._enqueue_new(
+                    con, owner_id, clean_url, preset, opts, collection_id, url_info
+                )
+
+    def _enqueue_new(
+        self,
+        con: Any,
+        owner_id: int,
+        clean_url: str,
+        preset: str,
+        opts: dict[str, Any],
+        collection_id: str | None,
+        url_info: dict[str, Any],
+    ) -> dict[str, Any]:
+        with db_conn(self.settings.db_path) as con:
             with self._lock:
                 user_queued = self._queued_by_user.setdefault(owner_id, set())
-                if len(user_queued) >= 50:
-                    raise HTTPException(
-                        status_code=429,
-                        detail="대기 중인 다운로드가 너무 많습니다 (최대 50개).",
-                    )
                 job_id = uuid.uuid4().hex
                 user_queued.add(job_id)
                 if url_info["is_youtube"]:
@@ -866,8 +1046,8 @@ class DownloadWorker:
                     "INSERT INTO download_jobs "
                     "(id, owner_id, url, preset, options_json, collection_id, status, "
                     " progress_pct, speed_text, eta_text, title, format_label, media_ids_json, "
-                    " error_message, created_at, updated_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, 0, '', '', '', ?, '[]', '', ?, ?)",
+                    " error_message, dedup_key, pause_reason, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, 0, '', '', '', ?, '[]', '', ?, ?, ?, ?)",
                     (
                         job_id,
                         owner_id,
@@ -877,6 +1057,8 @@ class DownloadWorker:
                         collection_id,
                         initial_status,
                         fmt_label,
+                        make_dedup_key(clean_url, preset, opts),
+                        "manual" if start_paused else None,
                         now,
                         now,
                     ),
@@ -890,7 +1072,7 @@ class DownloadWorker:
                 raise
 
         if not start_paused:
-            self._pool.submit(self._run_job, job_id, owner_id, clean_url, preset, opts, collection_id, url_info)
+            self._schedule_job( job_id, owner_id, clean_url, preset, opts, collection_id, url_info)
         return _serialize_job(row)
 
     def list_jobs(self, owner_id: int, limit: int = 100) -> list[dict[str, Any]]:
@@ -919,7 +1101,7 @@ class DownloadWorker:
         with db_conn(self.settings.db_path) as con:
             counts_row = con.execute(
                 "SELECT "
-                "  SUM(CASE WHEN status IN ('queued','paused','downloading','ingesting') THEN 1 ELSE 0 END) AS active_count, "
+                "  SUM(CASE WHEN status IN ('queued','paused','sleeping','downloading','ingesting') THEN 1 ELSE 0 END) AS active_count, "
                 "  SUM(CASE WHEN status = 'paused' THEN 1 ELSE 0 END) AS paused_count, "
                 "  SUM(CASE WHEN status = 'done' THEN 1 ELSE 0 END) AS completed_count, "
                 "  SUM(CASE WHEN status IN ('failed','canceled') THEN 1 ELSE 0 END) AS failed_count, "
@@ -930,7 +1112,7 @@ class DownloadWorker:
             ).fetchone()
 
             if st_filter == "active":
-                where_sql = "owner_id = ? AND status IN ('queued','paused','downloading','ingesting')"
+                where_sql = "owner_id = ? AND status IN ('queued','paused','sleeping','downloading','ingesting')"
                 total_for_view = int(counts_row["active_count"] or 0)
             elif st_filter == "history":
                 where_sql = "owner_id = ? AND status IN ('done','failed','canceled')"
@@ -984,13 +1166,210 @@ class DownloadWorker:
         with self._lock:
             return job_id in self._paused_jobs
 
+    def _sleep_delay_for(self, attempts: int, retry_after: float | None = None) -> float:
+        """Backoff for sleeping jobs: Retry-After if given, else jittered 60/180/420/900s (cap 15 min)."""
+        if retry_after is not None and retry_after > 0:
+            base = min(float(retry_after), SLEEP_BACKOFF_CAP_SEC)
+        else:
+            idx = min(max(0, attempts - 1), len(SLEEP_BACKOFF_SCHEDULE) - 1)
+            base = min(SLEEP_BACKOFF_SCHEDULE[idx], SLEEP_BACKOFF_CAP_SEC)
+        jitter = 1.0 + random.uniform(-SLEEP_JITTER_RATIO, SLEEP_JITTER_RATIO)
+        return max(0.01, base * jitter * SLEEP_TIME_SCALE)
+
+    def _sleep_for_rate_limit(
+        self,
+        owner_id: int,
+        job_id: str,
+        retry_after: float | None = None,
+    ) -> None:
+        """Put a job into 'sleeping' (잠시 휴식) after YouTube 429. Never touches manual 'paused'."""
+        with db_conn(self.settings.db_path) as con:
+            row = con.execute(
+                "SELECT status, pause_reason, sleep_attempts FROM download_jobs WHERE id = ?", (job_id,)
+            ).fetchone()
+            if row is None or str(row["status"]) in ("canceled", "done"):
+                return
+            if str(row["status"]) == "paused" or str(row["pause_reason"] or "") == "manual":
+                return
+            with self._lock:
+                if owner_id in self._paused_users:
+                    return
+            attempts = int(row["sleep_attempts"] or 0) + 1
+            delay = self._sleep_delay_for(attempts, retry_after)
+            wake_at = datetime.fromtimestamp(time.time() + delay, timezone.utc).isoformat(timespec="seconds")
+            con.execute(
+                "UPDATE download_jobs SET status = 'sleeping', pause_reason = 'auto_rate_limit', "
+                "sleep_attempts = ?, wake_at = ?, speed_text = '', eta_text = '', error_message = ?, updated_at = ? "
+                "WHERE id = ?",
+                (
+                    attempts,
+                    wake_at,
+                    "YouTube 속도 제한(429)으로 잠시 휴식 중입니다. 시간이 지나면 1개를 먼저 시험해 보고 다시 시작합니다.",
+                    utc_now_iso(),
+                    job_id,
+                ),
+            )
+        with self._slot_cond:
+            self._sleeping_jobs.add(job_id)
+            if self._canary_job_id == job_id:
+                self._canary_job_id = None
+            self._slot_cond.notify_all()
+        self._ensure_wake_thread()
+
+    # Backwards-compatible name used by older call sites.
+    def _auto_pause_for_rate_limit(self, owner_id: int, job_id: str, delay: float | None = None) -> None:
+        self._sleep_for_rate_limit(owner_id, job_id, delay)
+
+    def _ensure_wake_thread(self) -> None:
+        with self._lock:
+            if self._wake_thread is not None and self._wake_thread.is_alive():
+                return
+            self._wake_thread = threading.Thread(target=self._wake_loop, name="kp-dl-wake", daemon=True)
+            self._wake_thread.start()
+
+    def _wake_loop(self) -> None:
+        while not self._stop_event.is_set():
+            try:
+                self.wake_due_canary()
+            except Exception:
+                logger.exception("Canary wake check failed")
+            if self._stop_event.wait(WAKE_POLL_SEC):
+                return
+            with db_conn(self.settings.db_path) as con:
+                left = con.execute("SELECT 1 FROM download_jobs WHERE status = 'sleeping' LIMIT 1").fetchone()
+            with self._lock:
+                canary = self._canary_job_id
+            if left is None and canary is None:
+                return
+
+    def wake_due_canary(self) -> Optional[str]:
+        """Wake exactly ONE sleeping job (canary) whose wake_at has passed."""
+        with self._lock:
+            if self._canary_job_id is not None:
+                return None
+        now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        with db_conn(self.settings.db_path) as con:
+            row = con.execute(
+                "SELECT id, owner_id, url, preset, options_json, collection_id FROM download_jobs "
+                "WHERE status = 'sleeping' AND (wake_at IS NULL OR wake_at <= ?) "
+                "ORDER BY wake_at ASC, created_at ASC LIMIT 1",
+                (now_iso,),
+            ).fetchone()
+            if row is None:
+                return None
+            jid = str(row["id"])
+            owner = int(row["owner_id"])
+            with self._lock:
+                if owner in self._paused_users:
+                    return None
+                self._canary_job_id = jid
+                self._canary_verified = False
+            con.execute(
+                "UPDATE download_jobs SET status = 'queued', wake_at = NULL, error_message = '', updated_at = ? "
+                "WHERE id = ? AND status = 'sleeping'",
+                (utc_now_iso(), jid),
+            )
+        preset = str(row["preset"])
+        try:
+            opts = normalize_options(preset, json.loads(row["options_json"] or "{}"))
+        except (ValueError, json.JSONDecodeError):
+            opts = normalize_options(preset, {})
+        url = str(row["url"])
+        with self._slot_cond:
+            self._sleeping_jobs.discard(jid)
+            self._queued_by_user.setdefault(owner, set()).add(jid)
+        self._schedule_job( jid, owner, url, preset, opts, row["collection_id"], detect_url_kind(url))
+        return jid
+
+    def _canary_progress(self, job_id: str, pct: float) -> None:
+        """Real progress from the canary proves YouTube is accepting requests again."""
+        with self._lock:
+            if self._canary_job_id != job_id or self._canary_verified or pct <= 1.0:
+                return
+            self._canary_verified = True
+        self._wake_remaining_sleeping()
+
+    def _canary_finished(self, job_id: str, success: bool) -> None:
+        with self._lock:
+            if self._canary_job_id != job_id:
+                return
+            verified = self._canary_verified or success
+            self._canary_job_id = None
+            self._canary_verified = False
+        if verified:
+            self._wake_remaining_sleeping(reset_backoff=True)
+
+    def _wake_remaining_sleeping(self, reset_backoff: bool = False) -> None:
+        with db_conn(self.settings.db_path) as con:
+            rows = con.execute(
+                "SELECT id, owner_id, url, preset, options_json, collection_id FROM download_jobs "
+                "WHERE status = 'sleeping' ORDER BY created_at ASC"
+            ).fetchall()
+            ids = [str(r["id"]) for r in rows]
+            if ids:
+                placeholders = ",".join("?" for _ in ids)
+                con.execute(
+                    f"UPDATE download_jobs SET status = 'queued', wake_at = NULL, pause_reason = NULL, "
+                    f"sleep_attempts = 0, error_message = '', updated_at = ? WHERE id IN ({placeholders}) AND status = 'sleeping'",
+                    (utc_now_iso(), *ids),
+                )
+            if reset_backoff:
+                con.execute("UPDATE download_jobs SET sleep_attempts = 0 WHERE sleep_attempts != 0 AND status != 'sleeping'")
+        if reset_backoff:
+            self._clear_youtube_rate_limit()
+        for r in rows:
+            jid = str(r["id"])
+            owner = int(r["owner_id"])
+            preset = str(r["preset"])
+            try:
+                opts = normalize_options(preset, json.loads(r["options_json"] or "{}"))
+            except (ValueError, json.JSONDecodeError):
+                opts = normalize_options(preset, {})
+            url = str(r["url"])
+            with self._slot_cond:
+                self._sleeping_jobs.discard(jid)
+                self._queued_by_user.setdefault(owner, set()).add(jid)
+            self._schedule_job( jid, owner, url, preset, opts, r["collection_id"], detect_url_kind(url))
+
+    def _auto_resume_rate_limited(self) -> None:
+        """Legacy entry point: run one canary check (never wakes manual paused jobs)."""
+        self.wake_due_canary()
+
+    def _canary_check_end(self, owner_id: int, job_id: str) -> None:
+        """After a canary run ends: success/progress wakes the rest; no progress re-sleeps the canary."""
+        with self._lock:
+            if self._canary_job_id != job_id:
+                return
+        with db_conn(self.settings.db_path) as con:
+            row = con.execute("SELECT status FROM download_jobs WHERE id = ?", (job_id,)).fetchone()
+        status = str(row["status"]) if row else ""
+        if status == "sleeping":
+            return  # already re-slept by 429 handler (backoff increased)
+        if status == "done":
+            self._canary_finished(job_id, True)
+            return
+        with self._lock:
+            verified = self._canary_verified
+        if verified:
+            self._canary_finished(job_id, True)
+            return
+        if status in ("failed",):
+            with self._lock:
+                self._canary_job_id = None
+            self._sleep_for_rate_limit(owner_id, job_id)
+            return
+        # canceled or otherwise ended: release canary role so another can be tried
+        with self._lock:
+            self._canary_job_id = None
+            self._canary_verified = False
+
     def pause_all(self, owner_id: int) -> dict[str, Any]:
         """Pause all queued/downloading jobs for owner_id and block new dispatches."""
         now = utc_now_iso()
         with db_conn(self.settings.db_path) as con:
             rows = con.execute(
                 "SELECT id FROM download_jobs WHERE owner_id = ? "
-                "AND status IN ('queued','downloading')",
+                "AND status IN ('queued','downloading','paused','sleeping')",
                 (owner_id,),
             ).fetchall()
             job_ids = [str(r["id"]) for r in rows]
@@ -998,14 +1377,16 @@ class DownloadWorker:
                 placeholders = ",".join("?" for _ in job_ids)
                 con.execute(
                     f"UPDATE download_jobs SET status = 'paused', speed_text = '', eta_text = '', "
-                    f"error_message = '', updated_at = ? WHERE id IN ({placeholders})",
+                    f"error_message = '', pause_reason = 'manual', updated_at = ? WHERE id IN ({placeholders})",
                     (now, *job_ids),
                 )
 
         procs_to_stop: list[subprocess.Popen] = []
         with self._slot_cond:
             self._paused_users.add(owner_id)
+            self._auto_paused_users.discard(owner_id)
             for jid in job_ids:
+                self._auto_paused_jobs.discard(jid)
                 self._paused_jobs.add(jid)
                 proc = self._procs.get(jid)
                 if proc is not None:
@@ -1023,7 +1404,7 @@ class DownloadWorker:
         with db_conn(self.settings.db_path) as con:
             rows = con.execute(
                 "SELECT id, url, preset, options_json, collection_id "
-                "FROM download_jobs WHERE owner_id = ? AND status = 'paused' "
+                "FROM download_jobs WHERE owner_id = ? AND status IN ('paused', 'sleeping') "
                 "ORDER BY created_at ASC, id ASC",
                 (owner_id,),
             ).fetchall()
@@ -1031,7 +1412,7 @@ class DownloadWorker:
             if job_ids:
                 placeholders = ",".join("?" for _ in job_ids)
                 con.execute(
-                    f"UPDATE download_jobs SET status = 'queued', error_message = '', updated_at = ? "
+                    f"UPDATE download_jobs SET status = 'queued', error_message = '', pause_reason = NULL, updated_at = ? "
                     f"WHERE id IN ({placeholders})",
                     (now, *job_ids),
                 )
@@ -1052,23 +1433,25 @@ class DownloadWorker:
 
         with self._slot_cond:
             self._paused_users.discard(owner_id)
+            self._auto_paused_users.discard(owner_id)
             user_queued = self._queued_by_user.setdefault(owner_id, set())
             for jid, _url, _preset, _opts, _col, url_info in to_submit:
                 self._paused_jobs.discard(jid)
+                self._auto_paused_jobs.discard(jid)
                 user_queued.add(jid)
                 if url_info.get("is_youtube"):
                     self._active_yt_jobs.add(jid)
             self._slot_cond.notify_all()
 
         for jid, url, preset, opts, col_id, url_info in to_submit:
-            self._pool.submit(self._run_job, jid, owner_id, url, preset, opts, col_id, url_info)
+            self._schedule_job( jid, owner_id, url, preset, opts, col_id, url_info)
         return {"ok": True, "all_paused": False, "resumed_count": len(to_submit)}
 
     def cancel_active(self, owner_id: int) -> int:
         with db_conn(self.settings.db_path) as con:
             rows = con.execute(
                 "SELECT id FROM download_jobs WHERE owner_id = ? "
-                "AND status IN ('queued','paused','downloading','ingesting')",
+                "AND status IN ('queued','paused','sleeping','downloading','ingesting')",
                 (owner_id,),
             ).fetchall()
         canceled = 0
@@ -1193,21 +1576,133 @@ class DownloadWorker:
         with self._lock:
             return job_id in self._canceled
 
-    def _acquire_run_slot(self, owner_id: int, job_id: str) -> bool:
+    def _fair_share_locked(self) -> int:
+        """Slots one user may hold: global_max // users with running or waiting jobs (min 1)."""
+        active = {u for u, jobs in self._running_by_user.items() if jobs}
+        active |= {u for u, jobs in self._waiting_by_user.items() if jobs}
+        return max(1, self._max_global // max(1, len(active)))
+
+    def _next_rr_user_locked(self) -> int | None:
+        """Round-robin among users whose oldest waiting job can start under fair share."""
+        fair = self._fair_share_locked()
+        candidates = sorted(
+            u for u, jobs in self._waiting_by_user.items()
+            if jobs
+            and u not in self._paused_users
+            and len(self._running_by_user.get(u, ())) < fair
+        )
+        if not candidates:
+            return None
+        if self._rr_last_user is None:
+            return candidates[0]
+        for u in candidates:
+            if u > self._rr_last_user:
+                return u
+        return candidates[0]
+
+    def _drop_waiting_locked(self, owner_id: int, job_id: str) -> None:
+        jobs = self._waiting_by_user.get(owner_id)
+        if jobs and job_id in jobs:
+            jobs.remove(job_id)
+            if not jobs:
+                self._waiting_by_user.pop(owner_id, None)
+
+    def _schedule_job(
+        self,
+        job_id: str,
+        owner_id: int,
+        url: str,
+        preset: str,
+        opts: dict[str, Any],
+        collection_id: str | None,
+        url_info: dict[str, Any],
+    ) -> None:
+        """Queue a job for fair-share dispatch (no thread is held while it waits)."""
         with self._slot_cond:
-            while (
-                not self._stop_event.is_set()
-                and job_id not in self._canceled
-                and job_id not in self._paused_jobs
-                and owner_id not in self._paused_users
-            ):
-                user_running = len(self._running_by_user.get(owner_id, ()))
-                if self._running_global < self._max_global and user_running < self._max_per_user:
-                    self._running_global += 1
-                    self._running_by_user.setdefault(owner_id, set()).add(job_id)
-                    return True
-                self._slot_cond.wait(timeout=0.5)
-            return False
+            self._pending_by_user.setdefault(owner_id, []).append(
+                (job_id, owner_id, url, preset, opts, collection_id, url_info)
+            )
+            self._slot_cond.notify_all()
+        self._ensure_dispatch_thread()
+
+    def _ensure_dispatch_thread(self) -> None:
+        with self._lock:
+            if self._dispatch_thread is not None and self._dispatch_thread.is_alive():
+                return
+            self._dispatch_thread = threading.Thread(target=self._dispatch_loop, name="kp-dl-dispatch", daemon=True)
+            self._dispatch_thread.start()
+
+    def _dispatch_loop(self) -> None:
+        while not self._stop_event.is_set():
+            spec = None
+            with self._slot_cond:
+                # Drop canceled/paused heads so they never block a user's queue.
+                for owner, jobs in list(self._pending_by_user.items()):
+                    while jobs and (
+                        jobs[0][0] in self._canceled
+                        or jobs[0][0] in self._paused_jobs
+                        or owner in self._paused_users
+                    ):
+                        jobs.pop(0)
+                    if not jobs:
+                        self._pending_by_user.pop(owner, None)
+                if self._running_global < self._max_global:
+                    fair = self._fair_share_pending_locked()
+                    candidates = sorted(
+                        u for u, jobs in self._pending_by_user.items()
+                        if jobs and len(self._running_by_user.get(u, ())) < fair
+                    )
+                    pick = None
+                    if candidates:
+                        pick = candidates[0]
+                        if self._rr_last_user is not None:
+                            pick = next((u for u in candidates if u > self._rr_last_user), candidates[0])
+                    if pick is not None:
+                        spec = self._pending_by_user[pick].pop(0)
+                        if not self._pending_by_user[pick]:
+                            self._pending_by_user.pop(pick, None)
+                        self._rr_last_user = pick
+                        self._running_global += 1
+                        self._running_by_user.setdefault(pick, set()).add(spec[0])
+                if spec is None:
+                    self._slot_cond.wait(timeout=0.5)
+                    continue
+            self._pool.submit(self._run_job, *spec, True)
+
+    def _fair_share_pending_locked(self) -> int:
+        active = {u for u, jobs in self._running_by_user.items() if jobs}
+        active |= {u for u, jobs in self._pending_by_user.items() if jobs}
+        return max(1, self._max_global // max(1, len(active)))
+
+    def _acquire_run_slot(
+self, owner_id: int, job_id: str) -> bool:
+        """Wait for a slot using per-user FIFO + round-robin across users (fair share)."""
+        with self._slot_cond:
+            self._waiting_by_user.setdefault(owner_id, []).append(job_id)
+            try:
+                while (
+                    not self._stop_event.is_set()
+                    and job_id not in self._canceled
+                    and job_id not in self._paused_jobs
+                    and owner_id not in self._paused_users
+                ):
+                    queue = self._waiting_by_user.get(owner_id, [])
+                    if (
+                        self._running_global < self._max_global
+                        and queue
+                        and queue[0] == job_id
+                        and self._next_rr_user_locked() == owner_id
+                    ):
+                        self._drop_waiting_locked(owner_id, job_id)
+                        self._rr_last_user = owner_id
+                        self._running_global += 1
+                        self._running_by_user.setdefault(owner_id, set()).add(job_id)
+                        self._slot_cond.notify_all()
+                        return True
+                    self._slot_cond.wait(timeout=0.5)
+                return False
+            finally:
+                self._drop_waiting_locked(owner_id, job_id)
 
     def _release_run_slot(self, owner_id: int, job_id: str) -> None:
         with self._slot_cond:
@@ -1228,7 +1723,7 @@ class DownloadWorker:
         if options.get("allow_playlist") or url_info.get("kind") in ("playlist", "channel"):
             return True
         with self._lock:
-            return len(self._active_yt_jobs) >= 3
+            return len(self._active_yt_jobs) >= 4
 
     def _run_subprocess_download(
         self,
@@ -1318,6 +1813,7 @@ class DownloadWorker:
                         spd = (m_prog.group(2) or "")[:40]
                         eta = (m_prog.group(3) or "")[:40]
                         self._update_job(job_id, progress_pct=pct, speed_text=spd, eta_text=eta)
+                        self._canary_progress(job_id, pct)
                         last_push = now_m
 
             rc = proc.wait()
@@ -1352,6 +1848,7 @@ class DownloadWorker:
         options: dict[str, Any],
         collection_id: str | None,
         url_info: dict[str, Any],
+        slot_acquired: bool = False,
     ) -> None:
         job_tmpdir = Path(make_private_tempdir(self.settings, prefix="vp-dl-"))
         out_dir = job_tmpdir / "out"
@@ -1360,8 +1857,9 @@ class DownloadWorker:
         acquired_slot = False
         acquired_yt_sem = False
         try:
-            if not self._acquire_run_slot(owner_id, job_id):
-                return
+            if not slot_acquired:
+                if not self._acquire_run_slot(owner_id, job_id):
+                    return
             acquired_slot = True
             if self._is_canceled(job_id) or self._is_paused(job_id):
                 return
@@ -1372,10 +1870,12 @@ class DownloadWorker:
             # Smart YouTube 429 cooldown check
             if url_info.get("is_youtube") and options.get("smart_pacing", True):
                 rem = self.get_youtube_cooldown_remaining()
-                if rem > 0:
-                    raise RuntimeError(
-                        f"YouTube 속도 제한(429)으로 자동 대기 중입니다 (약 {int(rem) + 1}초 남음). 잠시 후 다시 시도해 주세요."
-                    )
+                with self._lock:
+                    is_canary = self._canary_job_id == job_id
+                # The canary is the probe itself, so it must run even while the cooldown is active.
+                if rem > 0 and not is_canary:
+                    self._auto_pause_for_rate_limit(owner_id, job_id)
+                    return
 
             use_yt_batch = self._should_use_youtube_batch_pacing(url_info, options)
             if use_yt_batch:
@@ -1383,6 +1883,17 @@ class DownloadWorker:
                 acquired_yt_sem = True
                 if self._is_canceled(job_id) or self._is_paused(job_id):
                     return
+
+            if use_yt_batch:
+                # Small randomized jitter between consecutive bulk dispatches from the same user.
+                with self._lock:
+                    last = self._last_dispatch_by_user.get(owner_id)
+                    self._last_dispatch_by_user[owner_id] = time.monotonic()
+                if last is not None:
+                    gap = random.uniform(*BULK_DISPATCH_JITTER_SEC)
+                    self._stop_event.wait(gap)
+                    if self._is_canceled(job_id) or self._is_paused(job_id):
+                        return
 
             self._update_job(job_id, status="downloading", progress_pct=1.0)
 
@@ -1402,6 +1913,7 @@ class DownloadWorker:
                         if eta:
                             upd["eta_text"] = str(eta)[:40]
                         self._update_job(job_id, **upd)
+                        self._canary_progress(job_id, float(pct))
 
                     self._custom_runner(
                         job_id=job_id,
@@ -1444,6 +1956,7 @@ class DownloadWorker:
                 raise RuntimeError("다운로드된 미디어 파일이 없습니다.")
 
             self._update_job(job_id, status="ingesting", progress_pct=96.0, speed_text="", eta_text="")
+            self._canary_progress(job_id, 96.0)
             media_ids: list[str] = []
             first_title = ""
 
@@ -1488,6 +2001,7 @@ class DownloadWorker:
             if not media_ids:
                 raise RuntimeError("저장할 수 있는 미디어 파일이 없습니다.")
 
+            self._canary_finished(job_id, True)
             upd_fields: dict[str, Any] = {
                 "status": "done",
                 "progress_pct": 100.0,
@@ -1512,11 +2026,9 @@ class DownloadWorker:
             if not self._is_canceled(job_id) and not self._is_paused(job_id):
                 raw_msg = str(exc)
                 if url_info.get("is_youtube") and _is_rate_limit_error(raw_msg):
-                    delay = self._record_youtube_rate_limit()
-                    msg = (
-                        f"YouTube 속도 제한(429)이 감지되어 약 {int(delay)}초 동안 자동 대기합니다. "
-                        "잠시 후 다시 시도해 주세요."
-                    )
+                    self._record_youtube_rate_limit()
+                    self._sleep_for_rate_limit(owner_id, job_id, _parse_retry_after(raw_msg))
+                    return
                 else:
                     msg = sanitize_ingest_error(raw_msg)[:240]
                 self._update_job(
@@ -1527,6 +2039,7 @@ class DownloadWorker:
                     error_message=msg,
                 )
         finally:
+            self._canary_check_end(owner_id, job_id)
             if cookies_path is not None:
                 cookies_path.unlink(missing_ok=True)
             shutil.rmtree(job_tmpdir, ignore_errors=True)

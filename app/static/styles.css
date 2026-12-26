@@ -5082,3 +5082,50 @@ html[data-theme="dark"] .dl-fmt-badge.is-audio { color: #fbbf24; }
   }
 }
 
+
+/* v1.1.0: Editing Studio export rows in the 작업 tab */
+.job-kind-pill.studio {
+  background: color-mix(in srgb, var(--theme) 14%, transparent);
+  color: var(--theme);
+}
+
+.job-reedit-btn {
+  margin-left: auto;
+  height: 36px;
+  padding: 0 16px;
+  border-radius: 999px;
+  font-size: 14px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+/* v1.1.0: 보관함에 저장 inside QuickView for an 편집 완료 preview */
+.ql-studio-save-btn {
+  position: absolute;
+  right: 22px;
+  bottom: 96px;
+  z-index: 6;
+  height: 44px;
+  padding: 0 22px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--theme);
+  color: #fff;
+  font-size: 15px;
+  font-weight: 750;
+  cursor: pointer;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.28);
+}
+
+.ql-studio-save-btn:disabled {
+  opacity: 0.85;
+  cursor: default;
+}
+
+#quickLookOverlay.studio-preview-mode #qlEnterEditBtn,
+#quickLookOverlay.studio-preview-mode #qlNotesBtn,
+#quickLookOverlay.studio-preview-mode #qlFramesBtn,
+#quickLookOverlay.studio-preview-mode #qlQualityBtn,
+#quickLookOverlay.studio-preview-mode #qlFloatBtn {
+  display: none;
+}

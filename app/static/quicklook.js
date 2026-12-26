@@ -2052,6 +2052,10 @@
     }
 
     function fetchRandomSimilar(excludeIds) {
+      // Temporary studio previews are not library items, so skip the similar-media lookup (avoids 404).
+      if (!currentMedia || String(currentMedia.id || "").indexOf("studio-preview-") === 0) {
+        return Promise.resolve({ item: null });
+      }
       var params = new URLSearchParams();
       if (excludeIds.length) params.set("exclude_ids", excludeIds.slice(0, 100).join(","));
       var cid = typeof hooks.getActiveCollectionId === "function" ? hooks.getActiveCollectionId() : null;

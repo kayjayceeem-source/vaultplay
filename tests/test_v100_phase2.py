@@ -348,7 +348,7 @@ def test_smart_youtube_pacing_and_429_backoff(tmp_path: Path):
     j1 = worker.enqueue(owner_id=uid, url="https://www.youtube.com/watch?v=rate1", preset="mp3")
     for _ in range(50):
         jobs = worker.list_jobs(uid)
-        if jobs and jobs[0]["status"] == "failed":
+        if jobs and jobs[0]["status"] == "sleeping":
             break
         time.sleep(0.05)
     assert "429" in worker.list_jobs(uid)[0]["error_message"]
@@ -362,11 +362,11 @@ def test_smart_youtube_pacing_and_429_backoff(tmp_path: Path):
     worker.enqueue(owner_id=uid, url="https://www.youtube.com/watch?v=rate2", preset="mp3")
     for _ in range(50):
         jobs = worker.list_jobs(uid)
-        if len(jobs) == 2 and jobs[0]["status"] == "failed":
+        if len(jobs) == 2 and jobs[0]["status"] == "sleeping":
             break
         time.sleep(0.05)
     assert called["n"] == 0
-    assert "자동 대기" in worker.list_jobs(uid)[0]["error_message"]
+    assert "잠시 휴식" in worker.list_jobs(uid)[0]["error_message"]
 
     # Advance mock clock past 60s -> next 429 bumps cooldown to 180s
     clock["t"] += 61.0
@@ -375,7 +375,7 @@ def test_smart_youtube_pacing_and_429_backoff(tmp_path: Path):
     j3 = worker.enqueue(owner_id=uid, url="https://www.youtube.com/watch?v=rate3", preset="mp3")
     for _ in range(50):
         by_id = {j["id"]: j for j in worker.list_jobs(uid)}
-        if j3["id"] in by_id and by_id[j3["id"]]["status"] == "failed":
+        if j3["id"] in by_id and by_id[j3["id"]]["status"] == "sleeping":
             break
         time.sleep(0.05)
     assert 175.0 <= worker.get_youtube_cooldown_remaining() <= 180.0

@@ -222,6 +222,9 @@ def main() -> None:
                 assert page.locator("#stVideoTrackLane").is_visible(), "Timeline must stay visible below the inline editor"
                 assert page.locator(".st-inspector").is_visible(), "Audio inspector must stay visible"
                 assert page.locator("#stInlineWaveEditor input[type=checkbox]").count() == 0
+                assert page.locator(".st-inspector input[type=checkbox]").count() == 0, "Audio inspector must use pill switches"
+                assert page.locator(".st-inspector #stAudioFadeInToggle[role=switch]").count() == 1
+                assert page.locator(".st-inspector #stBgmDuckingToggle[role=switch]").count() == 1
 
                 handles = page.evaluate(
                     """() => {
@@ -301,25 +304,122 @@ def main() -> None:
                 assert page.locator("#stYoutubeInlineBar").count() == 0
                 print("CHECK 4e PASS: YouTube import is an inline collapsible bar")
 
-                # 5. Export -> Save to Library -> wait for completion -> capture 04-studio-export-result.png
+                # 5. 편집 완료 -> preview render -> QuickView with 보관함에 저장 (no library save before pressing it)
                 t0 = time.monotonic()
+                assert page.locator("#stExportSaveBtn").text_content().strip() == "편집 완료"
                 page.click("#stExportSaveBtn")
                 page.wait_for_selector('[data-st-modal="export"]', timeout=5000)
-                page.wait_for_function(
-                    """() => {
-                        const m = document.querySelector('[data-st-modal="export"] h3');
-                        return m && m.textContent.includes('저장되었습니다');
-                    }""",
-                    timeout=35000,
-                )
+                assert page.locator("#stExportCancelBtn").is_visible(), "Cancel button missing in progress modal"
+                page.wait_for_selector("#qlStudioSaveBtn", timeout=35000)
                 export_sec = time.monotonic() - t0
-                page.wait_for_timeout(250)
+                page.wait_for_timeout(600)
+                assert page.locator("#quickLookOverlay").is_visible()
+                assert page.locator('[data-st-modal="export"]').count() == 0
+                studio_media_before = page.evaluate("async () => (await window.VP_API.listStudioJobs()).items.length")
                 page.screenshot(path=str(SHOTS_DIR / "04-studio-export-result.png"))
-                print(f"SHOT 4 SAVED: 04-studio-export-result.png (export took {export_sec:.2f}s)")
+                print(f"SHOT 4 SAVED: 04-studio-export-result.png (preview took {export_sec:.2f}s)")
 
-                # Close export modal
-                page.mouse.click(20, 20)
-                page.wait_for_timeout(200)
+                # Close QuickView WITHOUT saving -> nothing saved to Library, preview button removed
+                page.keyboard.press("Escape")
+                page.wait_for_timeout(500)
+                if page.locator("#quickLookOverlay").is_visible():
+                    page.keyboard.press("Escape")
+                    page.wait_for_timeout(400)
+                assert page.locator("#qlStudioSaveBtn").count() == 0
+                jobs_after_close = page.evaluate("async () => (await window.VP_API.listStudioJobs()).items")
+                assert all(j["status"] != "saved" for j in jobs_after_close), jobs_after_close
+                print("CHECK 5a PASS: closing QuickView without 보관함에 저장 saved nothing")
+
+                # 편집 완료 again -> QuickView -> 보관함에 저장
+                page.click("#stExportSaveBtn")
+                page.wait_for_selector("#qlStudioSaveBtn", timeout=35000)
+                page.click("#qlStudioSaveBtn")
+                page.wait_for_function("() => (document.getElementById('qlStudioSaveBtn') || {}).textContent.includes('저장됨')", timeout=15000)
+                jobs_after_save = page.evaluate("async () => (await window.VP_API.listStudioJobs()).items")
+                assert any(j["status"] == "saved" and j["output_media_id"] for j in jobs_after_save), jobs_after_save
+                page.keyboard.press("Escape")
+                page.wait_for_timeout(500)
+                print("CHECK 5a-2 PASS: 보관함에 저장 in QuickView saved preview to Library")
+
+                # Cancel: start 편집 완료 and press 취소 in the progress modal (best effort if render is fast)
+                page.click("#stExportSaveBtn")
+                try:
+                    page.wait_for_selector("#stExportCancelBtn", timeout=3000)
+                    page.click("#stExportCancelBtn", timeout=2000)
+                    page.wait_for_timeout(1500)
+                    canceled_modal = page.locator('[data-st-modal="export"] h3')
+                    if canceled_modal.count():
+                        print("CHECK 5a-3: export modal after cancel ->", canceled_modal.text_content())
+                        page.mouse.click(20, 20)
+                        page.wait_for_timeout(300)
+                except Exception as exc:
+                    print("CHECK 5a-3: cancel click skipped (render finished quickly):", exc)
+                if page.locator("#qlStudioSaveBtn").count():
+                    page.keyboard.press("Escape")
+                    page.wait_for_timeout(400)
+                if page.locator('[data-st-modal="export"]').count():
+                    page.mouse.click(20, 20)
+                    page.wait_for_timeout(300)
+
+                # 5b. Seamless projects: + 새 편집 keeps the old project; 최근 프로젝트 returns to it
+                before_snap = page.evaluate("() => window.VP_STUDIO.getProjectSnapshot()")
+                before_pid = page.evaluate("() => window.VP_STUDIO.getActiveProjectId()")
+                page.click("#stNewProjectBtn")
+                page.wait_for_function("() => document.querySelectorAll('#stVideoTrackLane .st-clip-tile').length === 0", timeout=8000)
+                page.wait_for_timeout(300)
+                assert page.locator("#stAudioTrackLane .st-clip-tile").count() == 0
+                page.click("#stRecentProjectsBtn")
+                page.wait_for_selector("#stProjectsPanel .st-project-row", timeout=8000)
+                rows = page.locator("#stProjectsPanel .st-project-row")
+                assert rows.count() >= 2, f"Previous project missing from 최근 프로젝트: {rows.count()}"
+                page.locator(f'#stProjectsPanel .st-project-row[data-project-id="{before_pid}"]').click()
+                page.wait_for_function("() => document.querySelectorAll('#stVideoTrackLane .st-clip-tile').length === 2", timeout=8000)
+                page.wait_for_timeout(300)
+                back_snap = page.evaluate("() => window.VP_STUDIO.getProjectSnapshot()")
+                assert back_snap["clips"] == before_snap["clips"], "최근 프로젝트 did not restore the previous timeline"
+                assert back_snap["audioClips"] == before_snap["audioClips"]
+                assert page.locator("#stProjectsPanel").count() == 0
+                print("CHECK 5b PASS: + 새 편집 kept previous project; 최근 프로젝트 restored it exactly")
+
+                # 5c. 작업 tab lists the Studio export with 다시 편집; clicking it restores the export snapshot
+                page.locator('.nav-item[data-view="jobs"]').click()
+                page.wait_for_selector('#jobsViewList .job-row[data-job-kind="studio"]', timeout=8000)
+                page.wait_for_timeout(300)
+                studio_rows = page.locator('#jobsViewList .job-row[data-job-kind="studio"]')
+                assert studio_rows.count() >= 1
+                reedit = studio_rows.first.locator(".job-reedit-btn")
+                assert reedit.is_visible() and reedit.text_content().strip() == "다시 편집"
+                box = reedit.bounding_box()
+                assert box and box["height"] >= 32, f"다시 편집 button too small: {box}"
+                page.screenshot(path=str(SHOTS_DIR / "05-jobs-reedit-studio.png"))
+                print("SHOT 5 SAVED: 05-jobs-reedit-studio.png")
+
+                # Make the active project differ from the export so restore must not overwrite it.
+                page.click("#studioNavBtn")
+                page.wait_for_selector("#stVideoTrackLane", timeout=8000)
+                page.click("#stNewProjectBtn")
+                page.wait_for_function("() => document.querySelectorAll('#stVideoTrackLane .st-clip-tile').length === 0", timeout=8000)
+                page.locator('.nav-item[data-view="jobs"]').click()
+                page.wait_for_selector('#jobsViewList .job-row[data-job-kind="studio"] .job-reedit-btn', timeout=8000)
+                page.locator('#jobsViewList .job-row[data-job-kind="studio"] .job-reedit-btn').first.click()
+                page.wait_for_selector("#studioView:not([hidden]) #stVideoTrackLane", timeout=10000)
+                page.wait_for_function("() => document.querySelectorAll('#stVideoTrackLane .st-clip-tile').length === 2", timeout=10000)
+                page.wait_for_timeout(500)
+                restored = page.evaluate("() => window.VP_STUDIO.getProjectSnapshot()")
+                assert len(restored["clips"]) == len(before_snap["clips"])
+                assert len(restored["audioClips"]) == len(before_snap["audioClips"])
+                for a, b in zip(restored["clips"], before_snap["clips"]):
+                    for k in ("media_id", "in_sec", "out_sec", "transition", "subtitle", "speed"):
+                        assert a.get(k) == b.get(k), f"Restored clip differs on {k}: {a.get(k)!r} != {b.get(k)!r}"
+                assert restored["bgmDucking"] == before_snap["bgmDucking"]
+                assert restored["aspectRatio"] == before_snap["aspectRatio"]
+                assert any((c.get("subtitle") or {}).get("text") for c in restored["clips"]), "Subtitle not restored"
+                restored_pid = page.evaluate("() => window.VP_STUDIO.getActiveProjectId()")
+                assert restored_pid != before_pid, "다시 편집 must open the snapshot as a new project"
+                projects = page.evaluate("async () => (await window.VP_API.listStudioProjects()).items")
+                ids = [it["id"] for it in projects]
+                assert before_pid in ids, "Previously active project was lost after 다시 편집"
+                print("CHECK 5c PASS: 작업 > 다시 편집 restored export snapshot as new project; previous project kept")
 
                 # 6. User-scoped draft isolation across logout / user-switch
                 page.click("#logoutBtn")

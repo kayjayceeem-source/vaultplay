@@ -548,6 +548,33 @@
     deleteStudioDraft: function () {
       return request("/api/v1/studio/draft", { method: "DELETE" });
     },
+    listStudioProjects: function () {
+      return request("/api/v1/studio/projects");
+    },
+    createStudioProject: function () {
+      return request("/api/v1/studio/projects", { method: "POST", body: {} });
+    },
+    createStudioProjectFromState: function (state) {
+      return request("/api/v1/studio/projects/from-state", { method: "POST", body: { state: state } });
+    },
+    openStudioProject: function (projectId) {
+      return request("/api/v1/studio/projects/" + encodeURIComponent(projectId));
+    },
+    deleteStudioProject: function (projectId) {
+      return request("/api/v1/studio/projects/" + encodeURIComponent(projectId), { method: "DELETE" });
+    },
+    listStudioJobs: function () {
+      return request("/api/v1/studio/jobs");
+    },
+    getStudioJobSnapshot: function (jobId) {
+      return request("/api/v1/studio/jobs/" + encodeURIComponent(jobId) + "/snapshot");
+    },
+    cancelStudioJob: function (jobId) {
+      return request("/api/v1/studio/jobs/" + encodeURIComponent(jobId) + "/cancel", { method: "POST", body: {} });
+    },
+    saveStudioPreview: function (jobId) {
+      return request("/api/v1/studio/jobs/" + encodeURIComponent(jobId) + "/save", { method: "POST", body: {} });
+    },
   };
 })();
 

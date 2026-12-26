@@ -19,10 +19,76 @@ import logging
 import math
 import os
 import platform
+import signal
+import time
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional
+
+
+class StudioRenderCanceled(Exception):
+    """Raised when the user cancels a Studio export while FFmpeg is running."""
+
+
+def terminate_process_tree(proc: "subprocess.Popen[str]") -> None:
+    """Stop FFmpeg and its children: SIGTERM -> SIGKILL on the POSIX process group."""
+    if proc.poll() is not None:
+        return
+    if os.name != "nt":
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except (ProcessLookupError, PermissionError):
+            pass
+        try:
+            proc.wait(timeout=2.0)
+            return
+        except subprocess.TimeoutExpired:
+            pass
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    else:
+        proc.kill()
+    try:
+        proc.wait(timeout=5.0)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def run_cancellable(
+    cmd: list[str],
+    *,
+    timeout: float,
+    should_cancel: Optional[Callable[[], bool]] = None,
+    on_process: Optional[Callable[[Optional["subprocess.Popen[str]"]], None]] = None,
+) -> subprocess.CompletedProcess:
+    """Run FFmpeg in its own session so a cancel can kill the whole process group."""
+    kwargs: dict[str, Any] = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, "text": True}
+    if os.name != "nt":
+        kwargs["start_new_session"] = True
+    proc = subprocess.Popen(cmd, **kwargs)
+    if on_process:
+        on_process(proc)
+    started = time.monotonic()
+    try:
+        while True:
+            try:
+                out, err = proc.communicate(timeout=0.25)
+                return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+            except subprocess.TimeoutExpired:
+                if should_cancel and should_cancel():
+                    terminate_process_tree(proc)
+                    proc.communicate()
+                    raise StudioRenderCanceled()
+                if time.monotonic() - started > timeout:
+                    terminate_process_tree(proc)
+                    proc.communicate()
+                    raise subprocess.TimeoutExpired(cmd, timeout)
+    finally:
+        if on_process:
+            on_process(None)
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -383,6 +449,8 @@ def render_studio_project(
     out_path: Path,
     threads: int = 2,
     on_progress: Optional[Callable[[int], None]] = None,
+    should_cancel: Optional[Callable[[], bool]] = None,
+    on_process: Optional[Callable[[Optional["subprocess.Popen[str]"]], None]] = None,
 ) -> ExportVerification:
     """Build filtergraph, run FFmpeg (NVENC with libx264 fallback), and pass 3-check ffprobe gate."""
     if not clips:
@@ -643,13 +711,14 @@ def render_studio_project(
             "-movflags", "+faststart",
             str(out_path),
         ])
+        if should_cancel and should_cancel():
+            raise StudioRenderCanceled()
         try:
-            proc = subprocess.run(
+            proc = run_cancellable(
                 cmd,
-                capture_output=True,
-                text=True,
                 timeout=STUDIO_FFMPEG_TIMEOUT_SEC,
-                check=False,
+                should_cancel=should_cancel,
+                on_process=on_process,
             )
         except subprocess.TimeoutExpired as exc:
             raise StudioRenderError("영상 내보내기 시간이 초과되었습니다.") from exc

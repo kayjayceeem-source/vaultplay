@@ -40,7 +40,7 @@ VALID_CONTAINERS = ("auto", "mp4", "mkv", "webm")
 VALID_VIDEO_CODECS = ("auto", "h264", "vp9", "av1")
 VALID_SPONSORBLOCK = ("none", "sponsor", "all")
 
-MAX_PLAYLIST_ITEMS = 100
+MAX_PLAYLIST_ITEMS = 1000
 DEFAULT_PLAYLIST_ITEMS = 20
 MAX_COOKIE_BYTES = 512 * 1024  # 512 KiB
 
@@ -228,11 +228,15 @@ def normalize_options(preset: str, options: dict[str, Any] | None) -> dict[str, 
 
     allow_playlist = bool(opts.get("allow_playlist", False))
 
-    try:
-        max_items = int(opts.get("max_items", DEFAULT_PLAYLIST_ITEMS))
-    except (TypeError, ValueError):
-        max_items = DEFAULT_PLAYLIST_ITEMS
-    max_items = max(1, min(MAX_PLAYLIST_ITEMS, max_items))
+    # None/unset/0 = unlimited playlist (no --playlist-end). No hardcoded ceiling.
+    raw_max = opts.get("max_items")
+    if raw_max in (None, "", 0, "0"):
+        max_items = None
+    else:
+        try:
+            max_items = max(1, int(raw_max))
+        except (TypeError, ValueError):
+            max_items = None
 
     playlist_items = str(opts.get("playlist_items") or "").strip()
     if playlist_items and not _PLAYLIST_ITEMS_RE.match(playlist_items):

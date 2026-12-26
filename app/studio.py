@@ -25,7 +25,23 @@ from .ingest import asset_path, generate_thumb
 from .naming import sanitize_export_filename
 from .quotas import serialized_quota_write
 from .routes_media import _load_collections_map, _load_tags_map, _serialize_media
-from .studio_render import StudioRenderError, render_studio_project
+from .studio_projects import (
+    mark_project_saved,
+    active_project_id,
+    InvalidProjectState,
+    ProjectPayloadTooLarge,
+    get_job_row,
+    mark_interrupted_jobs,
+    record_job_created,
+    record_job_update,
+)
+from .studio_render import (
+    StudioRenderCanceled,
+    StudioRenderError,
+    render_studio_project,
+    verify_export_ffprobe,
+    terminate_process_tree,
+)
 
 logger = logging.getLogger("vaultplay.studio")
 
@@ -104,7 +120,9 @@ class StudioRenderRequest(BaseModel):
     original_volume: float = Field(default=1.0, ge=0.0, le=2.0, allow_inf_nan=False)
     bgm_volume: float = Field(default=0.8, ge=0.0, le=2.0, allow_inf_nan=False)
     quality: Literal["standard", "high"] = "standard"
-    mode: Literal["save", "download"] = "save"
+    mode: Literal["save", "download", "preview"] = "save"
+    # Optional client-side project state (UI fields included) stored as the export snapshot.
+    project_snapshot: Optional[dict[str, Any]] = None
 
     @model_validator(mode="after")
     def _check_total_duration(self) -> "StudioRenderRequest":
@@ -132,6 +150,10 @@ class StudioJob:
     download_dir: Optional[Path] = None
     download_file: Optional[Path] = None
     download_name: str = ""
+    cancel_requested: bool = False
+    process: Any = None
+    project_id: Optional[str] = None
+    preview_meta: Optional[dict[str, Any]] = None
     created_at: float = field(default_factory=time.monotonic)
     updated_at: float = field(default_factory=time.monotonic)
 
@@ -149,6 +171,13 @@ class StudioJob:
                 if self.mode == "download" and self.status == "done" and self.download_file
                 else None
             ),
+            "preview_url": (
+                f"/api/v1/studio/jobs/{self.job_id}/preview"
+                if self.mode == "preview" and self.status == "done" and self.download_file
+                else None
+            ),
+            "preview_meta": self.preview_meta,
+            "project_id": self.project_id,
         }
 
 
@@ -189,6 +218,10 @@ class StudioWorker:
         self._shutdown = False
 
     def start(self) -> None:
+        try:
+            mark_interrupted_jobs(self.settings.db_path)
+        except Exception:
+            logger.exception("Could not mark interrupted Studio jobs")
         with self._lock:
             if self._shutdown:
                 self._shutdown = False
@@ -227,8 +260,8 @@ class StudioWorker:
             (
                 j for j in self._jobs.values()
                 if j.owner_id == owner_id
-                and j.mode == "download"
-                and j.status == "done"
+                and j.mode in ("download", "preview")
+                and j.status in ("done", "saved")
                 and j.download_dir is not None
             ),
             key=lambda j: j.updated_at,
@@ -297,17 +330,46 @@ class StudioWorker:
             if active >= MAX_PER_USER_STUDIO_JOBS:
                 raise StudioQueueFull("동시에 진행할 수 있는 편집실 내보내기 한도를 초과했습니다. 잠시 후 다시 시도해 주세요.")
             job_id = uuid.uuid4().hex
-            job = StudioJob(job_id=job_id, owner_id=owner_id, title=req.title.strip(), mode=req.mode)
+            job = StudioJob(job_id=job_id, owner_id=owner_id, title=derive_export_title(req), mode=req.mode)
+            job.project_id = active_project_id(self.settings.db_path, owner_id)
             self._jobs[job_id] = job
+            snapshot = req.project_snapshot or req.model_dump(mode="json", exclude={"project_snapshot"})
+            snapshot_bytes = len(json.dumps(snapshot, ensure_ascii=False, allow_nan=False).encode("utf-8"))
+            if snapshot_bytes > MAX_DRAFT_JSON_BYTES:
+                self._jobs.pop(job_id, None)
+                raise ProjectPayloadTooLarge("편집 프로젝트 데이터 크기가 한도를 초과했습니다.")
+            try:
+                record_job_created(
+                    self.settings.db_path, owner_id, job_id, job.title, job.mode, snapshot, job.project_id
+                )
+            except Exception:
+                self._jobs.pop(job_id, None)
+                raise
             self._pool.submit(self._run_job, job_id, owner_id, req, media_map)
             return job.to_dict()
 
     def get_job(self, owner_id: int, job_id: str) -> dict[str, Any]:
         with self._lock:
             job = self._jobs.get(job_id)
-            if job is None or job.owner_id != owner_id:
+            if job is not None and job.owner_id == owner_id:
+                return job.to_dict()
+            if job is not None:
                 raise LookupError("편집실 작업을 찾을 수 없습니다.")
-            return job.to_dict()
+        # Not in memory (server restarted or job pruned): fall back to the persisted history.
+        row = get_job_row(self.settings.db_path, owner_id, job_id)
+        if row is None:
+            raise LookupError("편집실 작업을 찾을 수 없습니다.")
+        return {
+            "job_id": str(row["job_id"]),
+            "title": str(row["title"]),
+            "mode": str(row["mode"]),
+            "status": str(row["status"]),
+            "progress": int(row["progress"]),
+            "error": str(row["error"] or ""),
+            "result_media": None,
+            "output_media_id": row["output_media_id"],
+            "download_url": None,
+        }
 
     def get_download_file(self, owner_id: int, job_id: str) -> tuple[Path, str]:
         with self._lock:
@@ -323,9 +385,177 @@ class StudioWorker:
             job = self._jobs.get(job_id)
             if job is None:
                 return
-            for k, v in updates.items():
-                setattr(job, k, v)
-            job.updated_at = time.monotonic()
+            # A canceled job is terminal: late progress/done updates must not revive it.
+            if job.status == "canceled" or (job.cancel_requested and updates.get("status") in ("running", "done")):
+                if job.status != "canceled":
+                    job.status = "canceled"
+                job.updated_at = time.monotonic()
+            else:
+                for k, v in updates.items():
+                    setattr(job, k, v)
+                job.updated_at = time.monotonic()
+            status = job.status
+            progress = job.progress
+            error = job.error
+            output_id = None
+            if isinstance(job.result_media, dict) and job.result_media.get("id"):
+                output_id = str(job.result_media["id"])
+        # Persist status transitions so the 작업 tab history survives restarts.
+        if any(k in updates for k in ("status", "error", "result_media")):
+            try:
+                record_job_update(
+                    self.settings.db_path,
+                    job_id,
+                    status=status,
+                    progress=progress,
+                    error=error,
+                    output_media_id=output_id,
+                )
+            except Exception:
+                logger.exception("Could not persist Studio job %s", job_id)
+
+    # ===== cancellation =====
+
+    def _is_cancel_requested(self, job_id: str) -> bool:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            return bool(job and job.cancel_requested)
+
+    def _raise_if_canceled(self, job_id: str) -> None:
+        if self._is_cancel_requested(job_id):
+            raise StudioRenderCanceled()
+
+    def _set_process(self, job_id: str, proc: Any) -> None:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is not None:
+                job.process = proc
+
+    def _job_title(self, job_id: str) -> str:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            return job.title if job else ""
+
+    def _finish_canceled(self, job_id: str) -> None:
+        self._set_job(job_id, status="canceled", error="")
+
+    def cancel_job(self, owner_id: int, job_id: str) -> dict[str, Any]:
+        """Request cancellation; kills the running FFmpeg process group immediately."""
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None or job.owner_id != owner_id:
+                raise LookupError("편집실 작업을 찾을 수 없습니다.")
+            proc = None
+            if job.status in ("queued", "running"):
+                job.cancel_requested = True
+                job.status = "canceled"
+                proc = job.process
+            result = job.to_dict()
+        if proc is not None:
+            terminate_process_tree(proc)
+        return result
+
+    def get_preview_file(self, owner_id: int, job_id: str) -> tuple[Path, str]:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None or job.owner_id != owner_id:
+                raise LookupError("미리보기 파일을 찾을 수 없습니다.")
+            if job.mode != "preview" or job.status not in ("done", "saved"):
+                raise LookupError("미리보기 파일을 찾을 수 없습니다.")
+            if job.download_file is None or not job.download_file.is_file():
+                raise LookupError("미리보기 파일이 만료되었습니다. 편집 완료를 다시 눌러 주세요.")
+            return job.download_file, job.download_name
+
+    def save_preview_to_library(self, owner_id: int, job_id: str) -> dict[str, Any]:
+        """보관함에 저장 from QuickView: encrypt the finished preview and record the saved baseline."""
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None or job.owner_id != owner_id or job.mode != "preview":
+                raise LookupError("미리보기 작업을 찾을 수 없습니다.")
+            if job.status == "saved" and job.result_media is not None:
+                return job.to_dict()
+            if job.status != "done" or job.download_file is None or not job.download_file.is_file():
+                raise LookupError("저장할 미리보기가 없습니다. 편집 완료를 다시 눌러 주세요.")
+            src = job.download_file
+            title = job.title or "편집실 영상"
+            project_id = job.project_id
+        meta = job.preview_meta or {}
+        new_id = uuid.uuid4().hex
+        new_vid_aid = uuid.uuid4().hex
+        new_vid_dst = asset_path(self.settings.vault_dir, new_vid_aid)
+        written: list[Path] = [new_vid_dst]
+        encrypt_file(src, new_vid_dst, self.master_key, owner_id, new_vid_aid)
+        thumb_jpg = src.parent / "thumb.jpg"
+        new_thumb_aid = ""
+        thumb_size = 0
+        duration = float(meta.get("duration_sec") or 0.0)
+        try:
+            generate_thumb(
+                src,
+                thumb_jpg,
+                duration,
+                at_sec=min(1.0, max(0.0, duration * 0.2)),
+                threads=self.settings.ffmpeg_threads,
+            )
+            if thumb_jpg.is_file() and thumb_jpg.stat().st_size > 0:
+                new_thumb_aid = f"thb_{uuid.uuid4().hex}"
+                thumb_dst = asset_path(self.settings.vault_dir, new_thumb_aid)
+                encrypt_file(thumb_jpg, thumb_dst, self.master_key, owner_id, new_thumb_aid)
+                written.append(thumb_dst)
+                thumb_size = thumb_jpg.stat().st_size
+        except Exception:
+            new_thumb_aid = ""
+            thumb_size = 0
+        finally:
+            thumb_jpg.unlink(missing_ok=True)
+        size_bytes = src.stat().st_size
+        try:
+            sha_hex = _sha256_file(src)
+            now = utc_now_iso()
+            width = int(meta.get("width") or 0)
+            height = int(meta.get("height") or 0)
+            fps = float(meta.get("fps") or 30.0)
+            codec = str(meta.get("codec") or "h264")
+            with serialized_quota_write(self.settings.db_path, owner_id, size_bytes + thumb_size) as con:
+                con.execute(
+                    "INSERT INTO media_items "
+                    "(id, owner_id, title, channel, description, duration_sec, width, height, "
+                    " fps, codec, mime_type, plain_size, video_asset_id, thumb_asset_id, "
+                    " preview_asset_id, source_name, source_sha256, parent_media_id, edited_at, "
+                    " deleted_at, favorite, created_at, ingested_at) "
+                    "VALUES (?, ?, ?, '편집실', '', ?, ?, ?, ?, ?, 'video/mp4', ?, ?, ?, '', ?, ?, NULL, ?, NULL, 0, ?, ?)",
+                    (
+                        new_id, owner_id, title, duration, width, height, fps, codec,
+                        size_bytes, new_vid_aid, new_thumb_aid,
+                        sanitize_export_filename(title, ".mp4"), sha_hex, now, now, now,
+                    ),
+                )
+                row = con.execute(
+                    "SELECT m.*, mp.title AS parent_title, wp.position_sec, wp.updated_at AS progress_updated_at "
+                    "FROM media_items m "
+                    "LEFT JOIN watch_progress wp ON wp.media_id = m.id AND wp.user_id = ? "
+                    "LEFT JOIN media_items mp ON mp.id = m.parent_media_id "
+                    "WHERE m.id = ? AND m.owner_id = ?",
+                    (owner_id, new_id, owner_id),
+                ).fetchone()
+                tags = _load_tags_map(con, [new_id]).get(new_id, [])
+                cols = _load_collections_map(con, [new_id]).get(new_id, [])
+        except Exception:
+            for pth in written:
+                pth.unlink(missing_ok=True)
+            raise
+        media = _serialize_media(row, tags, cols)
+        self._set_job(job_id, status="saved", result_media=media)
+        snapshot_row = get_job_row(self.settings.db_path, owner_id, job_id)
+        if snapshot_row and snapshot_row.get("project_snapshot_json"):
+            try:
+                snap = json.loads(snapshot_row["project_snapshot_json"])
+                if isinstance(snap, dict):
+                    mark_project_saved(self.settings.db_path, owner_id, project_id, snap)
+            except json.JSONDecodeError:
+                pass
+        with self._lock:
+            return self._jobs[job_id].to_dict()
 
     def _run_job(
         self,
@@ -334,6 +564,9 @@ class StudioWorker:
         req: StudioRenderRequest,
         media_map: dict[str, dict[str, Any]],
     ) -> None:
+        if self._is_cancel_requested(job_id):
+            self._finish_canceled(job_id)
+            return
         self._set_job(job_id, status="running", progress=5)
         self.settings.tmp_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         work_dir = Path(tempfile.mkdtemp(dir=self.settings.tmp_dir, prefix="vp-studio-"))
@@ -365,6 +598,7 @@ class StudioWorker:
                 except VaultCryptoError as exc:
                     raise StudioRenderError("원본 미디어를 복호화할 수 없습니다.") from exc
                 decrypted[mid] = dst
+                self._raise_if_canceled(job_id)
 
             clip_specs: list[dict[str, Any]] = []
             for c in req.clips:
@@ -413,7 +647,11 @@ class StudioWorker:
                 out_path=out_mp4,
                 threads=self.settings.ffmpeg_threads,
                 on_progress=lambda pct: self._set_job(job_id, progress=pct),
+                should_cancel=lambda: self._is_cancel_requested(job_id),
+                on_process=lambda proc: self._set_process(job_id, proc),
             )
+            # Never save/encrypt output of a job that was canceled meanwhile.
+            self._raise_if_canceled(job_id)
 
             if req.mode == "save":
                 new_id = uuid.uuid4().hex
@@ -445,7 +683,7 @@ class StudioWorker:
 
                 sha_hex = _sha256_file(out_mp4)
                 now = utc_now_iso()
-                clean_title = req.title.strip() or "편집실 프로젝트"
+                clean_title = self._job_title(job_id) or derive_export_title(req)
                 src_name = sanitize_export_filename(clean_title, ".mp4")
                 with serialized_quota_write(self.settings.db_path, owner_id, ver.size_bytes + thumb_size) as con:
                     con.execute(
@@ -492,9 +730,9 @@ class StudioWorker:
                     result_media=_serialize_media(row, tags, cols),
                 )
             else:
-                # mode == "download": move out_mp4 into a minimal download dir and drop all decrypted sources
+                # mode == "download" or "preview": keep the MP4 in a minimal temp dir (bounded per user).
                 dl_dir = Path(tempfile.mkdtemp(dir=self.settings.tmp_dir, prefix="vp-stdl-"))
-                dl_name = sanitize_export_filename(req.title.strip() or "studio-export", ".mp4")
+                dl_name = sanitize_export_filename(self._job_title(job_id) or derive_export_title(req), ".mp4")
                 dl_file = dl_dir / "export.mp4"
                 shutil.move(str(out_mp4), str(dl_file))
                 self._set_job(
@@ -504,12 +742,34 @@ class StudioWorker:
                     download_dir=dl_dir,
                     download_file=dl_file,
                     download_name=dl_name,
+                    preview_meta={
+                        "duration_sec": ver.duration_sec,
+                        "width": ver.width,
+                        "height": ver.height,
+                        "fps": ver.fps,
+                        "codec": ver.video_codec,
+                    },
                 )
                 with self._lock:
                     evicted_dirs = self._enforce_download_retention_locked(owner_id)
                 for old_dir in evicted_dirs:
                     shutil.rmtree(old_dir, ignore_errors=True)
+        except StudioRenderCanceled:
+            for p in written_assets:
+                try:
+                    p.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            self._finish_canceled(job_id)
         except Exception as exc:
+            if self._is_cancel_requested(job_id):
+                for p in written_assets:
+                    try:
+                        p.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                self._finish_canceled(job_id)
+                return
             for p in written_assets:
                 try:
                     p.unlink(missing_ok=True)
@@ -526,37 +786,57 @@ class StudioWorker:
         finally:
             if not keep_work_dir:
                 shutil.rmtree(work_dir, ignore_errors=True)
+            # If a cancel landed right as the output was being kept, drop the kept file too.
+            if self._is_cancel_requested(job_id):
+                with self._lock:
+                    job = self._jobs.get(job_id)
+                    stale_dir = job.download_dir if job is not None else None
+                    if job is not None:
+                        job.download_dir = None
+                        job.download_file = None
+                if stale_dir is not None:
+                    shutil.rmtree(stale_dir, ignore_errors=True)
 
 
 def get_user_draft(db_path: Path, owner_id: int) -> Optional[dict[str, Any]]:
-    with db_conn(db_path) as con:
-        row = con.execute(
-            "SELECT draft_json, updated_at FROM studio_drafts WHERE owner_id = ?",
-            (owner_id,),
-        ).fetchone()
-    if row is None:
-        return None
-    try:
-        data = json.loads(str(row["draft_json"]))
-    except json.JSONDecodeError:
-        return None
-    return {"draft": data, "updated_at": str(row["updated_at"])}
+    """Legacy draft read: returns the user's active Studio project."""
+    from .studio_projects import get_active_draft
+
+    return get_active_draft(db_path, owner_id)
 
 
 def save_user_draft(db_path: Path, owner_id: int, draft: dict[str, Any]) -> dict[str, Any]:
-    raw = json.dumps(draft, ensure_ascii=False, separators=(",", ":"))
-    if len(raw.encode("utf-8")) > MAX_DRAFT_JSON_BYTES:
-        raise ValueError("임시 저장 데이터 크기가 한도를 초과했습니다.")
-    now = utc_now_iso()
-    with db_conn(db_path) as con:
-        con.execute(
-            "INSERT INTO studio_drafts (owner_id, draft_json, updated_at) VALUES (?, ?, ?) "
-            "ON CONFLICT(owner_id) DO UPDATE SET draft_json = excluded.draft_json, updated_at = excluded.updated_at",
-            (owner_id, raw, now),
-        )
-    return {"ok": True, "updated_at": now}
+    """Legacy draft write: auto-saves into the user's active Studio project."""
+    from .studio_projects import save_active_draft
+
+    try:
+        return save_active_draft(db_path, owner_id, draft)
+    except ProjectPayloadTooLarge as exc:
+        raise ValueError(str(exc)) from exc
+    except InvalidProjectState as exc:
+        raise InvalidProjectState(str(exc)) from exc
 
 
 def delete_user_draft(db_path: Path, owner_id: int) -> None:
-    with db_conn(db_path) as con:
-        con.execute("DELETE FROM studio_drafts WHERE owner_id = ?", (owner_id,))
+    """Legacy draft delete: empties the active Studio project."""
+    from .studio_projects import clear_active_draft
+
+    clear_active_draft(db_path, owner_id)
+
+
+DEFAULT_PROJECT_TITLES = {"", "새 편집 프로젝트", "편집실 프로젝트"}
+
+
+def derive_export_title(req: "StudioRenderRequest") -> str:
+    """Auto filename/title: customized project title, else the first clip's title."""
+    title = (req.title or "").strip()
+    if title not in DEFAULT_PROJECT_TITLES:
+        return title[:120]
+    snap = req.project_snapshot if isinstance(req.project_snapshot, dict) else {}
+    clips = snap.get("clips") if isinstance(snap.get("clips"), list) else []
+    for clip in clips:
+        if isinstance(clip, dict):
+            clip_title = str(clip.get("title") or "").strip()
+            if clip_title:
+                return clip_title[:120]
+    return "편집실 영상"

@@ -20,6 +20,17 @@ from .studio import (
     get_user_draft,
     save_user_draft,
 )
+from .studio_projects import (
+    InvalidProjectState,
+    ProjectPayloadTooLarge,
+    create_blank_project,
+    create_project_from_state,
+    delete_project,
+    list_jobs,
+    list_projects,
+    load_job_snapshot,
+    open_project,
+)
 from .studio_youtube import (
     StudioYouTubeError,
     StudioYouTubeQueueFull,
@@ -60,6 +71,8 @@ def create_studio_render(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except StudioQueueFull as exc:
         raise HTTPException(status_code=429, detail=str(exc)) from exc
+    except ProjectPayloadTooLarge as exc:
+        raise HTTPException(status_code=413, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     response.headers.update(NO_STORE_HEADERS)
@@ -148,6 +161,8 @@ def write_studio_draft(
 ) -> dict[str, Any]:
     try:
         res = save_user_draft(request.app.state.settings.db_path, user.id, payload.draft)
+    except InvalidProjectState as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=413, detail=str(exc)) from exc
     response.headers.update(NO_STORE_HEADERS)
@@ -163,3 +178,155 @@ def clear_studio_draft(
     delete_user_draft(request.app.state.settings.db_path, user.id)
     response.headers.update(NO_STORE_HEADERS)
     return {"ok": True}
+
+
+# ===== v1.1.0: auto-saved projects =====
+
+class StudioProjectFromSnapshot(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    state: dict[str, Any]
+
+
+def _db(request: Request) -> Any:
+    return request.app.state.settings.db_path
+
+
+@router.get("/api/v1/studio/projects")
+def list_studio_projects(
+    request: Request,
+    response: Response,
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict[str, Any]:
+    response.headers.update(NO_STORE_HEADERS)
+    return {"items": list_projects(_db(request), user.id)}
+
+
+@router.post("/api/v1/studio/projects", status_code=201)
+def create_studio_project(
+    request: Request,
+    response: Response,
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict[str, Any]:
+    """'+ 새 편집': the previous active project stays saved; a blank project becomes active."""
+    response.headers.update(NO_STORE_HEADERS)
+    return create_blank_project(_db(request), user.id)
+
+
+@router.post("/api/v1/studio/projects/from-state", status_code=201)
+def create_studio_project_from_state(
+    payload: StudioProjectFromSnapshot,
+    request: Request,
+    response: Response,
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict[str, Any]:
+    """Open a restored export snapshot as a NEW project without touching existing ones."""
+    try:
+        created = create_project_from_state(_db(request), user.id, payload.state)
+    except ProjectPayloadTooLarge as exc:
+        raise HTTPException(status_code=413, detail=str(exc)) from exc
+    except InvalidProjectState as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    response.headers.update(NO_STORE_HEADERS)
+    return created
+
+
+@router.get("/api/v1/studio/projects/{project_id}")
+def open_studio_project(
+    project_id: str,
+    request: Request,
+    response: Response,
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict[str, Any]:
+    project = open_project(_db(request), user.id, project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="편집 프로젝트를 찾을 수 없습니다.")
+    response.headers.update(NO_STORE_HEADERS)
+    return project
+
+
+@router.delete("/api/v1/studio/projects/{project_id}")
+def delete_studio_project(
+    project_id: str,
+    request: Request,
+    response: Response,
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict[str, Any]:
+    active = delete_project(_db(request), user.id, project_id)
+    if active is None:
+        raise HTTPException(status_code=404, detail="편집 프로젝트를 찾을 수 없습니다.")
+    response.headers.update(NO_STORE_HEADERS)
+    return {"ok": True, "active": active or None}
+
+
+# ===== v1.1.0: persisted export jobs =====
+
+@router.get("/api/v1/studio/jobs")
+def list_studio_jobs(
+    request: Request,
+    response: Response,
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict[str, Any]:
+    response.headers.update(NO_STORE_HEADERS)
+    return {"items": list_jobs(_db(request), user.id)}
+
+
+@router.get("/api/v1/studio/jobs/{job_id}/snapshot")
+def get_studio_job_snapshot(
+    job_id: str,
+    request: Request,
+    response: Response,
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict[str, Any]:
+    data = load_job_snapshot(_db(request), user.id, job_id)
+    if data is None:
+        raise HTTPException(status_code=404, detail="편집실 작업을 찾을 수 없습니다.")
+    response.headers.update(NO_STORE_HEADERS)
+    return data
+
+
+# ===== v1.1.0: cancel + preview save =====
+
+@router.post("/api/v1/studio/jobs/{job_id}/cancel")
+def cancel_studio_job(
+    job_id: str,
+    request: Request,
+    response: Response,
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict[str, Any]:
+    try:
+        job = request.app.state.studio_worker.cancel_job(user.id, job_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    response.headers.update(NO_STORE_HEADERS)
+    return job
+
+
+@router.get("/api/v1/studio/jobs/{job_id}/preview")
+def preview_studio_job(
+    job_id: str,
+    request: Request,
+    user: AuthenticatedUser = Depends(require_user),
+) -> FileResponse:
+    try:
+        fpath, _fname = request.app.state.studio_worker.get_preview_file(user.id, job_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return FileResponse(path=str(fpath), media_type="video/mp4", headers=dict(NO_STORE_HEADERS))
+
+
+@router.post("/api/v1/studio/jobs/{job_id}/save")
+def save_studio_preview(
+    job_id: str,
+    request: Request,
+    response: Response,
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict[str, Any]:
+    with db_conn(request.app.state.settings.db_path) as con:
+        enforce_user_quota(con, user.id, 0)
+    try:
+        job = request.app.state.studio_worker.save_preview_to_library(user.id, job_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    response.headers.update(NO_STORE_HEADERS)
+    return job

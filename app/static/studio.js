@@ -23,6 +23,10 @@
   var stageMode = "video"; // "video" | "audio" — which editor the main Stage shows
   var ytState = { open: false, kind: "audio", url: "", busy: false, status: "", error: false };
   var keyHandlerBound = false;
+  var activeProjectId = null; // server studio_projects.id this editor is auto-saving into
+  var saveSeq = 0; // invalidates debounced saves scheduled before a project switch
+  var projectsOpen = false;
+  var pendingSnapshot = null; // export snapshot requested from the 작업 tab before mount
 
   function defaultProject() {
     return {
@@ -84,41 +88,228 @@
     return currentUserId !== null ? ("kp_studio_draft:" + String(currentUserId)) : null;
   }
 
-  function loadDraftForUser() {
-    var key = draftStorageKey();
-    if (!key) return defaultProject();
-    try {
-      var raw = localStorage.getItem(key);
-      if (raw) {
-        var parsed = JSON.parse(raw);
-        if (parsed && typeof parsed === "object") {
-          var merged = Object.assign(defaultProject(), parsed);
-          if (!Array.isArray(merged.clips)) merged.clips = [];
-          if (!Array.isArray(merged.audioClips)) merged.audioClips = [];
-          return merged;
-        }
-      }
-    } catch (_err) {}
-    return defaultProject();
+  function normalizeProject(parsed) {
+    var merged = Object.assign(defaultProject(), parsed || {});
+    if (!Array.isArray(merged.clips)) merged.clips = [];
+    if (!Array.isArray(merged.audioClips)) merged.audioClips = [];
+    delete merged._projectId;
+    return merged;
   }
 
-  function persistDraft() {
+  function readLocalDraft() {
     var key = draftStorageKey();
-    if (key) {
-      try {
-        localStorage.setItem(key, JSON.stringify(project));
-      } catch (_err) {}
+    if (!key) return null;
+    try {
+      var raw = localStorage.getItem(key);
+      if (!raw) return null;
+      var parsed = JSON.parse(raw);
+      return (parsed && typeof parsed === "object") ? parsed : null;
+    } catch (_err) {
+      return null;
     }
+  }
+
+  function loadDraftForUser() {
+    var parsed = readLocalDraft();
+    activeProjectId = (parsed && typeof parsed._projectId === "string") ? parsed._projectId : null;
+    return parsed ? normalizeProject(parsed) : defaultProject();
+  }
+
+  function writeLocalDraft() {
+    var key = draftStorageKey();
+    if (!key) return;
+    try {
+      var stored = cloneProject(project);
+      if (activeProjectId) stored._projectId = activeProjectId;
+      localStorage.setItem(key, JSON.stringify(stored));
+    } catch (_err) {}
+  }
+
+  function serverSave() {
+    if (currentUserId === null || !window.VP_API.saveStudioDraft) return Promise.resolve(null);
+    return window.VP_API.saveStudioDraft(cloneProject(project)).then(function (res) {
+      if (res && res.project_id && res.project_id !== activeProjectId) {
+        activeProjectId = res.project_id;
+        writeLocalDraft();
+      }
+      return res;
+    });
+  }
+
+  // Save the current project to the server right now (before switching projects).
+  function flushActiveNow() {
+    saveSeq += 1;
+    if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+    if (currentUserId === null) return Promise.resolve(null);
+    writeLocalDraft();
+    return serverSave();
+  }
+
+  // Replace the editor contents with another project's state.
+  function adoptProject(state, projectId) {
+    saveSeq += 1;
+    if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+    project = normalizeProject(state);
+    activeProjectId = projectId || null;
+    undoStack = [];
+    redoStack = [];
+    selected = { track: "video", uid: null };
+    stageMode = "video";
+    playheadSec = 0;
+    isPlaying = false;
+    projectsOpen = false;
+    closePopover();
+    writeLocalDraft();
+    ensureValidSelection();
     if (hooks && typeof hooks.onBadgeChange === "function") {
       hooks.onBadgeChange(project.clips.length + project.audioClips.length);
     }
-    // Debounced server-side draft sync
+    render();
+  }
+
+  function sessionIsCurrent(gen, uid) {
+    if (window.VP_API.getSessionGen && window.VP_API.getSessionGen() !== gen) return false;
+    return currentUserId !== null && currentUserId === uid;
+  }
+
+  function startNewProject() {
+    var gen = window.VP_API.getSessionGen ? window.VP_API.getSessionGen() : 0;
+    var uid = currentUserId;
+    // Always persist the current project first so it stays listed in 최근 프로젝트.
+    flushActiveNow().then(function () {
+      if (!sessionIsCurrent(gen, uid)) return null;
+      return window.VP_API.createStudioProject();
+    }).then(function (created) {
+      if (!created || !sessionIsCurrent(gen, uid)) return;
+      adoptProject(created.state, created.id);
+      toast("새 편집을 시작했습니다 · 이전 편집은 '최근 프로젝트'에 보관되어 있습니다");
+    }).catch(function (err) {
+      if (!sessionIsCurrent(gen, uid)) return;
+      toast((err && err.message) || "새 편집을 시작하지 못했습니다", true);
+    });
+  }
+
+  function switchToProject(projectId) {
+    if (projectId === activeProjectId) {
+      projectsOpen = false;
+      render();
+      return;
+    }
+    var gen = window.VP_API.getSessionGen ? window.VP_API.getSessionGen() : 0;
+    var uid = currentUserId;
+    flushActiveNow().then(function () {
+      if (!sessionIsCurrent(gen, uid)) return null;
+      return window.VP_API.openStudioProject(projectId);
+    }).then(function (opened) {
+      if (!opened || !sessionIsCurrent(gen, uid)) return;
+      adoptProject(opened.state, opened.id);
+      toast("이전 편집을 불러왔습니다");
+    }).catch(function (err) {
+      if (!sessionIsCurrent(gen, uid)) return;
+      toast((err && err.message) || "프로젝트를 불러오지 못했습니다", true);
+    });
+  }
+
+  function fmtProjectTime(iso) {
+    if (!iso) return "";
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return "";
+    var hh = String(d.getHours()).padStart(2, "0");
+    var mm = String(d.getMinutes()).padStart(2, "0");
+    if (d.toDateString() === new Date().toDateString()) return "오늘 " + hh + ":" + mm;
+    return (d.getMonth() + 1) + "월 " + d.getDate() + "일 " + hh + ":" + mm;
+  }
+
+  function toggleProjectsPanel() {
+    projectsOpen = !projectsOpen;
+    render();
+    if (!projectsOpen) return;
+    var gen = window.VP_API.getSessionGen ? window.VP_API.getSessionGen() : 0;
+    var uid = currentUserId;
+    // Make sure the latest edits of the current project are reflected in the list.
+    flushActiveNow().catch(function () {}).then(function () {
+      return window.VP_API.listStudioProjects();
+    }).then(function (data) {
+      if (!sessionIsCurrent(gen, uid) || !projectsOpen || !containerEl) return;
+      fillProjectsPanel((data && data.items) || []);
+    }).catch(function () {
+      if (!sessionIsCurrent(gen, uid)) return;
+      fillProjectsPanel([]);
+    });
+  }
+
+  function fillProjectsPanel(items) {
+    var list = containerEl && containerEl.querySelector("#stProjectsList");
+    if (!list) return;
+    list.textContent = "";
+    if (!items.length) {
+      var empty = document.createElement("div");
+      empty.className = "st-projects-empty";
+      empty.textContent = "아직 저장된 편집이 없습니다";
+      list.appendChild(empty);
+      return;
+    }
+    items.forEach(function (it) {
+      var row = document.createElement("button");
+      row.type = "button";
+      row.className = "st-project-row" + (it.is_active ? " active" : "");
+      row.setAttribute("data-project-id", it.id);
+      var name = document.createElement("span");
+      name.className = "st-project-name";
+      name.textContent = it.title || "새 편집 프로젝트";
+      var meta = document.createElement("span");
+      meta.className = "st-project-meta";
+      meta.textContent = "클립 " + (it.clip_count || 0) + "개 · " + fmtProjectTime(it.updated_at) + (it.is_active ? " · 지금 편집 중" : "");
+      row.appendChild(name);
+      row.appendChild(meta);
+      row.addEventListener("click", function () { switchToProject(it.id); });
+      list.appendChild(row);
+    });
+  }
+
+  // Open an export snapshot (from 작업 > 다시 편집) as a NEW project.
+  // The previously active project is saved first and stays in 최근 프로젝트.
+  function restoreJobSnapshot(snapshot, skippedCount) {
+    if (!snapshot || typeof snapshot !== "object") return Promise.resolve(false);
+    if (!containerEl || currentUserId === null) {
+      pendingSnapshot = { snapshot: snapshot, skipped: skippedCount || 0 };
+      return Promise.resolve(false);
+    }
+    var gen = window.VP_API.getSessionGen ? window.VP_API.getSessionGen() : 0;
+    var uid = currentUserId;
+    return flushActiveNow().catch(function () { return null; }).then(function () {
+      if (!sessionIsCurrent(gen, uid)) return null;
+      return window.VP_API.createStudioProjectFromState(normalizeProject(snapshot));
+    }).then(function (created) {
+      if (!created || !sessionIsCurrent(gen, uid)) return false;
+      adoptProject(created.state, created.id);
+      var skipped = Number(skippedCount) || 0;
+      if (skipped > 0) {
+        toast("내보내기 당시 편집을 불러왔습니다 · 삭제된 항목 " + skipped + "개는 건너뛰었습니다");
+      } else {
+        toast("내보내기 당시 편집을 새 프로젝트로 불러왔습니다 · 이전 편집은 '최근 프로젝트'에 보관되어 있습니다");
+      }
+      return true;
+    }).catch(function (err) {
+      if (sessionIsCurrent(gen, uid)) toast((err && err.message) || "편집을 불러오지 못했습니다", true);
+      return false;
+    });
+  }
+
+  function persistDraft() {
+    writeLocalDraft();
+    if (hooks && typeof hooks.onBadgeChange === "function") {
+      hooks.onBadgeChange(project.clips.length + project.audioClips.length);
+    }
+    // Debounced server-side auto-save into the active project
     if (saveTimer) clearTimeout(saveTimer);
     var gen = window.VP_API.getSessionGen ? window.VP_API.getSessionGen() : 0;
+    var seq = ++saveSeq;
     saveTimer = setTimeout(function () {
+      if (seq !== saveSeq) return;
       if (window.VP_API.getSessionGen && window.VP_API.getSessionGen() !== gen) return;
       if (currentUserId === null || !window.VP_API.saveStudioDraft) return;
-      window.VP_API.saveStudioDraft(project).catch(function () {});
+      serverSave().catch(function () {});
     }, 800);
   }
 
@@ -1153,8 +1344,11 @@
       original_volume: Number((project.originalVolume !== undefined ? project.originalVolume : 1).toFixed(2)),
       bgm_volume: Number((project.bgmVolume !== undefined ? project.bgmVolume : 0.8).toFixed(2)),
       quality: "standard",
-      mode: mode === "download" ? "download" : "save",
+      mode: mode === "download" ? "download" : (mode === "preview" ? "preview" : "save"),
+      // Exact editor state at export time, kept with the job for 작업 > 다시 편집.
+      project_snapshot: cloneProject(project),
     };
+    delete payload.project_snapshot._projectId;
 
     var backdrop = document.createElement("div");
     backdrop.className = "st-modal-backdrop";
@@ -1165,7 +1359,7 @@
 
     var h3 = document.createElement("h3");
     h3.style.margin = "0";
-    h3.textContent = mode === "download" ? "MP4 파일 내보내기" : "보관함에 저장하는 중";
+    h3.textContent = mode === "download" ? "MP4 파일 내보내기" : (mode === "preview" ? "편집 완료 · 미리보기 만드는 중" : "보관함에 저장하는 중");
     var statusTxt = document.createElement("div");
     statusTxt.className = "st-insp-sub";
     statusTxt.textContent = "FFmpeg로 영상과 오디오를 합치는 중입니다...";
@@ -1190,6 +1384,36 @@
     activeModal = backdrop;
 
     var startGen = window.VP_API.getSessionGen ? window.VP_API.getSessionGen() : 0;
+    var currentJobId = null;
+    var cancelRequested = false;
+    var finished = false;
+
+    var cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.id = "stExportCancelBtn";
+    cancelBtn.className = "st-pill-btn danger";
+    cancelBtn.textContent = "취소";
+    cancelBtn.addEventListener("click", function () {
+      cancelRequested = true;
+      cancelBtn.disabled = true;
+      cancelBtn.textContent = "취소하는 중...";
+      if (currentJobId) window.VP_API.cancelStudioJob(currentJobId).catch(function () {});
+    });
+    footer.appendChild(cancelBtn);
+
+    function showCanceled() {
+      finished = true;
+      h3.textContent = "내보내기를 취소했습니다";
+      statusTxt.textContent = "편집 내용은 그대로 남아 있습니다. 언제든 다시 편집 완료를 누를 수 있습니다.";
+      footer.textContent = "";
+      var cb = document.createElement("button");
+      cb.type = "button";
+      cb.className = "st-pill-btn";
+      cb.textContent = "닫기";
+      cb.addEventListener("click", closeModal);
+      footer.appendChild(cb);
+      backdrop.addEventListener("pointerdown", function (ev) { if (ev.target === backdrop) closeModal(); });
+    }
 
     function finishError(msg) {
       h3.textContent = "내보내기 실패";
@@ -1205,17 +1429,38 @@
       backdrop.addEventListener("pointerdown", function (ev) { if (ev.target === backdrop) closeModal(); });
     }
 
-    window.VP_API.startStudioRender(payload).then(function (job) {
+    // Make sure the active project row exists and is current before linking the export to it.
+    flushActiveNow().catch(function () { return null; }).then(function () {
+    if (cancelRequested) { showCanceled(); return null; }
+    return window.VP_API.startStudioRender(payload);
+    }).then(function (job) {
+      if (!job) return;
       if (window.VP_API.getSessionGen && window.VP_API.getSessionGen() !== startGen) return;
       var jobId = job && job.job_id;
       if (!jobId) throw new Error("작업 ID를 받지 못했습니다.");
+      currentJobId = jobId;
+      if (cancelRequested) window.VP_API.cancelStudioJob(jobId).catch(function () {});
 
       function poll() {
         if (window.VP_API.getSessionGen && window.VP_API.getSessionGen() !== startGen) return;
         window.VP_API.getStudioJob(jobId).then(function (st) {
           if (window.VP_API.getSessionGen && window.VP_API.getSessionGen() !== startGen) return;
           pfill.style.width = Math.max(10, Math.min(100, Number(st.progress) || 10)) + "%";
-          if (st.status === "done") {
+          if (st.status === "canceled") {
+            showCanceled();
+          } else if (st.status === "done" && mode === "preview") {
+            finished = true;
+            closeModal();
+            if (hooks && typeof hooks.onPreviewReady === "function") {
+              hooks.onPreviewReady({
+                jobId: jobId,
+                title: st.title || payload.title,
+                previewUrl: st.preview_url || ("/api/v1/studio/jobs/" + encodeURIComponent(jobId) + "/preview"),
+                meta: st.preview_meta || {},
+              });
+            }
+          } else if (st.status === "done") {
+            finished = true;
             h3.textContent = mode === "download" ? "내보내기 완료!" : "보관함에 저장되었습니다!";
             if (st.result_media) {
               statusTxt.textContent = st.result_media.title + " · " + fmtTime(st.result_media.duration_sec) + " · " + st.result_media.width + "×" + st.result_media.height;
@@ -1250,6 +1495,7 @@
             footer.appendChild(okBtn);
             backdrop.addEventListener("pointerdown", function (ev) { if (ev.target === backdrop) closeModal(); });
           } else if (st.status === "failed") {
+            finished = true;
             finishError(st.error);
           } else {
             setTimeout(poll, 450);
@@ -1300,6 +1546,51 @@
     tLeft.appendChild(titleIn);
     tLeft.appendChild(autoPill);
 
+    // Seamless projects: no manual save button; switch or start fresh with big plain buttons.
+    var recentWrap = document.createElement("div");
+    recentWrap.className = "st-projects-wrap";
+    var recentBtn = document.createElement("button");
+    recentBtn.type = "button";
+    recentBtn.id = "stRecentProjectsBtn";
+    recentBtn.className = "st-pill-btn st-big-pill" + (projectsOpen ? " active" : "");
+    recentBtn.textContent = "최근 프로젝트";
+    recentBtn.setAttribute("aria-haspopup", "true");
+    recentBtn.setAttribute("aria-expanded", projectsOpen ? "true" : "false");
+    recentBtn.addEventListener("click", function (ev) {
+      ev.stopPropagation();
+      toggleProjectsPanel();
+    });
+    recentWrap.appendChild(recentBtn);
+    if (projectsOpen) {
+      var panel = document.createElement("div");
+      panel.className = "st-projects-panel";
+      panel.id = "stProjectsPanel";
+      panel.addEventListener("click", function (ev) { ev.stopPropagation(); });
+      var panelHead = document.createElement("div");
+      panelHead.className = "st-projects-head";
+      panelHead.textContent = "최근 프로젝트 · 누르면 그 편집으로 돌아갑니다";
+      panel.appendChild(panelHead);
+      var list = document.createElement("div");
+      list.className = "st-projects-list";
+      list.id = "stProjectsList";
+      var loading = document.createElement("div");
+      loading.className = "st-projects-empty";
+      loading.textContent = "불러오는 중...";
+      list.appendChild(loading);
+      panel.appendChild(list);
+      recentWrap.appendChild(panel);
+    }
+    tLeft.appendChild(recentWrap);
+
+    var newBtn = document.createElement("button");
+    newBtn.type = "button";
+    newBtn.id = "stNewProjectBtn";
+    newBtn.className = "st-pill-btn st-big-pill";
+    newBtn.textContent = "+ 새 편집";
+    newBtn.title = "지금 편집은 자동 저장되어 '최근 프로젝트'에 남습니다";
+    newBtn.addEventListener("click", startNewProject);
+    tLeft.appendChild(newBtn);
+
     var tRight = document.createElement("div");
     tRight.className = "st-topbar-right";
 
@@ -1333,9 +1624,10 @@
     saveBtn.type = "button";
     saveBtn.className = "st-pill-btn primary";
     saveBtn.id = "stExportSaveBtn";
-    saveBtn.textContent = "보관함에 저장";
+    saveBtn.textContent = "편집 완료";
+    saveBtn.title = "완성본을 미리 보고, 마음에 들면 보관함에 저장합니다";
     saveBtn.disabled = project.clips.length === 0;
-    saveBtn.addEventListener("click", function () { startExport("save"); });
+    saveBtn.addEventListener("click", function () { startExport("preview"); });
 
     tRight.appendChild(undoBtn);
     tRight.appendChild(redoBtn);
@@ -1870,40 +2162,29 @@
       });
       avSl.addEventListener("change", function () { persistDraft(); });
 
-      var fiRow = document.createElement("label");
-      fiRow.className = "st-toggle-row";
-      var fiTxt = document.createElement("span");
-      fiTxt.textContent = "시작 부드럽게 (페이드 인 1.5초)";
-      var fiChk = document.createElement("input");
-      fiChk.type = "checkbox";
-      fiChk.checked = (selA.fade_in || 0) > 0;
-      fiChk.addEventListener("change", function () {
+      var fiSwitch = makeSwitch("시작 부드럽게", (selA.fade_in || 0) > 0, function (on) {
         pushUndo();
-        selA.fade_in = fiChk.checked ? 1.5 : 0;
+        selA.fade_in = on ? 1.5 : 0;
         persistDraft();
-      });
-      fiRow.appendChild(fiTxt);
-      fiRow.appendChild(fiChk);
+        render();
+      }, "stAudioFadeInToggle");
+      fiSwitch.title = "페이드 인 1.5초";
 
-      var foRow = document.createElement("label");
-      foRow.className = "st-toggle-row";
-      var foTxt = document.createElement("span");
-      foTxt.textContent = "끝 부드럽게 (페이드 아웃 1.5초)";
-      var foChk = document.createElement("input");
-      foChk.type = "checkbox";
-      foChk.checked = (selA.fade_out || 0) > 0;
-      foChk.addEventListener("change", function () {
+      var foSwitch = makeSwitch("끝 부드럽게", (selA.fade_out || 0) > 0, function (on) {
         pushUndo();
-        selA.fade_out = foChk.checked ? 1.5 : 0;
+        selA.fade_out = on ? 1.5 : 0;
         persistDraft();
-      });
-      foRow.appendChild(foTxt);
-      foRow.appendChild(foChk);
+        render();
+      }, "stAudioFadeOutToggle");
+      foSwitch.title = "페이드 아웃 1.5초";
 
       avSec.appendChild(avRow);
       avSec.appendChild(avSl);
-      avSec.appendChild(fiRow);
-      avSec.appendChild(foRow);
+      var fadeSwitches = document.createElement("div");
+      fadeSwitches.className = "st-switch-row";
+      fadeSwitches.appendChild(fiSwitch);
+      fadeSwitches.appendChild(foSwitch);
+      avSec.appendChild(fadeSwitches);
       insp.appendChild(avSec);
     }
 
@@ -1911,22 +2192,13 @@
     var projSec = document.createElement("div");
     projSec.className = "st-insp-section";
 
-    var duckRow = document.createElement("label");
-    duckRow.className = "st-toggle-row";
-    var duckTxt = document.createElement("span");
-    duckTxt.textContent = "배경음악 자동 낮춤";
-    var duckChk = document.createElement("input");
-    duckChk.type = "checkbox";
-    duckChk.id = "stBgmDuckingToggle";
-    duckChk.checked = !!project.bgmDucking;
-    duckChk.addEventListener("change", function () {
+    var duckSwitch = makeSwitch("배경음악 자동 낮춤", !!project.bgmDucking, function (on) {
       pushUndo();
-      project.bgmDucking = duckChk.checked;
+      project.bgmDucking = on;
       persistDraft();
-    });
-    duckRow.appendChild(duckTxt);
-    duckRow.appendChild(duckChk);
-    projSec.appendChild(duckRow);
+      render();
+    }, "stBgmDuckingToggle");
+    projSec.appendChild(duckSwitch);
 
     var arLbl = document.createElement("span");
     arLbl.className = "st-insp-label";
@@ -2192,12 +2464,24 @@
       if (activePopover && !activePopover.contains(ev.target)) {
         closePopover();
       }
+      // Clicking outside the 최근 프로젝트 panel closes it (no close button needed).
+      if (projectsOpen && containerEl) {
+        var wrap = containerEl.querySelector(".st-projects-wrap");
+        if (!wrap || !wrap.contains(ev.target)) {
+          projectsOpen = false;
+          render();
+        }
+      }
     });
     document.addEventListener("keydown", function (ev) {
       if (!containerEl || containerEl.hidden) return;
       if (ev.key === "Escape") {
         closePopover();
         closeModal();
+        if (projectsOpen) {
+          projectsOpen = false;
+          render();
+        }
         return;
       }
       var tag = (ev.target && ev.target.tagName || "").toLowerCase();
@@ -2227,9 +2511,33 @@
     ensureValidSelection();
     if (hooks.onBadgeChange) hooks.onBadgeChange(project.clips.length + project.audioClips.length);
     render();
+    reconcileActiveProject();
+    if (pendingSnapshot) {
+      var pend = pendingSnapshot;
+      pendingSnapshot = null;
+      restoreJobSnapshot(pend.snapshot, pend.skipped);
+    }
   }
 
-  // Return the in-memory project so app.js can flush it to the server before logout.
+  // The server decides which project is active. If this browser's cached copy belongs
+  // to a different project (e.g. switched elsewhere), load the server's active project.
+  function reconcileActiveProject() {
+    if (currentUserId === null || !window.VP_API.getStudioDraft) return;
+    var gen = window.VP_API.getSessionGen ? window.VP_API.getSessionGen() : 0;
+    var uid = currentUserId;
+    var seqAtStart = saveSeq;
+    window.VP_API.getStudioDraft().then(function (res) {
+      if (!sessionIsCurrent(gen, uid) || !res || !res.project_id) return;
+      if (!activeProjectId) {
+        activeProjectId = res.project_id;
+        writeLocalDraft();
+        return;
+      }
+      if (res.project_id === activeProjectId || seqAtStart !== saveSeq) return;
+      adoptProject(res.draft || defaultProject(), res.project_id);
+    }).catch(function () {});
+  }
+
   function flushDraft() {
     if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
     if (currentUserId === null) return null;
@@ -2243,6 +2551,10 @@
     currentUserId = null;
     project = defaultProject();
     stageMode = "video";
+    activeProjectId = null;
+    projectsOpen = false;
+    pendingSnapshot = null;
+    saveSeq += 1;
     ytState = { open: false, kind: "audio", url: "", busy: false, status: "", error: false };
     selected = { track: "video", uid: null };
     undoStack = [];
@@ -2272,5 +2584,7 @@
       openMediaPickerModal({ mode: "audio", tab: tab || "library" });
     },
     getProjectSnapshot: function () { return cloneProject(project); },
+    getActiveProjectId: function () { return activeProjectId; },
+    restoreJobSnapshot: restoreJobSnapshot,
   };
 })();

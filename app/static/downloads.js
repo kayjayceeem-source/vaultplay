@@ -58,6 +58,7 @@
   function statusLabel(job) {
     if (job.status === "queued") return "대기 중";
     if (job.status === "paused") return "일시정지";
+    if (job.status === "sleeping") return "잠시 휴식";
     if (job.status === "downloading") return "받는 중";
     if (job.status === "ingesting") return "암호화 저장 중";
     if (job.status === "done") return "완료";
@@ -473,10 +474,6 @@
         if (tabUrl) tabUrl.focus();
         return;
       }
-      if (urls.length > 20) {
-        showToast("한 번에 최대 20개 링크까지 등록할 수 있습니다.", true);
-        return;
-      }
       var basePayload = {
         preset: tabPreset,
         collection_id: (tabCol && tabCol.value) ? tabCol.value : null,
@@ -485,7 +482,7 @@
         video_codec: tabVideoCodec ? tabVideoCodec.value : "auto",
         filename_prefix: tabPrefix ? tabPrefix.value.trim() : "",
         allow_playlist: !!(tabPlaylist && tabPlaylist.checked),
-        max_items: tabMaxItems ? (Number(tabMaxItems.value) || 20) : 20,
+        max_items: (tabMaxItems && Number(tabMaxItems.value) > 0) ? Number(tabMaxItems.value) : null,
         playlist_items: tabPlaylistItems ? tabPlaylistItems.value.trim() : "",
         embed_subs: !!(tabEmbedSubs && tabEmbedSubs.checked),
         sub_langs: tabSubLangs ? tabSubLangs.value.trim() : "ko,en",
@@ -501,10 +498,16 @@
         ? window.VP_API.createDownloadBatch(Object.assign({ urls: urls }, basePayload))
         : window.VP_API.createDownload(Object.assign({ url: urls[0] }, basePayload));
 
-      req.then(function () {
+      req.then(function (res) {
         if (tabUrl) tabUrl.value = "";
         updateUrlDetectBadge();
-        showToast(urls.length > 1 ? ("다운로드 " + urls.length + "건을 대기열에 등록했어요.") : "다운로드를 시작했어요.");
+        var skipped = res && res.skipped_count ? Number(res.skipped_count) : ((res && res.job && res.job.duplicate) ? 1 : 0);
+        var added = res && typeof res.count === "number" ? res.count : (skipped ? 0 : 1);
+        if (skipped > 0) {
+          showToast((added > 0 ? ("다운로드 " + added + "건 등록 · ") : "") + "이미 받았거나 대기 중인 같은 화질 " + skipped + "건은 건너뛰었어요.");
+        } else {
+          showToast(urls.length > 1 ? ("다운로드 " + urls.length + "건을 대기열에 등록했어요.") : "다운로드를 시작했어요.");
+        }
         refresh();
       })
         .catch(function (err) { showToast(err.message || "다운로드 시작 실패", true); })

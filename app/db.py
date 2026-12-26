@@ -192,6 +192,42 @@ CREATE TABLE IF NOT EXISTS studio_drafts (
     updated_at TEXT NOT NULL
 );
 
+-- v1.1.0: auto-saved Editing Studio projects (one active project per user).
+CREATE TABLE IF NOT EXISTS studio_projects (
+    id TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    title TEXT NOT NULL DEFAULT '',
+    state_json TEXT NOT NULL,
+    clip_count INTEGER NOT NULL DEFAULT 0,
+    is_active INTEGER NOT NULL DEFAULT 0,
+    saved_snapshot_json TEXT,
+    saved_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_studio_projects_user_updated
+    ON studio_projects(user_id, updated_at DESC);
+
+-- v1.1.0: Editing Studio export history + the exact timeline snapshot behind each export.
+CREATE TABLE IF NOT EXISTS studio_jobs (
+    job_id TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    title TEXT NOT NULL DEFAULT '',
+    mode TEXT NOT NULL DEFAULT 'save',
+    status TEXT NOT NULL DEFAULT 'queued',
+    progress INTEGER NOT NULL DEFAULT 0,
+    output_media_id TEXT,
+    error TEXT NOT NULL DEFAULT '',
+    project_snapshot_json TEXT,
+    project_id TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_studio_jobs_user_created
+    ON studio_jobs(user_id, created_at DESC);
+
 CREATE TABLE IF NOT EXISTS download_jobs (
     id TEXT PRIMARY KEY,
     owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -200,7 +236,7 @@ CREATE TABLE IF NOT EXISTS download_jobs (
     options_json TEXT NOT NULL DEFAULT '{}',
     collection_id TEXT REFERENCES collections(id) ON DELETE SET NULL,
     status TEXT NOT NULL DEFAULT 'queued'
-        CHECK(status IN ('queued', 'paused', 'downloading', 'ingesting', 'done', 'failed', 'canceled')),
+        CHECK(status IN ('queued', 'paused', 'sleeping', 'downloading', 'ingesting', 'done', 'failed', 'canceled')),
     progress_pct REAL NOT NULL DEFAULT 0,
     speed_text TEXT NOT NULL DEFAULT '',
     eta_text TEXT NOT NULL DEFAULT '',
@@ -208,6 +244,8 @@ CREATE TABLE IF NOT EXISTS download_jobs (
     format_label TEXT NOT NULL DEFAULT '',
     media_ids_json TEXT NOT NULL DEFAULT '[]',
     error_message TEXT NOT NULL DEFAULT '',
+    dedup_key TEXT,
+    pause_reason TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -215,6 +253,8 @@ CREATE INDEX IF NOT EXISTS idx_download_jobs_owner_created
     ON download_jobs(owner_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_download_jobs_owner_status
     ON download_jobs(owner_id, status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_download_jobs_owner_dedup
+    ON download_jobs(owner_id, dedup_key, status);
 
 CREATE TABLE IF NOT EXISTS media_embeddings (
     media_id TEXT PRIMARY KEY REFERENCES media_items(id) ON DELETE CASCADE,
@@ -386,6 +426,16 @@ def _ensure_source_sha256_unique_index(con: sqlite3.Connection) -> None:
 
 def _migrate_schema(con: sqlite3.Connection) -> None:
     """Apply non-destructive idempotent migrations for pre-v0.2.0 databases."""
+    # v1.1.0: saved baseline per Studio project + project link per export job.
+    proj_cols = {str(r["name"]) for r in con.execute("PRAGMA table_info(studio_projects)").fetchall()}
+    if proj_cols and "saved_snapshot_json" not in proj_cols:
+        con.execute("ALTER TABLE studio_projects ADD COLUMN saved_snapshot_json TEXT")
+    if proj_cols and "saved_at" not in proj_cols:
+        con.execute("ALTER TABLE studio_projects ADD COLUMN saved_at TEXT")
+    job_cols = {str(r["name"]) for r in con.execute("PRAGMA table_info(studio_jobs)").fetchall()}
+    if job_cols and "project_id" not in job_cols:
+        con.execute("ALTER TABLE studio_jobs ADD COLUMN project_id TEXT")
+
     user_cols = {
         str(r["name"])
         for r in con.execute("PRAGMA table_info(users)").fetchall()
@@ -467,7 +517,7 @@ def _migrate_schema(con: sqlite3.Connection) -> None:
                 options_json TEXT NOT NULL DEFAULT '{}',
                 collection_id TEXT REFERENCES collections(id) ON DELETE SET NULL,
                 status TEXT NOT NULL DEFAULT 'queued'
-                    CHECK(status IN ('queued', 'paused', 'downloading', 'ingesting', 'done', 'failed', 'canceled')),
+                    CHECK(status IN ('queued', 'paused', 'sleeping', 'downloading', 'ingesting', 'done', 'failed', 'canceled')),
                 progress_pct REAL NOT NULL DEFAULT 0,
                 speed_text TEXT NOT NULL DEFAULT '',
                 eta_text TEXT NOT NULL DEFAULT '',
@@ -502,6 +552,79 @@ def _migrate_schema(con: sqlite3.Connection) -> None:
         )
 
 
+def _rebuild_download_jobs_with_sleeping(con: sqlite3.Connection) -> None:
+    """Recreate download_jobs so its status CHECK accepts 'sleeping' (잠시 휴식)."""
+    cols = [str(r["name"]) for r in con.execute("PRAGMA table_info(download_jobs)").fetchall()]
+    col_list = ", ".join(_quote_ident(c) for c in cols)
+    con.execute(
+        """
+        CREATE TABLE download_jobs_sleep (
+            id TEXT PRIMARY KEY,
+            owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            url TEXT NOT NULL,
+            preset TEXT NOT NULL DEFAULT 'best',
+            options_json TEXT NOT NULL DEFAULT '{}',
+            collection_id TEXT REFERENCES collections(id) ON DELETE SET NULL,
+            status TEXT NOT NULL DEFAULT 'queued'
+                CHECK(status IN ('queued', 'paused', 'sleeping', 'downloading', 'ingesting', 'done', 'failed', 'canceled')),
+            progress_pct REAL NOT NULL DEFAULT 0,
+            speed_text TEXT NOT NULL DEFAULT '',
+            eta_text TEXT NOT NULL DEFAULT '',
+            title TEXT NOT NULL DEFAULT '',
+            format_label TEXT NOT NULL DEFAULT '',
+            media_ids_json TEXT NOT NULL DEFAULT '[]',
+            error_message TEXT NOT NULL DEFAULT '',
+            dedup_key TEXT,
+            pause_reason TEXT,
+            wake_at TEXT,
+            sleep_attempts INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """
+    )
+    con.execute(f"INSERT INTO download_jobs_sleep ({col_list}) SELECT {col_list} FROM download_jobs")
+    con.execute("DROP TABLE download_jobs")
+    con.execute("ALTER TABLE download_jobs_sleep RENAME TO download_jobs")
+    con.execute("CREATE INDEX IF NOT EXISTS idx_download_jobs_owner_created ON download_jobs(owner_id, created_at DESC)")
+    con.execute("CREATE INDEX IF NOT EXISTS idx_download_jobs_owner_status ON download_jobs(owner_id, status, created_at DESC)")
+    con.execute("CREATE INDEX IF NOT EXISTS idx_download_jobs_owner_dedup ON download_jobs(owner_id, dedup_key, status)")
+
+
+def _ensure_download_dedup_key(con: sqlite3.Connection) -> None:
+    """v1.1.0: indexed dedup_key (canonical URL + preset/quality) for O(log N) duplicate checks."""
+    cols = {str(r["name"]) for r in con.execute("PRAGMA table_info(download_jobs)").fetchall()}
+    if not cols:
+        return
+    if "dedup_key" not in cols:
+        con.execute("ALTER TABLE download_jobs ADD COLUMN dedup_key TEXT")
+    con.execute(
+        "CREATE INDEX IF NOT EXISTS idx_download_jobs_owner_dedup "
+        "ON download_jobs(owner_id, dedup_key, status)"
+    )
+    if "pause_reason" not in cols:
+        con.execute("ALTER TABLE download_jobs ADD COLUMN pause_reason TEXT")
+    if "wake_at" not in cols:
+        con.execute("ALTER TABLE download_jobs ADD COLUMN wake_at TEXT")
+    if "sleep_attempts" not in cols:
+        con.execute("ALTER TABLE download_jobs ADD COLUMN sleep_attempts INTEGER NOT NULL DEFAULT 0")
+    row = con.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='download_jobs'").fetchone()
+    sql = str(row["sql"]) if row and row["sql"] else ""
+    if sql and "'sleeping'" not in sql:
+        _rebuild_download_jobs_with_sleeping(con)
+    missing = con.execute(
+        "SELECT id, url, preset, options_json FROM download_jobs WHERE dedup_key IS NULL"
+    ).fetchall()
+    if missing:
+        from .downloader import make_dedup_key
+
+        for row in missing:
+            con.execute(
+                "UPDATE download_jobs SET dedup_key = ? WHERE id = ?",
+                (make_dedup_key(str(row["url"]), str(row["preset"]), str(row["options_json"] or "{}")), row["id"]),
+            )
+
+
 def init_db(db_path: Path) -> None:
     """Create schema tables, indexes, and non-destructive migrations idempotently."""
     with db_conn(db_path) as con:
@@ -510,6 +633,7 @@ def init_db(db_path: Path) -> None:
     _relax_source_sha256_not_null(db_path)
     with db_conn(db_path) as con:
         _migrate_schema(con)
+        _ensure_download_dedup_key(con)
         _ensure_source_sha256_unique_index(con)
         # v0.2.6: one-time backfill of existing direct uploads into "업로드".
         from .upload_collections import backfill_uploads_collection_once

@@ -1206,3 +1206,103 @@
   border-color: var(--theme);
   color: var(--theme-deep);
 }
+
+/* ===== v1.1.0: seamless auto-saved projects (최근 프로젝트 / + 새 편집) ===== */
+.st-pill-btn.st-big-pill {
+  height: 38px;
+  padding: 0 16px;
+  font-size: 14px;
+  font-weight: 700;
+  border-radius: 999px;
+}
+
+.st-pill-btn.st-big-pill.active {
+  border-color: var(--theme);
+  color: var(--theme);
+}
+
+.st-projects-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.st-projects-panel {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  z-index: 40;
+  width: min(380px, 86vw);
+  padding: 10px;
+  border-radius: 16px;
+  border: 1px solid var(--line);
+  background: var(--surface-card);
+  box-shadow: 0 14px 36px rgba(15, 23, 42, 0.18);
+}
+
+.st-projects-head {
+  padding: 4px 8px 8px;
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--fg-muted);
+}
+
+.st-projects-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.st-project-row {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  width: 100%;
+  min-height: 52px;
+  padding: 9px 12px;
+  border-radius: 12px;
+  border: 1px solid transparent;
+  background: color-mix(in srgb, var(--fg) 4%, transparent);
+  color: var(--fg);
+  text-align: left;
+  cursor: pointer;
+}
+
+.st-project-row:hover {
+  border-color: color-mix(in srgb, var(--theme) 45%, transparent);
+}
+
+.st-project-row.active {
+  border-color: var(--theme);
+  background: color-mix(in srgb, var(--theme) 10%, transparent);
+}
+
+.st-project-name {
+  font-size: 14.5px;
+  font-weight: 700;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.st-project-meta {
+  font-size: 12px;
+  color: var(--fg-muted);
+}
+
+.st-projects-empty {
+  padding: 14px 8px;
+  font-size: 13px;
+  color: var(--fg-muted);
+  text-align: center;
+}
+
+.st-switch-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}

@@ -69,7 +69,8 @@
     if (item.status === "encrypting") return "암호화 중…";
     if (item.status === "queued") return "대기 중";
     if (item.status === "running") return "편집 중 " + item.progress + "%";
-    if (item.status === "done") return "완료";
+    if (item.status === "done") return item.kind === "studio" && item.mode === "preview" ? "미리보기 완료" : "완료";
+    if (item.status === "saved") return "보관함에 저장됨";
     if (item.status === "duplicate") return "중복 원본";
     if (item.status === "canceled") return "취소됨";
     return "실패";
@@ -153,6 +154,56 @@
       renderView();
     }
 
+    var studioJobs = new Map();
+    var studioSyncSeq = 0;
+
+    function normalizeStudioJob(raw) {
+      return {
+        id: "studio-" + raw.job_id,
+        jobId: raw.job_id,
+        kind: "studio",
+        title: raw.title || "편집실 내보내기",
+        status: raw.status || "queued",
+        progress: Number(raw.progress || 0),
+        summary: raw.mode === "download" ? "편집실에서 MP4 파일로 내보내기" : "편집실에서 보관함으로 내보내기",
+        error: raw.error || "",
+        mediaId: raw.output_media_id || null,
+        hasSnapshot: !!raw.has_snapshot,
+        mode: raw.mode || "save",
+        createdAt: raw.created_at || "",
+        updatedAt: raw.updated_at || "",
+        durationMs: null,
+        sortTs: new Date(raw.created_at || 0).getTime() || Date.now(),
+      };
+    }
+
+    // Persisted Editing Studio export history (survives server restarts).
+    function syncStudioJobs() {
+      if (!window.VP_API.listStudioJobs || draftsUserId === null) return Promise.resolve();
+      var seq = ++studioSyncSeq;
+      var owner = draftsUserId;
+      return window.VP_API.listStudioJobs().then(function (data) {
+        if (seq !== studioSyncSeq || owner !== draftsUserId || draftsUserId === null) return;
+        var fresh = new Map();
+        var anyActive = false;
+        (data.items || []).forEach(function (raw) {
+          if (!raw || !raw.job_id) return;
+          var item = normalizeStudioJob(raw);
+          if (isActive(item.status)) anyActive = true;
+          fresh.set(item.id, item);
+        });
+        studioJobs = fresh;
+        renderView();
+        // Poll only while a Studio export is still running and the 작업 tab is visible.
+        var jobsView = document.getElementById("jobsView");
+        if (anyActive && jobsView && !jobsView.hidden) {
+          setTimeout(function () {
+            if (owner === draftsUserId && jobsView && !jobsView.hidden) syncStudioJobs();
+          }, 1500);
+        }
+      }).catch(function () {});
+    }
+
     function allJobs() {
       var arr = [];
       getDrafts().forEach(function (d) {
@@ -173,6 +224,7 @@
       });
       uploads.forEach(function (u) { arr.push(u); });
       editJobs.forEach(function (j) { arr.push(j); });
+      studioJobs.forEach(function (j) { arr.push(j); });
       arr.sort(function (a, b) {
         var aAct = isActive(a.status) ? 0 : (a.kind === "draft" ? 1 : 2);
         var bAct = isActive(b.status) ? 0 : (b.kind === "draft" ? 1 : 2);
@@ -261,8 +313,8 @@
         top.className = "job-row-top";
 
         var kindPill = document.createElement("span");
-        kindPill.className = "job-kind-pill" + (item.kind === "draft" ? " draft" : "");
-        kindPill.textContent = item.kind === "draft" ? "임시저장" : (item.kind === "upload" ? "업로드" : "편집");
+        kindPill.className = "job-kind-pill" + (item.kind === "draft" ? " draft" : "") + (item.kind === "studio" ? " studio" : "");
+        kindPill.textContent = item.kind === "draft" ? "임시저장" : (item.kind === "upload" ? "업로드" : (item.kind === "studio" ? "편집실" : "편집"));
         top.appendChild(kindPill);
 
         var titleEl = document.createElement("span");
@@ -274,6 +326,35 @@
         statusPill.className = "job-status-pill " + item.status;
         statusPill.textContent = statusText(item);
         top.appendChild(statusPill);
+
+        if (item.kind === "studio" && isActive(item.status)) {
+          var cancelTop = document.createElement("button");
+          cancelTop.type = "button";
+          cancelTop.className = "btn-danger-ghost job-reedit-btn";
+          cancelTop.textContent = "취소";
+          cancelTop.addEventListener("click", function (ev) {
+            ev.stopPropagation();
+            cancelTop.disabled = true;
+            window.VP_API.cancelStudioJob(item.jobId).then(syncStudioJobs).catch(function () { cancelTop.disabled = false; });
+          });
+          top.appendChild(cancelTop);
+        }
+
+        // 다시 편집 is always visible on the row (no need to expand) so it is easy to find.
+        if (item.kind === "studio" && item.hasSnapshot && !isActive(item.status)) {
+          var reeditTop = document.createElement("button");
+          reeditTop.type = "button";
+          reeditTop.className = "btn-accent job-reedit-btn";
+          reeditTop.textContent = "다시 편집";
+          reeditTop.title = "이 내보내기 당시의 편집을 새 프로젝트로 엽니다 (지금 편집은 그대로 보관됩니다)";
+          reeditTop.addEventListener("click", function (ev) {
+            ev.stopPropagation();
+            if (typeof hooks.onReeditStudioJob === "function") hooks.onReeditStudioJob(item.jobId);
+          });
+          top.appendChild(reeditTop);
+        }
+
+
         row.appendChild(top);
 
         var sub = document.createElement("div");
@@ -493,6 +574,8 @@
       draftsUserId = nextUserId;
       removeLegacyDraftsKey();
       editJobs = new Map();
+      studioJobs = new Map();
+      studioSyncSeq++;
       uploads = new Map();
       renderTray();
       renderView();
@@ -506,6 +589,8 @@
       removeAllDraftsKeys();
       draftsUserId = null;
       editJobs = new Map();
+      studioJobs = new Map();
+      studioSyncSeq++;
       uploads = new Map();
       dismissedTrayIds = new Set();
       expandedJobIds = new Set();
@@ -663,6 +748,7 @@
       bindUser: bindJobsUser,
       clearSession: clearJobsSession,
       renderView: renderView,
+      syncStudioJobs: syncStudioJobs,
       destroy: function () { if (sse) { sse.close(); sse = null; } },
     };
   }
