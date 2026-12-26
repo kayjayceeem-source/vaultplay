@@ -219,7 +219,7 @@ def authenticate_user(
 
     with db_conn(db_path) as con:
         row = con.execute(
-            "SELECT id, username, password_hash, is_admin FROM users WHERE username = ?",
+            "SELECT id, username, password_hash, is_admin, is_active FROM users WHERE username = ?",
             (username.strip(),),
         ).fetchone()
 
@@ -232,6 +232,9 @@ def authenticate_user(
     if not verify_password(row["password_hash"], password):
         record_login_attempt(db_path, ip, username, succeeded=False)
         raise HTTPException(status_code=401, detail="아이디 또는 비밀번호가 올바르지 않습니다.")
+
+    if not bool(row["is_active"]):
+        raise HTTPException(status_code=403, detail="비활성화된 계정입니다. 관리자에게 문의해 주세요.")
 
     record_login_attempt(db_path, ip, username, succeeded=True)
     return int(row["id"]), str(row["username"]), bool(row["is_admin"])
@@ -263,6 +266,12 @@ def create_session(
 def delete_session(db_path: Path, token_hash: str) -> None:
     with db_conn(db_path) as con:
         con.execute("DELETE FROM sessions WHERE token_hash = ?", (token_hash,))
+
+
+def revoke_user_sessions(db_path: Path, user_id: int) -> None:
+    """Immediately invalidate every active session belonging to user_id."""
+    with db_conn(db_path) as con:
+        con.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
 
 
 def session_cookie_name(secure: bool) -> str:
@@ -364,7 +373,7 @@ def require_user(request: Request) -> AuthenticatedUser:
     with db_conn(db_path) as con:
         row = con.execute(
             "SELECT s.token_hash, s.user_id, s.csrf_token, s.expires_at, "
-            "       u.username, u.is_admin "
+            "       u.username, u.is_admin, u.is_active "
             "FROM sessions s "
             "JOIN users u ON u.id = s.user_id "
             "WHERE s.token_hash = ?",
@@ -375,6 +384,9 @@ def require_user(request: Request) -> AuthenticatedUser:
         if str(row["expires_at"]) <= now_iso:
             con.execute("DELETE FROM sessions WHERE token_hash = ?", (token_hash,))
             raise HTTPException(status_code=401, detail="세션이 만료되었습니다.")
+        if not bool(row["is_active"]):
+            con.execute("DELETE FROM sessions WHERE token_hash = ?", (token_hash,))
+            raise HTTPException(status_code=401, detail="비활성화된 계정입니다.")
 
     user = AuthenticatedUser(
         id=int(row["user_id"]),

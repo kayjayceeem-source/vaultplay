@@ -30,6 +30,9 @@ def _env_int(name: str, default: int) -> int:
     return int(raw)
 
 
+APP_NAME = "KeepPlay"
+APP_MARK = "KP"
+
 COOKIE_SECURE_MODES = ("true", "false", "auto")
 _TRUE_WORDS = ("1", "true", "yes", "on")
 _FALSE_WORDS = ("0", "false", "no", "off")
@@ -94,6 +97,12 @@ class Settings:
     ffmpeg_timeout_sec: int = 1800
     # Low-priority background streaming-proxy builders (v0.2.2).
     proxy_workers: int = 2
+    # v1.0.0: isolated yt-dlp download engine & seamless auto-updater.
+    ytdlp_python: Path | None = None
+    download_workers: int = 4
+    max_user_download_jobs: int = 2
+    download_timeout_sec: int = 3600
+    ytdlp_auto_update_interval_sec: int = 86400
 
     def __post_init__(self) -> None:
         if self.tmp_dir is None:
@@ -159,6 +168,11 @@ class Settings:
             max_user_edit_jobs=max(1, _env_int("VAULTPLAY_MAX_USER_EDIT_JOBS", 16)),
             ffmpeg_timeout_sec=max(1, _env_int("VAULTPLAY_FFMPEG_TIMEOUT_SEC", 1800)),
             proxy_workers=_clamp(_env_int("VAULTPLAY_PROXY_WORKERS", 2), 1, 4),
+            ytdlp_python=Path(yp) if (yp := os.environ.get("VAULTPLAY_YTDLP_PYTHON", "").strip()) else None,
+            download_workers=_clamp(_env_int("VAULTPLAY_DOWNLOAD_WORKERS", 4), 1, 8),
+            max_user_download_jobs=_clamp(_env_int("VAULTPLAY_MAX_USER_DOWNLOAD_JOBS", 2), 1, 8),
+            download_timeout_sec=max(30, _env_int("VAULTPLAY_DOWNLOAD_TIMEOUT_SEC", 3600)),
+            ytdlp_auto_update_interval_sec=max(0, _env_int("VAULTPLAY_YTDLP_AUTO_UPDATE_INTERVAL_SEC", 86400)),
         )
 
 

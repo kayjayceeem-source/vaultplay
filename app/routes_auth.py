@@ -1,4 +1,4 @@
-"""Authentication API routes (/api/auth/*)."""
+"""Authentication endpoints: login, logout, and current session info."""
 
 from __future__ import annotations
 
@@ -6,16 +6,19 @@ from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel, Field
 
 from .auth import (
-    request_cookie_secure,
     AuthenticatedUser,
     authenticate_user,
     clear_session_cookies,
-    session_token_hashes_in_cookies,
     create_session,
     delete_session,
+    request_cookie_secure,
     require_user,
+    session_token_hashes_in_cookies,
     set_session_cookie,
 )
+from .config import APP_NAME
+from .db import db_conn
+from .quotas import get_effective_quota_bytes, get_user_used_bytes
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
@@ -23,6 +26,19 @@ router = APIRouter(prefix="/api/auth", tags=["auth"])
 class LoginRequest(BaseModel):
     username: str = Field(min_length=1, max_length=64)
     password: str = Field(min_length=1, max_length=256)
+
+
+def _user_payload(db_path, user_id: int, username: str, is_admin: bool) -> dict:
+    with db_conn(db_path) as con:
+        used_bytes = get_user_used_bytes(con, user_id)
+        effective_quota_bytes = get_effective_quota_bytes(con, user_id)
+    return {
+        "id": user_id,
+        "username": username,
+        "is_admin": is_admin,
+        "used_bytes": used_bytes,
+        "effective_quota_bytes": effective_quota_bytes,
+    }
 
 
 @router.post("/login")
@@ -43,7 +59,8 @@ def login(payload: LoginRequest, request: Request, response: Response) -> dict:
     )
     response.headers["Cache-Control"] = "private, no-store"
     return {
-        "user": {"id": user_id, "username": username, "is_admin": is_admin},
+        "app_name": APP_NAME,
+        "user": _user_payload(settings.db_path, user_id, username, is_admin),
         "csrf_token": csrf_token,
     }
 
@@ -67,15 +84,14 @@ def logout(
 
 @router.get("/me")
 def me(
+    request: Request,
     response: Response,
     user: AuthenticatedUser = Depends(require_user),
 ) -> dict:
+    settings = request.app.state.settings
     response.headers["Cache-Control"] = "private, no-store"
     return {
-        "user": {
-            "id": user.id,
-            "username": user.username,
-            "is_admin": user.is_admin,
-        },
+        "app_name": APP_NAME,
+        "user": _user_payload(settings.db_path, user.id, user.username, user.is_admin),
         "csrf_token": user.csrf_token,
     }

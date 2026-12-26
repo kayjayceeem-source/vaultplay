@@ -189,7 +189,10 @@ def _serialize_media(
         "fps": float(row["fps"]),
         "codec": str(row["codec"]),
         "mime_type": str(row["mime_type"]),
-        "media_kind": "photo" if str(row["mime_type"]).startswith("image/") else "video",
+        "media_kind": (
+            "photo" if str(row["mime_type"]).startswith("image/")
+            else ("audio" if str(row["mime_type"]).startswith("audio/") else "video")
+        ),
         "plain_size": int(row["plain_size"]),
         "source_name": str(row["source_name"]),
         "favorite": bool(row["favorite"]),
@@ -204,7 +207,7 @@ def _serialize_media(
         "progress_updated_at": row["progress_updated_at"],
         "tags": tags,
         "collection_ids": collection_ids,
-        "thumb_url": f"/api/media/{mid}/thumb",
+        "thumb_url": f"/api/media/{mid}/thumb" if row["thumb_asset_id"] else None,
         # Changes whenever the poster is replaced, so cached thumbnails bust.
         "thumb_rev": str(row["thumb_asset_id"]),
         "preview_url": f"/api/media/{mid}/preview" if row["preview_asset_id"] else None,
@@ -340,8 +343,9 @@ def list_media(
     _parse_group(
         kinds,
         {
-            "video": "(m.mime_type NOT LIKE 'image/%')",
+            "video": "(m.mime_type NOT LIKE 'image/%' AND m.mime_type NOT LIKE 'audio/%')",
             "photo": "(m.mime_type LIKE 'image/%')",
+            "audio": "(m.mime_type LIKE 'audio/%')",
         },
         "kinds",
     )

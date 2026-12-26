@@ -5,10 +5,12 @@
   var ALLOWED_EXTS = {
     ".mp4": true, ".mkv": true, ".webm": true, ".mov": true, ".m4v": true,
     ".jpg": true, ".jpeg": true, ".png": true, ".webp": true,
+    ".mp3": true, ".m4a": true, ".opus": true, ".flac": true, ".wav": true, ".ogg": true,
   };
   var ALLOWED_MIMES = {
     "video/mp4": true, "video/webm": true, "video/quicktime": true, "video/x-matroska": true,
     "video/x-m4v": true, "image/jpeg": true, "image/png": true, "image/webp": true,
+    "audio/mpeg": true, "audio/mp4": true, "audio/opus": true, "audio/flac": true, "audio/wav": true, "audio/ogg": true,
   };
 
   function getExt(name) {
@@ -78,7 +80,17 @@
     popoverEl.style.maxHeight = maxH + "px";
   }
 
+  function formatBytes(n) {
+    var v = Math.max(0, Number(n) || 0);
+    if (v >= 1099511627776) return (v / 1099511627776).toFixed(2) + " TB";
+    if (v >= 1073741824) return (v / 1073741824).toFixed(1) + " GB";
+    if (v >= 1048576) return (v / 1048576).toFixed(1) + " MB";
+    if (v >= 1024) return Math.round(v / 1024) + " KB";
+    return v + " B";
+  }
+
   window.VP_UI = {
+    formatBytes: formatBytes,
     isSupportedMediaFile: isSupportedMediaFile,
     bindDismissable: bindDismissable,
     positionPopover: positionPopover,

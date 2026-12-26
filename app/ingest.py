@@ -29,7 +29,8 @@ logger = logging.getLogger("vaultplay.ingest")
 
 VIDEO_EXTS = frozenset({".mp4", ".mkv", ".webm", ".mov", ".m4v"})
 IMAGE_EXTS = frozenset({".jpg", ".jpeg", ".png", ".webp"})
-ALLOWED_EXTS = VIDEO_EXTS | IMAGE_EXTS
+AUDIO_EXTS = frozenset({".mp3", ".m4a", ".opus", ".flac", ".wav", ".ogg"})
+ALLOWED_EXTS = VIDEO_EXTS | IMAGE_EXTS | AUDIO_EXTS
 IGNORED_SUFFIXES = (".part", ".ytdl", ".temp", ".tmp", ".aria2", ".crdownload")
 
 MIME_BY_EXT = {
@@ -42,11 +43,21 @@ MIME_BY_EXT = {
     ".jpeg": "image/jpeg",
     ".png": "image/png",
     ".webp": "image/webp",
+    ".mp3": "audio/mpeg",
+    ".m4a": "audio/mp4",
+    ".opus": "audio/opus",
+    ".flac": "audio/flac",
+    ".wav": "audio/wav",
+    ".ogg": "audio/ogg",
 }
 
 
 def is_image_ext(ext: str) -> bool:
     return ext.lower() in IMAGE_EXTS
+
+
+def is_audio_ext(ext: str) -> bool:
+    return ext.lower() in AUDIO_EXTS
 
 _AV1_DECODER_LOCK = threading.Lock()
 _AV1_DECODER_NAME: str | None = None
@@ -496,6 +507,18 @@ def encrypt_and_register_video(
             default_channel=default_channel,
             job_id=job_id,
         )
+    if is_audio_ext(ext):
+        return _encrypt_and_register_audio(
+            settings=settings,
+            master_key=master_key,
+            owner_id=owner_id,
+            src_path=src_path,
+            source_name=source_name,
+            file_size=file_size,
+            sha256_hex=sha256_hex,
+            default_channel=default_channel,
+            job_id=job_id,
+        )
 
     written_assets: list[Path] = []
     try:
@@ -661,6 +684,161 @@ def _encrypt_and_register_image(
                     probe.codec, mime_type, file_size,
                     video_asset_id, thumb_asset_id,
                     source_name, sha256_hex, done_at, done_at,
+                ),
+            )
+            if job_id is not None:
+                con.execute(
+                    "UPDATE ingest_jobs SET status = 'done', media_id = ?, error = '', updated_at = ? "
+                    "WHERE id = ?",
+                    (media_id, done_at, job_id),
+                )
+        return media_id
+    except Exception:
+        for p in written_assets:
+            try:
+                p.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
+
+
+
+def probe_audio(src_path: Path) -> MediaProbe:
+    """Probe an audio file with ffprobe; require a valid audio stream."""
+    proc = subprocess.run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-print_format",
+            "json",
+            "-show_format",
+            "-show_streams",
+            str(src_path),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    if proc.returncode != 0:
+        raise ValueError(f"ffprobe audio failed: {(proc.stderr or '').strip()[:200]}")
+    data = json.loads(proc.stdout or "{}")
+    streams = data.get("streams") or []
+    audio_stream = next((s for s in streams if s.get("codec_type") == "audio"), None)
+    if audio_stream is None:
+        raise ValueError("오디오 스트림을 찾을 수 없습니다.")
+    fmt = data.get("format") or {}
+    dur_raw = audio_stream.get("duration") or fmt.get("duration") or 0
+    try:
+        duration_sec = max(0.0, float(dur_raw))
+    except (TypeError, ValueError):
+        duration_sec = 0.0
+    codec = str(audio_stream.get("codec_name") or "").strip().lower()
+    return MediaProbe(
+        duration_sec=duration_sec,
+        width=0,
+        height=0,
+        fps=0.0,
+        codec=codec,
+        rotation=0,
+        has_audio=True,
+    )
+
+
+def _extract_audio_cover(src_path: Path, dst_jpg: Path) -> bool:
+    """Extract embedded cover art from an audio file if present; return True on success."""
+    try:
+        proc = subprocess.run(
+            [
+                "ffmpeg",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-i",
+                str(src_path),
+                "-an",
+                "-vframes",
+                "1",
+                "-vf",
+                "scale='min(640,iw)':-2",
+                "-q:v",
+                "4",
+                str(dst_jpg),
+            ],
+            capture_output=True,
+            timeout=20,
+        )
+        return proc.returncode == 0 and dst_jpg.exists() and dst_jpg.stat().st_size > 0
+    except Exception:
+        return False
+
+
+def _encrypt_and_register_audio(
+    *,
+    settings: Settings,
+    master_key: bytes,
+    owner_id: int,
+    src_path: Path,
+    source_name: str,
+    file_size: int,
+    sha256_hex: str,
+    default_channel: str = "직접 업로드",
+    job_id: str | None = None,
+) -> str:
+    """Probe audio, extract optional cover art, LFMEv2-encrypt, and register media_items."""
+    from .config import ensure_tmp_dir
+
+    written_assets: list[Path] = []
+    try:
+        probe = probe_audio(src_path)
+        media_id = uuid.uuid4().hex
+        audio_asset_id = f"aud_{uuid.uuid4().hex}"
+        thumb_asset_id = f"thb_{uuid.uuid4().hex}"
+        vault_dir = settings.vault_dir
+        vault_dir.mkdir(parents=True, exist_ok=True)
+        audio_dst = asset_path(vault_dir, audio_asset_id)
+        thumb_dst = asset_path(vault_dir, thumb_asset_id)
+
+        tmp_base = ensure_tmp_dir(settings)
+        with tempfile.TemporaryDirectory(prefix="vp-audio-", dir=str(tmp_base)) as tmpdir:
+            os.chmod(tmpdir, 0o700)
+            cover_tmp = Path(tmpdir) / "cover.jpg"
+            encrypt_file(src_path, audio_dst, master_key, owner_id, audio_asset_id)
+            written_assets.append(audio_dst)
+            if _extract_audio_cover(src_path, cover_tmp):
+                encrypt_file(cover_tmp, thumb_dst, master_key, owner_id, thumb_asset_id)
+                written_assets.append(thumb_dst)
+            else:
+                thumb_asset_id = ""
+
+        title, channel = _parse_title_and_channel(source_name, default_channel=default_channel)
+        mime_type = MIME_BY_EXT.get(Path(source_name).suffix.lower(), "audio/mpeg")
+        done_at = utc_now_iso()
+
+        with db_conn(settings.db_path) as con:
+            con.execute(
+                "INSERT INTO media_items "
+                "(id, owner_id, title, channel, description, duration_sec, width, height, "
+                " fps, codec, mime_type, plain_size, video_asset_id, thumb_asset_id, "
+                " preview_asset_id, source_name, source_sha256, parent_media_id, deleted_at, "
+                " favorite, created_at, ingested_at, preview_summary) "
+                "VALUES (?, ?, ?, ?, '', ?, 0, 0, 0.0, ?, ?, ?, ?, ?, '', ?, ?, NULL, NULL, 0, ?, ?, 0)",
+                (
+                    media_id,
+                    owner_id,
+                    title,
+                    channel,
+                    probe.duration_sec,
+                    probe.codec,
+                    mime_type,
+                    file_size,
+                    audio_asset_id,
+                    thumb_asset_id,
+                    source_name,
+                    sha256_hex,
+                    done_at,
+                    done_at,
                 ),
             )
             if job_id is not None:

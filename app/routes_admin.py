@@ -1,0 +1,303 @@
+"""Admin-only multi-user management, designated storage quotas, and yt-dlp engine control.
+
+Privacy guarantee: admin endpoints expose numeric storage/count metrics ONLY —
+never another user's media titles, filenames, URLs, or collections.
+"""
+
+from __future__ import annotations
+
+import re
+import shutil
+import sqlite3
+from typing import Any, Literal, Optional, Union
+
+import anyio
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from pydantic import BaseModel, Field
+
+from .auth import (
+    AuthenticatedUser,
+    hash_password,
+    require_admin,
+    revoke_user_sessions,
+    utc_now_iso,
+)
+from .db import db_conn
+from .quotas import (
+    get_default_quota_mb,
+    get_effective_quota_bytes,
+    get_user_quota_override,
+    get_user_used_bytes,
+    get_ytdlp_auto_update_enabled,
+    set_default_quota_mb,
+    set_user_quota,
+    set_ytdlp_auto_update_enabled,
+)
+from .routes_media import NO_STORE_HEADERS
+
+router = APIRouter(prefix="/api/admin", tags=["admin"])
+
+_USERNAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$")
+
+
+class AdminUserCreate(BaseModel):
+    username: str = Field(min_length=2, max_length=64)
+    password: str = Field(min_length=8, max_length=256)
+    is_admin: bool = False
+    quota_mb: Optional[Union[int, Literal["unlimited"]]] = None
+
+
+class AdminUserPatch(BaseModel):
+    is_active: Optional[bool] = None
+    is_admin: Optional[bool] = None
+    password: Optional[str] = Field(default=None, min_length=8, max_length=256)
+    # Explicit quota update:
+    #   quota_mode="default"   -> follow storage_quota_default_mb (quota_bytes = NULL)
+    #   quota_mode="unlimited" -> explicit unlimited (quota_bytes = 0)
+    #   quota_mode="limit"     -> explicit quota_mb > 0
+    quota_mode: Optional[Literal["default", "unlimited", "limit"]] = None
+    quota_mb: Optional[Union[int, Literal["unlimited"]]] = None
+
+
+class AdminSettingsPatch(BaseModel):
+    storage_quota_default_mb: Optional[Union[int, Literal[""]]] = None
+    ytdlp_auto_update: Optional[bool] = None
+
+
+def _serialize_admin_user(con: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
+    uid = int(row["id"])
+    used_bytes = get_user_used_bytes(con, uid)
+    quota_bytes = get_user_quota_override(con, uid)
+    effective = get_effective_quota_bytes(con, uid)
+    cnt_row = con.execute(
+        "SELECT COUNT(*) AS cnt FROM media_items WHERE owner_id = ?",
+        (uid,),
+    ).fetchone()
+    return {
+        "id": uid,
+        "username": str(row["username"]),
+        "is_admin": bool(row["is_admin"]),
+        "is_active": bool(row["is_active"]),
+        "used_bytes": used_bytes,
+        "quota_bytes": quota_bytes,
+        "effective_quota_bytes": effective,
+        "item_count": int(cnt_row["cnt"]) if cnt_row else 0,
+        "created_at": str(row["created_at"]),
+    }
+
+
+@router.get("/overview")
+def admin_overview(
+    request: Request,
+    response: Response,
+    _admin: AuthenticatedUser = Depends(require_admin),
+) -> dict[str, Any]:
+    settings = request.app.state.settings
+    usage = shutil.disk_usage(settings.vault_dir)
+    with db_conn(settings.db_path) as con:
+        rows = con.execute(
+            "SELECT id, username, is_admin, is_active, created_at FROM users ORDER BY id ASC"
+        ).fetchall()
+        users = [_serialize_admin_user(con, r) for r in rows]
+        total_used = sum(u["used_bytes"] for u in users)
+        default_mb = get_default_quota_mb(con)
+        auto_update = get_ytdlp_auto_update_enabled(con)
+
+    response.headers.update(NO_STORE_HEADERS)
+    return {
+        "total_used_bytes": total_used,
+        "disk_total_bytes": int(usage.total),
+        "disk_used_bytes": int(usage.used),
+        "disk_free_bytes": int(usage.free),
+        "storage_quota_default_mb": default_mb,
+        "ytdlp_auto_update": auto_update,
+        "users": users,
+    }
+
+
+@router.post("/users", status_code=201)
+def admin_create_user(
+    payload: AdminUserCreate,
+    request: Request,
+    response: Response,
+    _admin: AuthenticatedUser = Depends(require_admin),
+) -> dict[str, Any]:
+    settings = request.app.state.settings
+    username = payload.username.strip()
+    if not _USERNAME_RE.match(username):
+        raise HTTPException(
+            status_code=422,
+            detail="사용자 이름은 영문·숫자·._- 2~64자로 입력해 주세요.",
+        )
+    if isinstance(payload.quota_mb, int) and payload.quota_mb < 0:
+        raise HTTPException(status_code=422, detail="용량 한도는 0 이상이어야 합니다.")
+
+    pw_hash = hash_password(payload.password)
+    now = utc_now_iso()
+    try:
+        with db_conn(settings.db_path) as con:
+            cur = con.execute(
+                "INSERT INTO users (username, password_hash, is_admin, is_active, created_at) "
+                "VALUES (?, ?, ?, 1, ?)",
+                (username, pw_hash, 1 if payload.is_admin else 0, now),
+            )
+            uid = int(cur.lastrowid)
+            if payload.quota_mb == "unlimited" or payload.quota_mb == 0:
+                set_user_quota(con, uid, mode="unlimited")
+            elif isinstance(payload.quota_mb, int) and payload.quota_mb > 0:
+                set_user_quota(con, uid, mode="limit", quota_mb=payload.quota_mb)
+            row = con.execute(
+                "SELECT id, username, is_admin, is_active, created_at FROM users WHERE id = ?",
+                (uid,),
+            ).fetchone()
+            user_out = _serialize_admin_user(con, row)
+    except sqlite3.IntegrityError as exc:
+        raise HTTPException(status_code=409, detail="이미 존재하는 사용자 이름입니다.") from exc
+
+    response.headers.update(NO_STORE_HEADERS)
+    return {"user": user_out}
+
+
+@router.patch("/users/{uid}")
+def admin_patch_user(
+    uid: int,
+    payload: AdminUserPatch,
+    request: Request,
+    response: Response,
+    admin: AuthenticatedUser = Depends(require_admin),
+) -> dict[str, Any]:
+    settings = request.app.state.settings
+    revoke_sessions = False
+
+    with db_conn(settings.db_path) as con:
+        row = con.execute(
+            "SELECT id, username, is_admin, is_active, created_at FROM users WHERE id = ?",
+            (uid,),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="사용자를 찾을 수 없습니다.")
+
+        if payload.is_active is False and uid == admin.id:
+            raise HTTPException(status_code=400, detail="본인 계정은 비활성화할 수 없습니다.")
+
+        if payload.is_admin is False or (payload.is_active is False and bool(row["is_admin"])):
+            other_admins = int(
+                con.execute(
+                    "SELECT COUNT(*) FROM users WHERE is_admin = 1 AND is_active = 1 AND id != ?",
+                    (uid,),
+                ).fetchone()[0]
+            )
+            if other_admins == 0:
+                raise HTTPException(
+                    status_code=400,
+                    detail="마지막 활성 관리자의 권한을 해제하거나 비활성화할 수 없습니다.",
+                )
+
+        if payload.is_active is not None:
+            con.execute(
+                "UPDATE users SET is_active = ? WHERE id = ?",
+                (1 if payload.is_active else 0, uid),
+            )
+            if not payload.is_active:
+                revoke_sessions = True
+
+        if payload.is_admin is not None:
+            con.execute(
+                "UPDATE users SET is_admin = ? WHERE id = ?",
+                (1 if payload.is_admin else 0, uid),
+            )
+
+        if payload.password is not None:
+            pw_hash = hash_password(payload.password)
+            con.execute(
+                "UPDATE users SET password_hash = ? WHERE id = ?",
+                (pw_hash, uid),
+            )
+            revoke_sessions = True
+
+        fields_set = payload.model_fields_set
+        if payload.quota_mode is not None:
+            if payload.quota_mode == "default":
+                set_user_quota(con, uid, mode="default")
+            elif payload.quota_mode == "unlimited":
+                set_user_quota(con, uid, mode="unlimited")
+            elif payload.quota_mode == "limit":
+                if not isinstance(payload.quota_mb, int) or payload.quota_mb <= 0:
+                    raise HTTPException(status_code=422, detail="용량 한도(MB)는 양의 정수여야 합니다.")
+                set_user_quota(con, uid, mode="limit", quota_mb=payload.quota_mb)
+        elif "quota_mb" in fields_set:
+            if payload.quota_mb is None:
+                set_user_quota(con, uid, mode="default")
+            elif payload.quota_mb == "unlimited" or payload.quota_mb == 0:
+                set_user_quota(con, uid, mode="unlimited")
+            elif isinstance(payload.quota_mb, int) and payload.quota_mb > 0:
+                set_user_quota(con, uid, mode="limit", quota_mb=payload.quota_mb)
+            else:
+                raise HTTPException(status_code=422, detail="올바른 용량 값을 입력해 주세요.")
+
+        updated_row = con.execute(
+            "SELECT id, username, is_admin, is_active, created_at FROM users WHERE id = ?",
+            (uid,),
+        ).fetchone()
+        user_out = _serialize_admin_user(con, updated_row)
+
+    if revoke_sessions:
+        revoke_user_sessions(settings.db_path, uid)
+
+    response.headers.update(NO_STORE_HEADERS)
+    return {"user": user_out}
+
+
+@router.patch("/settings")
+def admin_patch_settings(
+    payload: AdminSettingsPatch,
+    request: Request,
+    response: Response,
+    _admin: AuthenticatedUser = Depends(require_admin),
+) -> dict[str, Any]:
+    settings = request.app.state.settings
+    fields_set = payload.model_fields_set
+    with db_conn(settings.db_path) as con:
+        if "storage_quota_default_mb" in fields_set:
+            val = payload.storage_quota_default_mb
+            if val is None or val == "" or val == 0:
+                set_default_quota_mb(con, None)
+            elif isinstance(val, int) and val > 0:
+                set_default_quota_mb(con, val)
+            else:
+                raise HTTPException(status_code=422, detail="기본 용량 한도는 양의 정수(MB)여야 합니다.")
+        if payload.ytdlp_auto_update is not None:
+            set_ytdlp_auto_update_enabled(con, payload.ytdlp_auto_update)
+
+        default_mb = get_default_quota_mb(con)
+        auto_update = get_ytdlp_auto_update_enabled(con)
+
+    response.headers.update(NO_STORE_HEADERS)
+    return {
+        "storage_quota_default_mb": default_mb,
+        "ytdlp_auto_update": auto_update,
+    }
+
+
+@router.get("/ytdlp")
+async def admin_ytdlp_status(
+    request: Request,
+    response: Response,
+    _admin: AuthenticatedUser = Depends(require_admin),
+) -> dict[str, Any]:
+    worker = request.app.state.download_worker
+    status = await anyio.to_thread.run_sync(worker.engine.get_status)
+    response.headers.update(NO_STORE_HEADERS)
+    return status
+
+
+@router.post("/ytdlp/update")
+async def admin_ytdlp_update(
+    request: Request,
+    response: Response,
+    _admin: AuthenticatedUser = Depends(require_admin),
+) -> dict[str, Any]:
+    worker = request.app.state.download_worker
+    result = await anyio.to_thread.run_sync(worker.engine.update)
+    response.headers.update(NO_STORE_HEADERS)
+    return result

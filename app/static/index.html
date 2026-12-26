@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <title>VaultPlay</title>
+  <title>KeepPlay</title>
   <script src="/static/theme-init.js"></script>
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
@@ -53,14 +53,18 @@
       <symbol id="i-pip" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="15" rx="2.6"/><rect x="12.5" y="11.5" width="6.5" height="5.5" rx="1.2" fill="currentColor" stroke="none"/></symbol>
       <symbol id="i-expand" viewBox="0 0 24 24"><path d="M15 4h5v5M9 20H4v-5M20 4l-6 6M4 20l6-6"/></symbol>
       <symbol id="i-folder-add" viewBox="0 0 24 24"><path d="M3.5 7.5A2 2 0 0 1 5.5 5.5h4.2l2 2H18.5a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/><path d="M12 11v5M9.5 13.5h5"/></symbol>
+      <symbol id="i-music" viewBox="0 0 24 24"><path d="M9 18V6.5l11-2V16"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="17.5" cy="16" r="2.5"/></symbol>
+      <symbol id="i-admin" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></symbol>
+      <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3.5 5 6.5v5.3c0 4.6 3 7.7 7 8.7 4-1 7-4.1 7-8.7V6.5z"/><path d="m9 12.2 2 2 4-4.2"/></symbol>
+      <symbol id="i-paste" viewBox="0 0 24 24"><rect x="7" y="5" width="12" height="15" rx="2"/><path d="M5 16H4a1.5 1.5 0 0 1-1.5-1.5V4.5A1.5 1.5 0 0 1 4 3h8.5A1.5 1.5 0 0 1 14 4.5V5"/></symbol>
     </defs>
   </svg>
 
   <!-- Login View -->
   <section id="loginView" class="login-view" hidden>
     <div class="login-card">
-      <div class="login-mark">VP</div>
-      <h1 class="login-title">VaultPlay</h1>
+      <div class="login-mark">KP</div>
+      <h1 class="login-title">KeepPlay</h1>
       <p class="login-sub">암호화된 개인 미디어 보관함</p>
       <form id="loginForm" class="login-form" autocomplete="on">
         <label class="field">
@@ -83,7 +87,7 @@
 
     <aside id="sidebar" class="sidebar" aria-label="주 탐색">
       <div class="sidebar-top">
-        <span class="brand-name">VaultPlay</span>
+        <span class="brand-name">KeepPlay</span>
         <button id="sidebarCollapseBtn" type="button" class="icon-btn sidebar-toggle" title="사이드바 접기/펼치기" aria-label="사이드바 접기/펼치기">
           <svg><use href="#i-sidebar"/></svg>
           <span id="sidebarCollapseBadge" class="sidebar-collapse-badge" hidden></span>
@@ -102,6 +106,11 @@
         <button type="button" class="nav-item" data-view="collections" title="컬렉션">
           <svg><use href="#i-collections"/></svg>
           <span class="nav-label">컬렉션</span>
+        </button>
+        <button type="button" class="nav-item" data-view="downloads" title="다운로드">
+          <svg><use href="#i-download"/></svg>
+          <span class="nav-label">다운로드</span>
+          <span id="downloadsNavBadge" class="nav-badge" hidden></span>
         </button>
         <button type="button" class="nav-item" data-view="jobs" title="작업">
           <svg><use href="#i-jobs"/></svg>
@@ -130,7 +139,18 @@
         <div id="sidebarTaskbarList" class="sidebar-taskbar-list"></div>
       </section>
 
+      <div id="sidebarQuotaBox" class="sidebar-quota" hidden>
+        <div class="sidebar-quota-head">
+          <span id="sidebarQuotaUser" class="sidebar-quota-user"></span>
+          <span id="sidebarQuotaText" class="sidebar-quota-text"></span>
+        </div>
+        <div class="sidebar-quota-track"><div id="sidebarQuotaFill" class="sidebar-quota-fill"></div></div>
+      </div>
       <div class="sidebar-footer">
+        <button id="adminNavBtn" type="button" class="nav-item footer-item" data-view="admin" title="관리자 설정" hidden>
+          <svg><use href="#i-admin"/></svg>
+          <span class="nav-label">관리자 설정</span>
+        </button>
         <button id="themePickerBtn" type="button" class="nav-item footer-item" title="테마 및 색상">
           <svg><use href="#i-palette"/></svg>
           <span class="nav-label">테마</span>
@@ -170,11 +190,15 @@
             <option value="duration_asc">짧은 영상순</option>
             <option value="title">제목순</option>
           </select>
+          <button id="quickDownloadBtn" type="button" class="btn-ghost compact" aria-haspopup="dialog" aria-expanded="false">
+            <svg><use href="#i-download"/></svg>
+            <span>다운로드</span>
+          </button>
           <button id="uploadBtn" type="button" class="btn-accent compact">
             <svg><use href="#i-plus"/></svg>
             <span>업로드</span>
           </button>
-          <input id="uploadFileInput" type="file" accept="video/*,image/jpeg,image/png,image/webp,.mp4,.mkv,.webm,.mov,.m4v,.jpg,.jpeg,.png,.webp" multiple hidden />
+          <input id="uploadFileInput" type="file" accept="video/*,audio/*,image/jpeg,image/png,image/webp,.mp4,.mkv,.webm,.mov,.m4v,.jpg,.jpeg,.png,.webp,.mp3,.m4a,.opus,.flac,.wav,.ogg" multiple hidden />
         </div>
       </header>
 
@@ -204,6 +228,9 @@
       <div id="filterBar" class="filter-bar">
         <div id="filterChips" class="filter-chips" role="toolbar" aria-label="필터">
           <button type="button" class="chip active" data-filter-kind="all">전체</button>
+          <button type="button" class="chip" data-filter-kind="video">영상</button>
+          <button type="button" class="chip" data-filter-kind="photo">사진</button>
+          <button type="button" class="chip" data-filter-kind="audio">음악</button>
           <button id="filterDropdownBtn" type="button" class="chip filter-trigger-btn" aria-haspopup="dialog" aria-expanded="false">
             <svg><use href="#i-filter"/></svg>
             <span>필터</span>
@@ -260,6 +287,147 @@
             <p class="empty-title">휴지통이 비어 있습니다</p>
           </div>
         </section>
+
+        <section id="downloadsView" class="tab-view downloads-view" hidden>
+          <div class="dl-composer">
+            <div class="dl-input-row">
+              <input id="dlTabUrl" type="url" class="dl-url-input" placeholder="링크를 붙여넣으세요 (영상 · 음악 · 재생목록)" autocomplete="off" />
+              <button id="dlTabPasteBtn" type="button" class="btn-ghost compact">
+                <svg><use href="#i-paste"/></svg><span>붙여넣기</span>
+              </button>
+              <button id="dlTabStartBtn" type="button" class="btn-accent compact">
+                <svg><use href="#i-download"/></svg><span>다운로드</span>
+              </button>
+            </div>
+            <div class="dl-preset-row">
+              <div class="dl-preset-pills" role="radiogroup" aria-label="다운로드 형식">
+                <button type="button" class="dl-preset-pill" data-dl-preset="best">영상 최고</button>
+                <button type="button" class="dl-preset-pill active" data-dl-preset="1080p">1080p</button>
+                <button type="button" class="dl-preset-pill" data-dl-preset="720p">720p</button>
+                <button type="button" class="dl-preset-pill" data-dl-preset="mp3">
+                  <svg><use href="#i-music"/></svg><span>MP3 음악</span>
+                </button>
+              </div>
+              <div class="dl-preset-right">
+                <select id="dlTabCollection" class="minimal-select" aria-label="저장 컬렉션">
+                  <option value="">다운로드 (기본)</option>
+                </select>
+                <button id="dlTabMoreToggle" type="button" class="btn-ghost tiny" aria-expanded="false">더 많은 옵션</button>
+              </div>
+            </div>
+            <div id="dlTabMorePanel" class="dl-more-panel" hidden>
+              <label class="dl-opt-field">
+                <span>MP3 음질</span>
+                <select id="dlTabAudioBitrate" class="minimal-select">
+                  <option value="320k">320k (고음질)</option>
+                  <option value="192k" selected>192k (표준)</option>
+                  <option value="128k">128k (가벼움)</option>
+                </select>
+              </label>
+              <label class="dl-opt-field">
+                <span>영상 컨테이너</span>
+                <select id="dlTabContainer" class="minimal-select">
+                  <option value="auto">자동</option>
+                  <option value="mp4">MP4 우선</option>
+                </select>
+              </label>
+              <label class="dl-opt-check">
+                <input id="dlTabPlaylist" type="checkbox" />
+                <span>재생목록 전체 받기 (최대 50개)</span>
+              </label>
+            </div>
+            <p class="dl-free-hint">같은 링크도 화질(1080p·720p)이나 MP3로 다르게 여러 번 자유롭게 저장할 수 있어요.</p>
+          </div>
+
+          <section id="dlActiveSection" class="dl-list-section" hidden>
+            <div class="dl-sec-head">
+              <h2>진행 중 <span id="dlActiveCount" class="dl-sec-count">0</span></h2>
+            </div>
+            <div id="dlActiveList" class="dl-job-list"></div>
+          </section>
+
+          <section id="dlDoneSection" class="dl-list-section" hidden>
+            <div class="dl-sec-head">
+              <h2>완료 · 기록 <span id="dlDoneCount" class="dl-sec-count">0</span></h2>
+              <button id="dlClearDoneBtn" type="button" class="btn-ghost tiny" hidden>완료 정리</button>
+            </div>
+            <div id="dlDoneList" class="dl-job-list"></div>
+          </section>
+
+          <div id="dlTabEmpty" class="empty-state">
+            <p class="empty-title">다운로드 기록이 없습니다</p>
+            <p class="empty-sub">위 입력창에 영상이나 음악 링크를 붙여넣고 바로 저장해 보세요.</p>
+          </div>
+
+          <div class="dl-tab-footer">
+            <span>받은 파일은 즉시 LFME2로 암호화 저장되고 임시 파일은 바로 삭제됩니다.</span>
+            <span id="dlTabFooterQuota" class="dl-footer-quota"></span>
+          </div>
+        </section>
+
+        <section id="adminView" class="tab-view admin-view" hidden>
+          <div class="admin-summary-grid">
+            <div class="admin-card">
+              <div class="admin-card-label">전체 볼트 사용량</div>
+              <div class="admin-card-big"><span id="adminTotalUsed">0 B</span> <span id="adminTotalCap" class="admin-card-sub"></span></div>
+              <div id="adminTotalBar" class="admin-multi-bar"></div>
+              <div id="adminTotalLegend" class="admin-legend"></div>
+            </div>
+            <div class="admin-card">
+              <div class="admin-card-label">볼트 드라이브 여유 공간</div>
+              <div class="admin-card-big"><span id="adminDiskFree">0 B</span> <span class="admin-card-sub">사용 가능</span></div>
+              <div class="admin-bar-track"><div id="adminDiskBar" class="admin-bar-fill is-green"></div></div>
+              <div class="admin-usage-sub">볼트 스토리지 상태 정상</div>
+            </div>
+            <div class="admin-card admin-card-accent">
+              <div class="admin-shield-ico"><svg><use href="#i-shield"/></svg></div>
+              <div>
+                <div class="admin-card-title">전 사용자 파일 개별 암호화(LFME2) · 완전 격리</div>
+                <p class="admin-card-desc">사용자마다 자기 보관함만 보여요. 관리자도 다른 사용자의 파일 이름·내용은 볼 수 없고, 용량 숫자만 봐요.</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="admin-panel-card">
+            <div class="admin-panel-head">
+              <div class="admin-panel-title-wrap">
+                <h2>사용자</h2>
+                <span id="adminUserCount" class="dl-sec-count">0명</span>
+              </div>
+              <div class="admin-panel-controls">
+                <label class="admin-default-quota">
+                  <span>새 계정 기본 한도</span>
+                  <input id="adminDefaultQuotaGb" type="number" min="0" step="1" placeholder="무제한" />
+                  <span>GB</span>
+                </label>
+                <button id="adminDefaultQuotaSaveBtn" type="button" class="btn-ghost tiny">저장</button>
+                <button id="adminAddUserBtn" type="button" class="btn-accent compact">
+                  <svg><use href="#i-plus"/></svg><span>계정 추가</span>
+                </button>
+              </div>
+            </div>
+            <div id="adminUserList" class="admin-user-list"></div>
+          </div>
+
+          <div class="admin-panel-card admin-ytdlp-card">
+            <div class="admin-ytdlp-left">
+              <div class="admin-ytdlp-ico"><svg><use href="#i-download"/></svg></div>
+              <div>
+                <div class="admin-ytdlp-title-row">
+                  <strong>yt-dlp 다운로드 엔진</strong>
+                  <span id="adminYtdlpBadge" class="admin-status-badge is-ok">확인 중</span>
+                </div>
+                <div class="admin-ytdlp-sub">
+                  현재 버전 <code id="adminYtdlpVersion">-</code> · <span id="adminYtdlpMeta">본체와 분리된 전용 환경</span>
+                </div>
+              </div>
+            </div>
+            <div class="admin-ytdlp-actions">
+              <button id="adminYtdlpAutoBtn" type="button" class="btn-ghost compact">자동 업데이트: 매일 (유휴 시)</button>
+              <button id="adminYtdlpUpdateBtn" type="button" class="btn-accent compact">최신 버전 확인 및 업데이트</button>
+            </div>
+          </div>
+        </section>
       </main>
     </div>
     <!-- Mobile-only compact taskbar fallback pill -->
@@ -291,6 +459,55 @@
       </div>
       <div id="uploadQueueList" class="vp-popover-body upq-list"></div>
     </div>
+
+    <!-- Quick Download Popover (click-outside closes) -->
+    <div id="quickDownloadPopover" class="vp-popover quick-dl-popover" role="dialog" aria-label="빠른 다운로드" hidden>
+      <div class="vp-popover-head">
+        <span class="vp-popover-title">다운로드</span>
+        <div class="quick-dl-head-right">
+          <button id="quickDlOpenTabBtn" type="button" class="btn-ghost tiny">세부 옵션</button>
+          <button id="quickDlCloseBtn" type="button" class="icon-btn tiny" aria-label="닫기"><svg><use href="#i-x"/></svg></button>
+        </div>
+      </div>
+      <div class="vp-popover-body quick-dl-body">
+        <div class="quick-dl-url-row">
+          <input id="quickDlUrl" type="url" placeholder="https://..." autocomplete="off" />
+          <button id="quickDlPasteBtn" type="button" class="btn-ghost tiny">붙여넣기</button>
+        </div>
+        <div class="quick-dl-label">형식</div>
+        <div class="quick-dl-presets">
+          <button type="button" class="quick-dl-preset" data-dl-preset="best"><strong>영상 · 최고</strong><span>원본 화질</span></button>
+          <button type="button" class="quick-dl-preset active" data-dl-preset="1080p"><strong>영상 · 1080p</strong><span>MP4</span></button>
+          <button type="button" class="quick-dl-preset" data-dl-preset="720p"><strong>영상 · 720p</strong><span>MP4 · 가벼움</span></button>
+          <button type="button" class="quick-dl-preset" data-dl-preset="mp3"><strong>음악 · MP3</strong><span>오디오</span></button>
+        </div>
+        <label class="quick-dl-col-field">
+          <span>컬렉션 (선택)</span>
+          <select id="quickDlCollection" class="minimal-select full">
+            <option value="">다운로드 (기본)</option>
+          </select>
+        </label>
+        <p class="dl-free-hint compact">같은 링크도 화질·MP3 다르게 자유 저장</p>
+      </div>
+      <div class="vp-popover-foot">
+        <span id="quickDlQuotaHint" class="quick-dl-quota"></span>
+        <button id="quickDlStartBtn" type="button" class="btn-accent compact">다운로드 시작</button>
+      </div>
+    </div>
+
+    <!-- Bottom-Right Live Download Dock -->
+    <div id="downloadDock" class="dl-dock" hidden>
+      <div class="dl-dock-head">
+        <button id="downloadDockOpenBtn" type="button" class="dl-dock-head-btn">
+          <svg><use href="#i-download"/></svg>
+          <span>다운로드 진행</span>
+          <span id="downloadDockCount" class="dl-dock-count"></span>
+        </button>
+        <button id="downloadDockDismissBtn" type="button" class="icon-btn tiny" aria-label="접기"><svg><use href="#i-x"/></svg></button>
+      </div>
+      <div id="downloadDockList" class="dl-dock-list"></div>
+    </div>
+
 
   </div>
 
@@ -431,6 +648,11 @@
       <div id="qlVideoStage" class="ql-stage ql-video-stage" hidden>
         <div id="qlVideoViewport" class="ql-viewport">
           <video id="qlVideoEl" class="ql-video-el" playsinline preload="metadata"></video>
+          <div id="qlAudioCover" class="ql-audio-cover" hidden>
+            <div id="qlAudioArt" class="ql-audio-art"><svg><use href="#i-music"/></svg></div>
+            <div id="qlAudioTitle" class="ql-audio-title"></div>
+            <div id="qlAudioCodec" class="ql-audio-codec"></div>
+          </div>
           <!-- Zero-Flicker 4-Panel GPU Crop Overlay -->
           <div id="edCropOverlay" class="ed-crop-overlay" hidden>
             <div class="crop-mask crop-mask-t"></div>
@@ -677,6 +899,8 @@
   <script defer src="/static/jobs.js"></script>
   <script defer src="/static/quicklook.js"></script>
   <script defer src="/static/views.js"></script>
+  <script defer src="/static/downloads.js"></script>
+  <script defer src="/static/admin.js"></script>
   <script defer src="/static/app.js"></script>
 </body>
 </html>

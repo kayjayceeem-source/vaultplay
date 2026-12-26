@@ -364,5 +364,42 @@
         method: "POST",
       });
     },
+
+    // v1.0.0: URL Downloads
+    listDownloads: function () {
+      return request("/api/downloads");
+    },
+    createDownload: function (payload) {
+      return request("/api/downloads", { method: "POST", body: payload });
+    },
+    cancelDownload: function (id) {
+      return request("/api/downloads/" + encodeURIComponent(id) + "/cancel", { method: "POST" });
+    },
+    retryDownload: function (id) {
+      return request("/api/downloads/" + encodeURIComponent(id) + "/retry", { method: "POST" });
+    },
+    deleteDownload: function (id) {
+      return request("/api/downloads/" + encodeURIComponent(id), { method: "DELETE" });
+    },
+
+    // v1.0.0: Admin multi-user, quotas & yt-dlp engine
+    getAdminOverview: function () {
+      return request("/api/admin/overview");
+    },
+    createAdminUser: function (payload) {
+      return request("/api/admin/users", { method: "POST", body: payload });
+    },
+    patchAdminUser: function (uid, payload) {
+      return request("/api/admin/users/" + encodeURIComponent(uid), { method: "PATCH", body: payload });
+    },
+    patchAdminSettings: function (payload) {
+      return request("/api/admin/settings", { method: "PATCH", body: payload });
+    },
+    getAdminYtdlp: function () {
+      return request("/api/admin/ytdlp");
+    },
+    updateAdminYtdlp: function () {
+      return request("/api/admin/ytdlp/update", { method: "POST" });
+    },
   };
 })();

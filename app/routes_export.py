@@ -19,6 +19,7 @@ from .auth import AuthenticatedUser, require_user
 from .config import make_private_tempdir
 from .crypto import decrypt_range, read_header
 from .db import db_conn
+from .quotas import enforce_user_quota
 from .photo_edit import ImageTooLargeError
 from .ingest import (
     ALLOWED_EXTS,
@@ -329,6 +330,16 @@ async def upload_media(
 
     if _declared_length_exceeds(request, limit):
         return _too_large_response()
+    # Up-front per-user storage quota check using declared Content-Length when available.
+    raw_len = request.headers.get("content-length")
+    declared_bytes = 0
+    if raw_len:
+        try:
+            declared_bytes = max(0, int(raw_len.strip()))
+        except ValueError:
+            declared_bytes = 0
+    with db_conn(settings.db_path) as con:
+        enforce_user_quota(con, user.id, declared_bytes)
 
     # v0.2.6 collection-as-folder: validate the target before reading the body so
     # a bad target never leaves a stored upload behind. Unknown and other users'
@@ -359,7 +370,7 @@ async def upload_media(
         if ext not in ALLOWED_EXTS:
             raise HTTPException(
                 status_code=400,
-                detail="지원하지 않는 파일 형식입니다. (.mp4, .mkv, .webm, .mov, .m4v, .jpg, .jpeg, .png, .webp)",
+                detail="지원하지 않는 파일 형식입니다. (.mp4, .mkv, .webm, .mov, .m4v, .jpg, .jpeg, .png, .webp, .mp3, .m4a, .opus, .flac, .wav, .ogg)",
             )
         total_bytes = sink.total_bytes
         if total_bytes <= 0:
@@ -403,6 +414,10 @@ async def upload_media(
                 },
                 headers=NO_STORE_HEADERS,
             )
+
+        # Enforce exact user storage quota before encrypting a new (non-duplicate) file.
+        with db_conn(settings.db_path) as con:
+            enforce_user_quota(con, user.id, total_bytes)
 
         filed: dict[str, Any] = {}
 

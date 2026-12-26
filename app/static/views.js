@@ -47,13 +47,14 @@
     gridEl.textContent = "";
 
     items.forEach(function (item, idx) {
-      var w = Number(item.width) || 16;
-      var h = Number(item.height) || 9;
+      var isAudio = item.media_kind === "audio" || String(item.mime_type || "").indexOf("audio/") === 0;
+      var w = isAudio ? 16 : (Number(item.width) || 16);
+      var h = isAudio ? 10 : (Number(item.height) || 9);
       var ar = w / Math.max(1, h);
-      var isPortrait = h > w && w > 0;
+      var isPortrait = !isAudio && h > w && w > 0;
 
       var card = document.createElement("article");
-      card.className = "media-card" + (isPortrait ? " portrait" : "") + (selectedIds.has(item.id) ? " selected" : "");
+      card.className = "media-card" + (isPortrait ? " portrait" : "") + (isAudio ? " is-audio" : "") + (selectedIds.has(item.id) ? " selected" : "");
       card.setAttribute("data-media-id", item.id);
       card.setAttribute("data-index", String(idx));
       card.setAttribute("data-ar", ar.toFixed(4));
@@ -61,13 +62,24 @@
       var wrap = document.createElement("div");
       wrap.className = "media-thumb-wrap";
 
-      var img = document.createElement("img");
-      img.className = "media-thumb-img";
-      img.loading = "lazy";
-      img.decoding = "async";
-      img.alt = item.title || "";
-      img.src = item.thumb_url + (item.thumb_rev ? ("?r=" + encodeURIComponent(item.thumb_rev)) : "");
-      wrap.appendChild(img);
+      if (isAudio && !item.thumb_url) {
+        var tile = document.createElement("div");
+        tile.className = "audio-card-tile";
+        tile.innerHTML = '<svg><use href="#i-music"/></svg>';
+        var extLbl = document.createElement("span");
+        extLbl.className = "audio-tile-ext";
+        extLbl.textContent = (String(item.codec || "MP3").toUpperCase()).slice(0, 6);
+        tile.appendChild(extLbl);
+        wrap.appendChild(tile);
+      } else {
+        var img = document.createElement("img");
+        img.className = "media-thumb-img";
+        img.loading = "lazy";
+        img.decoding = "async";
+        img.alt = item.title || "";
+        img.src = (item.thumb_url || "") + (item.thumb_rev ? ("?r=" + encodeURIComponent(item.thumb_rev)) : "");
+        wrap.appendChild(img);
+      }
 
       // Encrypted moving MP4 preview video (bounded to 1 active at a time)
       var hoverTimer = 0;
@@ -157,6 +169,7 @@
         });
         acts.appendChild(favBtn);
 
+        if (!isAudio) {
         var editBtn = document.createElement("button");
         editBtn.type = "button";
         editBtn.className = "card-act-btn";
@@ -167,6 +180,7 @@
           if (typeof opts.onOpenEdit === "function") opts.onOpenEdit(item);
         });
         acts.appendChild(editBtn);
+        }
 
         var dlLink = document.createElement("a");
         dlLink.className = "card-act-btn";
@@ -195,6 +209,12 @@
         badges.appendChild(qPill);
       }
       var isPhoto = item.media_kind === "photo" || String(item.mime_type || "").indexOf("image/") === 0;
+      if (isAudio) {
+        var audPill = document.createElement("span");
+        audPill.className = "card-badge audio-pill";
+        audPill.textContent = String(item.codec || "MP3").toUpperCase();
+        badges.appendChild(audPill);
+      }
       var durPill = document.createElement("span");
       durPill.className = "card-badge" + (isPhoto ? " photo-pill" : "");
       durPill.textContent = isPhoto ? "사진" : fmtDur(item.duration_sec);

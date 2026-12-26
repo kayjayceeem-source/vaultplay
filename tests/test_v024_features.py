@@ -222,7 +222,7 @@ def test_multi_toggle_filters_or_within_and_across_and_422(vp_env, tmp_path: Pat
         assert rs.status_code == 200, s
 
     # Strict allow-list 422 on invalid tokens or invalid sort
-    assert client.get("/api/media?kinds=audio").status_code == 422
+    assert client.get("/api/media?kinds=bogus").status_code == 422
     assert client.get("/api/media?orientations=diagonal").status_code == 422
     assert client.get("/api/media?qualities=8k").status_code == 422
     assert client.get("/api/media?states=deleted").status_code == 422

@@ -14,13 +14,16 @@ from fastapi.responses import HTMLResponse, Response
 
 from . import __version__
 from .auth import SecurityHeadersMiddleware, configure_verify_concurrency, read_session_token
-from .config import Settings, ensure_tmp_dir, purge_stale_temp
+from .config import APP_NAME, Settings, ensure_tmp_dir, purge_stale_temp
 from .crypto import load_master_key
 from .db import init_db
+from .downloader import DownloadWorker
 from .editor import EditWorker
 from .ingest import IngestWorker
 from .proxy import ProxyWorker
+from .routes_admin import router as admin_router
 from .routes_auth import router as auth_router
+from .routes_downloads import router as downloads_router
 from .routes_edit import router as edit_router
 from .routes_export import router as export_router
 from .routes_extras import router as extras_router
@@ -50,12 +53,14 @@ def create_app(
     worker = IngestWorker(cfg, key)
     edit_worker = EditWorker(cfg, key)
     proxy_worker = ProxyWorker(cfg, key)
+    download_worker = DownloadWorker(cfg, key)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         # L2: drop plaintext vp-* leftovers from a previous crash before work starts.
         purge_stale_temp(cfg)
         edit_worker.start()
+        download_worker.start()
         if cfg.enable_worker:
             worker.start()
             proxy_worker.start()
@@ -64,10 +69,11 @@ def create_app(
         finally:
             worker.stop()
             proxy_worker.stop()
+            download_worker.stop()
             edit_worker.stop()
 
     app = FastAPI(
-        title="VaultPlay",
+        title=APP_NAME,
         version=__version__,
         docs_url=None,
         redoc_url=None,
@@ -79,6 +85,7 @@ def create_app(
     app.state.ingest_worker = worker
     app.state.edit_worker = edit_worker
     app.state.proxy_worker = proxy_worker
+    app.state.download_worker = download_worker
     # Cache-busting token for /static URLs; recomputed on each process start.
     asset_token = compute_asset_token(STATIC_DIR, __version__) if STATIC_DIR.exists() else __version__
     app.state.asset_token = asset_token
@@ -113,6 +120,8 @@ def create_app(
     app.include_router(edit_router)
     app.include_router(export_router)
     app.include_router(extras_router)
+    app.include_router(downloads_router)
+    app.include_router(admin_router)
 
     if STATIC_DIR.exists():
         app.mount(

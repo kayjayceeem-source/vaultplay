@@ -49,6 +49,13 @@
   var framesGalleryGrid = document.getElementById("framesGalleryGrid");
   var collectionsEmpty = document.getElementById("collectionsEmpty");
 
+  var downloadsView = document.getElementById("downloadsView");
+  var adminView = document.getElementById("adminView");
+  var adminNavBtn = document.getElementById("adminNavBtn");
+  var sidebarQuotaBox = document.getElementById("sidebarQuotaBox");
+  var sidebarQuotaUser = document.getElementById("sidebarQuotaUser");
+  var sidebarQuotaText = document.getElementById("sidebarQuotaText");
+  var sidebarQuotaFill = document.getElementById("sidebarQuotaFill");
   var jobsView = document.getElementById("jobsView");
   var trashView = document.getElementById("trashView");
   var trashGrid = document.getElementById("trashGrid");
@@ -737,6 +744,7 @@
       if (state.view === "collections") viewTitle.textContent = newName;
     }
     renderSidebarCollections();
+    if (downloader) downloader.syncCollections(state.collections);
     if (state.view === "collections" && !state.activeCollection && !collectionsGrid.hidden) {
       renderCollectionsGridNow();
     }
@@ -1031,6 +1039,64 @@
     }).catch(function () {});
   }
 
+  function renderSidebarQuota() {
+    if (!sidebarQuotaBox) return;
+    var u = state.user;
+    if (!u) { sidebarQuotaBox.hidden = true; return; }
+    sidebarQuotaBox.hidden = false;
+    if (sidebarQuotaUser) sidebarQuotaUser.textContent = u.username || "";
+    var used = u.used_bytes || 0;
+    var lim = u.effective_quota_bytes;
+    if (lim && lim > 0) {
+      if (sidebarQuotaText) sidebarQuotaText.textContent = window.VP_UI.formatBytes(used) + " / " + window.VP_UI.formatBytes(lim);
+      if (sidebarQuotaFill) sidebarQuotaFill.style.width = Math.max(2, Math.min(100, Math.round((used / lim) * 100))) + "%";
+    } else {
+      if (sidebarQuotaText) sidebarQuotaText.textContent = window.VP_UI.formatBytes(used) + " · 무제한";
+      if (sidebarQuotaFill) sidebarQuotaFill.style.width = "100%";
+    }
+  }
+
+  function refreshUserQuota() {
+    return window.VP_API.me().then(function (data) {
+      if (data && data.user) {
+        state.user = data.user;
+        renderSidebarQuota();
+        if (downloader) downloader.renderAll();
+      }
+    }).catch(function () {});
+  }
+
+  function openCustomModal(contentEl) {
+    modalCard.textContent = "";
+    modalCard.appendChild(contentEl);
+    modalLayer.hidden = false;
+  }
+
+  var downloader = window.VP_DOWNLOADS ? window.VP_DOWNLOADS.createDownloader({
+    getUser: function () { return state.user; },
+    getView: function () { return state.view; },
+    onToast: showToast,
+    onOpenDownloadsTab: function () { switchView("downloads"); },
+    onOpenMediaId: function (mediaId) {
+      window.VP_API.getMedia(mediaId).then(function (item) {
+        if (item) openMediaItem(item);
+      }).catch(function () { switchView("library"); });
+    },
+    onDownloadCompleted: function () {
+      refreshUserQuota();
+      refreshSidebarCollections();
+      if (state.view === "library") loadMediaView();
+    },
+  }) : null;
+
+  var adminPanel = window.VP_ADMIN ? window.VP_ADMIN.createAdminPanel({
+    getUser: function () { return state.user; },
+    onToast: showToast,
+    openModal: openCustomModal,
+    closeModal: closeModal,
+    onQuotaChanged: refreshUserQuota,
+  }) : null;
+
   function switchView(nextView) {
     state.view = nextView;
     if (window.VP_VIEWS.clearHoverPreviews) window.VP_VIEWS.clearHoverPreviews();
@@ -1038,7 +1104,7 @@
     clearSelection();
     closeMobileSidebar();
 
-    document.querySelectorAll(".sidebar-nav .nav-item").forEach(function (btn) {
+    document.querySelectorAll(".sidebar .nav-item[data-view]").forEach(function (btn) {
       var isAct = btn.getAttribute("data-view") === nextView;
       btn.classList.toggle("active", isAct);
       if (isAct) btn.setAttribute("aria-current", "page");
@@ -1047,6 +1113,8 @@
 
     libraryView.hidden = !(nextView === "library" || nextView === "edited");
     collectionsView.hidden = nextView !== "collections";
+    if (downloadsView) downloadsView.hidden = nextView !== "downloads";
+    if (adminView) adminView.hidden = nextView !== "admin";
     jobsView.hidden = nextView !== "jobs";
     trashView.hidden = nextView !== "trash";
     filterBar.hidden = !(nextView === "library" || nextView === "edited");
@@ -1069,6 +1137,14 @@
       viewTitle.textContent = "작업";
       jobsMgr.syncEditJobs();
       jobsMgr.renderView();
+    } else if (nextView === "downloads") {
+      viewTitle.textContent = "다운로드";
+      viewCount.textContent = "";
+      if (downloader) downloader.refresh();
+    } else if (nextView === "admin") {
+      viewTitle.textContent = "관리자 설정";
+      viewCount.textContent = "";
+      if (adminPanel) adminPanel.refresh();
     } else if (nextView === "trash") {
       viewTitle.textContent = "휴지통";
       loadTrashView();
@@ -1076,7 +1152,7 @@
   }
 
   // ===== UI EVENT BINDINGS =====
-  document.querySelectorAll(".sidebar-nav .nav-item").forEach(function (btn) {
+  document.querySelectorAll(".sidebar .nav-item[data-view]").forEach(function (btn) {
     btn.addEventListener("click", function () {
       switchView(btn.getAttribute("data-view"));
     });
@@ -1084,13 +1160,21 @@
 
   document.querySelectorAll("[data-filter-kind]").forEach(function (btn) {
     btn.addEventListener("click", function () {
-      state.filterKind = "all";
+      var k = btn.getAttribute("data-filter-kind") || "all";
+      state.filterKind = k;
       state.keywordQuery = "";
-      state.sort = "newest";
-      if (sortSelect) sortSelect.value = "newest";
-      if (filterDropdown) filterDropdown.reset(false);
-      state.filters = window.VP_FILTERS.emptyState();
-      syncFilterChipStates();
+      if (k === "all") {
+        state.sort = "newest";
+        if (sortSelect) sortSelect.value = "newest";
+        if (filterDropdown) filterDropdown.reset(false);
+        state.filters = window.VP_FILTERS.emptyState();
+      } else {
+        state.filters = Object.assign(window.VP_FILTERS.emptyState(), { kinds: [k], sort: state.sort || "newest" });
+        if (filterDropdown) filterDropdown.reset(false);
+      }
+      document.querySelectorAll("[data-filter-kind]").forEach(function (b) {
+        b.classList.toggle("active", b.getAttribute("data-filter-kind") === k);
+      });
       loadMediaView();
     });
   });
@@ -1286,6 +1370,7 @@
   }
 
   function refreshAfterUploads() {
+    refreshUserQuota();
     refreshSidebarCollections().then(function () {
       if (state.view === "collections" && !state.activeCollection) {
         loadCollectionsView();
@@ -1370,6 +1455,10 @@
     if (window.VP_VIEWS.clearHoverPreviews) window.VP_VIEWS.clearHoverPreviews();
     quickLook.clearSession();
     jobsMgr.clearSession();
+    if (downloader) downloader.clearSession();
+    if (adminPanel) adminPanel.clearSession();
+    if (adminNavBtn) adminNavBtn.hidden = true;
+    if (sidebarQuotaBox) sidebarQuotaBox.hidden = true;
     state.user = null;
     state.items = [];
     state.trashItems = [];
@@ -1407,6 +1496,9 @@
     syncThemeUi();
     loadKeywords();
     refreshSidebarCollections();
+    if (adminNavBtn) adminNavBtn.hidden = !(user && user.is_admin);
+    renderSidebarQuota();
+    if (downloader) downloader.refresh();
     jobsMgr.syncEditJobs();
     switchView("library");
   }

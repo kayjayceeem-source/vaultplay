@@ -165,6 +165,10 @@
     var videoStage = document.getElementById("qlVideoStage");
     var videoViewport = document.getElementById("qlVideoViewport");
     var videoEl = document.getElementById("qlVideoEl");
+    var qlAudioCover = document.getElementById("qlAudioCover");
+    var qlAudioArt = document.getElementById("qlAudioArt");
+    var qlAudioTitle = document.getElementById("qlAudioTitle");
+    var qlAudioCodec = document.getElementById("qlAudioCodec");
     var bufferingEl = document.getElementById("qlVideoBuffering");
     var videoTitle = document.getElementById("qlVideoTitle");
     var videoMeta = document.getElementById("qlVideoMeta");
@@ -747,8 +751,30 @@
       videoStage.hidden = false;
       overlay.hidden = false;
 
+      var isAudio = media.media_kind === "audio" || String(media.mime_type || "").indexOf("audio/") === 0;
+      overlay.classList.toggle("audio-mode", isAudio);
+      if (qlAudioCover) {
+        qlAudioCover.hidden = !isAudio;
+        if (isAudio) {
+          if (qlAudioTitle) qlAudioTitle.textContent = media.title || "";
+          if (qlAudioCodec) qlAudioCodec.textContent = [String(media.codec || "MP3").toUpperCase(), fmtSec(media.duration_sec)].filter(Boolean).join(" · ");
+          if (qlAudioArt) {
+            qlAudioArt.textContent = "";
+            if (media.thumb_url) {
+              var aImg = document.createElement("img");
+              aImg.src = media.thumb_url + (media.thumb_rev ? ("?r=" + encodeURIComponent(media.thumb_rev)) : "");
+              aImg.alt = "";
+              qlAudioArt.appendChild(aImg);
+            } else {
+              qlAudioArt.innerHTML = '<svg><use href="#i-music"/></svg>';
+            }
+          }
+        }
+      }
       videoTitle.textContent = media.title || "";
-      var resLabel = media.height >= 2160 ? "4K" : (media.height >= 1080 ? "1080p" : (media.height ? media.height + "p" : ""));
+      var resLabel = isAudio
+        ? String(media.codec || "MP3").toUpperCase()
+        : (media.height >= 2160 ? "4K" : (media.height >= 1080 ? "1080p" : (media.height ? media.height + "p" : "")));
       videoMeta.textContent = [resLabel, fmtSec(media.duration_sec)].filter(Boolean).join(" · ");
       if (videoDownload) videoDownload.href = media.download_url || ("/api/media/" + encodeURIComponent(media.id) + "/download");
       updateQualityBtn();
@@ -809,6 +835,8 @@
       photoCropActive = false;
       floatingEditing = false;
       overlay.classList.remove("editing-mode");
+      overlay.classList.remove("audio-mode");
+      if (qlAudioCover) qlAudioCover.hidden = true;
     }
 
     // ===== UNIFIED FLOATING / RESIZABLE ASPECT-LOCKED MINI-PLAYER =====

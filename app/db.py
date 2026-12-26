@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS users (
     username TEXT NOT NULL UNIQUE,
     password_hash TEXT NOT NULL,
     is_admin INTEGER NOT NULL DEFAULT 0,
+    is_active INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL
 );
 
@@ -174,6 +175,39 @@ CREATE TABLE IF NOT EXISTS video_frames (
 );
 CREATE INDEX IF NOT EXISTS idx_video_frames_media
     ON video_frames(media_id, created_at DESC);
+CREATE TABLE IF NOT EXISTS user_quotas (
+    user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    quota_bytes INTEGER,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS download_jobs (
+    id TEXT PRIMARY KEY,
+    owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    url TEXT NOT NULL,
+    preset TEXT NOT NULL DEFAULT 'best',
+    options_json TEXT NOT NULL DEFAULT '{}',
+    collection_id TEXT REFERENCES collections(id) ON DELETE SET NULL,
+    status TEXT NOT NULL DEFAULT 'queued'
+        CHECK(status IN ('queued', 'downloading', 'ingesting', 'done', 'failed', 'canceled')),
+    progress_pct REAL NOT NULL DEFAULT 0,
+    speed_text TEXT NOT NULL DEFAULT '',
+    eta_text TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL DEFAULT '',
+    format_label TEXT NOT NULL DEFAULT '',
+    media_ids_json TEXT NOT NULL DEFAULT '[]',
+    error_message TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_download_jobs_owner_created
+    ON download_jobs(owner_id, created_at DESC);
+
 """
 
 
@@ -333,6 +367,13 @@ def _ensure_source_sha256_unique_index(con: sqlite3.Connection) -> None:
 
 def _migrate_schema(con: sqlite3.Connection) -> None:
     """Apply non-destructive idempotent migrations for pre-v0.2.0 databases."""
+    user_cols = {
+        str(r["name"])
+        for r in con.execute("PRAGMA table_info(users)").fetchall()
+    }
+    if "is_active" not in user_cols:
+        con.execute("ALTER TABLE users ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1")
+
     cols = {
         str(r["name"])
         for r in con.execute("PRAGMA table_info(media_items)").fetchall()

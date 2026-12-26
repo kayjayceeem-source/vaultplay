@@ -10,6 +10,7 @@
       options: [
         { id: "video", label: "영상" },
         { id: "photo", label: "사진" },
+        { id: "audio", label: "음악" },
       ],
     },
     {
