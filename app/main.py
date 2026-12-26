@@ -1,21 +1,21 @@
-"""FastAPI application factory and entrypoint for VaultPlay."""
+"""FastAPI application factory and entrypoint for KeepPlay."""
 
 from __future__ import annotations
 
 import math
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 
 from . import __version__
 from .auth import SecurityHeadersMiddleware, configure_verify_concurrency, read_session_token
 from .config import APP_NAME, Settings, ensure_tmp_dir, purge_stale_temp
-from .crypto import load_master_key
+from .crypto import resolve_master_key
 from .db import init_db
 from .downloader import DownloadWorker
 from .editor import EditWorker
@@ -29,44 +29,62 @@ from .routes_export import router as export_router
 from .routes_extras import router as extras_router
 from .routes_library import router as library_router
 from .routes_media import router as media_router
+from .routes_system import router as system_router
+from .semantic_search import SemanticSearchService
 from .static_assets import VersionedStaticFiles, compute_asset_token, inject_asset_token
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+_UNLOCK_ALLOWED_PREFIXES = (
+    "/healthz",
+    "/favicon.ico",
+    "/static/",
+    "/api/system/unlock-status",
+    "/api/system/unlock",
+)
 
 
 def create_app(
     settings: Settings | None = None,
     master_key: bytes | None = None,
 ) -> FastAPI:
-    """Create a configured, self-contained VaultPlay FastAPI app."""
+    """Create a configured, self-contained KeepPlay FastAPI app."""
     cfg = settings or Settings.from_env()
-    key = master_key if master_key is not None else load_master_key(
-        key_file=cfg.key_file,
-        key_b64=cfg.key_b64,
-    )
     cfg.inbox_dir.mkdir(parents=True, exist_ok=True)
     cfg.vault_dir.mkdir(parents=True, exist_ok=True)
     ensure_tmp_dir(cfg)
     init_db(cfg.db_path)
     configure_verify_concurrency(cfg.argon2_max_concurrency)
 
-    worker = IngestWorker(cfg, key)
-    edit_worker = EditWorker(cfg, key)
-    proxy_worker = ProxyWorker(cfg, key)
+    if master_key is not None:
+        key: bytes | None = master_key
+        key_mode = "explicit"
+        key_path = cfg.key_file
+    else:
+        key, key_mode, key_path = resolve_master_key(cfg)
+
+    vault_locked = key is None
+
+    worker = IngestWorker(cfg, key)  # type: ignore[arg-type]
+    edit_worker = EditWorker(cfg, key)  # type: ignore[arg-type]
+    proxy_worker = ProxyWorker(cfg, key)  # type: ignore[arg-type]
     download_worker = DownloadWorker(cfg, key)
+    semantic_service = SemanticSearchService(cfg, key)
+    download_worker.set_on_media_ingested(lambda _mid, _uid: semantic_service.notify())
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
-        # L2: drop plaintext vp-* leftovers from a previous crash before work starts.
         purge_stale_temp(cfg)
         edit_worker.start()
         download_worker.start()
-        if cfg.enable_worker:
+        if cfg.enable_worker and not _app.state.vault_locked:
             worker.start()
             proxy_worker.start()
+            semantic_service.start()
         try:
             yield
         finally:
+            semantic_service.stop()
             worker.stop()
             proxy_worker.stop()
             download_worker.stop()
@@ -82,20 +100,34 @@ def create_app(
     )
     app.state.settings = cfg
     app.state.master_key = key
+    app.state.vault_locked = vault_locked
+    app.state.key_mode = key_mode
+    app.state.key_path = key_path
+    app.state.started_at = time.monotonic()
     app.state.ingest_worker = worker
     app.state.edit_worker = edit_worker
     app.state.proxy_worker = proxy_worker
     app.state.download_worker = download_worker
-    # Cache-busting token for /static URLs; recomputed on each process start.
+    app.state.semantic_service = semantic_service
     asset_token = compute_asset_token(STATIC_DIR, __version__) if STATIC_DIR.exists() else __version__
     app.state.asset_token = asset_token
+
+    @app.middleware("http")
+    async def _vault_lock_guard(request: Request, call_next):
+        if getattr(request.app.state, "vault_locked", False):
+            path = request.url.path
+            if path != "/" and not any(path.startswith(p) for p in _UNLOCK_ALLOWED_PREFIXES):
+                return JSONResponse(
+                    status_code=503,
+                    content={"detail": "Vault is locked"},
+                    headers={"Cache-Control": "private, no-store"},
+                )
+        return await call_next(request)
 
     app.add_middleware(SecurityHeadersMiddleware)
 
     @app.exception_handler(RequestValidationError)
     async def _validation_error(_request: Request, exc: RequestValidationError) -> JSONResponse:
-        # L3: error details echo the rejected input; NaN/Infinity are not valid
-        # JSON, so stringify them instead of failing with a 500.
         errors = jsonable_encoder(exc.errors())
 
         def _scrub(value):
@@ -111,9 +143,9 @@ def create_app(
 
     @app.get("/healthz")
     def healthz() -> dict:
-        # Minimal unauthenticated health check: no paths, counts, or secrets.
         return {"ok": True, "version": __version__}
 
+    app.include_router(system_router)
     app.include_router(auth_router)
     app.include_router(media_router)
     app.include_router(library_router)
@@ -143,7 +175,6 @@ def create_app(
         html = inject_asset_token(html, asset_token)
         headers = {"Cache-Control": "private, no-store"}
         if request.method.upper() == "HEAD":
-            # HEAD / mirrors GET headers without a body (was 405).
             return Response(status_code=200, media_type="text/html; charset=utf-8", headers=headers)
         return HTMLResponse(content=html, headers=headers)
 

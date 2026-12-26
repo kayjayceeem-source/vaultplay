@@ -1,4 +1,4 @@
-"""Plug-and-replace yt-dlp download engine, SSRF guard, and verify-before-activate updater.
+"""Plug-and-replace yt-dlp download engine, SSRF guard, smart YouTube pacing, and verify-before-activate updater.
 
 All yt-dlp interaction lives behind this module. yt-dlp always runs in an isolated
 subprocess (preferring /opt/vaultplay/ytdlp-venv/bin/python) with shell=False.
@@ -33,6 +33,20 @@ from fastapi import HTTPException
 from .auth import utc_now_iso
 from .config import Settings, make_private_tempdir
 from .db import db_conn
+from .downloader_options import (
+    HEIGHT_BY_PRESET,
+    VALID_AUDIO_BITRATES,
+    VALID_CONTAINERS,
+    VALID_PRESETS,
+    VALID_SPONSORBLOCK,
+    VALID_VIDEO_CODECS,
+    detect_url_kind,
+    format_label_for,
+    is_youtube_url,
+    materialize_user_cookies,
+    normalize_options,
+    parse_safe_extra_flags,
+)
 from .ingest import (
     ALLOWED_EXTS,
     IGNORED_SUFFIXES,
@@ -59,19 +73,30 @@ logger = logging.getLogger("vaultplay.downloader")
 DEFAULT_ISOLATED_YTDLP_PYTHON = Path("/opt/vaultplay/ytdlp-venv/bin/python")
 DOWNLOAD_COLLECTION_NAME = "다운로드"
 
-VALID_PRESETS = ("best", "1080p", "720p", "mp3")
-VALID_AUDIO_BITRATES = ("320k", "192k", "128k")
-VALID_CONTAINERS = ("auto", "mp4")
+SETTING_DL_MAX_GLOBAL = "download_max_concurrent_global"
+SETTING_DL_MAX_PER_USER = "download_max_concurrent_per_user"
+SETTING_INGEST_MAX = "ingest_max_concurrent"
+
+DEFAULT_DL_MAX_GLOBAL = 2
+DEFAULT_DL_MAX_PER_USER = 1
+DEFAULT_INGEST_MAX = 2
 
 _PROGRESS_RE = re.compile(
-    r"[download]s+(d+(?:.d+)?)%"
-    r"(?:.*?sats+(S+))?"
-    r"(?:.*?sETAs+(S+))?"
+    r"\[download\]\s+(\d+(?:\.\d+)?)%"
+    r"(?:.*?\sat\s+(\S+))?"
+    r"(?:.*?\sETA\s+(\S+))?"
 )
-_DEST_RE = re.compile(r"[(?:download|ExtractAudio|Merger)]s+Destination:s+(.+)")
+_DEST_RE = re.compile(r"\[(?:download|ExtractAudio|Merger)\]\s+Destination:\s+(.+)")
 
 _FORBIDDEN_HOSTNAMES = frozenset({"localhost", "localhost.localdomain", "ip6-localhost", "ip6-loopback"})
 
+_RATE_LIMIT_MARKERS = (
+    "http error 429",
+    "too many requests",
+    "sign in to confirm",
+    "rate-limited",
+    "rate limit",
+)
 
 class URLValidationError(ValueError):
     """Raised when a download URL fails scheme, syntax, or SSRF checks."""
@@ -146,31 +171,6 @@ def validate_download_url(
     return url
 
 
-def normalize_options(preset: str, options: dict[str, Any] | None) -> dict[str, Any]:
-    raw = options or {}
-    audio_bitrate = str(raw.get("audio_bitrate") or "192k").strip().lower()
-    if audio_bitrate not in VALID_AUDIO_BITRATES:
-        audio_bitrate = "192k"
-    container = str(raw.get("container") or "auto").strip().lower()
-    if container not in VALID_CONTAINERS:
-        container = "auto"
-    allow_playlist = bool(raw.get("allow_playlist", False))
-    return {
-        "audio_bitrate": audio_bitrate,
-        "container": container,
-        "allow_playlist": allow_playlist,
-    }
-
-
-def format_label_for(preset: str, options: dict[str, Any]) -> str:
-    if preset == "mp3":
-        return f"MP3 {options.get('audio_bitrate', '192k')}"
-    c = " MP4" if options.get("container") == "mp4" else ""
-    if preset == "1080p":
-        return f"1080p{c or ' 영상'}"
-    if preset == "720p":
-        return f"720p{c or ' 영상'}"
-    return f"최고 화질{c}"
 
 
 def resolve_ytdlp_python(settings: Settings) -> tuple[Path, bool]:
@@ -188,16 +188,37 @@ def resolve_ytdlp_python(settings: Settings) -> tuple[Path, bool]:
     return Path(sys.executable), False
 
 
+def _codec_filter_clause(video_codec: str) -> str:
+    if video_codec == "h264":
+        return "[vcodec^=avc1]"
+    if video_codec == "vp9":
+        return "[vcodec^=vp9]"
+    if video_codec == "av1":
+        return "[vcodec^=av01]"
+    return ""
+
+
+def _is_rate_limit_error(text: str) -> bool:
+    low = (text or "").lower()
+    return any(marker in low for marker in _RATE_LIMIT_MARKERS)
+
+
 def build_ytdlp_command(
     python_path: Path,
     url: str,
     out_dir: Path,
     preset: str,
     options: dict[str, Any],
+    *,
+    cookies_path: Path | None = None,
+    smart_pacing_sleep: bool = False,
 ) -> list[str]:
     """Build hardened yt-dlp argv list (shell=False, no --download-archive)."""
     opts = normalize_options(preset, options)
-    out_tpl = str(out_dir / "%(title).120B [%(id)s].%(ext)s")
+    prefix = opts.get("filename_prefix") or ""
+    tpl_name = f"{prefix} - %(title).110B [%(id)s].%(ext)s" if prefix else "%(title).120B [%(id)s].%(ext)s"
+    out_tpl = str(out_dir / tpl_name)
+
     cmd = [
         str(python_path),
         "-m",
@@ -212,8 +233,11 @@ def build_ytdlp_command(
         "-o",
         out_tpl,
     ]
+
     if opts["allow_playlist"]:
-        cmd.extend(["--yes-playlist", "--playlist-end", "50"])
+        cmd.extend(["--yes-playlist", "--playlist-end", str(opts["max_items"])])
+        if opts["playlist_items"]:
+            cmd.extend(["--playlist-items", opts["playlist_items"]])
     else:
         cmd.append("--no-playlist")
 
@@ -224,18 +248,55 @@ def build_ytdlp_command(
             "mp3",
             "--audio-quality",
             opts["audio_bitrate"],
-            "--add-metadata",
         ])
+        if opts["embed_metadata"]:
+            cmd.append("--add-metadata")
+    elif preset == "audio_best":
+        cmd.extend(["-f", "ba/best"])
+        if opts["embed_metadata"]:
+            cmd.append("--add-metadata")
     else:
-        if preset == "1080p":
-            fmt = "bv*[height<=1080]+ba/b[height<=1080]/best"
-        elif preset == "720p":
-            fmt = "bv*[height<=720]+ba/b[height<=720]/best"
+        codec_clause = _codec_filter_clause(opts["video_codec"])
+        height = HEIGHT_BY_PRESET.get(preset)
+        if height is not None:
+            fmt = (
+                f"bv*[height<={height}]{codec_clause}+ba/"
+                f"bv*[height<={height}]+ba/"
+                f"b[height<={height}]/best"
+            )
+        elif codec_clause:
+            fmt = f"bv*{codec_clause}+ba/bv*+ba/b"
         else:
             fmt = "bv*+ba/b"
         cmd.extend(["-f", fmt])
-        if opts["container"] == "mp4":
-            cmd.extend(["--merge-output-format", "mp4"])
+        if opts["container"] != "auto":
+            cmd.extend(["--merge-output-format", opts["container"]])
+        if opts["embed_metadata"]:
+            cmd.append("--add-metadata")
+
+    if opts["embed_subs"] and preset not in ("mp3", "audio_best"):
+        cmd.extend(["--write-subs", "--embed-subs"])
+        if opts["sub_langs"]:
+            cmd.extend(["--sub-langs", opts["sub_langs"]])
+
+    if opts["sponsorblock"] != "none":
+        cmd.extend(["--sponsorblock-remove", opts["sponsorblock"]])
+
+    if cookies_path is not None:
+        cmd.extend(["--cookies", str(cookies_path)])
+
+    extra = list(opts.get("extra_flags_list") or [])
+    if smart_pacing_sleep:
+        existing_flags = set(extra)
+        if "--sleep-interval" not in existing_flags:
+            cmd.extend(["--sleep-interval", "5"])
+        if "--max-sleep-interval" not in existing_flags:
+            cmd.extend(["--max-sleep-interval", "15"])
+        if "--sleep-requests" not in existing_flags:
+            cmd.extend(["--sleep-requests", "1"])
+
+    if extra:
+        cmd.extend(extra)
 
     cmd.extend(["--", url])
     return cmd
@@ -567,32 +628,92 @@ def _collect_downloaded_files(out_dir: Path) -> list[Path]:
     return files
 
 
+
 class DownloadWorker:
-    """Concurrent yt-dlp download runner with quota enforcement and seamless idle auto-update."""
+    """Concurrent yt-dlp download runner with dynamic concurrency, smart YouTube pacing & 429 backoff."""
 
     def __init__(
         self,
         settings: Settings,
-        master_key: bytes,
+        master_key: bytes | None,
         *,
         runner: Callable[..., None] | None = None,
         url_resolver: Callable[..., list[Any]] | None = None,
+        now_fn: Callable[[], float] | None = None,
+        cooldown_schedule: tuple[float, ...] = (60.0, 180.0, 600.0),
     ) -> None:
         self.settings = settings
         self.master_key = master_key
         self.engine = YtdlpEngineManager(settings)
         self._custom_runner = runner
         self._url_resolver = url_resolver
+        self._now_fn = now_fn or time.monotonic
+        self._cooldown_schedule = cooldown_schedule
         self._lock = threading.Lock()
+        self._slot_cond = threading.Condition(self._lock)
         self._procs: dict[str, subprocess.Popen] = {}
         self._canceled: set[str] = set()
-        self._active_by_user: dict[int, set[str]] = {}
+        self._queued_by_user: dict[int, set[str]] = {}
+        self._running_by_user: dict[int, set[str]] = {}
+        self._running_global = 0
+        self._active_yt_jobs: set[str] = set()
+        self._yt_batch_sem = threading.Semaphore(1)
+        self._yt_cooldown_until: float = 0.0
+        self._yt_backoff_step: int = 0
+        self._max_global, self._max_per_user = self._load_concurrency_settings()
+        # Keep ThreadPoolExecutor wide enough (8) so runtime concurrency tuning applies immediately.
         self._pool = concurrent.futures.ThreadPoolExecutor(
-            max_workers=max(1, settings.download_workers),
+            max_workers=8,
             thread_name_prefix="kp-dl",
         )
         self._stop_event = threading.Event()
         self._auto_thread: threading.Thread | None = None
+        self._on_media_ingested: Callable[[str, int], None] | None = None
+
+    def _load_concurrency_settings(self) -> tuple[int, int]:
+        try:
+            with db_conn(self.settings.db_path) as con:
+                g_raw = get_app_setting(con, SETTING_DL_MAX_GLOBAL, "")
+                u_raw = get_app_setting(con, SETTING_DL_MAX_PER_USER, "")
+            g = max(1, min(8, int(g_raw))) if g_raw else max(1, min(8, DEFAULT_DL_MAX_GLOBAL))
+            u = max(1, min(4, int(u_raw))) if u_raw else max(1, min(4, DEFAULT_DL_MAX_PER_USER))
+            return g, u
+        except Exception:
+            return DEFAULT_DL_MAX_GLOBAL, DEFAULT_DL_MAX_PER_USER
+
+    def set_master_key(self, master_key: bytes) -> None:
+        self.master_key = master_key
+
+    def set_on_media_ingested(self, cb: Callable[[str, int], None] | None) -> None:
+        self._on_media_ingested = cb
+
+    def get_concurrency(self) -> tuple[int, int]:
+        with self._lock:
+            return self._max_global, self._max_per_user
+
+    def update_concurrency(self, global_max: int, per_user_max: int) -> None:
+        with self._slot_cond:
+            self._max_global = max(1, min(8, int(global_max)))
+            self._max_per_user = max(1, min(4, int(per_user_max)))
+            self._slot_cond.notify_all()
+
+    def get_youtube_cooldown_remaining(self) -> float:
+        with self._lock:
+            rem = self._yt_cooldown_until - self._now_fn()
+            return max(0.0, rem)
+
+    def _record_youtube_rate_limit(self) -> float:
+        with self._lock:
+            idx = min(self._yt_backoff_step, len(self._cooldown_schedule) - 1)
+            delay = float(self._cooldown_schedule[idx])
+            self._yt_backoff_step = min(self._yt_backoff_step + 1, len(self._cooldown_schedule))
+            self._yt_cooldown_until = self._now_fn() + delay
+            return delay
+
+    def _clear_youtube_rate_limit(self) -> None:
+        with self._lock:
+            self._yt_backoff_step = 0
+            self._yt_cooldown_until = 0.0
 
     def set_runner(self, runner: Callable[..., None] | None) -> None:
         self._custom_runner = runner
@@ -602,7 +723,6 @@ class DownloadWorker:
 
     def start(self) -> None:
         self._stop_event.clear()
-        # Only run background auto-update when enable_worker is True and interval > 0.
         if (
             self.settings.enable_worker
             and self.settings.ytdlp_auto_update_interval_sec > 0
@@ -617,8 +737,9 @@ class DownloadWorker:
 
     def stop(self, timeout: float = 5.0) -> None:
         self._stop_event.set()
-        with self._lock:
+        with self._slot_cond:
             procs = list(self._procs.values())
+            self._slot_cond.notify_all()
         for proc in procs:
             self._terminate_proc(proc)
         if self._auto_thread is not None and self._auto_thread.is_alive():
@@ -627,7 +748,7 @@ class DownloadWorker:
 
     def active_count(self) -> int:
         with self._lock:
-            return sum(len(s) for s in self._active_by_user.values())
+            return sum(len(s) for s in self._queued_by_user.values())
 
     def _auto_update_loop(self) -> None:
         while not self._stop_event.wait(timeout=60.0):
@@ -642,7 +763,6 @@ class DownloadWorker:
         pip_runner: Callable[[Path, list[str]], tuple[bool, str]] | None = None,
         smoke_checker: Callable[[Path], tuple[bool, str, str]] | None = None,
     ) -> dict[str, Any] | None:
-        """Run a seamless yt-dlp update if enabled, idle (0 active jobs), and interval elapsed."""
         if self.active_count() > 0:
             return None
         with db_conn(self.settings.db_path) as con:
@@ -677,63 +797,178 @@ class DownloadWorker:
         except URLValidationError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-        opts = normalize_options(preset, options)
-        target_col = (collection_id or "").strip() or None
+        try:
+            opts = normalize_options(preset, options)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        # Auto-enable playlist mode if URL is a channel/playlist and caller did not explicitly force single
+        url_info = detect_url_kind(clean_url)
+        if url_info["kind"] == "channel" and "allow_playlist" not in (options or {}):
+            opts["allow_playlist"] = True
 
         with db_conn(self.settings.db_path) as con:
-            if target_col is not None:
-                if find_owned_collection(con, owner_id, target_col) is None:
-                    raise HTTPException(status_code=404, detail="컬렉션을 찾을 수 없습니다.")
-            enforce_user_quota(con, owner_id, 0)
+            enforce_user_quota(con, owner_id, incoming_bytes=0)
+            if collection_id:
+                owned = find_owned_collection(con, owner_id, collection_id)
+                if owned is None:
+                    raise HTTPException(status_code=404, detail="선택한 컬렉션을 찾을 수 없습니다.")
 
-        job_id = uuid.uuid4().hex
-        with self._lock:
-            user_active = self._active_by_user.setdefault(owner_id, set())
-            if len(user_active) >= self.settings.max_user_download_jobs:
-                raise HTTPException(
-                    status_code=429,
-                    detail=f"동시 다운로드는 최대 {self.settings.max_user_download_jobs}개까지 가능합니다.",
-                )
-            user_active.add(job_id)
+            with self._lock:
+                user_queued = self._queued_by_user.setdefault(owner_id, set())
+                if len(user_queued) >= 50:
+                    raise HTTPException(
+                        status_code=429,
+                        detail="대기 중인 다운로드가 너무 많습니다 (최대 50개).",
+                    )
+                job_id = uuid.uuid4().hex
+                user_queued.add(job_id)
+                if url_info["is_youtube"]:
+                    self._active_yt_jobs.add(job_id)
 
-        now = utc_now_iso()
-        fmt_label = format_label_for(preset, opts)
-        try:
-            with db_conn(self.settings.db_path) as con:
+            now = utc_now_iso()
+            fmt_label = format_label_for(preset, opts)
+            # Strip derived extra_flags_list when persisting JSON
+            persisted_opts = {k: v for k, v in opts.items() if k != "extra_flags_list"}
+            try:
                 con.execute(
                     "INSERT INTO download_jobs "
                     "(id, owner_id, url, preset, options_json, collection_id, status, "
-                    " progress_pct, speed_text, eta_text, title, format_label, "
-                    " media_ids_json, error_message, created_at, updated_at) "
+                    " progress_pct, speed_text, eta_text, title, format_label, media_ids_json, "
+                    " error_message, created_at, updated_at) "
                     "VALUES (?, ?, ?, ?, ?, ?, 'queued', 0, '', '', '', ?, '[]', '', ?, ?)",
                     (
                         job_id,
                         owner_id,
                         clean_url,
                         preset,
-                        json.dumps(opts, ensure_ascii=False),
-                        target_col,
+                        json.dumps(persisted_opts),
+                        collection_id,
                         fmt_label,
                         now,
                         now,
                     ),
                 )
                 row = con.execute("SELECT * FROM download_jobs WHERE id = ?", (job_id,)).fetchone()
-            self._pool.submit(self._run_job, job_id, owner_id, clean_url, preset, opts, target_col)
-            return _serialize_job(row)
-        except Exception:
-            with self._lock:
-                self._active_by_user.get(owner_id, set()).discard(job_id)
-            raise
+            except Exception:
+                with self._lock:
+                    self._queued_by_user.get(owner_id, set()).discard(job_id)
+                    self._active_yt_jobs.discard(job_id)
+                raise
+
+        self._pool.submit(self._run_job, job_id, owner_id, clean_url, preset, opts, collection_id, url_info)
+        return _serialize_job(row)
 
     def list_jobs(self, owner_id: int, limit: int = 100) -> list[dict[str, Any]]:
         with db_conn(self.settings.db_path) as con:
             rows = con.execute(
                 "SELECT * FROM download_jobs WHERE owner_id = ? "
                 "ORDER BY created_at DESC LIMIT ?",
-                (owner_id, max(1, min(limit, 200))),
+                (owner_id, limit),
             ).fetchall()
         return [_serialize_job(r) for r in rows]
+
+    def list_jobs_paginated(
+        self,
+        owner_id: int,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+        status: str = "all",
+    ) -> dict[str, Any]:
+        lim = max(1, min(200, int(limit)))
+        off = max(0, int(offset))
+        st_filter = (status or "all").strip().lower()
+        if st_filter not in ("all", "active", "history"):
+            raise HTTPException(status_code=422, detail="status는 all, active, history 중 하나여야 합니다.")
+
+        with db_conn(self.settings.db_path) as con:
+            counts_row = con.execute(
+                "SELECT "
+                "  SUM(CASE WHEN status IN ('queued','downloading','ingesting') THEN 1 ELSE 0 END) AS active_count, "
+                "  SUM(CASE WHEN status = 'done' THEN 1 ELSE 0 END) AS completed_count, "
+                "  SUM(CASE WHEN status IN ('failed','canceled') THEN 1 ELSE 0 END) AS failed_count, "
+                "  SUM(CASE WHEN status IN ('done','failed','canceled') THEN 1 ELSE 0 END) AS total_history, "
+                "  COUNT(*) AS total_count "
+                "FROM download_jobs WHERE owner_id = ?",
+                (owner_id,),
+            ).fetchone()
+
+            if st_filter == "active":
+                where_sql = "owner_id = ? AND status IN ('queued','downloading','ingesting')"
+                total_for_view = int(counts_row["active_count"] or 0)
+            elif st_filter == "history":
+                where_sql = "owner_id = ? AND status IN ('done','failed','canceled')"
+                total_for_view = int(counts_row["total_history"] or 0)
+            else:
+                where_sql = "owner_id = ?"
+                total_for_view = int(counts_row["total_count"] or 0)
+
+            rows = con.execute(
+                f"SELECT * FROM download_jobs WHERE {where_sql} "
+                "ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
+                (owner_id, lim, off),
+            ).fetchall()
+
+        serialized = [_serialize_job(r) for r in rows]
+        active_count = int(counts_row["active_count"] or 0)
+        completed_count = int(counts_row["completed_count"] or 0)
+        failed_count = int(counts_row["failed_count"] or 0)
+        total_history = int(counts_row["total_history"] or 0)
+        total_count = int(counts_row["total_count"] or 0)
+
+        return {
+            "jobs": serialized,
+            "items": serialized,
+            "active_count": active_count,
+            "completed_count": completed_count,
+            "failed_count": failed_count,
+            "total_history": total_history,
+            "total_count": total_count,
+            "limit": lim,
+            "offset": off,
+            "has_more": (off + len(serialized)) < total_for_view,
+        }
+
+    def clear_by_status(self, owner_id: int, statuses: tuple[str, ...]) -> int:
+        placeholders = ",".join("?" for _ in statuses)
+        with db_conn(self.settings.db_path) as con:
+            cur = con.execute(
+                f"DELETE FROM download_jobs WHERE owner_id = ? AND status IN ({placeholders})",
+                (owner_id, *statuses),
+            )
+            return int(cur.rowcount or 0)
+
+    def cancel_active(self, owner_id: int) -> int:
+        with db_conn(self.settings.db_path) as con:
+            rows = con.execute(
+                "SELECT id FROM download_jobs WHERE owner_id = ? "
+                "AND status IN ('queued','downloading','ingesting')",
+                (owner_id,),
+            ).fetchall()
+        canceled = 0
+        for row in rows:
+            try:
+                self.cancel(owner_id, str(row["id"]))
+                canceled += 1
+            except HTTPException:
+                pass
+        return canceled
+
+    def retry_failed(self, owner_id: int) -> list[dict[str, Any]]:
+        with db_conn(self.settings.db_path) as con:
+            rows = con.execute(
+                "SELECT id FROM download_jobs WHERE owner_id = ? AND status = 'failed' "
+                "ORDER BY created_at DESC LIMIT 20",
+                (owner_id,),
+            ).fetchall()
+        created: list[dict[str, Any]] = []
+        for row in rows:
+            try:
+                created.append(self.retry(owner_id, str(row["id"])))
+            except HTTPException:
+                break
+        return created
 
     def cancel(self, owner_id: int, job_id: str) -> dict[str, Any]:
         with db_conn(self.settings.db_path) as con:
@@ -754,9 +989,10 @@ class DownloadWorker:
             )
             updated = con.execute("SELECT * FROM download_jobs WHERE id = ?", (job_id,)).fetchone()
 
-        with self._lock:
+        with self._slot_cond:
             self._canceled.add(job_id)
             proc = self._procs.get(job_id)
+            self._slot_cond.notify_all()
         if proc is not None:
             self._terminate_proc(proc)
         return _serialize_job(updated)
@@ -832,6 +1068,38 @@ class DownloadWorker:
         with self._lock:
             return job_id in self._canceled
 
+    def _acquire_run_slot(self, owner_id: int, job_id: str) -> bool:
+        with self._slot_cond:
+            while not self._stop_event.is_set() and job_id not in self._canceled:
+                user_running = len(self._running_by_user.get(owner_id, ()))
+                if self._running_global < self._max_global and user_running < self._max_per_user:
+                    self._running_global += 1
+                    self._running_by_user.setdefault(owner_id, set()).add(job_id)
+                    return True
+                self._slot_cond.wait(timeout=0.5)
+            return False
+
+    def _release_run_slot(self, owner_id: int, job_id: str) -> None:
+        with self._slot_cond:
+            if job_id in self._running_by_user.get(owner_id, ()):
+                self._running_by_user[owner_id].discard(job_id)
+                self._running_global = max(0, self._running_global - 1)
+            self._slot_cond.notify_all()
+
+    def _should_use_youtube_batch_pacing(
+        self,
+        url_info: dict[str, Any],
+        options: dict[str, Any],
+    ) -> bool:
+        if not options.get("smart_pacing", True):
+            return False
+        if not url_info.get("is_youtube"):
+            return False
+        if options.get("allow_playlist") or url_info.get("kind") in ("playlist", "channel"):
+            return True
+        with self._lock:
+            return len(self._active_yt_jobs) >= 3
+
     def _run_subprocess_download(
         self,
         job_id: str,
@@ -839,9 +1107,20 @@ class DownloadWorker:
         preset: str,
         options: dict[str, Any],
         out_dir: Path,
+        *,
+        cookies_path: Path | None = None,
+        smart_pacing_sleep: bool = False,
     ) -> None:
         py_path, _ = resolve_ytdlp_python(self.settings)
-        cmd = build_ytdlp_command(py_path, url, out_dir, preset, options)
+        cmd = build_ytdlp_command(
+            py_path,
+            url,
+            out_dir,
+            preset,
+            options,
+            cookies_path=cookies_path,
+            smart_pacing_sleep=smart_pacing_sleep,
+        )
         proc = subprocess.Popen(
             cmd,
             stdout=subprocess.PIPE,
@@ -857,45 +1136,42 @@ class DownloadWorker:
         started = time.monotonic()
         last_push = 0.0
         last_err_line = ""
+        detected_title = ""
         try:
             assert proc.stdout is not None
             for raw_line in proc.stdout:
-                if self._is_canceled(job_id) or self._stop_event.is_set():
+                if self._is_canceled(job_id):
                     self._terminate_proc(proc)
                     return
-                if time.monotonic() - started > self.settings.download_timeout_sec:
+                if (time.monotonic() - started) > self.settings.download_timeout_sec:
                     self._terminate_proc(proc)
-                    raise TimeoutError("다운로드 제한 시간을 초과했습니다.")
+                    raise RuntimeError("다운로드 제한 시간을 초과했습니다.")
+
                 line = raw_line.strip()
                 if not line:
                     continue
-                if "ERROR:" in line:
+                if "ERROR:" in line or _is_rate_limit_error(line):
                     last_err_line = line
                 m_dest = _DEST_RE.search(line)
-                if m_dest:
-                    title_guess = Path(m_dest.group(1).strip()).stem
-                    if title_guess:
-                        self._update_job(job_id, title=title_guess[:200])
+                if m_dest and not detected_title:
+                    detected_title = Path(m_dest.group(1).strip()).stem[:120]
+                    self._update_job(job_id, title=detected_title)
                 m_prog = _PROGRESS_RE.search(line)
                 if m_prog:
-                    now_t = time.monotonic()
-                    if now_t - last_push >= 0.4:
-                        last_push = now_t
+                    now_m = time.monotonic()
+                    if (now_m - last_push) >= 0.4:
                         pct = min(99.0, max(0.0, float(m_prog.group(1))))
-                        spd = m_prog.group(2) or ""
-                        eta = m_prog.group(3) or ""
-                        self._update_job(
-                            job_id,
-                            progress_pct=pct,
-                            speed_text=spd[:40],
-                            eta_text=eta[:40],
-                        )
-            rc = proc.wait(timeout=30)
+                        spd = (m_prog.group(2) or "")[:40]
+                        eta = (m_prog.group(3) or "")[:40]
+                        self._update_job(job_id, progress_pct=pct, speed_text=spd, eta_text=eta)
+                        last_push = now_m
+
+            rc = proc.wait()
             if self._is_canceled(job_id):
                 return
             if rc != 0:
-                detail = sanitize_ingest_error(last_err_line or f"yt-dlp 종료 코드 {rc}")[:240]
-                raise RuntimeError(detail)
+                msg = last_err_line or f"yt-dlp가 오류 코드 {rc}로 종료되었습니다."
+                raise RuntimeError(msg)
         finally:
             with self._lock:
                 self._procs.pop(job_id, None)
@@ -908,39 +1184,88 @@ class DownloadWorker:
         preset: str,
         options: dict[str, Any],
         collection_id: str | None,
+        url_info: dict[str, Any],
     ) -> None:
-        job_tmpdir = make_private_tempdir(self.settings, "vp-dl-")
-        out_dir = Path(job_tmpdir)
+        job_tmpdir = Path(make_private_tempdir(self.settings, prefix="vp-dl-"))
+        out_dir = job_tmpdir / "out"
+        out_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        cookies_path: Path | None = None
+        acquired_slot = False
+        acquired_yt_sem = False
         try:
+            if not self._acquire_run_slot(owner_id, job_id):
+                return
+            acquired_slot = True
             if self._is_canceled(job_id):
                 return
+
+            if self.master_key is None:
+                raise RuntimeError("볼트가 잠겨 있어 다운로드를 암호화할 수 없습니다.")
+
+            # Smart YouTube 429 cooldown check
+            if url_info.get("is_youtube") and options.get("smart_pacing", True):
+                rem = self.get_youtube_cooldown_remaining()
+                if rem > 0:
+                    raise RuntimeError(
+                        f"YouTube 속도 제한(429)으로 자동 대기 중입니다 (약 {int(rem) + 1}초 남음). 잠시 후 다시 시도해 주세요."
+                    )
+
+            use_yt_batch = self._should_use_youtube_batch_pacing(url_info, options)
+            if use_yt_batch:
+                self._yt_batch_sem.acquire()
+                acquired_yt_sem = True
+                if self._is_canceled(job_id):
+                    return
+
             self._update_job(job_id, status="downloading", progress_pct=1.0)
 
-            if self._custom_runner is not None:
-                def _report(pct: float, title: str = "", speed: str = "", eta: str = "") -> None:
-                    upd: dict[str, Any] = {"progress_pct": min(99.0, max(0.0, float(pct)))}
-                    if title:
-                        upd["title"] = title[:200]
-                    if speed:
-                        upd["speed_text"] = speed[:40]
-                    if eta:
-                        upd["eta_text"] = eta[:40]
-                    self._update_job(job_id, **upd)
-
-                self._custom_runner(
-                    job_id=job_id,
-                    url=url,
-                    preset=preset,
-                    options=options,
-                    out_dir=out_dir,
-                    is_canceled=lambda: self._is_canceled(job_id),
-                    report_progress=_report,
+            if options.get("use_cookies"):
+                cookies_path = materialize_user_cookies(
+                    self.settings, self.master_key, owner_id, job_tmpdir
                 )
-            else:
-                self._run_subprocess_download(job_id, url, preset, options, out_dir)
+
+            try:
+                if self._custom_runner is not None:
+                    def _report_progress(pct: float, *, title: str | None = None, speed: str = "", eta: str = "") -> None:
+                        upd: dict[str, Any] = {"progress_pct": min(99.0, max(0.0, float(pct)))}
+                        if title:
+                            upd["title"] = str(title)[:120]
+                        if speed:
+                            upd["speed_text"] = str(speed)[:40]
+                        if eta:
+                            upd["eta_text"] = str(eta)[:40]
+                        self._update_job(job_id, **upd)
+
+                    self._custom_runner(
+                        job_id=job_id,
+                        url=url,
+                        preset=preset,
+                        options=options,
+                        out_dir=out_dir,
+                        is_canceled=lambda: self._is_canceled(job_id),
+                        report_progress=_report_progress,
+                    )
+                else:
+                    self._run_subprocess_download(
+                        job_id,
+                        url,
+                        preset,
+                        options,
+                        out_dir,
+                        cookies_path=cookies_path,
+                        smart_pacing_sleep=use_yt_batch,
+                    )
+            finally:
+                # ALWAYS delete decrypted cookies immediately after yt-dlp finishes.
+                if cookies_path is not None:
+                    cookies_path.unlink(missing_ok=True)
+                    cookies_path = None
 
             if self._is_canceled(job_id):
                 return
+
+            if url_info.get("is_youtube"):
+                self._clear_youtube_rate_limit()
 
             files = _collect_downloaded_files(out_dir)
             if not files:
@@ -950,37 +1275,37 @@ class DownloadWorker:
             media_ids: list[str] = []
             first_title = ""
 
-            for src_file in files:
+            for fpath in files:
                 if self._is_canceled(job_id):
                     return
-                fsize = src_file.stat().st_size
-                if fsize <= 0:
-                    continue
-                sha256_hex = _sha256_file(src_file)
-                existing_id = find_duplicate_by_source_sha256(
-                    self.settings.db_path, owner_id, sha256_hex
-                )
-                if existing_id is not None:
-                    mid = existing_id
+                fsize = fpath.stat().st_size
+                sha = _sha256_file(fpath)
+                dup_id = find_duplicate_by_source_sha256(self.settings.db_path, owner_id, sha)
+                with db_conn(self.settings.db_path) as con:
+                    enforce_user_quota(con, owner_id, incoming_bytes=0 if dup_id else fsize)
+                if dup_id:
+                    mid = dup_id
                 else:
-                    with db_conn(self.settings.db_path) as con:
-                        enforce_user_quota(con, owner_id, fsize)
                     mid = encrypt_and_register_video(
                         settings=self.settings,
                         master_key=self.master_key,
                         owner_id=owner_id,
-                        src_path=src_file,
-                        source_name=src_file.name,
+                        src_path=fpath,
+                        source_name=fpath.name,
                         file_size=fsize,
-                        sha256_hex=sha256_hex,
+                        sha256_hex=sha,
                         default_channel="다운로드",
-                        job_id=None,
                     )
                 if not first_title:
-                    first_title = src_file.stem[:200]
+                    first_title = fpath.stem[:120]
                 media_ids.append(mid)
+                if self._on_media_ingested is not None:
+                    try:
+                        self._on_media_ingested(mid, owner_id)
+                    except Exception:
+                        pass
+
                 with db_conn(self.settings.db_path) as con:
-                    con.execute("BEGIN IMMEDIATE")
                     trashed = con.execute(
                         "SELECT 1 FROM media_items WHERE id = ? AND owner_id = ? AND deleted_at IS NOT NULL",
                         (mid, owner_id),
@@ -1018,15 +1343,31 @@ class DownloadWorker:
                 )
         except Exception as exc:
             if not self._is_canceled(job_id):
+                raw_msg = str(exc)
+                if url_info.get("is_youtube") and _is_rate_limit_error(raw_msg):
+                    delay = self._record_youtube_rate_limit()
+                    msg = (
+                        f"YouTube 속도 제한(429)이 감지되어 약 {int(delay)}초 동안 자동 대기합니다. "
+                        "잠시 후 다시 시도해 주세요."
+                    )
+                else:
+                    msg = sanitize_ingest_error(raw_msg)[:240]
                 self._update_job(
                     job_id,
                     status="failed",
                     speed_text="",
                     eta_text="",
-                    error_message=sanitize_ingest_error(str(exc))[:240],
+                    error_message=msg,
                 )
         finally:
+            if cookies_path is not None:
+                cookies_path.unlink(missing_ok=True)
             shutil.rmtree(job_tmpdir, ignore_errors=True)
+            if acquired_yt_sem:
+                self._yt_batch_sem.release()
+            if acquired_slot:
+                self._release_run_slot(owner_id, job_id)
             with self._lock:
                 self._canceled.discard(job_id)
-                self._active_by_user.get(owner_id, set()).discard(job_id)
+                self._queued_by_user.get(owner_id, set()).discard(job_id)
+                self._active_yt_jobs.discard(job_id)

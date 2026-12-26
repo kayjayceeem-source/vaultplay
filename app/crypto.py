@@ -528,3 +528,233 @@ def decrypt_text_field(
     except InvalidTag as exc:
         raise VaultCryptoError("Comment authentication failed") from exc
     return pt.decode("utf-8")
+
+
+# ---------------------------------------------------------------------------
+# v1.0.0 Phase 2: OS-portable key management (file + passphrase envelope)
+# ---------------------------------------------------------------------------
+
+import argparse
+import getpass
+import hashlib
+import json
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .config import Settings
+
+KEY_MODES = ("auto", "file", "passphrase")
+_WRAP_AAD = b"keepplay-master-key-v1"
+_SCRYPT_N = 32768
+_SCRYPT_R = 8
+_SCRYPT_P = 1
+_SCRYPT_MAXMEM = 64 * 1024 * 1024
+
+
+def _best_effort_chmod_0600(path: Path) -> None:
+    """Apply 0600 permissions on POSIX; best-effort no-op on Windows."""
+    if os.name == "nt":
+        return
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+
+
+def write_key_file(path: Path, raw_bytes: bytes) -> None:
+    """Atomically write key material to path with 0600 permissions."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if os.name != "nt":
+        try:
+            os.chmod(path.parent, 0o700)
+        except OSError:
+            pass
+    fd, tmp_name = tempfile.mkstemp(prefix=".key-", dir=str(path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        _best_effort_chmod_0600(tmp_path)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(raw_bytes)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, path)
+        _best_effort_chmod_0600(path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def wrap_master_key(master_key: bytes, passphrase: str) -> bytes:
+    """Encrypt a 32-byte master key into a portable scrypt + AES-256-GCM JSON envelope."""
+    if len(master_key) != MASTER_KEY_LEN:
+        raise VaultCryptoError("Master key must be exactly 32 bytes")
+    if not passphrase or len(passphrase) < 4:
+        raise VaultCryptoError("Passphrase must be at least 4 characters")
+    salt = os.urandom(16)
+    nonce = os.urandom(12)
+    kek = hashlib.scrypt(
+        passphrase.encode("utf-8"),
+        salt=salt,
+        n=_SCRYPT_N,
+        r=_SCRYPT_R,
+        p=_SCRYPT_P,
+        maxmem=_SCRYPT_MAXMEM,
+        dklen=32,
+    )
+    ct = AESGCM(kek).encrypt(nonce, master_key, _WRAP_AAD)
+    envelope = {
+        "v": 1,
+        "kdf": "scrypt",
+        "n": _SCRYPT_N,
+        "r": _SCRYPT_R,
+        "p": _SCRYPT_P,
+        "salt": base64.b64encode(salt).decode("ascii"),
+        "nonce": base64.b64encode(nonce).decode("ascii"),
+        "ct": base64.b64encode(ct).decode("ascii"),
+    }
+    return (json.dumps(envelope, separators=(",", ":")) + "\n").encode("utf-8")
+
+
+def unwrap_master_key(envelope_bytes: bytes, passphrase: str) -> bytes:
+    """Decrypt a passphrase-wrapped master key envelope; fail closed on any error."""
+    if not passphrase:
+        raise VaultCryptoError("Passphrase is required to unlock vault")
+    try:
+        data = json.loads(envelope_bytes.decode("utf-8"))
+        if not isinstance(data, dict) or data.get("v") != 1 or data.get("kdf") != "scrypt":
+            raise VaultCryptoError("Unsupported master key envelope format")
+        n = int(data["n"])
+        r = int(data["r"])
+        p = int(data["p"])
+        if n < 16384 or n > 131072 or r < 1 or r > 32 or p < 1 or p > 16:
+            raise VaultCryptoError("Invalid KDF parameters in master key envelope")
+        salt = base64.b64decode(data["salt"])
+        nonce = base64.b64decode(data["nonce"])
+        ct = base64.b64decode(data["ct"])
+        if len(salt) != 16 or len(nonce) != 12 or len(ct) < 16:
+            raise VaultCryptoError("Corrupted master key envelope")
+    except VaultCryptoError:
+        raise
+    except Exception as exc:
+        raise VaultCryptoError("Corrupted master key envelope") from exc
+
+    kek = hashlib.scrypt(
+        passphrase.encode("utf-8"),
+        salt=salt,
+        n=n,
+        r=r,
+        p=p,
+        maxmem=_SCRYPT_MAXMEM,
+        dklen=32,
+    )
+    try:
+        key = AESGCM(kek).decrypt(nonce, ct, _WRAP_AAD)
+    except InvalidTag as exc:
+        raise VaultCryptoError("Incorrect vault passphrase") from exc
+    if len(key) != MASTER_KEY_LEN:
+        raise VaultCryptoError("Unwrapped master key has invalid length")
+    return key
+
+
+def resolve_master_key(settings: "Settings") -> tuple[bytes | None, str, Path | None]:
+    """Resolve the master key across OS-portable modes (auto | file | passphrase).
+
+    Returns (master_key_or_None_if_locked, resolved_mode, key_path_or_None).
+    """
+    mode = (getattr(settings, "key_mode", "auto") or "auto").strip().lower()
+    if mode not in KEY_MODES:
+        raise VaultCryptoError(f"Invalid VAULTPLAY_KEY_MODE: {mode!r}")
+
+    passphrase = getattr(settings, "master_passphrase", None)
+    auto_gen = bool(getattr(settings, "auto_generate_key", True))
+
+    if settings.key_b64:
+        return decode_key_bytes(settings.key_b64.encode("ascii")), "env", None
+
+    if settings.key_file is not None:
+        kf = Path(settings.key_file)
+        if mode == "passphrase" or kf.suffix == ".enc":
+            if not kf.exists():
+                raise VaultCryptoError(f"Encrypted master key file not found: {kf}")
+            if passphrase:
+                return unwrap_master_key(kf.read_bytes(), passphrase), "passphrase", kf
+            return None, "passphrase", kf
+        if kf.exists():
+            return load_master_key(key_file=kf), "file", kf
+        if auto_gen:
+            new_key = os.urandom(MASTER_KEY_LEN)
+            write_key_file(kf, base64.b64encode(new_key) + b"\n")
+            return new_key, "file", kf
+        raise VaultCryptoError(f"Master key file not found: {kf}")
+
+    # No explicit key_file / key_b64: inspect vault_dir for master.key.enc / master.key
+    enc_path = settings.vault_dir / "master.key.enc"
+    plain_path = settings.vault_dir / "master.key"
+
+    if mode == "passphrase" or (mode == "auto" and enc_path.exists() and not plain_path.exists()):
+        if not enc_path.exists():
+            raise VaultCryptoError(f"Encrypted master key file not found: {enc_path}")
+        if passphrase:
+            return unwrap_master_key(enc_path.read_bytes(), passphrase), "passphrase", enc_path
+        return None, "passphrase", enc_path
+
+    if plain_path.exists():
+        return load_master_key(key_file=plain_path), "file", plain_path
+
+    if auto_gen:
+        new_key = os.urandom(MASTER_KEY_LEN)
+        write_key_file(plain_path, base64.b64encode(new_key) + b"\n")
+        return new_key, "file", plain_path
+
+    raise VaultCryptoError(
+        "No master key configured; set VAULTPLAY_KEY_FILE, VAULTPLAY_KEY_B64, or enable auto_generate_key"
+    )
+
+
+def _cli_main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m app.crypto", description="KeepPlay OS-portable master key utility")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_init = sub.add_parser("init-key", help="Generate a new 32-byte 0600 master.key file")
+    p_init.add_argument("output", type=Path, help="Destination key file path")
+    p_init.add_argument("--force", action="store_true", help="Overwrite existing file")
+
+    p_wrap = sub.add_parser("wrap-key", help="Wrap a plaintext master key into a passphrase-encrypted master.key.enc")
+    p_wrap.add_argument("input", type=Path, help="Existing plaintext key file")
+    p_wrap.add_argument("output", type=Path, help="Output .enc envelope path")
+    p_wrap.add_argument("--passphrase-env", default="", help="Read passphrase from named env var instead of prompt")
+
+    p_unwrap = sub.add_parser("unwrap-key", help="Unwrap master.key.enc into a 0600 plaintext key file")
+    p_unwrap.add_argument("input", type=Path, help="Existing .enc envelope path")
+    p_unwrap.add_argument("output", type=Path, help="Output plaintext key file path")
+    p_unwrap.add_argument("--passphrase-env", default="", help="Read passphrase from named env var instead of prompt")
+
+    args = parser.parse_args(argv)
+    if args.cmd == "init-key":
+        if args.output.exists() and not args.force:
+            print(f"Refusing to overwrite existing key file: {args.output}")
+            return 1
+        write_key_file(args.output, base64.b64encode(os.urandom(MASTER_KEY_LEN)) + b"\n")
+        print(f"Initialized 0600 master key at {args.output}")
+        return 0
+
+    if args.cmd == "wrap-key":
+        raw_key = load_master_key(key_file=args.input)
+        pw = os.environ.get(args.passphrase_env, "") if args.passphrase_env else getpass.getpass("Vault passphrase: ")
+        env_bytes = wrap_master_key(raw_key, pw)
+        write_key_file(args.output, env_bytes)
+        print(f"Wrapped master key to {args.output}")
+        return 0
+
+    if args.cmd == "unwrap-key":
+        pw = os.environ.get(args.passphrase_env, "") if args.passphrase_env else getpass.getpass("Vault passphrase: ")
+        raw_key = unwrap_master_key(args.input.read_bytes(), pw)
+        write_key_file(args.output, base64.b64encode(raw_key) + b"\n")
+        print(f"Unwrapped master key to {args.output}")
+        return 0
+
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(_cli_main())

@@ -466,6 +466,99 @@
       }
     }
 
+    var concGlobalEl = document.getElementById("adminConcGlobal");
+    var concPerUserEl = document.getElementById("adminConcPerUser");
+    var concIngestEl = document.getElementById("adminConcIngest");
+    var concSaveBtn = document.getElementById("adminConcSaveBtn");
+    var sysKeyModeEl = document.getElementById("adminSysKeyMode");
+    var sysNvencEl = document.getElementById("adminSysNvenc");
+    var sysSemStatusEl = document.getElementById("adminSysSemStatus");
+    var sysSemReindexBtn = document.getElementById("adminSysSemReindexBtn");
+    var adminVersionBtn = document.getElementById("adminVersionBtn");
+
+    function toast(msg, isErr) {
+      if (opts.onToast) opts.onToast(msg, !!isErr);
+    }
+
+    if (adminVersionBtn && typeof opts.onOpenPatchNotes === "function") {
+      adminVersionBtn.addEventListener("click", function () {
+        opts.onOpenPatchNotes();
+      });
+    }
+
+    if (concSaveBtn) {
+      concSaveBtn.addEventListener("click", function () {
+        var payload = {
+          download_max_concurrent_global: Number(concGlobalEl && concGlobalEl.value) || 2,
+          download_max_concurrent_per_user: Number(concPerUserEl && concPerUserEl.value) || 1,
+          ingest_max_concurrent: Number(concIngestEl && concIngestEl.value) || 2,
+        };
+        concSaveBtn.disabled = true;
+        window.VP_API.putAdminConcurrency(payload)
+          .then(function (res) {
+            if (concGlobalEl) concGlobalEl.value = String(res.download_max_concurrent_global);
+            if (concPerUserEl) concPerUserEl.value = String(res.download_max_concurrent_per_user);
+            if (concIngestEl) concIngestEl.value = String(res.ingest_max_concurrent);
+            toast("동시성 설정이 즉시 적용되었습니다.", false);
+          })
+          .catch(function (err) { toast(err.message || "동시성 설정 저장 실패", true); })
+          .finally(function () { concSaveBtn.disabled = false; });
+      });
+    }
+
+    if (sysSemReindexBtn) {
+      sysSemReindexBtn.addEventListener("click", function () {
+        sysSemReindexBtn.disabled = true;
+        window.VP_API.triggerSemanticReindex()
+          .then(function (res) {
+            if (res && res.ok) toast("의미 검색 백그라운드 재인덱싱을 시작했습니다.", false);
+            else toast((res && res.detail) || "의미 검색 서비스가 비활성 상태입니다.", false);
+            refreshSystemInfo();
+          })
+          .catch(function (err) { toast(err.message || "재인덱싱 실패", true); })
+          .finally(function () { sysSemReindexBtn.disabled = false; });
+      });
+    }
+
+    function renderConcurrency(c) {
+      if (!c) return;
+      if (concGlobalEl) concGlobalEl.value = String(c.download_max_concurrent_global || 2);
+      if (concPerUserEl) concPerUserEl.value = String(c.download_max_concurrent_per_user || 1);
+      if (concIngestEl) concIngestEl.value = String(c.ingest_max_concurrent || 2);
+    }
+
+    function renderSystemInfo(info) {
+      if (!info) return;
+      if (adminVersionBtn && info.version) {
+        adminVersionBtn.textContent = "v" + info.version + " · 패치노트";
+      }
+      if (sysKeyModeEl) {
+        var km = info.key_mode === "passphrase"
+          ? "비밀번호 잠금 (master.key.enc)"
+          : (info.key_mode === "file" ? "표준 0600 키 파일" : String(info.key_mode || "file"));
+        sysKeyModeEl.textContent = km;
+      }
+      if (sysNvencEl) {
+        sysNvencEl.textContent = info.nvenc_available ? "NVENC 하드웨어 가속 활성" : "CPU 인코더 (libx264)";
+      }
+      var sem = info.semantic_search || {};
+      if (sysSemStatusEl) {
+        if (!sem.enabled) {
+          sysSemStatusEl.textContent = "미연결 (제목·태그 검색 자동 폴백)";
+        } else {
+          sysSemStatusEl.textContent = (sem.healthy ? "연결됨" : "대기/폴백 중") +
+            " · 인덱싱 " + (sem.indexed_count || 0) + " / " + (sem.total_count || 0);
+        }
+      }
+      if (sysSemReindexBtn) {
+        sysSemReindexBtn.disabled = !sem.enabled;
+      }
+    }
+
+    function refreshSystemInfo() {
+      return window.VP_API.getSystemInfo().then(renderSystemInfo).catch(function () {});
+    }
+
     function refresh() {
       return Promise.all([
         window.VP_API.getAdminOverview().then(function (data) {
@@ -475,9 +568,11 @@
         window.VP_API.getAdminYtdlp().then(function (data) {
           ytdlpStatus = data;
           renderYtdlp();
-        }),
+        }).catch(function () {}),
+        window.VP_API.getAdminConcurrency().then(renderConcurrency).catch(function () {}),
+        refreshSystemInfo(),
       ]).catch(function (err) {
-        if (opts.onToast) opts.onToast(err.message || "관리자 정보를 불러오지 못했습니다.", true);
+        toast(err.message || "관리자 정보를 불러오지 못했습니다.", true);
       });
     }
 

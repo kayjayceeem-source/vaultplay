@@ -1,0 +1,392 @@
+"""High-ceiling download presets, URL detection, safe yt-dlp flag allowlist, and LFME2 cookies.
+
+Single-responsibility helper module used by app.downloader and app.routes_downloads.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shlex
+import urllib.parse
+from pathlib import Path
+from typing import Any
+
+from .config import Settings
+from .crypto import VaultCryptoError, decrypt_all, encrypt_file
+from .naming import validate_display_name
+
+VALID_PRESETS = (
+    "best",
+    "2160p",
+    "1440p",
+    "1080p",
+    "720p",
+    "480p",
+    "360p",
+    "audio_best",
+    "mp3",
+)
+HEIGHT_BY_PRESET = {
+    "2160p": 2160,
+    "1440p": 1440,
+    "1080p": 1080,
+    "720p": 720,
+    "480p": 480,
+    "360p": 360,
+}
+VALID_AUDIO_BITRATES = ("320k", "256k", "192k", "128k")
+VALID_CONTAINERS = ("auto", "mp4", "mkv", "webm")
+VALID_VIDEO_CODECS = ("auto", "h264", "vp9", "av1")
+VALID_SPONSORBLOCK = ("none", "sponsor", "all")
+
+MAX_PLAYLIST_ITEMS = 100
+DEFAULT_PLAYLIST_ITEMS = 20
+MAX_COOKIE_BYTES = 512 * 1024  # 512 KiB
+
+_SUB_LANGS_RE = re.compile(r"^[a-zA-Z0-9,._-]{1,64}$")
+_PLAYLIST_ITEMS_RE = re.compile(r"^[0-9,: -]{1,64}$")
+_LIMIT_RATE_RE = re.compile(r"^[0-9]+(?:.[0-9]+)?[KMGkmg]?$")
+_DATE_RE = re.compile(r"^[0-9]{8}$|^today(?:-[0-9]+(?:days?|weeks?|months?|years?))?$")
+_INT_RE = re.compile(r"^[0-9]{1,5}$")
+_FLOAT_RE = re.compile(r"^[0-9]+(?:.[0-9]+)?$")
+
+# Strictly allowlisted yt-dlp flags. Anything outside these sets is rejected with HTTP 400.
+SAFE_BOOL_FLAGS = frozenset(
+    {
+        "--playlist-reverse",
+        "--no-overwrites",
+        "--geo-bypass",
+        "--force-ipv4",
+        "--prefer-free-formats",
+        "--embed-chapters",
+        "--no-playlist",
+        "--yes-playlist",
+        "--audio-multistreams",
+        "--video-multistreams",
+        "--embed-subs",
+        "--write-subs",
+        "--embed-thumbnail",
+        "--embed-metadata",
+        "--add-metadata",
+    }
+)
+
+SAFE_VALUE_FLAGS = frozenset(
+    {
+        "--match-filter",
+        "--age-limit",
+        "--dateafter",
+        "--datebefore",
+        "--playlist-items",
+        "--limit-rate",
+        "--sub-langs",
+        "--sponsorblock-remove",
+        "--sleep-interval",
+        "--max-sleep-interval",
+        "--sleep-requests",
+    }
+)
+
+_YOUTUBE_HOSTS = frozenset(
+    {
+        "youtube.com",
+        "www.youtube.com",
+        "m.youtube.com",
+        "music.youtube.com",
+        "youtu.be",
+    }
+)
+
+
+def is_youtube_url(url: str) -> bool:
+    """Return True if the URL points to YouTube or youtu.be."""
+    try:
+        host = (urllib.parse.urlsplit(url).hostname or "").strip().lower().rstrip(".")
+    except ValueError:
+        return False
+    return host in _YOUTUBE_HOSTS or host.endswith(".youtube.com")
+
+
+def detect_url_kind(url: str) -> dict[str, Any]:
+    """Inspect a pasted URL to detect single video, playlist, or YouTube channel/user."""
+    yt = is_youtube_url(url)
+    try:
+        parsed = urllib.parse.urlsplit(url)
+    except ValueError:
+        return {"kind": "single", "is_youtube": yt, "suggested_batch": False}
+
+    path = (parsed.path or "").strip()
+    qs = urllib.parse.parse_qs(parsed.query or "")
+
+    if yt:
+        lower_path = path.lower()
+        if (
+            lower_path.startswith("/@")
+            or lower_path.startswith("/channel/")
+            or lower_path.startswith("/user/")
+            or lower_path.startswith("/c/")
+        ):
+            return {"kind": "channel", "is_youtube": True, "suggested_batch": True}
+        if lower_path.startswith("/playlist") and "list" in qs:
+            return {"kind": "playlist", "is_youtube": True, "suggested_batch": True}
+        if "list" in qs and qs["list"]:
+            return {"kind": "playlist", "is_youtube": True, "suggested_batch": True}
+
+    if "playlist" in path.lower() or ("list" in qs and qs["list"]):
+        return {"kind": "playlist", "is_youtube": yt, "suggested_batch": True}
+
+    return {"kind": "single", "is_youtube": yt, "suggested_batch": False}
+
+
+def _validate_flag_value(flag: str, val: str) -> str:
+    v = val.strip()
+    if not v or len(v) > 200 or any(ch in v for ch in ("\r", "\n", "\x00")):
+        raise ValueError(f"플래그 {flag} 값이 올바르지 않습니다.")
+    if flag == "--sub-langs" and not _SUB_LANGS_RE.match(v):
+        raise ValueError("--sub-langs 형식이 올바르지 않습니다 (예: ko,en).")
+    elif flag == "--playlist-items" and not _PLAYLIST_ITEMS_RE.match(v):
+        raise ValueError("--playlist-items 형식이 올바르지 않습니다 (예: 1-10).")
+    elif flag == "--limit-rate" and not _LIMIT_RATE_RE.match(v):
+        raise ValueError("--limit-rate 형식이 올바르지 않습니다 (예: 2M, 500K).")
+    elif flag in ("--dateafter", "--datebefore") and not _DATE_RE.match(v):
+        raise ValueError(f"{flag} 형식이 올바르지 않습니다 (예: 20250101 또는 today-7days).")
+    elif flag == "--age-limit" and not _INT_RE.match(v):
+        raise ValueError("--age-limit 값은 숫자여야 합니다.")
+    elif flag in ("--sleep-interval", "--max-sleep-interval", "--sleep-requests"):
+        if not _FLOAT_RE.match(v) or float(v) > 300.0:
+            raise ValueError(f"{flag} 값은 0~300 사이의 숫자여야 합니다.")
+    elif flag == "--sponsorblock-remove":
+        if not re.match(r"^[a-zA-Z0-9,_-]{1,80}$", v):
+            raise ValueError("--sponsorblock-remove 값이 올바르지 않습니다.")
+    return v
+
+
+def parse_safe_extra_flags(raw: str | None) -> list[str]:
+    """Parse and strictly validate extra yt-dlp flags against the safe allowlist.
+
+    Raises ValueError naming the blocked flag on any disallowed or unknown flag.
+    """
+    text = (raw or "").strip()
+    if not text:
+        return []
+    if len(text) > 512:
+        raise ValueError("추가 yt-dlp 플래그는 최대 512자까지 입력할 수 있습니다.")
+    try:
+        tokens = shlex.split(text)
+    except ValueError as exc:
+        raise ValueError("추가 yt-dlp 플래그의 따옴표가 닫히지 않았습니다.") from exc
+
+    out: list[str] = []
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if not tok.startswith("-"):
+            raise ValueError(f"허용되지 않는 인자({tok})가 포함되어 있습니다.")
+
+        if "=" in tok:
+            flag, inline_val = tok.split("=", 1)
+            if flag in SAFE_VALUE_FLAGS:
+                clean_val = _validate_flag_value(flag, inline_val)
+                out.extend([flag, clean_val])
+                i += 1
+                continue
+            raise ValueError(f"보안상 허용되지 않는 yt-dlp 플래그입니다: {flag}")
+
+        if tok in SAFE_BOOL_FLAGS:
+            out.append(tok)
+            i += 1
+            continue
+
+        if tok in SAFE_VALUE_FLAGS:
+            if i + 1 >= len(tokens):
+                raise ValueError(f"플래그 {tok} 뒤에 값이 필요합니다.")
+            clean_val = _validate_flag_value(tok, tokens[i + 1])
+            out.extend([tok, clean_val])
+            i += 2
+            continue
+
+        raise ValueError(f"보안상 허용되지 않는 yt-dlp 플래그입니다: {tok}")
+
+    return out
+
+
+def normalize_options(preset: str, options: dict[str, Any] | None) -> dict[str, Any]:
+    """Validate and normalize high-ceiling download options."""
+    opts = dict(options or {})
+
+    bitrate = str(opts.get("audio_bitrate", "192k")).strip().lower()
+    if bitrate not in VALID_AUDIO_BITRATES:
+        bitrate = "192k"
+
+    container = str(opts.get("container", "auto")).strip().lower()
+    if container not in VALID_CONTAINERS:
+        container = "auto"
+
+    video_codec = str(opts.get("video_codec", "auto")).strip().lower()
+    if video_codec not in VALID_VIDEO_CODECS:
+        video_codec = "auto"
+
+    sponsorblock = str(opts.get("sponsorblock", "none")).strip().lower()
+    if sponsorblock not in VALID_SPONSORBLOCK:
+        sponsorblock = "none"
+
+    allow_playlist = bool(opts.get("allow_playlist", False))
+
+    try:
+        max_items = int(opts.get("max_items", DEFAULT_PLAYLIST_ITEMS))
+    except (TypeError, ValueError):
+        max_items = DEFAULT_PLAYLIST_ITEMS
+    max_items = max(1, min(MAX_PLAYLIST_ITEMS, max_items))
+
+    playlist_items = str(opts.get("playlist_items") or "").strip()
+    if playlist_items and not _PLAYLIST_ITEMS_RE.match(playlist_items):
+        raise ValueError("재생목록 범위 형식이 올바르지 않습니다 (예: 1-10).")
+
+    filename_prefix = str(opts.get("filename_prefix") or "").strip()
+    if filename_prefix:
+        filename_prefix = validate_display_name(filename_prefix, field_label="파일명 접두어")
+
+    embed_subs = bool(opts.get("embed_subs", False))
+    sub_langs = str(opts.get("sub_langs") or "ko,en").strip()
+    if embed_subs and sub_langs and not _SUB_LANGS_RE.match(sub_langs):
+        raise ValueError("자막 언어 코드 형식이 올바르지 않습니다 (예: ko,en).")
+
+    embed_metadata = bool(opts.get("embed_metadata", True))
+    use_cookies = bool(opts.get("use_cookies", False))
+    smart_pacing = bool(opts.get("smart_pacing", True))
+
+    extra_flags_raw = str(opts.get("extra_flags") or "").strip()
+    extra_flags_list = parse_safe_extra_flags(extra_flags_raw) if extra_flags_raw else []
+
+    return {
+        "audio_bitrate": bitrate if preset == "mp3" else "192k",
+        "container": container if preset not in ("mp3", "audio_best") else "auto",
+        "video_codec": video_codec if preset not in ("mp3", "audio_best") else "auto",
+        "allow_playlist": allow_playlist,
+        "max_items": max_items,
+        "playlist_items": playlist_items,
+        "filename_prefix": filename_prefix,
+        "embed_subs": embed_subs,
+        "sub_langs": sub_langs if embed_subs else "",
+        "embed_metadata": embed_metadata,
+        "sponsorblock": sponsorblock,
+        "use_cookies": use_cookies,
+        "smart_pacing": smart_pacing,
+        "extra_flags": extra_flags_raw,
+        "extra_flags_list": extra_flags_list,
+    }
+
+
+def format_label_for(preset: str, options: dict[str, Any]) -> str:
+    if preset == "mp3":
+        return f"MP3 {options.get('audio_bitrate', '192k')}"
+    if preset == "audio_best":
+        return "오디오 최고"
+    c = options.get("container", "auto")
+    c_lbl = f" {c.upper()}" if c and c != "auto" else ""
+    labels = {
+        "best": "최고 화질",
+        "2160p": "4K 2160p",
+        "1440p": "QHD 1440p",
+        "1080p": "1080p",
+        "720p": "720p",
+        "480p": "480p",
+        "360p": "360p",
+    }
+    return f"{labels.get(preset, preset)}{c_lbl}"
+
+
+# ---------------------------------------------------------------------------
+# Per-user LFME2-encrypted cookies.txt storage
+# ---------------------------------------------------------------------------
+
+def user_cookies_path(settings: Settings, owner_id: int) -> Path:
+    return settings.vault_dir / "_cookies" / f"user-{owner_id}.lfme2"
+
+
+def validate_cookies_bytes(raw: bytes) -> bytes:
+    """Validate Netscape cookies.txt payload (size <= 512 KiB, UTF-8 text, basic sanity)."""
+    if not raw or not raw.strip():
+        raise ValueError("쿠키 파일이 비어 있습니다.")
+    if len(raw) > MAX_COOKIE_BYTES:
+        raise ValueError("쿠키 파일은 최대 512 KB까지 업로드할 수 있습니다.")
+    if b"\x00" in raw:
+        raise ValueError("올바른 텍스트 cookies.txt 파일이 아닙니다.")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError("쿠키 파일은 UTF-8 텍스트 형식이어야 합니다.") from exc
+
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    has_header = any(ln.startswith("#") and ("netscape http cookie file" in ln.lower() or "http cookie file" in ln.lower()) for ln in lines[:5])
+    has_entry = any(not ln.startswith("#") and ln.count("\t") >= 6 for ln in lines)
+    if not (has_header or has_entry):
+        raise ValueError("Netscape 형식의 cookies.txt 파일만 업로드할 수 있습니다.")
+    return raw
+
+
+def save_user_cookies(
+    settings: Settings,
+    master_key: bytes,
+    owner_id: int,
+    raw: bytes,
+    tmp_dir: Path,
+) -> dict[str, Any]:
+    """Encrypt and store per-user cookies.txt using LFME2 (never plaintext at rest)."""
+    clean = validate_cookies_bytes(raw)
+    dst = user_cookies_path(settings, owner_id)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if os.name != "nt":
+        try:
+            os.chmod(dst.parent, 0o700)
+        except OSError:
+            pass
+    tmp_plain = tmp_dir / "cookies-upload.txt"
+    try:
+        tmp_plain.write_bytes(clean)
+        if os.name != "nt":
+            os.chmod(tmp_plain, 0o600)
+        encrypt_file(tmp_plain, dst, master_key, owner_id, f"cookies-{owner_id}")
+    finally:
+        tmp_plain.unlink(missing_ok=True)
+    return get_user_cookies_status(settings, owner_id)
+
+
+def get_user_cookies_status(settings: Settings, owner_id: int) -> dict[str, Any]:
+    dst = user_cookies_path(settings, owner_id)
+    if not dst.exists():
+        return {"has_cookies": False, "size_bytes": 0, "updated_at": None}
+    st = dst.stat()
+    from datetime import datetime, timezone
+    updated = datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).isoformat()
+    return {"has_cookies": True, "size_bytes": int(st.st_size), "updated_at": updated}
+
+
+def delete_user_cookies(settings: Settings, owner_id: int) -> bool:
+    dst = user_cookies_path(settings, owner_id)
+    existed = dst.exists()
+    dst.unlink(missing_ok=True)
+    return existed
+
+
+def materialize_user_cookies(
+    settings: Settings,
+    master_key: bytes,
+    owner_id: int,
+    job_tmpdir: Path,
+) -> Path | None:
+    """Decrypt user's LFME2 cookies into a 0600 file inside job_tmpdir (caller MUST unlink)."""
+    src = user_cookies_path(settings, owner_id)
+    if not src.exists():
+        return None
+    out_path = job_tmpdir / "cookies.txt"
+    try:
+        plain = decrypt_all(src, master_key, owner_id, f"cookies-{owner_id}")
+        out_path.write_bytes(plain)
+        if os.name != "nt":
+            os.chmod(out_path, 0o600)
+        return out_path
+    except VaultCryptoError:
+        out_path.unlink(missing_ok=True)
+        return None

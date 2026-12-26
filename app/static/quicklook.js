@@ -169,6 +169,26 @@
     var qlAudioArt = document.getElementById("qlAudioArt");
     var qlAudioTitle = document.getElementById("qlAudioTitle");
     var qlAudioCodec = document.getElementById("qlAudioCodec");
+    var qlAudioEqCanvas = document.getElementById("qlAudioEqCanvas");
+    var qlAudioMinimizeBtn = document.getElementById("qlAudioMinimizeBtn");
+    if (qlAudioEqCanvas && hooks && hooks.getEqualizer) {
+      var sharedEq = hooks.getEqualizer();
+      if (sharedEq) sharedEq.registerCanvas(qlAudioEqCanvas, { bars: 28 });
+    }
+    if (qlAudioMinimizeBtn) {
+      qlAudioMinimizeBtn.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        if (!currentMedia) return;
+        var m = currentMedia;
+        var t = Number(videoEl && videoEl.currentTime) || 0;
+        var wasPlaying = !!(videoEl && !videoEl.paused && !videoEl.ended);
+        var list = hooks && hooks.getAudioList ? hooks.getAudioList() : [m];
+        closeCompletely();
+        if (hooks && typeof hooks.onMinimizeAudio === "function") {
+          hooks.onMinimizeAudio(m, list, t, wasPlaying);
+        }
+      });
+    }
     var bufferingEl = document.getElementById("qlVideoBuffering");
     var videoTitle = document.getElementById("qlVideoTitle");
     var videoMeta = document.getElementById("qlVideoMeta");
@@ -753,6 +773,9 @@
 
       var isAudio = media.media_kind === "audio" || String(media.mime_type || "").indexOf("audio/") === 0;
       overlay.classList.toggle("audio-mode", isAudio);
+      if (isAudio && hooks && hooks.onAudioOpen) {
+        hooks.onAudioOpen(videoEl);
+      }
       if (qlAudioCover) {
         qlAudioCover.hidden = !isAudio;
         if (isAudio) {
@@ -837,6 +860,10 @@
       overlay.classList.remove("editing-mode");
       overlay.classList.remove("audio-mode");
       if (qlAudioCover) qlAudioCover.hidden = true;
+      if (hooks && hooks.getEqualizer) {
+        var eqStop = hooks.getEqualizer();
+        if (eqStop && eqStop.activeEl === videoEl) eqStop.stop(true);
+      }
     }
 
     // ===== UNIFIED FLOATING / RESIZABLE ASPECT-LOCKED MINI-PLAYER =====

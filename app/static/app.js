@@ -316,7 +316,27 @@
     onRestore: function (snap) { quickLook.restoreDraft(snap); },
     onRemove: function (mediaId) { quickLook.removeMinimized(mediaId); },
     onOpenJobs: function () { switchView("jobs"); },
+    onOpenDownloads: function () { switchView("downloads"); },
+    onCancelDownload: function (id) { if (downloader) downloader.cancelJob(id); },
+    onRetryDownload: function (id) { if (downloader) downloader.retryJob(id); },
+    onClearDownloads: function () { if (downloader) downloader.clearDone(); },
   });
+
+  var miniAudioBar = window.VP_AUDIO_EQ ? window.VP_AUDIO_EQ.createMiniAudioBar({
+    onVisibilityChange: function (open) { taskbar.setMiniAudioOpen(open); },
+    onExpand: function (media, startTime, wasPlaying) {
+      quickLook.openVideo(media);
+      var vEl = document.getElementById("qlVideoEl");
+      if (vEl && startTime > 0) {
+        var seekBack = function () {
+          try { vEl.currentTime = startTime; } catch (_e) {}
+          if (wasPlaying) vEl.play().catch(function () {});
+        };
+        if (vEl.readyState >= 1) seekBack();
+        else vEl.addEventListener("loadedmetadata", seekBack, { once: true });
+      }
+    },
+  }) : null;
 
   var filterDropdown = window.VP_FILTERS.create({
     onApply: function (f) {
@@ -376,6 +396,21 @@
   });
 
   var quickLook = window.VP_QUICKLOOK.create({
+    getEqualizer: function () { return miniAudioBar ? miniAudioBar.equalizer : null; },
+    getAudioList: function () {
+      return (state.items || []).filter(function (m) {
+        return m && (m.media_kind === "audio" || String(m.mime_type || "").indexOf("audio/") === 0);
+      });
+    },
+    onAudioOpen: function (videoEl) {
+      if (miniAudioBar) {
+        miniAudioBar.pauseForQuickLook();
+        miniAudioBar.equalizer.attachMedia(videoEl);
+      }
+    },
+    onMinimizeAudio: function (media, list, currentTime, shouldPlay) {
+      if (miniAudioBar) miniAudioBar.minimizeFromQuickLook(media, list, currentTime, shouldPlay);
+    },
     // v0.2.6 Shorts navigation walks the list currently shown in the grid.
     getActiveCollectionId: function () {
       var col = openedCollection();
@@ -1072,20 +1107,82 @@
     modalLayer.hidden = false;
   }
 
+  function openPatchNotesModal() {
+    window.VP_API.getPatchNotes().then(function (data) {
+      var wrap = document.createElement("div");
+      wrap.className = "patch-notes-modal";
+      var head = document.createElement("div");
+      head.className = "patch-notes-head";
+      var h = document.createElement("h3");
+      h.textContent = "KeepPlay 패치노트 (v" + (data.current_version || "1.0.0") + ")";
+      var closeB = document.createElement("button");
+      closeB.type = "button";
+      closeB.className = "icon-btn tiny";
+      closeB.setAttribute("aria-label", "닫기");
+      closeB.innerHTML = '<svg><use href="#i-x"/></svg>';
+      closeB.addEventListener("click", closeModal);
+      head.appendChild(h);
+      head.appendChild(closeB);
+      wrap.appendChild(head);
+
+      var list = document.createElement("div");
+      list.className = "patch-notes-list";
+      (data.notes || []).forEach(function (note) {
+        var sec = document.createElement("section");
+        sec.className = "patch-note-entry";
+        var nh = document.createElement("div");
+        nh.className = "patch-note-ver-row";
+        var vBadge = document.createElement("span");
+        vBadge.className = "patch-ver-pill";
+        vBadge.textContent = "v" + note.version;
+        var nt = document.createElement("strong");
+        nt.textContent = note.title || "";
+        var dt = document.createElement("span");
+        dt.className = "patch-date";
+        dt.textContent = note.date || "";
+        nh.appendChild(vBadge);
+        nh.appendChild(nt);
+        nh.appendChild(dt);
+        sec.appendChild(nh);
+
+        var ul = document.createElement("ul");
+        ul.className = "patch-note-bullets";
+        (note.highlights || []).forEach(function (item) {
+          var li = document.createElement("li");
+          li.textContent = item;
+          ul.appendChild(li);
+        });
+        sec.appendChild(ul);
+        list.appendChild(sec);
+      });
+      wrap.appendChild(list);
+      openCustomModal(wrap);
+    }).catch(function (err) {
+      showToast(err.message || "패치노트를 불러오지 못했습니다.", true);
+    });
+  }
+
+  var sidebarVersionBtn = document.getElementById("sidebarVersionBtn");
+  if (sidebarVersionBtn) {
+    sidebarVersionBtn.addEventListener("click", openPatchNotesModal);
+  }
+
   var downloader = window.VP_DOWNLOADS ? window.VP_DOWNLOADS.createDownloader({
-    getUser: function () { return state.user; },
-    getView: function () { return state.view; },
-    onToast: showToast,
+    showToast: showToast,
     onOpenDownloadsTab: function () { switchView("downloads"); },
-    onOpenMediaId: function (mediaId) {
+    onOpenLibrary: function () { switchView("library"); },
+    onOpenQuickLook: function (mediaId) {
       window.VP_API.getMedia(mediaId).then(function (item) {
         if (item) openMediaItem(item);
       }).catch(function () { switchView("library"); });
     },
-    onDownloadCompleted: function () {
+    onMediaAdded: function () {
       refreshUserQuota();
       refreshSidebarCollections();
       if (state.view === "library") loadMediaView();
+    },
+    onTaskbarSync: function (jobs, counts) {
+      taskbar.setDownloadJobs(jobs, counts);
     },
   }) : null;
 
@@ -1095,6 +1192,7 @@
     openModal: openCustomModal,
     closeModal: closeModal,
     onQuotaChanged: refreshUserQuota,
+    onOpenPatchNotes: openPatchNotesModal,
   }) : null;
 
   function switchView(nextView) {
@@ -1140,7 +1238,12 @@
     } else if (nextView === "downloads") {
       viewTitle.textContent = "다운로드";
       viewCount.textContent = "";
-      if (downloader) downloader.refresh();
+      if (downloader) { downloader.setUser(state.user); downloader.refresh(); }
+    if (sidebarVersionBtn && window.VP_API.getSystemInfo) {
+      window.VP_API.getSystemInfo().then(function (info) {
+        if (info && info.version) sidebarVersionBtn.textContent = "v" + info.version;
+      }).catch(function () {});
+    }
     } else if (nextView === "admin") {
       viewTitle.textContent = "관리자 설정";
       viewCount.textContent = "";
@@ -1456,6 +1559,7 @@
     quickLook.clearSession();
     jobsMgr.clearSession();
     if (downloader) downloader.clearSession();
+    if (miniAudioBar) miniAudioBar.clearSession();
     if (adminPanel) adminPanel.clearSession();
     if (adminNavBtn) adminNavBtn.hidden = true;
     if (sidebarQuotaBox) sidebarQuotaBox.hidden = true;
@@ -1526,8 +1630,48 @@
     });
   }
 
-  window.VP_API.me().then(function (data) {
-    if (data && data.csrf_token) window.VP_API.setCsrfToken(data.csrf_token);
-    enterApp(data && data.user);
-  }).catch(showLogin);
+  var unlockOverlay = document.getElementById("vaultUnlockOverlay");
+  var unlockForm = document.getElementById("vaultUnlockForm");
+  var unlockInput = document.getElementById("vaultUnlockPassphrase");
+  var unlockError = document.getElementById("vaultUnlockError");
+
+  function bootSession() {
+    window.VP_API.me().then(function (data) {
+      if (data && data.csrf_token) window.VP_API.setCsrfToken(data.csrf_token);
+      enterApp(data && data.user);
+    }).catch(showLogin);
+  }
+
+  if (unlockForm) {
+    unlockForm.addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      if (unlockError) unlockError.hidden = true;
+      var pw = unlockInput ? unlockInput.value : "";
+      window.VP_API.unlockVault(pw).then(function () {
+        if (unlockInput) unlockInput.value = "";
+        if (unlockOverlay) unlockOverlay.hidden = true;
+        bootSession();
+      }).catch(function (err) {
+        if (unlockError) {
+          unlockError.textContent = err.message || "볼트 잠금 해제에 실패했습니다.";
+          unlockError.hidden = false;
+        }
+      });
+    });
+  }
+
+  if (window.VP_API.getUnlockStatus) {
+    window.VP_API.getUnlockStatus().then(function (st) {
+      if (st && st.locked && unlockOverlay) {
+        loginView.hidden = true;
+        appShell.hidden = true;
+        unlockOverlay.hidden = false;
+        if (unlockInput) unlockInput.focus();
+      } else {
+        bootSession();
+      }
+    }).catch(bootSession);
+  } else {
+    bootSession();
+  }
 })();

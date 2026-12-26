@@ -1,0 +1,185 @@
+"""System info, Korean patch notes, and OS-portable vault unlock endpoints."""
+
+from __future__ import annotations
+
+import threading
+import time
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from pydantic import BaseModel, Field
+
+from . import __version__
+from .auth import AuthenticatedUser, _client_ip, require_user
+from .config import APP_NAME
+from .crypto import VaultCryptoError, unwrap_master_key
+from .editor import detect_nvenc_available
+from .routes_media import NO_STORE_HEADERS
+
+router = APIRouter(prefix="/api/system", tags=["system"])
+
+# In-memory sliding-window rate limiter for POST /api/system/unlock (5 tries / 60s per IP).
+_UNLOCK_LOCK = threading.Lock()
+_UNLOCK_ATTEMPTS: dict[str, list[float]] = {}
+_UNLOCK_MAX_ATTEMPTS = 5
+_UNLOCK_WINDOW_SEC = 60.0
+
+PATCH_NOTES: list[dict[str, Any]] = [
+    {
+        "version": "1.0.0",
+        "date": "2026-12-26",
+        "title": "KeepPlay v1.0.0 정식 출시",
+        "highlights": [
+            "KeepPlay 리브랜딩 및 모듈러 모놀리스 아키텍처 완성",
+            "내장 yt-dlp 듀얼 다운로더: 빠른 팝오버(4종) + 하이실링 다운로드 탭(9단계 화질, 채널·재생목록 자동 감지, 멀티 URL 일괄 붙여넣기, 암호화 cookies.txt, 안전한 추가 플래그, 스마트 YouTube 속도 조절 및 429 자동 백오프)",
+            "대용량 기록에도 쾌적한 서버 페이지네이션(페이지당 10/25/50/100개) 및 목록/썸네일 보기 전환",
+            "컴팩트 단일 다운로드 트레이 알약 + 클릭 플로팅 상세 팝오버",
+            "MP3 연속 재생 하단 오디오 바 + 실시간 이퀄라이저(전체 Quick Look & 하단 미니 바)",
+            "멀티유저 지정 저장 용량 한도(GB) 및 관리자 동시성 실시간 튜닝 API",
+            "OS 공용 암호화 키(표준 0600 키 파일 & 비밀번호 잠금 master.key.enc) 및 잠금 해제 화면",
+            "움직이는 썸네일 기반 비동기 의미 검색(ml-svc) 통합(미연결 시 즉시 제목 검색 폴백)",
+            "Windows·macOS·Linux 공용 255자 안전 이름 규칙 적용",
+        ],
+    },
+    {
+        "version": "0.2.6",
+        "date": "2026-12-26",
+        "title": "폴더/컬렉션 업로드 · 즉각 줌 · 랜덤 쇼츠 바",
+        "highlights": [
+            "사이드바 컬렉션 드래그앤드롭 폴더 업로드 및 인라인 이름 변경",
+            "Shift + 마우스 휠 즉각 갤러리 줌",
+            "같은 비율·비슷한 길이 영상 랜덤 쇼츠 릴 바",
+            "컬렉션 동시 생성 직렬화 및 휴지통 중복 연결 차단(v0.2.6.1)",
+        ],
+    },
+    {
+        "version": "0.2.5",
+        "date": "2026-12-25",
+        "title": "자동 HTTPS 세션 쿠키 & LAN/터널 공용 로그인",
+        "highlights": [
+            "cookie_secure=auto 모드로 HTTPS(__Host-)와 로컬 LAN 로그인 동시 지원",
+            "프록시 헤더 위조 차단(proxy_headers=False) 및 양쪽 쿠키 안전 폐기",
+        ],
+    },
+]
+
+
+class UnlockRequest(BaseModel):
+    passphrase: str = Field(min_length=1, max_length=256)
+
+
+def _check_unlock_rate_limit(ip: str) -> None:
+    now = time.monotonic()
+    with _UNLOCK_LOCK:
+        bucket = [t for t in _UNLOCK_ATTEMPTS.get(ip, []) if (now - t) < _UNLOCK_WINDOW_SEC]
+        if len(bucket) >= _UNLOCK_MAX_ATTEMPTS:
+            _UNLOCK_ATTEMPTS[ip] = bucket
+            raise HTTPException(
+                status_code=429,
+                detail="잠금 해제 시도가 너무 많습니다. 1분 후 다시 시도해 주세요.",
+            )
+        bucket.append(now)
+        _UNLOCK_ATTEMPTS[ip] = bucket
+
+
+def reset_unlock_rate_limit() -> None:
+    """Clear in-memory unlock attempts (used by tests)."""
+    with _UNLOCK_LOCK:
+        _UNLOCK_ATTEMPTS.clear()
+
+
+@router.get("/unlock-status")
+def get_unlock_status(request: Request, response: Response) -> dict[str, Any]:
+    """Minimal public status so the UI knows whether to show the Vault Unlock screen."""
+    response.headers.update(NO_STORE_HEADERS)
+    return {
+        "locked": bool(getattr(request.app.state, "vault_locked", False)),
+        "key_mode": str(getattr(request.app.state, "key_mode", "file")),
+    }
+
+
+@router.post("/unlock")
+def unlock_vault(
+    payload: UnlockRequest,
+    request: Request,
+    response: Response,
+) -> dict[str, Any]:
+    """Unlock a passphrase-wrapped master.key.enc into RAM (rate-limited)."""
+    ip = _client_ip(request)
+    _check_unlock_rate_limit(ip)
+
+    if not getattr(request.app.state, "vault_locked", False):
+        response.headers.update(NO_STORE_HEADERS)
+        return {"ok": True, "locked": False}
+
+    key_path = getattr(request.app.state, "key_path", None)
+    if key_path is None or not key_path.exists():
+        raise HTTPException(status_code=500, detail="암호화된 마스터 키 파일을 찾을 수 없습니다.")
+
+    try:
+        master_key = unwrap_master_key(key_path.read_bytes(), payload.passphrase)
+    except VaultCryptoError as exc:
+        raise HTTPException(status_code=403, detail="볼트 비밀번호가 올바르지 않습니다.") from exc
+
+    # Activate master key in RAM and propagate to all workers.
+    request.app.state.master_key = master_key
+    request.app.state.vault_locked = False
+    for attr in ("ingest_worker", "edit_worker", "proxy_worker", "download_worker", "semantic_service"):
+        w = getattr(request.app.state, attr, None)
+        if w is not None:
+            if hasattr(w, "set_master_key"):
+                w.set_master_key(master_key)
+            elif hasattr(w, "master_key"):
+                w.master_key = master_key
+
+    # Start background workers if enabled and not yet running.
+    cfg = request.app.state.settings
+    if cfg.enable_worker:
+        for attr in ("ingest_worker", "proxy_worker", "semantic_service"):
+            w = getattr(request.app.state, attr, None)
+            if w is not None and hasattr(w, "start"):
+                w.start()
+
+    response.headers.update(NO_STORE_HEADERS)
+    return {"ok": True, "locked": False}
+
+
+@router.get("/info")
+def get_system_info(
+    request: Request,
+    response: Response,
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict[str, Any]:
+    started_at = float(getattr(request.app.state, "started_at", time.monotonic()))
+    uptime_sec = max(0, int(time.monotonic() - started_at))
+    dl_worker = request.app.state.download_worker
+    ytdlp_status = dl_worker.engine.get_status()
+    semantic = getattr(request.app.state, "semantic_service", None)
+    sem_status = (
+        semantic.get_status(owner_id=None if user.is_admin else user.id)
+        if semantic is not None
+        else {"enabled": False, "healthy": False, "indexed_count": 0, "total_count": 0}
+    )
+    response.headers.update(NO_STORE_HEADERS)
+    return {
+        "app_name": APP_NAME,
+        "version": __version__,
+        "key_mode": str(getattr(request.app.state, "key_mode", "file")),
+        "locked": bool(getattr(request.app.state, "vault_locked", False)),
+        "uptime_sec": uptime_sec,
+        "ytdlp_version": ytdlp_status.get("version"),
+        "nvenc_available": bool(detect_nvenc_available()),
+        "semantic_search": sem_status,
+    }
+
+
+@router.get("/patch-notes")
+def get_patch_notes(
+    response: Response,
+    _user: AuthenticatedUser = Depends(require_user),
+) -> dict[str, Any]:
+    response.headers.update(NO_STORE_HEADERS)
+    return {
+        "current_version": __version__,
+        "notes": PATCH_NOTES,
+    }

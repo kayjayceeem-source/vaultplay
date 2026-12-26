@@ -207,6 +207,19 @@ CREATE TABLE IF NOT EXISTS download_jobs (
 );
 CREATE INDEX IF NOT EXISTS idx_download_jobs_owner_created
     ON download_jobs(owner_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_download_jobs_owner_status
+    ON download_jobs(owner_id, status, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS media_embeddings (
+    media_id TEXT PRIMARY KEY REFERENCES media_items(id) ON DELETE CASCADE,
+    owner_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    model TEXT NOT NULL,
+    dim INTEGER NOT NULL,
+    vector BLOB NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_media_embeddings_owner
+    ON media_embeddings(owner_user_id);
 
 """
 

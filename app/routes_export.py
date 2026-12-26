@@ -19,6 +19,7 @@ from .auth import AuthenticatedUser, require_user
 from .config import make_private_tempdir
 from .crypto import decrypt_range, read_header
 from .db import db_conn
+from .naming import build_content_disposition
 from .quotas import enforce_user_quota
 from .photo_edit import ImageTooLargeError
 from .ingest import (
@@ -59,9 +60,7 @@ class ZipExportRequest(BaseModel):
 
 
 def _content_disposition(filename: str) -> str:
-    ascii_fallback = "".join(c if 32 <= ord(c) < 127 and c not in '"\\' else "_" for c in filename)
-    encoded = quote(filename, safe="")
-    return f'attachment; filename="{ascii_fallback}"; filename*=UTF-8\'\'{encoded}'
+    return build_content_disposition(filename)
 
 
 @router.post("/api/v1/export/zip")

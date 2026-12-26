@@ -4468,3 +4468,470 @@ html[data-theme="dark"] .dl-fmt-badge.is-audio { color: #fbbf24; }
   gap: 8px;
   margin-top: 6px;
 }
+
+
+/* ===== KeepPlay v1.0.0 Phase 2 — High-Ceiling Downloads, Sidebar Mini Audio EQ, Admin Concurrency & Patch Notes ===== */
+
+.sidebar-version-row {
+  display: flex;
+  justify-content: center;
+  padding: 6px 8px 2px;
+}
+.sidebar-version-pill {
+  appearance: none;
+  border: 1px solid var(--line-strong);
+  background: var(--bg-soft);
+  color: var(--fg-muted);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 12px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.sidebar-version-pill:hover {
+  color: var(--theme);
+  border-color: var(--theme);
+  background: var(--theme-soft);
+}
+
+/* Sidebar Taskbar Compact Mini Audio Player Tile */
+.tb-audio-tile {
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  cursor: default;
+}
+.tb-audio-top {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.tb-audio-eq {
+  width: 56px;
+  height: 22px;
+  flex-shrink: 0;
+  border-radius: 6px;
+}
+.tb-audio-meta {
+  flex: 1;
+  min-width: 0;
+}
+.tb-audio-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tb-audio-sub {
+  font-size: 10.5px;
+  color: var(--fg-muted);
+}
+.tb-audio-scrub-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.tb-audio-scrub {
+  flex: 1;
+  height: 4px;
+  accent-color: var(--theme);
+  cursor: pointer;
+}
+.tb-audio-time {
+  font-size: 10px;
+  color: var(--fg-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.tb-audio-controls {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+.tb-audio-play {
+  background: var(--theme);
+  color: var(--theme-fg);
+}
+.tb-audio-play:hover {
+  background: var(--theme-deep);
+  color: var(--theme-fg);
+}
+
+/* Full Quick Look Audio Equalizer (centered inside existing #qlAudioCover) */
+#quickLookOverlay.audio-mode #qlVideoEl {
+  pointer-events: none;
+  opacity: 0;
+}
+#quickLookOverlay.audio-mode #qlAudioCover {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+.ql-audio-eq {
+  width: min(380px, 78vw);
+  height: 76px;
+  margin-top: 14px;
+  border-radius: 12px;
+}
+.ql-audio-min-btn {
+  margin-top: 14px;
+  border-radius: 999px;
+  color: #f8fafc;
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+}
+.ql-audio-min-btn:hover {
+  background: rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+}
+
+/* High-Ceiling Downloads Tab */
+.dl-input-row-multi {
+  align-items: stretch;
+}
+.dl-url-textarea {
+  resize: vertical;
+  min-height: 48px;
+  max-height: 140px;
+  line-height: 1.45;
+  padding: 10px 14px;
+  font-family: inherit;
+}
+.dl-input-btns {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.dl-detect-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--theme-soft);
+  color: var(--theme-soft-fg);
+}
+.dl-more-panel.dl-hc-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 14px;
+  padding: 14px 16px;
+  border-radius: 16px;
+  background: var(--bg-elev);
+  border: 1px solid var(--line);
+}
+.dl-hc-grid {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px 14px;
+}
+@media (max-width: 960px) {
+  .dl-hc-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+.dl-hc-panel .dl-opt-field {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--fg-muted);
+}
+.dl-text-input {
+  width: 100%;
+  padding: 7px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-card);
+  color: var(--fg);
+  font-size: 13px;
+}
+.dl-text-input:focus {
+  outline: none;
+  border-color: var(--theme);
+}
+.dl-hc-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 20px;
+}
+.dl-hc-cookies-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 14px;
+  border-radius: 14px;
+  background: var(--surface-card);
+  border: 1px solid var(--line);
+}
+.dl-cookies-status {
+  font-size: 12px;
+  color: var(--fg-muted);
+}
+.dl-cookies-status.is-ready {
+  color: var(--theme-soft-fg);
+  font-weight: 600;
+}
+.dl-opt-full {
+  width: 100%;
+}
+.dl-sec-acts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.dl-view-toggle {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 999px;
+  background: var(--bg-soft);
+  border: 1px solid var(--line-strong);
+}
+.dl-view-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--fg-muted);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 12px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+.dl-view-btn.active {
+  background: var(--theme);
+  color: var(--theme-fg);
+}
+.dl-pagination-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.dl-page-size-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--fg-muted);
+}
+.dl-page-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.dl-page-info {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Downloads History Thumbnail Cards (shares .media-grid + VP_GALLERY_ZOOM) */
+.dl-job-list.is-thumb-grid {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 10px;
+}
+.dl-thumb-card {
+  width: var(--card-w, 240px);
+  flex: 0 0 auto;
+  border-radius: 14px;
+  overflow: hidden;
+  background: var(--surface-card);
+  border: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+}
+.dl-thumb-wrap {
+  position: relative;
+  width: 100%;
+  height: calc(var(--card-h, 160px) * 0.78);
+  background: var(--bg-soft);
+  overflow: hidden;
+}
+.dl-thumb-placeholder {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  color: var(--fg-muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+.dl-thumb-placeholder.is-audio {
+  background: linear-gradient(135deg, var(--theme-soft), var(--bg-soft));
+  color: var(--theme);
+}
+.dl-thumb-placeholder svg {
+  width: 28px;
+  height: 28px;
+}
+.dl-thumb-badge {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: rgba(15, 23, 42, 0.74);
+  color: #ffffff;
+}
+.dl-thumb-meta {
+  padding: 8px 10px;
+}
+.dl-thumb-sub {
+  font-size: 11px;
+  color: var(--fg-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Download Queue Popover Row Actions */
+.dlq-row-acts {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 4px;
+}
+.dlq-meta {
+  font-size: 11px;
+  color: var(--fg-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Admin Phase 2 Cards */
+.admin-top-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+.admin-top-bar-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--fg-muted);
+}
+.admin-conc-grid,
+.admin-sys-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
+.admin-conc-card .dl-opt-field {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--fg-muted);
+}
+.admin-sys-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: var(--bg-soft);
+  border: 1px solid var(--line);
+}
+.admin-sys-lbl {
+  font-size: 11.5px;
+  color: var(--fg-muted);
+}
+
+/* Patch Notes Modal */
+.patch-notes-modal {
+  width: min(560px, 90vw);
+  max-height: 76vh;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.patch-notes-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.patch-notes-head h3 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 700;
+}
+.patch-notes-list {
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-right: 4px;
+}
+.patch-note-entry {
+  padding: 12px 14px;
+  border-radius: 16px;
+  background: var(--bg-soft);
+  border: 1px solid var(--line);
+}
+.patch-note-ver-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.patch-ver-pill {
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: var(--theme);
+  color: var(--theme-fg);
+  font-size: 11.5px;
+  font-weight: 700;
+}
+.patch-date {
+  margin-left: auto;
+  font-size: 11.5px;
+  color: var(--fg-muted);
+}
+.patch-note-bullets {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--fg);
+}

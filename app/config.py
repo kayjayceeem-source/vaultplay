@@ -103,6 +103,12 @@ class Settings:
     max_user_download_jobs: int = 2
     download_timeout_sec: int = 3600
     ytdlp_auto_update_interval_sec: int = 86400
+    # v1.0.0 Phase 2: OS-portable encryption key modes & decoupled ml-svc semantic search.
+    key_mode: str = "auto"  # auto | file | passphrase
+    master_passphrase: str | None = None
+    auto_generate_key: bool = True
+    ml_svc_url: str = ""
+    ml_svc_token: str = ""
 
     def __post_init__(self) -> None:
         if self.tmp_dir is None:
@@ -173,6 +179,11 @@ class Settings:
             max_user_download_jobs=_clamp(_env_int("VAULTPLAY_MAX_USER_DOWNLOAD_JOBS", 2), 1, 8),
             download_timeout_sec=max(30, _env_int("VAULTPLAY_DOWNLOAD_TIMEOUT_SEC", 3600)),
             ytdlp_auto_update_interval_sec=max(0, _env_int("VAULTPLAY_YTDLP_AUTO_UPDATE_INTERVAL_SEC", 86400)),
+            key_mode=(os.environ.get("VAULTPLAY_KEY_MODE", "auto").strip().lower() or "auto"),
+            master_passphrase=os.environ.get("VAULTPLAY_MASTER_PASSPHRASE") or None,
+            auto_generate_key=_env_bool("VAULTPLAY_AUTO_GENERATE_KEY", True),
+            ml_svc_url=os.environ.get("VAULTPLAY_ML_SVC_URL", "").strip().rstrip("/"),
+            ml_svc_token=os.environ.get("VAULTPLAY_ML_SVC_TOKEN", "").strip(),
         )
 
 

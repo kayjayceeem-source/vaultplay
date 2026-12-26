@@ -365,12 +365,48 @@
       });
     },
 
-    // v1.0.0: URL Downloads
-    listDownloads: function () {
-      return request("/api/downloads");
+    // v1.0.0: URL Downloads (Phase 2 High-Ceiling + Pagination + Cookies)
+    listDownloads: function (params) {
+      return request("/api/downloads" + qs(params || {}));
     },
     createDownload: function (payload) {
       return request("/api/downloads", { method: "POST", body: payload });
+    },
+    createDownloadBatch: function (payload) {
+      return request("/api/downloads/batch", { method: "POST", body: payload });
+    },
+    bulkDownloadAction: function (action) {
+      return request("/api/downloads/bulk/" + encodeURIComponent(action), { method: "POST" });
+    },
+    getDownloadCookies: function () {
+      return request("/api/downloads/cookies");
+    },
+    uploadDownloadCookies: async function (file) {
+      var fd = new FormData();
+      fd.append("file", file);
+      var headers = {};
+      if (csrfToken) headers["X-CSRF-Token"] = csrfToken;
+      var resp = await fetch("/api/downloads/cookies", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: headers,
+        body: fd,
+      });
+      if (resp.status === 401 && typeof onUnauthorized === "function") {
+        csrfToken = "";
+        onUnauthorized();
+      }
+      var data = null;
+      try { data = await resp.json(); } catch (_e) {}
+      if (!resp.ok) {
+        var err = new Error((data && data.detail) || ("쿠키 업로드 실패 (" + resp.status + ")"));
+        err.status = resp.status;
+        throw err;
+      }
+      return data;
+    },
+    deleteDownloadCookies: function () {
+      return request("/api/downloads/cookies", { method: "DELETE" });
     },
     cancelDownload: function (id) {
       return request("/api/downloads/" + encodeURIComponent(id) + "/cancel", { method: "POST" });
@@ -380,6 +416,20 @@
     },
     deleteDownload: function (id) {
       return request("/api/downloads/" + encodeURIComponent(id), { method: "DELETE" });
+    },
+
+    // v1.0.0 Phase 2: System info, Korean patch notes, Vault unlock
+    getSystemInfo: function () {
+      return request("/api/system/info");
+    },
+    getPatchNotes: function () {
+      return request("/api/system/patch-notes");
+    },
+    getUnlockStatus: function () {
+      return request("/api/system/unlock-status");
+    },
+    unlockVault: function (passphrase) {
+      return request("/api/system/unlock", { method: "POST", body: { passphrase: passphrase } });
     },
 
     // v1.0.0: Admin multi-user, quotas & yt-dlp engine
@@ -400,6 +450,15 @@
     },
     updateAdminYtdlp: function () {
       return request("/api/admin/ytdlp/update", { method: "POST" });
+    },
+    getAdminConcurrency: function () {
+      return request("/api/admin/settings/concurrency");
+    },
+    putAdminConcurrency: function (payload) {
+      return request("/api/admin/settings/concurrency", { method: "PUT", body: payload });
+    },
+    triggerSemanticReindex: function () {
+      return request("/api/admin/semantic/reindex", { method: "POST" });
     },
   };
 })();

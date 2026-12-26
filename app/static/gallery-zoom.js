@@ -14,7 +14,7 @@
   var MAX_DELTA_PER_FRAME = 400;
   var RESIZE_CLASS_MS = 150;
   var PERSIST_MS = 250;
-  var GRIDS = ["mediaGrid", "collectionMediaGrid", "trashGrid"];
+  var GRIDS = ["mediaGrid", "collectionMediaGrid", "trashGrid", "dlDoneList"];
 
   function clamp(v) { return Math.max(MIN_H, Math.min(MAX_H, v)); }
 

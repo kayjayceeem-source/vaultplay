@@ -18,6 +18,7 @@ from .db import db_conn
 from .ingest import asset_path
 from .preview_hd import preview_cache_paths, resolve_preview_variant
 from .proxy import proxy_asset_id
+from .naming import MAX_NAME_LEN, build_content_disposition, sanitize_export_filename, validate_display_name
 from .zipstream import sanitize_zip_filename
 
 router = APIRouter(prefix="/api", tags=["media"])
@@ -31,7 +32,7 @@ NO_STORE_HEADERS = {
 
 
 class MediaPatch(BaseModel):
-    title: Optional[str] = Field(default=None, min_length=1, max_length=240)
+    title: Optional[str] = Field(default=None, min_length=1, max_length=MAX_NAME_LEN)
     channel: Optional[str] = Field(default=None, max_length=120)
     description: Optional[str] = Field(default=None, max_length=4000)
     favorite: Optional[bool] = None
@@ -378,14 +379,26 @@ def list_media(
         "states",
     )
 
+    sem_scores: dict[str, float] = {}
     if q and q.strip():
-        like = f"%{q.strip()}%"
-        where.append(
+        clean_q = q.strip()
+        like = f"%{clean_q}%"
+        lex_clause = (
             "(m.title LIKE ? OR m.channel LIKE ? OR m.description LIKE ? OR "
             "EXISTS (SELECT 1 FROM media_tags mt_q JOIN tags t_q ON t_q.id = mt_q.tag_id "
             "        WHERE mt_q.media_id = m.id AND t_q.name LIKE ?))"
         )
-        params.extend([like, like, like, like])
+        semantic = getattr(request.app.state, "semantic_service", None)
+        if semantic is not None and semantic.enabled and not trashed:
+            sem_hits = semantic.search_similar(user.id, clean_q, top_k=50)
+            sem_scores = {mid: score for mid, score in sem_hits}
+        if sem_scores:
+            placeholders = ",".join("?" for _ in sem_scores)
+            where.append(f"({lex_clause} OR m.id IN ({placeholders}))")
+            params.extend([like, like, like, like, *sem_scores.keys()])
+        else:
+            where.append(lex_clause)
+            params.extend([like, like, like, like])
 
     order_map = {
         "newest": "m.ingested_at DESC, m.id DESC",
@@ -620,8 +633,12 @@ def patch_media(
         updates: list[str] = []
         values: list = []
         if payload.title is not None:
+            try:
+                clean_title = validate_display_name(payload.title, field_label="제목")
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
             updates.append("title = ?")
-            values.append(payload.title.strip())
+            values.append(clean_title)
         if payload.channel is not None:
             updates.append("channel = ?")
             values.append(payload.channel.strip())
@@ -843,21 +860,11 @@ def stream_media(
 
 
 def _download_disposition(title: str, source_name: str) -> str:
-    """attachment disposition with sanitized ASCII fallback + RFC 5987 filename*."""
-    from urllib.parse import quote
-
+    """attachment disposition with cross-OS sanitized ASCII fallback + RFC 5987 filename*."""
     ext = Path(source_name or "video.mp4").suffix.lower() or ".mp4"
-    base_title = (title or "").strip()
-    candidate = f"{base_title}{ext}" if base_title else (source_name or f"video{ext}")
-    filename = sanitize_zip_filename(candidate, fallback_ext=ext)
-    bad = {'"', "\\"}
-    ascii_fallback = "".join(
-        c if 32 <= ord(c) < 127 and c not in bad else "_" for c in filename
-    )
-    return (
-        "attachment; filename=\"" + ascii_fallback + "\"; filename*=UTF-8''"
-        + quote(filename, safe="")
-    )
+    base_title = (title or "").strip() or Path(source_name or "video").stem
+    filename = sanitize_export_filename(base_title, ext)
+    return build_content_disposition(filename)
 
 
 @router.get("/media/{media_id}/download")

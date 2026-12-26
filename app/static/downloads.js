@@ -1,77 +1,891 @@
-/* KeepPlay v1.0.0 Dual Downloader UI: Quick Popover + Dedicated Tab + Live Bottom-Right Dock. */
+/* KeepPlay v1.0.0 Phase 2 — Dual Downloader (Low-Floor Topbar Popover + High-Ceiling Downloads Tab).
+ *
+ * Features:
+ * - Low-Floor topbar quick popover (4 presets: best, 1080p, 720p, mp3)
+ * - High-Ceiling Downloads tab: 9 granular presets, multi-URL batch paste, live YouTube/playlist/channel
+ *   auto-detection badge, MeTube-parity advanced options, smart YouTube pacing toggle, encrypted cookies.txt
+ *   upload/delete, safe extra yt-dlp flags, bulk actions.
+ * - Server-side pagination for history (10 / 25 / 50 / 100 per page, Prev / Page X of Y / Next),
+ *   List / Thumbnail view toggle (sharing main library --card-min zoom + Shift+Wheel zoom),
+ *   in-place progress updates for active jobs, and ZERO polling when active_count === 0.
+ * - Feeds the single compact Download item inside the left-sidebar Taskbar.
+ */
 (function () {
   "use strict";
 
-  var PRESET_META = {
-    best: { title: "영상 · 최고", sub: "원본 화질" },
-    "1080p": { title: "영상 · 1080p", sub: "MP4" },
-    "720p": { title: "영상 · 720p", sub: "가벼움" },
-    mp3: { title: "음악 · MP3", sub: "오디오" },
-  };
+  var ACTIVE_STATUSES = { queued: true, downloading: true, ingesting: true };
+  var PAGE_SIZES = [10, 25, 50, 100];
+
+  function isActive(status) {
+    return !!ACTIVE_STATUSES[status];
+  }
+
+  function detectUrlClient(rawText) {
+    var lines = String(rawText || "")
+      .split(/\r?\n/)
+      .map(function (s) { return s.trim(); })
+      .filter(Boolean);
+    if (!lines.length) return { count: 0, kind: "none", label: "", suggestedBatch: false };
+    if (lines.length > 1) {
+      return {
+        count: lines.length,
+        kind: "multi",
+        label: "여러 링크 " + lines.length + "개 감지 · 일괄 대기열 등록",
+        suggestedBatch: false,
+      };
+    }
+    var url = lines[0];
+    try {
+      var u = new URL(url);
+      var host = (u.hostname || "").toLowerCase();
+      var path = (u.pathname || "").toLowerCase();
+      var isYt = host === "youtu.be" || host === "youtube.com" || host.endsWith(".youtube.com");
+      if (isYt && (path.startsWith("/@") || path.startsWith("/channel/") || path.startsWith("/user/") || path.startsWith("/c/"))) {
+        return { count: 1, kind: "channel", label: "YouTube 채널 감지 · 일괄 받기 자동 활성화", suggestedBatch: true, isYoutube: true };
+      }
+      if (u.searchParams.get("list") || path.indexOf("playlist") >= 0) {
+        return { count: 1, kind: "playlist", label: (isYt ? "YouTube " : "") + "재생목록 감지 · 일괄 받기 추천", suggestedBatch: true, isYoutube: isYt };
+      }
+      if (isYt) {
+        return { count: 1, kind: "single", label: "YouTube 단일 영상", suggestedBatch: false, isYoutube: true };
+      }
+    } catch (_e) {
+      return { count: 1, kind: "invalid", label: "", suggestedBatch: false };
+    }
+    return { count: 1, kind: "single", label: "", suggestedBatch: false };
+  }
+
+  function statusLabel(job) {
+    if (job.status === "queued") return "대기 중";
+    if (job.status === "downloading") return "받는 중";
+    if (job.status === "ingesting") return "암호화 저장 중";
+    if (job.status === "done") return "완료";
+    if (job.status === "canceled") return "취소됨";
+    return "실패";
+  }
 
   function createDownloader(opts) {
     opts = opts || {};
-    var quickBtn = document.getElementById("quickDownloadBtn");
-    var quickPop = document.getElementById("quickDownloadPopover");
-    var quickUrlInput = document.getElementById("quickDlUrl");
-    var quickPasteBtn = document.getElementById("quickDlPasteBtn");
-    var quickColSelect = document.getElementById("quickDlCollection");
-    var quickQuotaHint = document.getElementById("quickDlQuotaHint");
-    var quickStartBtn = document.getElementById("quickDlStartBtn");
-    var quickCloseBtn = document.getElementById("quickDlCloseBtn");
-    var quickOpenTabBtn = document.getElementById("quickDlOpenTabBtn");
+    var showToast = opts.showToast || function () {};
+    var onMediaAdded = opts.onMediaAdded || function () {};
+    var onOpenLibrary = opts.onOpenLibrary || function () {};
+    var onOpenQuickLook = opts.onOpenQuickLook || function () {};
+    var onOpenDownloadsTab = opts.onOpenDownloadsTab || function () {};
+    var onTaskbarSync = opts.onTaskbarSync || function () {};
+    var onHistoryViewModeChange = opts.onHistoryViewModeChange || function () {};
 
-    var tabUrlInput = document.getElementById("dlTabUrl");
+    // Topbar Quick Popover (Low Floor)
+    var openPopBtn = document.getElementById("quickDownloadBtn");
+    var popEl = document.getElementById("quickDownloadPopover");
+    var popCloseBtn = document.getElementById("quickDlCloseBtn");
+    var popOpenTabBtn = document.getElementById("quickDlOpenTabBtn");
+    var popUrl = document.getElementById("quickDlUrl");
+    var popPasteBtn = document.getElementById("quickDlPasteBtn");
+    var popCol = document.getElementById("quickDlCollection");
+    var popStartBtn = document.getElementById("quickDlStartBtn");
+    var popRecentWrap = document.getElementById("quickDlRecentWrap");
+    var popRecentList = document.getElementById("quickDlRecentList");
+    var navBadge = document.getElementById("downloadsNavBadge");
+
+    // Dedicated High-Ceiling Downloads Tab
+    var tabUrl = document.getElementById("dlTabUrl");
+    var tabDetectBadge = document.getElementById("dlUrlDetectBadge");
     var tabPasteBtn = document.getElementById("dlTabPasteBtn");
     var tabStartBtn = document.getElementById("dlTabStartBtn");
-    var tabColSelect = document.getElementById("dlTabCollection");
+    var tabCol = document.getElementById("dlTabCollection");
     var tabMoreToggle = document.getElementById("dlTabMoreToggle");
     var tabMorePanel = document.getElementById("dlTabMorePanel");
     var tabAudioBitrate = document.getElementById("dlTabAudioBitrate");
     var tabContainer = document.getElementById("dlTabContainer");
+    var tabVideoCodec = document.getElementById("dlTabVideoCodec");
+    var tabPrefix = document.getElementById("dlTabPrefix");
     var tabPlaylist = document.getElementById("dlTabPlaylist");
-    var tabActiveSection = document.getElementById("dlActiveSection");
-    var tabActiveCount = document.getElementById("dlActiveCount");
-    var tabActiveList = document.getElementById("dlActiveList");
-    var tabDoneSection = document.getElementById("dlDoneSection");
-    var tabDoneCount = document.getElementById("dlDoneCount");
-    var tabDoneList = document.getElementById("dlDoneList");
-    var tabClearDoneBtn = document.getElementById("dlClearDoneBtn");
-    var tabEmpty = document.getElementById("dlTabEmpty");
-    var tabFooterQuota = document.getElementById("dlTabFooterQuota");
+    var tabMaxItems = document.getElementById("dlTabMaxItems");
+    var tabPlaylistItems = document.getElementById("dlTabPlaylistItems");
+    var tabEmbedSubs = document.getElementById("dlTabEmbedSubs");
+    var tabSubLangs = document.getElementById("dlTabSubLangs");
+    var tabEmbedMeta = document.getElementById("dlTabEmbedMeta");
+    var tabSponsorblock = document.getElementById("dlTabSponsorblock");
+    var tabSmartPacing = document.getElementById("dlTabSmartPacing");
+    var tabUseCookies = document.getElementById("dlTabUseCookies");
+    var tabCookiesInput = document.getElementById("dlTabCookiesInput");
+    var tabCookiesUploadBtn = document.getElementById("dlTabCookiesUploadBtn");
+    var tabCookiesDeleteBtn = document.getElementById("dlTabCookiesDeleteBtn");
+    var tabCookiesStatus = document.getElementById("dlTabCookiesStatus");
+    var tabExtraFlags = document.getElementById("dlTabExtraFlags");
 
-    var navBadge = document.getElementById("downloadsNavBadge");
-    var dockEl = document.getElementById("downloadDock");
-    var dockCountEl = document.getElementById("downloadDockCount");
-    var dockListEl = document.getElementById("downloadDockList");
-    var dockOpenBtn = document.getElementById("downloadDockOpenBtn");
-    var dockDismissBtn = document.getElementById("downloadDockDismissBtn");
+    // Lists & Controls
+    var activeSection = document.getElementById("dlActiveSection");
+    var activeCountEl = document.getElementById("dlActiveCount");
+    var activeListEl = document.getElementById("dlActiveList");
+    var cancelActiveBtn = document.getElementById("dlCancelActiveBtn");
 
-    var jobs = [];
-    var quickPreset = "1080p";
+    var doneSection = document.getElementById("dlDoneSection");
+    var doneCountEl = document.getElementById("dlDoneCount");
+    var doneListEl = document.getElementById("dlDoneList");
+    var retryFailedBtn = document.getElementById("dlRetryFailedBtn");
+    var clearFailedBtn = document.getElementById("dlClearFailedBtn");
+    var clearDoneBtn = document.getElementById("dlClearDoneBtn");
+    var viewListBtn = document.getElementById("dlViewListBtn");
+    var viewThumbBtn = document.getElementById("dlViewThumbBtn");
+    var pageSizeSelect = document.getElementById("dlPageSizeSelect");
+    var pagePrevBtn = document.getElementById("dlPagePrevBtn");
+    var pageNextBtn = document.getElementById("dlPageNextBtn");
+    var pageInfoEl = document.getElementById("dlPageInfo");
+    var emptyEl = document.getElementById("dlTabEmpty");
+    var footerQuotaEl = document.getElementById("dlTabFooterQuota");
+
+    var userKey = "anon";
+    var popOpen = false;
+    var popPreset = "1080p";
     var tabPreset = "1080p";
-    var quickOpen = false;
-    var dockDismissed = false;
     var pollTimer = 0;
-    var prevActiveIds = {};
 
-    function isActiveStatus(s) {
-      return s === "queued" || s === "downloading" || s === "ingesting";
+    var activeJobs = [];
+    var historyJobs = [];
+    var counts = { active: 0, completed: 0, failed: 0, totalHistory: 0 };
+    var pageSize = 25;
+    var currentPage = 1;
+    var historyViewMode = "list"; // "list" | "thumb"
+    var knownDoneIds = {};
+    var lastHistorySig = "";
+
+    function lsKey(suffix) {
+      return "kp_dl_" + userKey + "_" + suffix;
     }
 
-    function fmtQuotaLine() {
-      var u = opts.getUser ? opts.getUser() : null;
-      if (!u) return "";
-      var used = window.VP_UI.formatBytes(u.used_bytes || 0);
-      if (u.effective_quota_bytes) {
-        return "내 용량 " + used + " / " + window.VP_UI.formatBytes(u.effective_quota_bytes);
+    function loadUserPrefs() {
+      try {
+        var savedSize = Number(window.localStorage.getItem(lsKey("pageSize")));
+        pageSize = PAGE_SIZES.indexOf(savedSize) >= 0 ? savedSize : 25;
+        var savedMode = window.localStorage.getItem(lsKey("viewMode"));
+        historyViewMode = (savedMode === "thumb" || savedMode === "list") ? savedMode : "list";
+      } catch (_e) {
+        pageSize = 25;
+        historyViewMode = "list";
       }
-      return "내 용량 " + used + " (무제한)";
+      if (pageSizeSelect) pageSizeSelect.value = String(pageSize);
+      syncViewToggleUi();
     }
 
-    function syncCollectionSelects(collections) {
-      var list = collections || [];
-      [quickColSelect, tabColSelect].forEach(function (sel) {
+    function syncViewToggleUi() {
+      if (viewListBtn) {
+        viewListBtn.classList.toggle("active", historyViewMode === "list");
+        viewListBtn.setAttribute("aria-pressed", historyViewMode === "list" ? "true" : "false");
+      }
+      if (viewThumbBtn) {
+        viewThumbBtn.classList.toggle("active", historyViewMode === "thumb");
+        viewThumbBtn.setAttribute("aria-pressed", historyViewMode === "thumb" ? "true" : "false");
+      }
+      if (doneListEl) {
+        doneListEl.classList.toggle("is-thumb-grid", historyViewMode === "thumb");
+        doneListEl.classList.toggle("media-grid", historyViewMode === "thumb");
+      }
+      onHistoryViewModeChange(historyViewMode);
+    }
+
+    function setActivePreset(container, preset) {
+      if (!container) return;
+      container.querySelectorAll("[data-dl-preset]").forEach(function (btn) {
+        var on = btn.getAttribute("data-dl-preset") === preset;
+        btn.classList.toggle("active", on);
+        btn.setAttribute("aria-checked", on ? "true" : "false");
+      });
+    }
+
+    if (popEl) {
+      popEl.querySelectorAll("[data-dl-preset]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          popPreset = btn.getAttribute("data-dl-preset") || "1080p";
+          setActivePreset(popEl, popPreset);
+        });
+      });
+    }
+    var tabViewEl = document.getElementById("downloadsView");
+    if (tabViewEl) {
+      tabViewEl.querySelectorAll("[data-dl-preset]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          tabPreset = btn.getAttribute("data-dl-preset") || "1080p";
+          setActivePreset(tabViewEl, tabPreset);
+        });
+      });
+    }
+
+    function updateUrlDetectBadge() {
+      if (!tabUrl || !tabDetectBadge) return;
+      var info = detectUrlClient(tabUrl.value);
+      if (info.label) {
+        tabDetectBadge.textContent = info.label;
+        tabDetectBadge.hidden = false;
+        tabDetectBadge.className = "dl-detect-badge is-" + info.kind;
+      } else {
+        tabDetectBadge.hidden = true;
+      }
+      if (info.suggestedBatch && tabPlaylist && !tabPlaylist.checked && info.kind === "channel") {
+        tabPlaylist.checked = true;
+      }
+    }
+
+    if (tabUrl) {
+      tabUrl.addEventListener("input", updateUrlDetectBadge);
+      tabUrl.addEventListener("keydown", function (ev) {
+        if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") {
+          ev.preventDefault();
+          submitFromTab();
+        }
+      });
+    }
+
+    function closePopover() {
+      popOpen = false;
+      if (popEl) popEl.hidden = true;
+    }
+
+    function openPopover() {
+      if (!popEl || !openPopBtn) return;
+      popOpen = true;
+      popEl.hidden = false;
+      var rect = openPopBtn.getBoundingClientRect();
+      if (window.VP_UI && window.VP_UI.positionPopover) {
+        window.VP_UI.positionPopover(popEl, rect, { side: "bottom", align: "right", width: 344, maxHeight: 520 });
+      }
+      renderQuickRecent();
+      if (popUrl) setTimeout(function () { popUrl.focus(); }, 20);
+    }
+
+    if (window.VP_UI && window.VP_UI.bindDismissable && popEl && openPopBtn) {
+      window.VP_UI.bindDismissable(popEl, function () { return openPopBtn; }, function () { return popOpen; }, closePopover);
+    }
+    if (openPopBtn) {
+      openPopBtn.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        if (popOpen) closePopover();
+        else openPopover();
+      });
+    }
+    if (popCloseBtn) popCloseBtn.addEventListener("click", closePopover);
+    if (popOpenTabBtn) {
+      popOpenTabBtn.addEventListener("click", function () {
+        if (popUrl && tabUrl && popUrl.value.trim()) {
+          tabUrl.value = popUrl.value.trim();
+          updateUrlDetectBadge();
+        }
+        closePopover();
+        onOpenDownloadsTab();
+      });
+    }
+
+    function wirePaste(btn, input) {
+      if (!btn || !input) return;
+      btn.addEventListener("click", function () {
+        if (!navigator.clipboard || !navigator.clipboard.readText) {
+          input.focus();
+          showToast("입력창에 Ctrl+V로 붙여넣어 주세요.");
+          return;
+        }
+        navigator.clipboard.readText().then(function (txt) {
+          if (txt && txt.trim()) {
+            input.value = txt.trim();
+            input.focus();
+            if (input === tabUrl) updateUrlDetectBadge();
+          }
+        }).catch(function () {
+          input.focus();
+          showToast("클립보드 권한이 없어 직접 붙여넣어 주세요.");
+        });
+      });
+    }
+    wirePaste(popPasteBtn, popUrl);
+    wirePaste(tabPasteBtn, tabUrl);
+
+    if (tabMoreToggle && tabMorePanel) {
+      tabMoreToggle.addEventListener("click", function () {
+        var nextHidden = !tabMorePanel.hidden;
+        tabMorePanel.hidden = nextHidden;
+        tabMoreToggle.setAttribute("aria-expanded", nextHidden ? "false" : "true");
+        tabMoreToggle.textContent = nextHidden ? "고급 옵션 열기" : "고급 옵션 접기";
+      });
+    }
+
+    // Cookies UI
+    function renderCookiesStatus(st) {
+      if (!tabCookiesStatus) return;
+      if (st && st.has_cookies) {
+        tabCookiesStatus.textContent = "암호화 보관 중 (" + Math.max(1, Math.round((st.size_bytes || 0) / 1024)) + " KB)";
+        tabCookiesStatus.classList.add("is-ready");
+        if (tabCookiesDeleteBtn) tabCookiesDeleteBtn.hidden = false;
+      } else {
+        tabCookiesStatus.textContent = "등록된 쿠키 없음";
+        tabCookiesStatus.classList.remove("is-ready");
+        if (tabCookiesDeleteBtn) tabCookiesDeleteBtn.hidden = true;
+      }
+    }
+
+    function refreshCookiesStatus() {
+      if (!window.VP_API.getDownloadCookies) return;
+      window.VP_API.getDownloadCookies().then(renderCookiesStatus).catch(function () {});
+    }
+
+    if (tabCookiesUploadBtn && tabCookiesInput) {
+      tabCookiesUploadBtn.addEventListener("click", function () {
+        tabCookiesInput.click();
+      });
+      tabCookiesInput.addEventListener("change", function () {
+        var file = tabCookiesInput.files && tabCookiesInput.files[0];
+        if (!file) return;
+        window.VP_API.uploadDownloadCookies(file)
+          .then(function (st) {
+            renderCookiesStatus(st);
+            if (tabUseCookies) tabUseCookies.checked = true;
+            showToast("cookies.txt가 LFME2로 암호화 저장되었습니다.");
+          })
+          .catch(function (err) {
+            showToast(err.message || "쿠키 업로드 실패", true);
+          })
+          .finally(function () {
+            tabCookiesInput.value = "";
+          });
+      });
+    }
+    if (tabCookiesDeleteBtn) {
+      tabCookiesDeleteBtn.addEventListener("click", function () {
+        window.VP_API.deleteDownloadCookies()
+          .then(function () {
+            renderCookiesStatus({ has_cookies: false });
+            if (tabUseCookies) tabUseCookies.checked = false;
+            showToast("저장된 쿠키를 삭제했습니다.");
+          })
+          .catch(function (err) { showToast(err.message || "쿠키 삭제 실패", true); });
+      });
+    }
+
+    // View toggle & pagination controls
+    if (viewListBtn) {
+      viewListBtn.addEventListener("click", function () {
+        historyViewMode = "list";
+        try { window.localStorage.setItem(lsKey("viewMode"), "list"); } catch (_e) {}
+        syncViewToggleUi();
+        renderHistory(true);
+      });
+    }
+    if (viewThumbBtn) {
+      viewThumbBtn.addEventListener("click", function () {
+        historyViewMode = "thumb";
+        try { window.localStorage.setItem(lsKey("viewMode"), "thumb"); } catch (_e) {}
+        syncViewToggleUi();
+        renderHistory(true);
+      });
+    }
+    if (pageSizeSelect) {
+      pageSizeSelect.addEventListener("change", function () {
+        var next = Number(pageSizeSelect.value) || 25;
+        pageSize = PAGE_SIZES.indexOf(next) >= 0 ? next : 25;
+        currentPage = 1;
+        try { window.localStorage.setItem(lsKey("pageSize"), String(pageSize)); } catch (_e) {}
+        refreshHistory();
+      });
+    }
+    if (pagePrevBtn) {
+      pagePrevBtn.addEventListener("click", function () {
+        if (currentPage > 1) {
+          currentPage -= 1;
+          refreshHistory();
+        }
+      });
+    }
+    if (pageNextBtn) {
+      pageNextBtn.addEventListener("click", function () {
+        var totalPages = Math.max(1, Math.ceil(counts.totalHistory / pageSize));
+        if (currentPage < totalPages) {
+          currentPage += 1;
+          refreshHistory();
+        }
+      });
+    }
+
+    // Bulk actions
+    if (cancelActiveBtn) {
+      cancelActiveBtn.addEventListener("click", function () {
+        window.VP_API.bulkDownloadAction("cancel-active")
+          .then(function () { showToast("진행 중인 다운로드를 모두 취소했습니다."); refresh(); })
+          .catch(function (err) { showToast(err.message || "취소 실패", true); });
+      });
+    }
+    if (retryFailedBtn) {
+      retryFailedBtn.addEventListener("click", function () {
+        window.VP_API.bulkDownloadAction("retry-failed")
+          .then(function (d) { showToast("실패 항목 " + (d.count || 0) + "건을 재시도합니다."); refresh(); })
+          .catch(function (err) { showToast(err.message || "재시도 실패", true); });
+      });
+    }
+    if (clearFailedBtn) {
+      clearFailedBtn.addEventListener("click", function () {
+        window.VP_API.bulkDownloadAction("clear-failed")
+          .then(function () { currentPage = 1; refresh(); })
+          .catch(function (err) { showToast(err.message || "정리 실패", true); });
+      });
+    }
+    if (clearDoneBtn) {
+      clearDoneBtn.addEventListener("click", function () {
+        window.VP_API.bulkDownloadAction("clear-done")
+          .then(function () { currentPage = 1; refresh(); })
+          .catch(function (err) { showToast(err.message || "정리 실패", true); });
+      });
+    }
+
+    function submitFromPopover() {
+      var rawUrl = popUrl ? popUrl.value.trim() : "";
+      if (!rawUrl) {
+        showToast("다운로드할 링크를 입력해 주세요.", true);
+        if (popUrl) popUrl.focus();
+        return;
+      }
+      var payload = {
+        url: rawUrl,
+        preset: popPreset,
+        collection_id: (popCol && popCol.value) ? popCol.value : null,
+        audio_bitrate: "192k",
+        container: "auto",
+        allow_playlist: false,
+        smart_pacing: true,
+      };
+      if (popStartBtn) popStartBtn.disabled = true;
+      window.VP_API.createDownload(payload)
+        .then(function () {
+          if (popUrl) popUrl.value = "";
+          showToast("다운로드를 시작했어요.");
+          closePopover();
+          refresh();
+        })
+        .catch(function (err) { showToast(err.message || "다운로드 시작 실패", true); })
+        .finally(function () { if (popStartBtn) popStartBtn.disabled = false; });
+    }
+
+    function submitFromTab() {
+      var raw = tabUrl ? tabUrl.value : "";
+      var urls = raw.split(/\r?\n/).map(function (s) { return s.trim(); }).filter(Boolean);
+      if (!urls.length) {
+        showToast("다운로드할 링크를 입력해 주세요.", true);
+        if (tabUrl) tabUrl.focus();
+        return;
+      }
+      if (urls.length > 20) {
+        showToast("한 번에 최대 20개 링크까지 등록할 수 있습니다.", true);
+        return;
+      }
+      var basePayload = {
+        preset: tabPreset,
+        collection_id: (tabCol && tabCol.value) ? tabCol.value : null,
+        audio_bitrate: tabAudioBitrate ? tabAudioBitrate.value : "192k",
+        container: tabContainer ? tabContainer.value : "auto",
+        video_codec: tabVideoCodec ? tabVideoCodec.value : "auto",
+        filename_prefix: tabPrefix ? tabPrefix.value.trim() : "",
+        allow_playlist: !!(tabPlaylist && tabPlaylist.checked),
+        max_items: tabMaxItems ? (Number(tabMaxItems.value) || 20) : 20,
+        playlist_items: tabPlaylistItems ? tabPlaylistItems.value.trim() : "",
+        embed_subs: !!(tabEmbedSubs && tabEmbedSubs.checked),
+        sub_langs: tabSubLangs ? tabSubLangs.value.trim() : "ko,en",
+        embed_metadata: tabEmbedMeta ? !!tabEmbedMeta.checked : true,
+        sponsorblock: tabSponsorblock ? tabSponsorblock.value : "none",
+        smart_pacing: tabSmartPacing ? !!tabSmartPacing.checked : true,
+        use_cookies: !!(tabUseCookies && tabUseCookies.checked),
+        extra_flags: tabExtraFlags ? tabExtraFlags.value.trim() : "",
+      };
+
+      if (tabStartBtn) tabStartBtn.disabled = true;
+      var req = urls.length > 1
+        ? window.VP_API.createDownloadBatch(Object.assign({ urls: urls }, basePayload))
+        : window.VP_API.createDownload(Object.assign({ url: urls[0] }, basePayload));
+
+      req.then(function () {
+        if (tabUrl) tabUrl.value = "";
+        updateUrlDetectBadge();
+        showToast(urls.length > 1 ? ("다운로드 " + urls.length + "건을 대기열에 등록했어요.") : "다운로드를 시작했어요.");
+        refresh();
+      })
+        .catch(function (err) { showToast(err.message || "다운로드 시작 실패", true); })
+        .finally(function () { if (tabStartBtn) tabStartBtn.disabled = false; });
+    }
+
+    if (popStartBtn) popStartBtn.addEventListener("click", submitFromPopover);
+    if (popUrl) {
+      popUrl.addEventListener("keydown", function (ev) {
+        if (ev.key === "Enter") { ev.preventDefault(); submitFromPopover(); }
+      });
+    }
+    if (tabStartBtn) tabStartBtn.addEventListener("click", submitFromTab);
+
+    function cancelJob(id) {
+      return window.VP_API.cancelDownload(id)
+        .then(function () { refresh(); })
+        .catch(function (err) { showToast(err.message || "취소 실패", true); });
+    }
+
+    function retryJob(id) {
+      return window.VP_API.retryDownload(id)
+        .then(function () { showToast("다시 다운로드를 시작했어요."); refresh(); })
+        .catch(function (err) { showToast(err.message || "재시도 실패", true); });
+    }
+
+    function deleteJob(id) {
+      return window.VP_API.deleteDownload(id)
+        .then(function () { refresh(); })
+        .catch(function (err) { showToast(err.message || "삭제 실패", true); });
+    }
+
+    // In-place update for active jobs (zero flicker, does not touch history DOM!)
+    function renderActiveJobs() {
+      if (!activeSection || !activeListEl) return;
+      if (!activeJobs.length) {
+        activeSection.hidden = true;
+        activeListEl.textContent = "";
+        if (activeCountEl) activeCountEl.textContent = "0";
+        if (cancelActiveBtn) cancelActiveBtn.hidden = true;
+        return;
+      }
+      activeSection.hidden = false;
+      if (activeCountEl) activeCountEl.textContent = String(activeJobs.length);
+      if (cancelActiveBtn) cancelActiveBtn.hidden = false;
+
+      var seenIds = {};
+      activeJobs.forEach(function (job) {
+        seenIds[job.id] = true;
+        var existing = activeListEl.querySelector('[data-active-job-id="' + job.id + '"]');
+        var pct = Math.max(2, Math.min(100, Math.round(job.progress_pct || 0)));
+        var subText = [
+          job.format_label || job.preset,
+          statusLabel(job),
+          job.status === "downloading" ? (pct + "%") : "",
+          job.speed_text,
+          job.eta_text ? ("ETA " + job.eta_text) : "",
+        ].filter(Boolean).join(" · ");
+
+        if (existing) {
+          var tEl = existing.querySelector(".dl-job-title");
+          if (tEl) tEl.textContent = job.title || job.url;
+          var mEl = existing.querySelector(".dl-job-meta");
+          if (mEl) mEl.textContent = subText;
+          var fEl = existing.querySelector(".dl-progress-fill");
+          if (fEl) fEl.style.width = pct + "%";
+          return;
+        }
+        var row = buildJobRow(job);
+        row.setAttribute("data-active-job-id", job.id);
+        activeListEl.appendChild(row);
+      });
+
+      Array.prototype.slice.call(activeListEl.children).forEach(function (child) {
+        var jid = child.getAttribute("data-active-job-id");
+        if (jid && !seenIds[jid]) child.remove();
+      });
+    }
+
+    function buildJobRow(job) {
+      var row = document.createElement("div");
+      row.className = "dl-job-row is-" + (job.status || "queued");
+
+      var icon = document.createElement("div");
+      icon.className = "dl-job-ico" + (job.preset === "mp3" || job.preset === "audio_best" ? " is-audio" : "");
+      icon.innerHTML = (job.preset === "mp3" || job.preset === "audio_best")
+        ? '<svg><use href="#i-music"/></svg>'
+        : '<svg><use href="#i-download"/></svg>';
+      row.appendChild(icon);
+
+      var body = document.createElement("div");
+      body.className = "dl-job-body";
+
+      var title = document.createElement("div");
+      title.className = "dl-job-title";
+      title.textContent = job.title || job.url;
+      title.title = job.title || job.url;
+      body.appendChild(title);
+
+      var meta = document.createElement("div");
+      meta.className = "dl-job-meta";
+      var pct = Math.max(0, Math.min(100, Math.round(job.progress_pct || 0)));
+      meta.textContent = [
+        job.format_label || job.preset,
+        statusLabel(job),
+        job.status === "downloading" ? (pct + "%") : "",
+        job.speed_text,
+        job.eta_text ? ("ETA " + job.eta_text) : "",
+      ].filter(Boolean).join(" · ");
+      body.appendChild(meta);
+
+      if (isActive(job.status)) {
+        var track = document.createElement("div");
+        track.className = "dl-progress-track";
+        var fill = document.createElement("div");
+        fill.className = "dl-progress-fill";
+        fill.style.width = Math.max(3, pct) + "%";
+        track.appendChild(fill);
+        body.appendChild(track);
+      } else if (job.error_message && (job.status === "failed" || job.status === "canceled")) {
+        var err = document.createElement("div");
+        err.className = "dl-job-err";
+        err.textContent = job.error_message;
+        body.appendChild(err);
+      }
+      row.appendChild(body);
+
+      var acts = document.createElement("div");
+      acts.className = "dl-job-acts";
+      if (isActive(job.status)) {
+        var cBtn = document.createElement("button");
+        cBtn.type = "button";
+        cBtn.className = "btn-ghost tiny";
+        cBtn.textContent = "취소";
+        cBtn.addEventListener("click", function () { cancelJob(job.id); });
+        acts.appendChild(cBtn);
+      } else {
+        if (job.status === "done" && job.media_ids && job.media_ids.length) {
+          var openBtn = document.createElement("button");
+          openBtn.type = "button";
+          openBtn.className = "btn-ghost tiny";
+          openBtn.textContent = "열기";
+          openBtn.addEventListener("click", function () {
+            onOpenQuickLook(job.media_ids[0]);
+          });
+          acts.appendChild(openBtn);
+        }
+        if (job.status === "failed" || job.status === "canceled") {
+          var rBtn = document.createElement("button");
+          rBtn.type = "button";
+          rBtn.className = "btn-ghost tiny";
+          rBtn.textContent = "재시도";
+          rBtn.addEventListener("click", function () { retryJob(job.id); });
+          acts.appendChild(rBtn);
+        }
+        var dBtn = document.createElement("button");
+        dBtn.type = "button";
+        dBtn.className = "icon-btn tiny";
+        dBtn.title = "기록 삭제";
+        dBtn.setAttribute("aria-label", "기록 삭제");
+        dBtn.innerHTML = '<svg><use href="#i-x"/></svg>';
+        dBtn.addEventListener("click", function () { deleteJob(job.id); });
+        acts.appendChild(dBtn);
+      }
+      row.appendChild(acts);
+      return row;
+    }
+
+    function buildThumbCard(job) {
+      var card = document.createElement("article");
+      card.className = "media-card dl-thumb-card is-" + (job.status || "done");
+      card.setAttribute("data-ar", "1.7778");
+      var mid = (job.media_ids && job.media_ids.length) ? job.media_ids[0] : "";
+      var isAudio = job.preset === "mp3" || job.preset === "audio_best";
+
+      var thumbWrap = document.createElement("div");
+      thumbWrap.className = "thumb-wrap dl-thumb-wrap";
+      if (mid && job.status === "done" && !isAudio) {
+        var img = document.createElement("img");
+        img.className = "thumb-img";
+        img.loading = "lazy";
+        img.alt = "";
+        img.src = "/api/media/" + encodeURIComponent(mid) + "/thumb";
+        thumbWrap.appendChild(img);
+      } else {
+        var ph = document.createElement("div");
+        ph.className = "dl-thumb-placeholder" + (isAudio ? " is-audio" : (job.status !== "done" ? " is-failed" : ""));
+        ph.innerHTML = isAudio
+          ? '<svg><use href="#i-music"/></svg><span>' + (job.format_label || "MP3") + '</span>'
+          : '<svg><use href="#i-download"/></svg><span>' + statusLabel(job) + '</span>';
+        thumbWrap.appendChild(ph);
+      }
+
+      var pill = document.createElement("span");
+      pill.className = "dl-thumb-badge";
+      pill.textContent = job.format_label || statusLabel(job);
+      thumbWrap.appendChild(pill);
+      card.appendChild(thumbWrap);
+
+      var foot = document.createElement("div");
+      foot.className = "card-meta dl-thumb-meta";
+      var t = document.createElement("div");
+      t.className = "card-title";
+      t.textContent = job.title || job.url;
+      t.title = job.title || job.url;
+      foot.appendChild(t);
+
+      var sub = document.createElement("div");
+      sub.className = "dl-thumb-sub";
+      sub.textContent = job.status === "done" ? "완료" : (job.error_message || statusLabel(job));
+      foot.appendChild(sub);
+      card.appendChild(foot);
+
+      if (mid && job.status === "done") {
+        card.style.cursor = "pointer";
+        card.addEventListener("click", function () {
+          onOpenQuickLook(mid);
+        });
+      }
+      return card;
+    }
+
+    function renderHistory(force) {
+      if (!doneSection || !doneListEl) return;
+      var sig = historyViewMode + ":" + currentPage + ":" + pageSize + ":" + counts.totalHistory + ":" +
+        historyJobs.map(function (j) { return j.id + "@" + j.status; }).join(",");
+      if (!force && sig === lastHistorySig) return;
+      lastHistorySig = sig;
+
+      if (counts.totalHistory === 0 && !historyJobs.length) {
+        doneSection.hidden = true;
+        doneListEl.textContent = "";
+        if (doneCountEl) doneCountEl.textContent = "0";
+        return;
+      }
+
+      doneSection.hidden = false;
+      if (doneCountEl) doneCountEl.textContent = String(counts.totalHistory);
+      if (clearDoneBtn) clearDoneBtn.hidden = counts.completed === 0;
+      if (clearFailedBtn) clearFailedBtn.hidden = counts.failed === 0;
+      if (retryFailedBtn) retryFailedBtn.hidden = counts.failed === 0;
+
+      syncViewToggleUi();
+      doneListEl.textContent = "";
+      historyJobs.forEach(function (job) {
+        doneListEl.appendChild(historyViewMode === "thumb" ? buildThumbCard(job) : buildJobRow(job));
+      });
+      if (historyViewMode === "thumb" && window.VP_GALLERY_ZOOM && window.VP_GALLERY_ZOOM.scheduleLayoutAll) {
+        window.VP_GALLERY_ZOOM.scheduleLayoutAll();
+      }
+
+      var totalPages = Math.max(1, Math.ceil(counts.totalHistory / pageSize));
+      if (currentPage > totalPages) currentPage = totalPages;
+      if (pageInfoEl) pageInfoEl.textContent = currentPage + " / " + totalPages + " 페이지";
+      if (pagePrevBtn) pagePrevBtn.disabled = currentPage <= 1;
+      if (pageNextBtn) pageNextBtn.disabled = currentPage >= totalPages;
+    }
+
+    function renderQuickRecent() {
+      if (!popRecentWrap || !popRecentList) return;
+      var recent = activeJobs.concat(historyJobs).slice(0, 3);
+      if (!recent.length) {
+        popRecentWrap.hidden = true;
+        return;
+      }
+      popRecentWrap.hidden = false;
+      popRecentList.textContent = "";
+      recent.forEach(function (j) {
+        var row = document.createElement("div");
+        row.className = "quick-dl-recent-row";
+        var t = document.createElement("span");
+        t.className = "quick-dl-recent-title";
+        t.textContent = j.title || j.url;
+        var st = document.createElement("span");
+        st.className = "quick-dl-recent-st";
+        st.textContent = isActive(j.status) ? (Math.round(j.progress_pct || 0) + "%") : statusLabel(j);
+        row.appendChild(t);
+        row.appendChild(st);
+        popRecentList.appendChild(row);
+      });
+    }
+
+    function syncBadgesAndTaskbar() {
+      if (navBadge) {
+        navBadge.textContent = counts.active > 0 ? String(counts.active) : "";
+        navBadge.hidden = counts.active === 0;
+      }
+      if (emptyEl) {
+        emptyEl.hidden = (activeJobs.length + counts.totalHistory) > 0;
+      }
+      var combined = activeJobs.concat(historyJobs.slice(0, 8));
+      onTaskbarSync(combined, {
+        active: counts.active,
+        completed: counts.completed,
+        failed: counts.failed,
+      });
+    }
+
+    function schedulePoll() {
+      clearTimeout(pollTimer);
+      pollTimer = 0;
+      if (counts.active > 0) {
+        pollTimer = window.setTimeout(pollActiveOnly, 1400);
+      }
+    }
+
+    function pollActiveOnly() {
+      var prevActive = counts.active;
+      return window.VP_API.listDownloads({ status: "active", limit: 50, offset: 0 })
+        .then(function (data) {
+          activeJobs = Array.isArray(data && data.items) ? data.items : [];
+          var prevCompleted = counts.completed;
+          counts.active = Number(data && data.active_count) || 0;
+          counts.completed = Number(data && data.completed_count) || 0;
+          counts.failed = Number(data && data.failed_count) || 0;
+          counts.totalHistory = Number(data && data.total_history) || 0;
+          renderActiveJobs();
+          syncBadgesAndTaskbar();
+          if (popOpen) renderQuickRecent();
+
+          if (counts.completed > prevCompleted || (prevActive > 0 && counts.active < prevActive)) {
+            onMediaAdded();
+            refreshHistory();
+          }
+          schedulePoll();
+        })
+        .catch(function () {
+          schedulePoll();
+        });
+    }
+
+    function refreshHistory() {
+      var offset = Math.max(0, (currentPage - 1) * pageSize);
+      return window.VP_API.listDownloads({ status: "history", limit: pageSize, offset: offset })
+        .then(function (data) {
+          historyJobs = Array.isArray(data && data.items) ? data.items : [];
+          counts.active = Number(data && data.active_count) || 0;
+          counts.completed = Number(data && data.completed_count) || 0;
+          counts.failed = Number(data && data.failed_count) || 0;
+          counts.totalHistory = Number(data && data.total_history) || 0;
+
+          var newlyDone = false;
+          historyJobs.forEach(function (j) {
+            if (j.status === "done" && !knownDoneIds[j.id]) {
+              if (Object.keys(knownDoneIds).length > 0) newlyDone = true;
+              knownDoneIds[j.id] = true;
+            }
+          });
+          renderHistory(false);
+          syncBadgesAndTaskbar();
+          if (popOpen) renderQuickRecent();
+          if (newlyDone) onMediaAdded();
+        })
+        .catch(function () {});
+    }
+
+    function refresh() {
+      return Promise.all([
+        window.VP_API.listDownloads({ status: "active", limit: 50, offset: 0 }),
+        window.VP_API.listDownloads({ status: "history", limit: pageSize, offset: Math.max(0, (currentPage - 1) * pageSize) }),
+      ]).then(function (res) {
+        var actData = res[0] || {};
+        var hisData = res[1] || {};
+        activeJobs = Array.isArray(actData.items) ? actData.items : [];
+        historyJobs = Array.isArray(hisData.items) ? hisData.items : [];
+        counts.active = Number(actData.active_count) || 0;
+        counts.completed = Number(hisData.completed_count) || 0;
+        counts.failed = Number(hisData.failed_count) || 0;
+        counts.totalHistory = Number(hisData.total_history) || 0;
+
+        historyJobs.forEach(function (j) {
+          if (j.status === "done") knownDoneIds[j.id] = true;
+        });
+
+        renderActiveJobs();
+        renderHistory(false);
+        syncBadgesAndTaskbar();
+        if (popOpen) renderQuickRecent();
+        schedulePoll();
+      }).catch(function () {});
+    }
+
+    function syncCollections(collections) {
+      var list = Array.isArray(collections) ? collections : [];
+      [popCol, tabCol].forEach(function (sel) {
         if (!sel) return;
         var prev = sel.value;
         sel.textContent = "";
@@ -80,430 +894,65 @@
         defOpt.textContent = "다운로드 (기본)";
         sel.appendChild(defOpt);
         list.forEach(function (c) {
-          var o = document.createElement("option");
-          o.value = c.id;
-          o.textContent = c.name;
-          sel.appendChild(o);
+          if (c.name === "다운로드") return;
+          var opt = document.createElement("option");
+          opt.value = c.id;
+          opt.textContent = c.name;
+          sel.appendChild(opt);
         });
-        sel.value = prev;
+        if (prev) sel.value = prev;
       });
     }
 
-    function syncPresetPills(containerSelector, selected) {
-      document.querySelectorAll(containerSelector).forEach(function (btn) {
-        btn.classList.toggle("active", btn.getAttribute("data-dl-preset") === selected);
-      });
+    function syncQuotaText(text) {
+      if (footerQuotaEl) footerQuotaEl.textContent = text || "";
     }
 
-    function closeQuickPopover() {
-      quickOpen = false;
-      if (quickPop) quickPop.hidden = true;
-      if (quickBtn) quickBtn.setAttribute("aria-expanded", "false");
-    }
-
-    function openQuickPopover() {
-      if (!quickPop || !quickBtn) return;
-      quickOpen = true;
-      if (quickQuotaHint) quickQuotaHint.textContent = fmtQuotaLine();
-      quickPop.hidden = false;
-      quickBtn.setAttribute("aria-expanded", "true");
-      var rect = quickBtn.getBoundingClientRect();
-      window.VP_UI.positionPopover(quickPop, rect, { width: 420, maxHeight: 520 });
-      if (quickUrlInput) {
-        quickUrlInput.focus();
-        quickUrlInput.select();
-      }
-    }
-
-    function pasteInto(inputEl) {
-      if (!inputEl) return;
-      if (navigator.clipboard && navigator.clipboard.readText) {
-        navigator.clipboard.readText().then(function (txt) {
-          if (txt) {
-            inputEl.value = txt.trim();
-            inputEl.focus();
-          }
-        }).catch(function () {
-          if (opts.onToast) opts.onToast("클립보드에서 직접 붙여넣어 주세요 (Ctrl+V).");
-          inputEl.focus();
-        });
-      } else {
-        inputEl.focus();
-      }
-    }
-
-    function submitDownload(payload, inputEl, closePop) {
-      var url = String((payload && payload.url) || "").trim();
-      if (!url) {
-        if (opts.onToast) opts.onToast("다운로드할 링크를 입력해 주세요.", true);
-        if (inputEl) inputEl.focus();
-        return;
-      }
-      window.VP_API.createDownload(payload).then(function (data) {
-        if (inputEl) inputEl.value = "";
-        dockDismissed = false;
-        if (closePop) closeQuickPopover();
-        if (opts.onToast) opts.onToast("다운로드를 시작했습니다.");
-        if (data && data.job) {
-          jobs = [data.job].concat(jobs.filter(function (j) { return j.id !== data.job.id; }));
-          renderAll();
-        }
-        startPolling();
-      }).catch(function (err) {
-        if (opts.onToast) opts.onToast(err.message || "다운로드를 시작하지 못했습니다.", true);
-      });
-    }
-
-    function statusLabel(j) {
-      if (j.status === "queued") return "대기 중";
-      if (j.status === "downloading") {
-        var parts = ["받는 중"];
-        if (j.speed_text) parts.push(j.speed_text);
-        if (j.eta_text) parts.push("약 " + j.eta_text);
-        return parts.join(" · ");
-      }
-      if (j.status === "ingesting") return "암호화 저장 중...";
-      if (j.status === "done") return "완료 · 암호화됨";
-      if (j.status === "canceled") return "취소됨";
-      return j.error_message || "실패";
-    }
-
-    function makeJobRow(j) {
-      var row = document.createElement("div");
-      row.className = "dl-job-row status-" + j.status;
-      row.setAttribute("data-dl-job-id", j.id);
-
-      var info = document.createElement("div");
-      info.className = "dl-job-info";
-
-      var titleLine = document.createElement("div");
-      titleLine.className = "dl-job-title-line";
-      var titleEl = document.createElement("span");
-      titleEl.className = "dl-job-title";
-      titleEl.textContent = j.title || j.url;
-      titleEl.title = j.url;
-      titleLine.appendChild(titleEl);
-
-      var fmt = document.createElement("span");
-      fmt.className = "dl-fmt-badge" + (j.preset === "mp3" ? " is-audio" : "");
-      fmt.textContent = j.format_label || (PRESET_META[j.preset] ? PRESET_META[j.preset].title : j.preset);
-      titleLine.appendChild(fmt);
-      info.appendChild(titleLine);
-
-      var subLine = document.createElement("div");
-      subLine.className = "dl-job-sub";
-      subLine.textContent = statusLabel(j);
-      info.appendChild(subLine);
-
-      if (isActiveStatus(j.status)) {
-        var barWrap = document.createElement("div");
-        barWrap.className = "dl-prog-track";
-        var barFill = document.createElement("div");
-        barFill.className = "dl-prog-fill";
-        barFill.style.width = Math.max(3, Math.min(100, Math.round(j.progress_pct || 0))) + "%";
-        barWrap.appendChild(barFill);
-        info.appendChild(barWrap);
-      }
-
-      row.appendChild(info);
-
-      var acts = document.createElement("div");
-      acts.className = "dl-job-actions";
-
-      if (isActiveStatus(j.status)) {
-        var pctEl = document.createElement("span");
-        pctEl.className = "dl-job-pct";
-        pctEl.textContent = Math.round(j.progress_pct || 0) + "%";
-        acts.appendChild(pctEl);
-
-        var cancelBtn = document.createElement("button");
-        cancelBtn.type = "button";
-        cancelBtn.className = "btn-ghost tiny";
-        cancelBtn.textContent = "취소";
-        cancelBtn.addEventListener("click", function () {
-          window.VP_API.cancelDownload(j.id).then(function () {
-            refresh();
-          }).catch(function (err) {
-            if (opts.onToast) opts.onToast(err.message || "취소하지 못했습니다.", true);
-          });
-        });
-        acts.appendChild(cancelBtn);
-      } else {
-        if (j.status === "done" && j.media_ids && j.media_ids.length) {
-          var openBtn = document.createElement("button");
-          openBtn.type = "button";
-          openBtn.className = "btn-ghost tiny";
-          openBtn.textContent = "보관함에서 열기";
-          openBtn.addEventListener("click", function () {
-            if (opts.onOpenMediaId) opts.onOpenMediaId(j.media_ids[0]);
-          });
-          acts.appendChild(openBtn);
-        }
-        if (j.status === "failed" || j.status === "canceled") {
-          var retryBtn = document.createElement("button");
-          retryBtn.type = "button";
-          retryBtn.className = "btn-ghost tiny";
-          retryBtn.textContent = "다시 시도";
-          retryBtn.addEventListener("click", function () {
-            window.VP_API.retryDownload(j.id).then(function () {
-              if (opts.onToast) opts.onToast("다시 다운로드를 시작했습니다.");
-              refresh();
-              startPolling();
-            }).catch(function (err) {
-              if (opts.onToast) opts.onToast(err.message || "다시 시도하지 못했습니다.", true);
-            });
-          });
-          acts.appendChild(retryBtn);
-        }
-        var delBtn = document.createElement("button");
-        delBtn.type = "button";
-        delBtn.className = "icon-btn tiny";
-        delBtn.title = "목록에서 제거";
-        delBtn.setAttribute("aria-label", "목록에서 제거");
-        delBtn.innerHTML = '<svg><use href="#i-x"/></svg>';
-        delBtn.addEventListener("click", function () {
-          window.VP_API.deleteDownload(j.id).then(function () {
-            jobs = jobs.filter(function (x) { return x.id !== j.id; });
-            renderAll();
-          }).catch(function () {});
-        });
-        acts.appendChild(delBtn);
-      }
-
-      row.appendChild(acts);
-      return row;
-    }
-
-    function renderDock(activeJobs) {
-      if (!dockEl || !dockListEl) return;
-      var inDownloadsTab = opts.getView && opts.getView() === "downloads";
-      if (!activeJobs.length || inDownloadsTab || dockDismissed) {
-        dockEl.hidden = true;
-        return;
-      }
-      dockEl.hidden = false;
-      if (dockCountEl) dockCountEl.textContent = activeJobs.length + "개 진행 중";
-      dockListEl.textContent = "";
-      activeJobs.slice(0, 3).forEach(function (j) {
-        var item = document.createElement("div");
-        item.className = "dl-dock-item";
-        var top = document.createElement("div");
-        top.className = "dl-dock-top";
-        var t = document.createElement("span");
-        t.className = "dl-dock-title";
-        t.textContent = j.title || j.url;
-        var p = document.createElement("span");
-        p.className = "dl-dock-pct";
-        p.textContent = Math.round(j.progress_pct || 0) + "%";
-        top.appendChild(t);
-        top.appendChild(p);
-        item.appendChild(top);
-
-        var track = document.createElement("div");
-        track.className = "dl-prog-track";
-        var fill = document.createElement("div");
-        fill.className = "dl-prog-fill";
-        fill.style.width = Math.max(4, Math.min(100, Math.round(j.progress_pct || 0))) + "%";
-        track.appendChild(fill);
-        item.appendChild(track);
-        dockListEl.appendChild(item);
-      });
-    }
-
-    function renderAll() {
-      var active = jobs.filter(function (j) { return isActiveStatus(j.status); });
-      var done = jobs.filter(function (j) { return !isActiveStatus(j.status); });
-
-      if (navBadge) {
-        navBadge.textContent = active.length > 0 ? String(active.length) : "";
-        navBadge.hidden = active.length === 0;
-      }
-      if (tabFooterQuota) tabFooterQuota.textContent = fmtQuotaLine();
-      if (quickQuotaHint && quickOpen) quickQuotaHint.textContent = fmtQuotaLine();
-
-      if (tabActiveSection && tabActiveList) {
-        tabActiveSection.hidden = active.length === 0;
-        if (tabActiveCount) tabActiveCount.textContent = String(active.length);
-        tabActiveList.textContent = "";
-        active.forEach(function (j) { tabActiveList.appendChild(makeJobRow(j)); });
-      }
-      if (tabDoneSection && tabDoneList) {
-        tabDoneSection.hidden = done.length === 0;
-        if (tabDoneCount) tabDoneCount.textContent = String(done.length);
-        if (tabClearDoneBtn) tabClearDoneBtn.hidden = done.length === 0;
-        tabDoneList.textContent = "";
-        done.forEach(function (j) { tabDoneList.appendChild(makeJobRow(j)); });
-      }
-      if (tabEmpty) tabEmpty.hidden = jobs.length > 0;
-
-      renderDock(active);
-    }
-
-    function stopPolling() {
-      if (pollTimer) {
-        clearInterval(pollTimer);
-        pollTimer = 0;
-      }
-    }
-
-    function startPolling() {
-      if (pollTimer) return;
-      pollTimer = setInterval(refresh, 1500);
-    }
-
-    function refresh() {
-      return window.VP_API.listDownloads().then(function (data) {
-        var nextJobs = (data && data.jobs) || [];
-        var newlyCompleted = false;
-        nextJobs.forEach(function (j) {
-          if (prevActiveIds[j.id] && j.status === "done") {
-            newlyCompleted = true;
-          }
-        });
-        prevActiveIds = {};
-        var hasActive = false;
-        nextJobs.forEach(function (j) {
-          if (isActiveStatus(j.status)) {
-            prevActiveIds[j.id] = true;
-            hasActive = true;
-          }
-        });
-        jobs = nextJobs;
-        renderAll();
-        if (newlyCompleted && opts.onDownloadCompleted) {
-          opts.onDownloadCompleted();
-        }
-        if (hasActive) {
-          startPolling();
-        } else {
-          stopPolling();
-        }
-      }).catch(function () {
-        stopPolling();
-      });
-    }
-
-    // Bind quick popover
-    if (quickBtn && quickPop) {
-      quickBtn.addEventListener("click", function (ev) {
-        ev.stopPropagation();
-        if (quickOpen) closeQuickPopover();
-        else openQuickPopover();
-      });
-      window.VP_UI.bindDismissable(quickPop, quickBtn, function () { return quickOpen; }, closeQuickPopover);
-    }
-    if (quickCloseBtn) quickCloseBtn.addEventListener("click", closeQuickPopover);
-    if (quickOpenTabBtn) {
-      quickOpenTabBtn.addEventListener("click", function () {
-        closeQuickPopover();
-        if (opts.onOpenDownloadsTab) opts.onOpenDownloadsTab();
-      });
-    }
-    if (quickPasteBtn) quickPasteBtn.addEventListener("click", function () { pasteInto(quickUrlInput); });
-    document.querySelectorAll("#quickDownloadPopover [data-dl-preset]").forEach(function (btn) {
-      btn.addEventListener("click", function () {
-        quickPreset = btn.getAttribute("data-dl-preset") || "1080p";
-        syncPresetPills("#quickDownloadPopover [data-dl-preset]", quickPreset);
-      });
-    });
-    if (quickStartBtn) {
-      quickStartBtn.addEventListener("click", function () {
-        submitDownload({
-          url: quickUrlInput ? quickUrlInput.value : "",
-          preset: quickPreset,
-          collection_id: quickColSelect && quickColSelect.value ? quickColSelect.value : null,
-          audio_bitrate: "192k",
-          allow_playlist: false,
-          container: quickPreset === "1080p" || quickPreset === "720p" ? "mp4" : "auto",
-        }, quickUrlInput, true);
-      });
-    }
-    if (quickUrlInput) {
-      quickUrlInput.addEventListener("keydown", function (ev) {
-        if (ev.key === "Enter") {
-          ev.preventDefault();
-          if (quickStartBtn) quickStartBtn.click();
-        }
-      });
-    }
-
-    // Bind dedicated downloads tab
-    if (tabPasteBtn) tabPasteBtn.addEventListener("click", function () { pasteInto(tabUrlInput); });
-    document.querySelectorAll("#downloadsView [data-dl-preset]").forEach(function (btn) {
-      btn.addEventListener("click", function () {
-        tabPreset = btn.getAttribute("data-dl-preset") || "1080p";
-        syncPresetPills("#downloadsView [data-dl-preset]", tabPreset);
-      });
-    });
-    if (tabMoreToggle && tabMorePanel) {
-      tabMoreToggle.addEventListener("click", function () {
-        var nextHidden = !tabMorePanel.hidden;
-        tabMorePanel.hidden = nextHidden;
-        tabMoreToggle.setAttribute("aria-expanded", nextHidden ? "false" : "true");
-      });
-    }
-    if (tabStartBtn) {
-      tabStartBtn.addEventListener("click", function () {
-        submitDownload({
-          url: tabUrlInput ? tabUrlInput.value : "",
-          preset: tabPreset,
-          collection_id: tabColSelect && tabColSelect.value ? tabColSelect.value : null,
-          audio_bitrate: tabAudioBitrate ? tabAudioBitrate.value : "192k",
-          container: tabContainer ? tabContainer.value : "auto",
-          allow_playlist: Boolean(tabPlaylist && tabPlaylist.checked),
-        }, tabUrlInput, false);
-      });
-    }
-    if (tabUrlInput) {
-      tabUrlInput.addEventListener("keydown", function (ev) {
-        if (ev.key === "Enter") {
-          ev.preventDefault();
-          if (tabStartBtn) tabStartBtn.click();
-        }
-      });
-    }
-    if (tabClearDoneBtn) {
-      tabClearDoneBtn.addEventListener("click", function () {
-        var finished = jobs.filter(function (j) { return !isActiveStatus(j.status); });
-        Promise.all(finished.map(function (j) {
-          return window.VP_API.deleteDownload(j.id).catch(function () {});
-        })).then(refresh);
-      });
-    }
-
-    if (dockOpenBtn) {
-      dockOpenBtn.addEventListener("click", function () {
-        if (opts.onOpenDownloadsTab) opts.onOpenDownloadsTab();
-      });
-    }
-    if (dockDismissBtn) {
-      dockDismissBtn.addEventListener("click", function () {
-        dockDismissed = true;
-        if (dockEl) dockEl.hidden = true;
-      });
+    function setUser(user) {
+      userKey = (user && user.id) ? String(user.id) : "anon";
+      currentPage = 1;
+      knownDoneIds = {};
+      lastHistorySig = "";
+      loadUserPrefs();
+      refreshCookiesStatus();
     }
 
     function clearSession() {
-      stopPolling();
-      closeQuickPopover();
-      jobs = [];
-      prevActiveIds = {};
-      dockDismissed = false;
-      if (quickUrlInput) quickUrlInput.value = "";
-      if (tabUrlInput) tabUrlInput.value = "";
-      renderAll();
+      clearTimeout(pollTimer);
+      pollTimer = 0;
+      activeJobs = [];
+      historyJobs = [];
+      counts = { active: 0, completed: 0, failed: 0, totalHistory: 0 };
+      knownDoneIds = {};
+      lastHistorySig = "";
+      userKey = "anon";
+      closePopover();
+      renderActiveJobs();
+      renderHistory(true);
+      syncBadgesAndTaskbar();
+      renderCookiesStatus({ has_cookies: false });
     }
 
     return {
       refresh: refresh,
-      renderAll: renderAll,
-      syncCollections: syncCollectionSelects,
-      closePopovers: closeQuickPopover,
+      refreshCookiesStatus: refreshCookiesStatus,
+      setUser: setUser,
+      syncCollections: syncCollections,
+      syncQuotaText: syncQuotaText,
+      cancelJob: cancelJob,
+      retryJob: retryJob,
+      clearDone: function () {
+        return window.VP_API.bulkDownloadAction("clear-done").then(function () { currentPage = 1; return refresh(); });
+      },
+      getHistoryViewMode: function () { return historyViewMode; },
+      renderAll: function () { renderActiveJobs(); renderHistory(true); syncBadgesAndTaskbar(); },
       clearSession: clearSession,
+      closePopover: closePopover,
     };
   }
 
   window.VP_DOWNLOADS = {
     createDownloader: createDownloader,
+    detectUrlClient: detectUrlClient,
   };
 })();

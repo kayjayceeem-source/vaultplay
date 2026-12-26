@@ -34,6 +34,7 @@ from .crypto import (
 )
 from .db import db_conn
 from .ingest import asset_path, av1_input_decoder_args
+from .naming import build_content_disposition
 from .routes_media import NO_STORE_HEADERS
 
 router = APIRouter(tags=["extras"])
@@ -499,7 +500,7 @@ def get_frame_image(
             if str(row["kind"]) == "contact_sheet"
             else f"frame-{frame_id[:8]}.png"
         )
-        headers["Content-Disposition"] = f'attachment; filename="{fname}"'
+        headers["Content-Disposition"] = build_content_disposition(fname)
     return Response(content=png_bytes, media_type="image/png", headers=headers)
 
 

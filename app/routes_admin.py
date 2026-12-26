@@ -301,3 +301,97 @@ async def admin_ytdlp_update(
     result = await anyio.to_thread.run_sync(worker.engine.update)
     response.headers.update(NO_STORE_HEADERS)
     return result
+
+
+class ConcurrencySettingsPayload(BaseModel):
+    download_max_concurrent_global: int = Field(ge=1, le=8)
+    download_max_concurrent_per_user: int = Field(ge=1, le=4)
+    ingest_max_concurrent: int = Field(ge=1, le=6)
+
+
+def _read_concurrency_settings(request: Request) -> dict[str, int]:
+    from .downloader import (
+        DEFAULT_DL_MAX_GLOBAL,
+        DEFAULT_DL_MAX_PER_USER,
+        DEFAULT_INGEST_MAX,
+        SETTING_DL_MAX_GLOBAL,
+        SETTING_DL_MAX_PER_USER,
+        SETTING_INGEST_MAX,
+    )
+    from .quotas import get_app_setting
+
+    settings = request.app.state.settings
+    with db_conn(settings.db_path) as con:
+        g_raw = get_app_setting(con, SETTING_DL_MAX_GLOBAL, "")
+        u_raw = get_app_setting(con, SETTING_DL_MAX_PER_USER, "")
+        i_raw = get_app_setting(con, SETTING_INGEST_MAX, "")
+    return {
+        "download_max_concurrent_global": max(1, min(8, int(g_raw))) if g_raw else DEFAULT_DL_MAX_GLOBAL,
+        "download_max_concurrent_per_user": max(1, min(4, int(u_raw))) if u_raw else DEFAULT_DL_MAX_PER_USER,
+        "ingest_max_concurrent": max(1, min(6, int(i_raw))) if i_raw else DEFAULT_INGEST_MAX,
+    }
+
+
+@router.get("/settings/concurrency")
+def admin_get_concurrency(
+    request: Request,
+    response: Response,
+    _admin: AuthenticatedUser = Depends(require_admin),
+) -> dict[str, int]:
+    data = _read_concurrency_settings(request)
+    response.headers.update(NO_STORE_HEADERS)
+    return data
+
+
+@router.put("/settings/concurrency")
+def admin_put_concurrency(
+    payload: ConcurrencySettingsPayload,
+    request: Request,
+    response: Response,
+    _admin: AuthenticatedUser = Depends(require_admin),
+) -> dict[str, int]:
+    from .downloader import (
+        SETTING_DL_MAX_GLOBAL,
+        SETTING_DL_MAX_PER_USER,
+        SETTING_INGEST_MAX,
+    )
+    from .quotas import set_app_setting
+
+    settings = request.app.state.settings
+    with db_conn(settings.db_path) as con:
+        set_app_setting(con, SETTING_DL_MAX_GLOBAL, str(payload.download_max_concurrent_global))
+        set_app_setting(con, SETTING_DL_MAX_PER_USER, str(payload.download_max_concurrent_per_user))
+        set_app_setting(con, SETTING_INGEST_MAX, str(payload.ingest_max_concurrent))
+
+    # Apply immediately to live workers without restart.
+    dl_worker = getattr(request.app.state, "download_worker", None)
+    if dl_worker is not None and hasattr(dl_worker, "update_concurrency"):
+        dl_worker.update_concurrency(
+            payload.download_max_concurrent_global,
+            payload.download_max_concurrent_per_user,
+        )
+    ingest_worker = getattr(request.app.state, "ingest_worker", None)
+    if ingest_worker is not None and hasattr(ingest_worker, "set_max_concurrent"):
+        ingest_worker.set_max_concurrent(payload.ingest_max_concurrent)
+
+    response.headers.update(NO_STORE_HEADERS)
+    return {
+        "download_max_concurrent_global": payload.download_max_concurrent_global,
+        "download_max_concurrent_per_user": payload.download_max_concurrent_per_user,
+        "ingest_max_concurrent": payload.ingest_max_concurrent,
+    }
+
+
+@router.post("/semantic/reindex")
+def admin_semantic_reindex(
+    request: Request,
+    response: Response,
+    _admin: AuthenticatedUser = Depends(require_admin),
+) -> dict[str, Any]:
+    semantic = getattr(request.app.state, "semantic_service", None)
+    if semantic is None or not semantic.enabled:
+        response.headers.update(NO_STORE_HEADERS)
+        return {"ok": False, "enabled": False, "cleared": 0, "detail": "의미 검색 서비스(VAULTPLAY_ML_SVC_URL)가 설정되지 않았습니다."}
+    cleared = semantic.reindex_all()
+    response.headers.update(NO_STORE_HEADERS)
+    return {"ok": True, "enabled": True, "cleared": cleared, "status": semantic.get_status()}

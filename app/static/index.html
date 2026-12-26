@@ -60,6 +60,25 @@
     </defs>
   </svg>
 
+  <!-- OS-Portable Vault Unlock Screen (shown only when master.key.enc is locked) -->
+  <div id="vaultUnlockOverlay" class="login-view" hidden>
+    <form id="vaultUnlockForm" class="login-card">
+      <div class="login-brand">
+        <div class="brand-mark">KP</div>
+        <div>
+          <div class="login-title">KeepPlay 볼트 잠금 해제</div>
+          <div class="login-sub">master.key.enc 비밀번호를 입력해 RAM에 키를 복호화하세요.</div>
+        </div>
+      </div>
+      <label class="login-field">
+        <span>볼트 비밀번호</span>
+        <input id="vaultUnlockPassphrase" type="password" autocomplete="current-password" required placeholder="볼트 비밀번호 입력" />
+      </label>
+      <p id="vaultUnlockError" class="login-error" hidden></p>
+      <button type="submit" class="btn-accent full">잠금 해제</button>
+    </form>
+  </div>
+
   <!-- Login View -->
   <section id="loginView" class="login-view" hidden>
     <div class="login-card">
@@ -137,6 +156,32 @@
           <span id="sidebarTaskbarCount" class="sidebar-taskbar-count"></span>
         </div>
         <div id="sidebarTaskbarList" class="sidebar-taskbar-list"></div>
+        <!-- Minimized MP3 Audio Player Tile inside Left-Sidebar Taskbar -->
+        <div id="miniAudioBar" class="tb-tile tb-audio-tile" hidden>
+          <audio id="miniAudioEl" preload="metadata"></audio>
+          <div class="tb-audio-top">
+            <canvas id="miniAudioEqCanvas" class="tb-audio-eq" width="76" height="24" aria-hidden="true"></canvas>
+            <div class="tb-audio-meta">
+              <div id="miniAudioTitle" class="tb-audio-title">오디오</div>
+              <div id="miniAudioSub" class="tb-audio-sub">MP3</div>
+            </div>
+            <button id="miniAudioExpandBtn" type="button" class="icon-btn tiny" title="Quick Look으로 펼치기" aria-label="Quick Look으로 펼치기">
+              <svg><use href="#i-chev-up"/></svg>
+            </button>
+            <button id="miniAudioCloseBtn" type="button" class="icon-btn tiny" title="재생 닫기" aria-label="재생 닫기">
+              <svg><use href="#i-x"/></svg>
+            </button>
+          </div>
+          <div class="tb-audio-scrub-row">
+            <input id="miniAudioScrub" type="range" class="tb-audio-scrub" min="0" max="1000" value="0" aria-label="재생 위치" />
+            <span id="miniAudioTime" class="tb-audio-time">0:00 / 0:00</span>
+          </div>
+          <div class="tb-audio-controls">
+            <button id="miniAudioPrevBtn" type="button" class="icon-btn tiny" title="이전 곡" aria-label="이전 곡"><svg><use href="#i-prev"/></svg></button>
+            <button id="miniAudioPlayBtn" type="button" class="icon-btn tiny tb-audio-play" title="재생" aria-label="재생"><svg><use href="#i-play"/></svg></button>
+            <button id="miniAudioNextBtn" type="button" class="icon-btn tiny" title="다음 곡" aria-label="다음 곡"><svg><use href="#i-next"/></svg></button>
+          </div>
+        </div>
       </section>
 
       <div id="sidebarQuotaBox" class="sidebar-quota" hidden>
@@ -160,6 +205,9 @@
           <svg><use href="#i-logout"/></svg>
           <span class="nav-label">로그아웃</span>
         </button>
+        <div class="sidebar-version-row">
+          <button id="sidebarVersionBtn" type="button" class="sidebar-version-pill" title="패치노트 보기">v1.0.0</button>
+        </div>
       </div>
       <div id="sidebarResizeHandle" class="sidebar-resize-handle" role="separator" aria-orientation="vertical" aria-label="사이드바 너비 조절" title="드래그하여 너비 조절 (더블클릭 초기화)"></div>
     </aside>
@@ -290,20 +338,29 @@
 
         <section id="downloadsView" class="tab-view downloads-view" hidden>
           <div class="dl-composer">
-            <div class="dl-input-row">
-              <input id="dlTabUrl" type="url" class="dl-url-input" placeholder="링크를 붙여넣으세요 (영상 · 음악 · 재생목록)" autocomplete="off" />
-              <button id="dlTabPasteBtn" type="button" class="btn-ghost compact">
-                <svg><use href="#i-paste"/></svg><span>붙여넣기</span>
-              </button>
-              <button id="dlTabStartBtn" type="button" class="btn-accent compact">
-                <svg><use href="#i-download"/></svg><span>다운로드</span>
-              </button>
+            <div class="dl-input-row dl-input-row-multi">
+              <textarea id="dlTabUrl" rows="2" class="dl-url-input dl-url-textarea" placeholder="영상 · 음악 · YouTube 채널(@핸들) · 재생목록 링크를 붙여넣으세요 (줄바꿈으로 최대 20개 일괄 등록)" autocomplete="off"></textarea>
+              <div class="dl-input-btns">
+                <button id="dlTabPasteBtn" type="button" class="btn-ghost compact">
+                  <svg><use href="#i-paste"/></svg><span>붙여넣기</span>
+                </button>
+                <button id="dlTabStartBtn" type="button" class="btn-accent compact">
+                  <svg><use href="#i-download"/></svg><span>다운로드</span>
+                </button>
+              </div>
             </div>
+            <div id="dlUrlDetectBadge" class="dl-detect-badge" hidden></div>
+
             <div class="dl-preset-row">
-              <div class="dl-preset-pills" role="radiogroup" aria-label="다운로드 형식">
-                <button type="button" class="dl-preset-pill" data-dl-preset="best">영상 최고</button>
+              <div class="dl-preset-pills" role="radiogroup" aria-label="다운로드 화질 및 형식">
+                <button type="button" class="dl-preset-pill" data-dl-preset="best">최고</button>
+                <button type="button" class="dl-preset-pill" data-dl-preset="2160p">4K</button>
+                <button type="button" class="dl-preset-pill" data-dl-preset="1440p">1440p</button>
                 <button type="button" class="dl-preset-pill active" data-dl-preset="1080p">1080p</button>
                 <button type="button" class="dl-preset-pill" data-dl-preset="720p">720p</button>
+                <button type="button" class="dl-preset-pill" data-dl-preset="480p">480p</button>
+                <button type="button" class="dl-preset-pill" data-dl-preset="360p">360p</button>
+                <button type="button" class="dl-preset-pill" data-dl-preset="audio_best">오디오 최고</button>
                 <button type="button" class="dl-preset-pill" data-dl-preset="mp3">
                   <svg><use href="#i-music"/></svg><span>MP3 음악</span>
                 </button>
@@ -312,36 +369,110 @@
                 <select id="dlTabCollection" class="minimal-select" aria-label="저장 컬렉션">
                   <option value="">다운로드 (기본)</option>
                 </select>
-                <button id="dlTabMoreToggle" type="button" class="btn-ghost tiny" aria-expanded="false">더 많은 옵션</button>
+                <button id="dlTabMoreToggle" type="button" class="btn-ghost tiny" aria-expanded="false">고급 옵션 열기</button>
               </div>
             </div>
-            <div id="dlTabMorePanel" class="dl-more-panel" hidden>
-              <label class="dl-opt-field">
-                <span>MP3 음질</span>
-                <select id="dlTabAudioBitrate" class="minimal-select">
-                  <option value="320k">320k (고음질)</option>
-                  <option value="192k" selected>192k (표준)</option>
-                  <option value="128k">128k (가벼움)</option>
-                </select>
-              </label>
-              <label class="dl-opt-field">
-                <span>영상 컨테이너</span>
-                <select id="dlTabContainer" class="minimal-select">
-                  <option value="auto">자동</option>
-                  <option value="mp4">MP4 우선</option>
-                </select>
-              </label>
-              <label class="dl-opt-check">
-                <input id="dlTabPlaylist" type="checkbox" />
-                <span>재생목록 전체 받기 (최대 50개)</span>
+
+            <div id="dlTabMorePanel" class="dl-more-panel dl-hc-panel" hidden>
+              <div class="dl-hc-grid">
+                <label class="dl-opt-field">
+                  <span>MP3 음질</span>
+                  <select id="dlTabAudioBitrate" class="minimal-select">
+                    <option value="320k">320k (고음질)</option>
+                    <option value="256k">256k</option>
+                    <option value="192k" selected>192k (표준)</option>
+                    <option value="128k">128k (가벼움)</option>
+                  </select>
+                </label>
+                <label class="dl-opt-field">
+                  <span>영상 컨테이너</span>
+                  <select id="dlTabContainer" class="minimal-select">
+                    <option value="auto">자동</option>
+                    <option value="mp4">MP4</option>
+                    <option value="mkv">MKV</option>
+                    <option value="webm">WebM</option>
+                  </select>
+                </label>
+                <label class="dl-opt-field">
+                  <span>비디오 코덱</span>
+                  <select id="dlTabVideoCodec" class="minimal-select">
+                    <option value="auto">자동</option>
+                    <option value="h264">H.264 (호환)</option>
+                    <option value="vp9">VP9</option>
+                    <option value="av1">AV1</option>
+                  </select>
+                </label>
+                <label class="dl-opt-field">
+                  <span>SponsorBlock</span>
+                  <select id="dlTabSponsorblock" class="minimal-select">
+                    <option value="none">사용 안 함</option>
+                    <option value="sponsor">광고 구간 제거</option>
+                    <option value="all">모든 비본문 제거</option>
+                  </select>
+                </label>
+                <label class="dl-opt-field">
+                  <span>파일명 접두어 (255자 안전)</span>
+                  <input id="dlTabPrefix" type="text" maxlength="255" class="dl-text-input" placeholder="예: 2026-강좌" />
+                </label>
+                <label class="dl-opt-field">
+                  <span>재생목록 최대 개수</span>
+                  <input id="dlTabMaxItems" type="number" min="1" max="100" value="20" class="dl-text-input dl-num-input" />
+                </label>
+                <label class="dl-opt-field">
+                  <span>재생목록 범위</span>
+                  <input id="dlTabPlaylistItems" type="text" maxlength="64" class="dl-text-input" placeholder="예: 1-10" />
+                </label>
+                <label class="dl-opt-field">
+                  <span>자막 언어</span>
+                  <input id="dlTabSubLangs" type="text" maxlength="64" value="ko,en" class="dl-text-input" placeholder="ko,en" />
+                </label>
+              </div>
+
+              <div class="dl-hc-checks">
+                <label class="dl-opt-check">
+                  <input id="dlTabPlaylist" type="checkbox" />
+                  <span>재생목록 · 채널 일괄 받기</span>
+                </label>
+                <label class="dl-opt-check">
+                  <input id="dlTabEmbedSubs" type="checkbox" />
+                  <span>자막 포함</span>
+                </label>
+                <label class="dl-opt-check">
+                  <input id="dlTabEmbedMeta" type="checkbox" checked />
+                  <span>메타데이터 포함</span>
+                </label>
+                <label class="dl-opt-check">
+                  <input id="dlTabSmartPacing" type="checkbox" checked />
+                  <span>스마트 속도 조절 (YouTube 자동 슬립·동시성)</span>
+                </label>
+              </div>
+
+              <div class="dl-hc-cookies-row">
+                <label class="dl-opt-check">
+                  <input id="dlTabUseCookies" type="checkbox" />
+                  <span>내 암호화 cookies.txt 사용</span>
+                </label>
+                <span id="dlTabCookiesStatus" class="dl-cookies-status">등록된 쿠키 없음</span>
+                <input id="dlTabCookiesInput" type="file" accept=".txt,text/plain" hidden />
+                <button id="dlTabCookiesUploadBtn" type="button" class="btn-ghost tiny">cookies.txt 업로드</button>
+                <button id="dlTabCookiesDeleteBtn" type="button" class="btn-ghost tiny" hidden>쿠키 삭제</button>
+              </div>
+
+              <label class="dl-opt-field dl-opt-full">
+                <span>추가 yt-dlp 플래그 (허용된 안전 플래그만 사용 가능)</span>
+                <input id="dlTabExtraFlags" type="text" maxlength="512" class="dl-text-input" placeholder="예: --limit-rate 5M --embed-chapters --dateafter 20250101" />
               </label>
             </div>
-            <p class="dl-free-hint">같은 링크도 화질(1080p·720p)이나 MP3로 다르게 여러 번 자유롭게 저장할 수 있어요.</p>
+
+            <p class="dl-free-hint">같은 링크도 화질(4K·1080p·720p)이나 MP3로 다르게 여러 번 자유롭게 저장할 수 있어요.</p>
           </div>
 
           <section id="dlActiveSection" class="dl-list-section" hidden>
             <div class="dl-sec-head">
               <h2>진행 중 <span id="dlActiveCount" class="dl-sec-count">0</span></h2>
+              <div class="dl-sec-acts">
+                <button id="dlCancelActiveBtn" type="button" class="btn-ghost tiny" hidden>진행 모두 취소</button>
+              </div>
             </div>
             <div id="dlActiveList" class="dl-job-list"></div>
           </section>
@@ -349,14 +480,38 @@
           <section id="dlDoneSection" class="dl-list-section" hidden>
             <div class="dl-sec-head">
               <h2>완료 · 기록 <span id="dlDoneCount" class="dl-sec-count">0</span></h2>
-              <button id="dlClearDoneBtn" type="button" class="btn-ghost tiny" hidden>완료 정리</button>
+              <div class="dl-sec-acts">
+                <div class="dl-view-toggle" role="group" aria-label="기록 보기 방식">
+                  <button id="dlViewListBtn" type="button" class="dl-view-btn active" aria-pressed="true">목록</button>
+                  <button id="dlViewThumbBtn" type="button" class="dl-view-btn" aria-pressed="false">썸네일</button>
+                </div>
+                <button id="dlRetryFailedBtn" type="button" class="btn-ghost tiny" hidden>실패 재시도</button>
+                <button id="dlClearFailedBtn" type="button" class="btn-ghost tiny" hidden>실패 정리</button>
+                <button id="dlClearDoneBtn" type="button" class="btn-ghost tiny" hidden>완료 정리</button>
+              </div>
             </div>
             <div id="dlDoneList" class="dl-job-list"></div>
+            <div class="dl-pagination-bar">
+              <label class="dl-page-size-field">
+                <span>페이지당</span>
+                <select id="dlPageSizeSelect" class="minimal-select">
+                  <option value="10">10개</option>
+                  <option value="25" selected>25개</option>
+                  <option value="50">50개</option>
+                  <option value="100">100개</option>
+                </select>
+              </label>
+              <div class="dl-page-nav">
+                <button id="dlPagePrevBtn" type="button" class="btn-ghost tiny" disabled>이전</button>
+                <span id="dlPageInfo" class="dl-page-info">1 / 1 페이지</span>
+                <button id="dlPageNextBtn" type="button" class="btn-ghost tiny" disabled>다음</button>
+              </div>
+            </div>
           </section>
 
           <div id="dlTabEmpty" class="empty-state">
             <p class="empty-title">다운로드 기록이 없습니다</p>
-            <p class="empty-sub">위 입력창에 영상이나 음악 링크를 붙여넣고 바로 저장해 보세요.</p>
+            <p class="empty-sub">위 입력창에 영상·음악·채널·재생목록 링크를 붙여넣고 바로 저장해 보세요.</p>
           </div>
 
           <div class="dl-tab-footer">
@@ -366,6 +521,10 @@
         </section>
 
         <section id="adminView" class="tab-view admin-view" hidden>
+          <div class="admin-top-bar">
+            <div class="admin-top-bar-title">시스템 · 사용자 · 동시성 설정</div>
+            <button id="adminVersionBtn" type="button" class="btn-ghost compact">v1.0.0 · 패치노트</button>
+          </div>
           <div class="admin-summary-grid">
             <div class="admin-card">
               <div class="admin-card-label">전체 볼트 사용량</div>
@@ -427,6 +586,53 @@
               <button id="adminYtdlpUpdateBtn" type="button" class="btn-accent compact">최신 버전 확인 및 업데이트</button>
             </div>
           </div>
+
+          <div class="admin-panel-card admin-conc-card">
+            <div class="admin-panel-head">
+              <div class="admin-panel-title-wrap">
+                <h2>동시성 실시간 튜닝</h2>
+                <span class="admin-card-sub">재시작 없이 즉시 적용</span>
+              </div>
+              <button id="adminConcSaveBtn" type="button" class="btn-accent compact">동시성 저장</button>
+            </div>
+            <div class="admin-conc-grid">
+              <label class="dl-opt-field">
+                <span>전체 동시 다운로드 (1~8)</span>
+                <input id="adminConcGlobal" type="number" min="1" max="8" value="2" class="dl-text-input" />
+              </label>
+              <label class="dl-opt-field">
+                <span>사용자당 동시 다운로드 (1~4)</span>
+                <input id="adminConcPerUser" type="number" min="1" max="4" value="1" class="dl-text-input" />
+              </label>
+              <label class="dl-opt-field">
+                <span>동시 인제스트 작업 (1~6)</span>
+                <input id="adminConcIngest" type="number" min="1" max="6" value="2" class="dl-text-input" />
+              </label>
+            </div>
+          </div>
+
+          <div class="admin-panel-card admin-sys-card">
+            <div class="admin-panel-head">
+              <div class="admin-panel-title-wrap">
+                <h2>시스템 · 암호화 키 · 의미 검색 (ml-svc)</h2>
+              </div>
+              <button id="adminSysSemReindexBtn" type="button" class="btn-ghost compact">의미 검색 재인덱싱</button>
+            </div>
+            <div class="admin-sys-grid">
+              <div class="admin-sys-item">
+                <span class="admin-sys-lbl">암호화 키 모드</span>
+                <strong id="adminSysKeyMode">표준 0600 키 파일</strong>
+              </div>
+              <div class="admin-sys-item">
+                <span class="admin-sys-lbl">인코더</span>
+                <strong id="adminSysNvenc">확인 중</strong>
+              </div>
+              <div class="admin-sys-item">
+                <span class="admin-sys-lbl">의미 검색 (ml-svc)</span>
+                <strong id="adminSysSemStatus">확인 중</strong>
+              </div>
+            </div>
+          </div>
         </section>
       </main>
     </div>
@@ -458,6 +664,18 @@
         <button id="uploadQueueClearBtn" type="button" class="btn-ghost tiny" hidden>지우기</button>
       </div>
       <div id="uploadQueueList" class="vp-popover-body upq-list"></div>
+    </div>
+
+    <!-- Unified .vp-popover: Floating Download Queue Popup (anchored to Sidebar Taskbar Download Item) -->
+    <div id="downloadQueuePopover" class="vp-popover upload-queue-popover" role="dialog" aria-label="다운로드 대기열" hidden>
+      <div class="vp-popover-head">
+        <span id="downloadQueueTitle" class="vp-popover-title">다운로드 대기열</span>
+        <div class="quick-dl-head-right">
+          <button id="downloadQueueOpenTabBtn" type="button" class="btn-ghost tiny">전체 보기</button>
+          <button id="downloadQueueClearBtn" type="button" class="btn-ghost tiny" hidden>완료 정리</button>
+        </div>
+      </div>
+      <div id="downloadQueueList" class="vp-popover-body upq-list"></div>
     </div>
 
     <!-- Quick Download Popover (click-outside closes) -->
@@ -652,6 +870,10 @@
             <div id="qlAudioArt" class="ql-audio-art"><svg><use href="#i-music"/></svg></div>
             <div id="qlAudioTitle" class="ql-audio-title"></div>
             <div id="qlAudioCodec" class="ql-audio-codec"></div>
+            <canvas id="qlAudioEqCanvas" class="ql-audio-eq" width="360" height="72" aria-hidden="true"></canvas>
+            <button id="qlAudioMinimizeBtn" type="button" class="btn-ghost compact ql-audio-min-btn">
+              <svg><use href="#i-min"/></svg><span>사이드바로 최소화</span>
+            </button>
           </div>
           <!-- Zero-Flicker 4-Panel GPU Crop Overlay -->
           <div id="edCropOverlay" class="ed-crop-overlay" hidden>
@@ -897,6 +1119,7 @@
   <script defer src="/static/filters.js"></script>
   <script defer src="/static/taskbar.js"></script>
   <script defer src="/static/jobs.js"></script>
+  <script defer src="/static/audio-eq.js"></script>
   <script defer src="/static/quicklook.js"></script>
   <script defer src="/static/views.js"></script>
   <script defer src="/static/downloads.js"></script>

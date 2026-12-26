@@ -14,18 +14,19 @@ from pydantic import BaseModel, Field
 from .auth import AuthenticatedUser, require_admin, require_user, utc_now_iso
 from .db import db_conn
 from .ingest import sanitize_ingest_error
+from .naming import MAX_NAME_LEN, validate_display_name
 from .routes_media import NO_STORE_HEADERS
 
 router = APIRouter(prefix="/api", tags=["library"])
 
 
 class CollectionCreate(BaseModel):
-    name: str = Field(min_length=1, max_length=120)
+    name: str = Field(min_length=1, max_length=MAX_NAME_LEN)
     description: str = Field(default="", max_length=600)
 
 
 class CollectionPatch(BaseModel):
-    name: Optional[str] = Field(default=None, min_length=1, max_length=120)
+    name: Optional[str] = Field(default=None, min_length=1, max_length=MAX_NAME_LEN)
     description: Optional[str] = Field(default=None, max_length=600)
 
 
@@ -104,7 +105,10 @@ def create_collection(
     db_path: Path = request.app.state.settings.db_path
     cid = uuid.uuid4().hex
     now = utc_now_iso()
-    name = payload.name.strip()
+    try:
+        name = validate_display_name(payload.name.strip(), field_label="컬렉션 이름")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     with db_conn(db_path) as con:
         # v0.2.6.1 (L1): take the write lock before the name check so a concurrent
         # POST or folder upload (ensure_named_collection) cannot create the same
@@ -155,15 +159,13 @@ def patch_collection(
         ).fetchone()
         if row is None:
             raise HTTPException(status_code=404, detail="컬렉션을 찾을 수 없습니다.")
-        name = payload.name.strip() if payload.name is not None else str(row["name"])
+        name = str(row["name"])
         desc = payload.description.strip() if payload.description is not None else str(row["description"])
-        # v0.2.6 inline rename: reject blank or control-character names (400) and
-        # a name another of this owner's collections already uses (409).
         if payload.name is not None:
-            if not name:
-                raise HTTPException(status_code=400, detail="컬렉션 이름을 입력해 주세요.")
-            if any(ord(ch) < 32 or ord(ch) == 127 for ch in name):
-                raise HTTPException(status_code=400, detail="컬렉션 이름에 사용할 수 없는 문자가 있습니다.")
+            try:
+                name = validate_display_name(payload.name.strip(), field_label="컬렉션 이름")
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
             clash = con.execute(
                 "SELECT 1 FROM collections WHERE owner_id = ? AND name = ? AND id != ? LIMIT 1",
                 (user.id, name, collection_id),
