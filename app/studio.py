@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 import shutil
+import sqlite3
 import tempfile
 import threading
 import time
@@ -216,6 +217,9 @@ class StudioWorker:
         self._lock = threading.Lock()
         self._jobs: dict[str, StudioJob] = {}
         self._shutdown = False
+        # Per-job save locks: concurrent "보관함에 저장" calls for one preview run one at a time.
+        self._save_locks_guard = threading.Lock()
+        self._save_locks: dict[str, list[Any]] = {}  # job_id -> [Lock, waiter/holder count]
 
     def start(self) -> None:
         try:
@@ -466,8 +470,59 @@ class StudioWorker:
                 raise LookupError("미리보기 파일이 만료되었습니다. 편집 완료를 다시 눌러 주세요.")
             return job.download_file, job.download_name
 
+    def _acquire_save_lock(self, job_id: str) -> threading.Lock:
+        with self._save_locks_guard:
+            entry = self._save_locks.get(job_id)
+            if entry is None:
+                entry = [threading.Lock(), 0]
+                self._save_locks[job_id] = entry
+            entry[1] += 1
+        entry[0].acquire()
+        return entry[0]
+
+    def _release_save_lock(self, job_id: str, lock: threading.Lock) -> None:
+        lock.release()
+        with self._save_locks_guard:
+            entry = self._save_locks.get(job_id)
+            if entry is not None and entry[0] is lock:
+                entry[1] -= 1
+                if entry[1] <= 0:
+                    del self._save_locks[job_id]
+
     def save_preview_to_library(self, owner_id: int, job_id: str) -> dict[str, Any]:
-        """보관함에 저장 from QuickView: encrypt the finished preview and record the saved baseline."""
+        """보관함에 저장 from QuickView: encrypt the finished preview and record the saved baseline.
+
+        Serialized per job so concurrent saves of the same preview are idempotent:
+        the first call saves, later calls return the same saved media item.
+        """
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None or job.owner_id != owner_id or job.mode != "preview":
+                raise LookupError("미리보기 작업을 찾을 수 없습니다.")
+        lock = self._acquire_save_lock(job_id)
+        try:
+            return self._save_preview_locked(owner_id, job_id)
+        finally:
+            self._release_save_lock(job_id, lock)
+
+    def _saved_media_by_sha(self, owner_id: int, sha_hex: str) -> dict[str, Any] | None:
+        with db_conn(self.settings.db_path) as con:
+            row = con.execute(
+                "SELECT m.*, mp.title AS parent_title, wp.position_sec, wp.updated_at AS progress_updated_at "
+                "FROM media_items m "
+                "LEFT JOIN watch_progress wp ON wp.media_id = m.id AND wp.user_id = ? "
+                "LEFT JOIN media_items mp ON mp.id = m.parent_media_id "
+                "WHERE m.owner_id = ? AND m.source_sha256 = ?",
+                (owner_id, owner_id, sha_hex),
+            ).fetchone()
+            if row is None:
+                return None
+            mid = str(row["id"])
+            tags = _load_tags_map(con, [mid]).get(mid, [])
+            cols = _load_collections_map(con, [mid]).get(mid, [])
+        return _serialize_media(row, tags, cols)
+
+    def _save_preview_locked(self, owner_id: int, job_id: str) -> dict[str, Any]:
         with self._lock:
             job = self._jobs.get(job_id)
             if job is None or job.owner_id != owner_id or job.mode != "preview":
@@ -540,6 +595,17 @@ class StudioWorker:
                 ).fetchone()
                 tags = _load_tags_map(con, [new_id]).get(new_id, [])
                 cols = _load_collections_map(con, [new_id]).get(new_id, [])
+        except sqlite3.IntegrityError:
+            # Same content already stored for this owner (e.g. saved earlier or by another job):
+            # drop our freshly written files and answer with the existing library item.
+            for pth in written:
+                pth.unlink(missing_ok=True)
+            existing = self._saved_media_by_sha(owner_id, sha_hex)
+            if existing is None:
+                raise
+            self._set_job(job_id, status="saved", result_media=existing)
+            with self._lock:
+                return self._jobs[job_id].to_dict()
         except Exception:
             for pth in written:
                 pth.unlink(missing_ok=True)

@@ -421,6 +421,152 @@ def main() -> None:
                 assert before_pid in ids, "Previously active project was lost after 다시 편집"
                 print("CHECK 5c PASS: 작업 > 다시 편집 restored export snapshot as new project; previous project kept")
 
+                # 5d. Library filter popover: toggle a chip, press 적용, grid + API update (desktop + phone)
+                page.locator('.nav-item[data-view="library"]').click()
+                page.wait_for_selector("#filterBar:not([hidden])", timeout=8000)
+                page.wait_for_timeout(400)
+                total_cards = page.locator("#mediaGrid .media-card").count()
+                assert total_cards >= 3, f"Expected library items, got {total_cards}"
+
+                def _apply_kind_filter(kind: str, use_tap: bool) -> list[str]:
+                    seen: list[str] = []
+                    handler = lambda r: seen.append(r.url) if "/api/v1/media?" in r.url else None
+                    page.on("request", handler)
+                    trigger = page.locator("#filterDropdownBtn")
+                    trigger.tap() if use_tap else trigger.click()
+                    page.wait_for_selector("#filterPopover:not([hidden])", timeout=5000)
+                    pill = page.locator(f'#filterPopover [data-flt-group="kinds"][data-flt-val="{kind}"]')
+                    pill.tap() if use_tap else pill.click()
+                    assert "active" in (pill.get_attribute("class") or "")
+                    apply_btn = page.locator("#filterApplyBtn")
+                    box = apply_btn.bounding_box()
+                    vw = page.evaluate("document.documentElement.clientWidth")
+                    assert box and box["x"] >= 0 and box["x"] + box["width"] <= vw, f"적용 button off-screen: {box} vw={vw}"
+                    apply_btn.tap() if use_tap else apply_btn.click()
+                    page.wait_for_timeout(700)
+                    page.remove_listener("request", handler)
+                    assert page.locator("#filterPopover").is_hidden(), "Popover stayed open after 적용"
+                    return seen
+
+                reqs_photo = _apply_kind_filter("photo", use_tap=False)
+                assert any("kinds=photo" in u for u in reqs_photo), f"적용 did not request kinds=photo: {reqs_photo}"
+                photo_cards = page.locator("#mediaGrid .media-card").count()
+                assert 0 < photo_cards < total_cards, f"Photo filter did not narrow grid: {photo_cards}/{total_cards}"
+                page.screenshot(path=str(SHOTS_DIR / "06-library-filter-applied.png"))
+
+                # Reset, then repeat on a phone viewport where the top bar overflows the screen width.
+                page.click('[data-filter-kind="all"]')
+                page.wait_for_timeout(500)
+                assert page.locator("#mediaGrid .media-card").count() == total_cards
+                page.set_viewport_size({"width": 390, "height": 844})
+                page.wait_for_timeout(400)
+                reqs_video = _apply_kind_filter("video", use_tap=False)
+                assert any("kinds=video" in u for u in reqs_video), f"Phone 적용 did not request kinds=video: {reqs_video}"
+                video_cards = page.locator("#mediaGrid .media-card").count()
+                assert 0 < video_cards < total_cards, f"Phone video filter did not narrow grid: {video_cards}/{total_cards}"
+                page.screenshot(path=str(SHOTS_DIR / "07-library-filter-phone.png"))
+                page.click("#filterDropdownBtn")
+                page.wait_for_selector("#filterPopover:not([hidden])", timeout=5000)
+                page.click("#filterResetBtn")
+                page.wait_for_timeout(500)
+                assert page.locator("#mediaGrid .media-card").count() == total_cards
+                page.set_viewport_size({"width": 1440, "height": 900})
+                page.wait_for_timeout(300)
+                print("CHECK 5d PASS: Library filter 적용 updates API query and grid (desktop + 390px phone)")
+
+                # 5e. Collection detail: same item menu as Library, trash + remove update grid and sidebar without reload
+                col_id = page.evaluate("""async () => {
+                    const csrf = window.VP_API.getCsrfToken();
+                    const h = {"Content-Type": "application/json", "X-CSRF-Token": csrf};
+                    const c = await (await fetch("/api/collections", {method: "POST", headers: h, body: JSON.stringify({name: "e2e-col"})})).json();
+                    const col = c.collection || c;
+                    const ids = (await (await fetch("/api/v1/media")).json()).items.map(i => i.id);
+                    for (const m of ids) {
+                        await fetch("/api/collections/" + col.id + "/items", {method: "POST", headers: h, body: JSON.stringify({media_id: m})});
+                    }
+                    return col.id;
+                }""")
+                page.reload(wait_until="networkidle")
+                page.wait_for_selector("#appShell:not([hidden])", timeout=10000)
+                page.locator('.nav-item[data-view="library"]').click()
+                page.wait_for_selector("#mediaGrid .media-card", timeout=8000)
+                lib_card = page.locator("#mediaGrid .media-card").first
+                lib_card.hover()
+                lib_card.locator(".card-more-btn").click()
+                page.wait_for_selector("#mediaCardMenu", timeout=5000)
+                library_menu = page.locator("#mediaCardMenu .vp-context-item").all_text_contents()
+                page.keyboard.press("Escape")
+                page.mouse.click(5, 400)
+
+                page.locator('.nav-item[data-view="collections"]').click()
+                page.locator('#collectionsGrid [data-collection-id="' + col_id + '"]').click()
+                page.wait_for_selector("#collectionMediaGrid .media-card", timeout=8000)
+                page.wait_for_timeout(300)
+                assert not page.locator("#filterBar").is_hidden(), "Filter bar missing inside collection"
+                before_cards = page.locator("#collectionMediaGrid .media-card").count()
+                assert before_cards >= 3, before_cards
+
+                def sidebar_count():
+                    return page.locator('.sidebar-col-item[data-collection-id="' + col_id + '"] .sidebar-col-count').text_content().strip()
+
+                assert sidebar_count() == str(before_cards), sidebar_count()
+                c_card = page.locator("#collectionMediaGrid .media-card").first
+                c_card.hover()
+                c_card.locator(".card-more-btn").click()
+                page.wait_for_selector("#mediaCardMenu", timeout=5000)
+                collection_menu = page.locator("#mediaCardMenu .vp-context-item").all_text_contents()
+                assert collection_menu[:2] == library_menu[:2] and "휴지통으로 이동" in collection_menu, (library_menu, collection_menu)
+                assert "컬렉션에서 빼기" in collection_menu and "컬렉션에서 빼기" not in library_menu
+                page.screenshot(path=str(SHOTS_DIR / "08-collection-card-menu.png"))
+
+                page.locator("#mediaCardMenu .vp-context-item", has_text="휴지통으로 이동").click()
+                page.wait_for_timeout(900)
+                after_cards = page.locator("#collectionMediaGrid .media-card").count()
+                assert after_cards == before_cards - 1, (before_cards, after_cards)
+                assert sidebar_count() == str(after_cards), f"sidebar stale after trash: {sidebar_count()} vs {after_cards}"
+                assert page.locator("#viewCount").text_content().strip() == f"{after_cards}개"
+
+                c_card = page.locator("#collectionMediaGrid .media-card").first
+                c_card.click(button="right")
+                page.wait_for_selector("#mediaCardMenu", timeout=5000)
+                page.locator("#mediaCardMenu .vp-context-item", has_text="컬렉션에서 빼기").click()
+                page.wait_for_timeout(900)
+                after_remove = page.locator("#collectionMediaGrid .media-card").count()
+                assert after_remove == after_cards - 1, (after_cards, after_remove)
+                assert sidebar_count() == str(after_remove), f"sidebar stale after remove: {sidebar_count()}"
+                # Removed-from-collection item is still in the Library (not trashed).
+                lib_total = page.evaluate("async () => (await (await fetch('/api/v1/media')).json()).items.length")
+                trash_total = page.evaluate("async () => (await (await fetch('/api/v1/media?trashed=true')).json()).items.length")
+                assert trash_total == 1, trash_total
+                assert lib_total == before_cards - 1, (lib_total, before_cards)
+
+                # QuickView more-menu trash inside the collection also updates immediately.
+                page.locator("#collectionMediaGrid .media-card").first.click()
+                page.wait_for_selector("#qlVideoMoreBtn", state="visible", timeout=8000)
+                page.click("#qlVideoMoreBtn")
+                page.locator(".ql-menu-item", has_text="휴지통으로 이동").click()
+                page.wait_for_timeout(900)
+                after_qv = page.locator("#collectionMediaGrid .media-card").count()
+                assert after_qv == after_remove - 1, (after_remove, after_qv)
+                assert sidebar_count() == str(after_qv), f"sidebar stale after QuickView trash: {sidebar_count()}"
+                print("CHECK 5e PASS: Collection card menu matches Library; trash/remove/QuickView trash update grid + sidebar without reload")
+
+                # 5f. 1080p+ filter uses short-side resolution: tall 720p vertical video excluded
+                page.locator('.nav-item[data-view="library"]').click()
+                page.wait_for_selector("#filterBar:not([hidden])", timeout=8000)
+                page.click('[data-filter-kind="all"]')
+                page.wait_for_timeout(400)
+                page.click("#filterDropdownBtn")
+                page.wait_for_selector("#filterPopover:not([hidden])", timeout=5000)
+                page.click('#filterPopover [data-flt-group="qualities"][data-flt-val="1080p"]')
+                page.click('#filterPopover [data-flt-group="orientations"][data-flt-val="vertical"]')
+                page.click("#filterApplyBtn")
+                page.wait_for_timeout(700)
+                assert page.locator("#mediaGrid .media-card").count() == 0, "720p vertical items leaked into 1080p+ vertical filter"
+                page.click('[data-filter-kind="all"]')
+                page.wait_for_timeout(400)
+                print("CHECK 5f PASS: 1080p+ & vertical excludes vertical 720p items")
+
                 # 6. User-scoped draft isolation across logout / user-switch
                 page.click("#logoutBtn")
                 page.wait_for_selector("#loginView:not([hidden])", timeout=10000)

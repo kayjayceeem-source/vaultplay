@@ -69,7 +69,8 @@ def list_collections(
             item_rows = items_by_col.get(cid, [])
             mids = [str(r["media_id"]) for r in item_rows]
             total_dur = sum(float(r["duration_sec"] or 0.0) for r in item_rows)
-            covers = item_rows[:4]
+            # Items without a stored thumbnail (e.g. audio) would 404 on /thumb; skip them as covers.
+            covers = [r for r in item_rows if r["thumb_asset_id"]][:4]
             cover_ids = [str(r["media_id"]) for r in covers]
             cover_urls = [
                 f"/api/media/{r['media_id']}/thumb"

@@ -349,9 +349,14 @@
       state.sort = f.sort || "newest";
       if (sortSelect) sortSelect.value = state.sort;
       syncFilterChipStates();
-      if (state.view === "library" || state.view === "edited") loadMediaView();
+      if (isMediaListView()) loadMediaView();
     },
   });
+
+  // Views whose grid is driven by the filter bar: Library, Edited, and an opened Collection.
+  function isMediaListView() {
+    return state.view === "library" || state.view === "edited" || Boolean(openedCollection());
+  }
 
   function openMediaItem(item, opts) {
     var isPhoto = item && (item.media_kind === "photo" || String(item.mime_type || "").indexOf("image/") === 0);
@@ -379,6 +384,7 @@
     onJobDone: function () {
       showToast("편집 작업이 완료되었습니다");
       if (state.view === "library" || state.view === "edited") loadMediaView();
+      else if (openedCollection()) loadMediaView();
     },
     onUploadDone: function (res) {
       if (res && res.duplicate) {
@@ -441,6 +447,7 @@
     },
     onMediaMutated: function () {
       if (state.view === "library" || state.view === "edited") loadMediaView();
+      else if (openedCollection()) openCollectionDetail(state.activeCollection);
     },
     onFramesChanged: function () {
       if (state.view === "collections" && state.activeCollection === "__frames__") openFramesCollection();
@@ -890,11 +897,21 @@
     state.items = state.items.filter(function (m) { return m.id !== item.id; });
     renderCurrentMediaGrid();
     showToast("휴지통으로 이동했습니다");
-    window.VP_API.deleteMedia(item.id, false).catch(function (err) {
+    window.VP_API.deleteMedia(item.id, false).then(function () {
+      // Trashed items leave every collection: refresh sidebar/overview counts right away.
+      refreshSidebarCollections().then(refreshCollectionsOverviewIfVisible);
+    }).catch(function (err) {
       state.items = prevItems;
       renderCurrentMediaGrid();
+      refreshSidebarCollections().then(refreshCollectionsOverviewIfVisible);
       showToast(err.message || "휴지통 이동 실패", true);
     });
+  }
+
+  function refreshCollectionsOverviewIfVisible() {
+    if (state.view === "collections" && !state.activeCollection && !collectionsGrid.hidden) {
+      renderCollectionsGridNow();
+    }
   }
 
   function optimisticRestoreMedia(item) {
@@ -902,7 +919,9 @@
     state.trashItems = state.trashItems.filter(function (m) { return m.id !== item.id; });
     renderTrashGrid();
     showToast("복원했습니다");
-    window.VP_API.restoreMedia(item.id).catch(function (err) {
+    window.VP_API.restoreMedia(item.id).then(function () {
+      refreshSidebarCollections();
+    }).catch(function (err) {
       state.trashItems = prevTrash;
       renderTrashGrid();
       showToast(err.message || "복원 실패", true);
@@ -993,6 +1012,11 @@
             return window.VP_API.addToCollection(col.id, mid);
           })).then(function () {
             showToast("'" + col.name + "'에 추가했습니다");
+            refreshSidebarCollections().then(function () {
+              refreshCollectionsOverviewIfVisible();
+              var opened = openedCollection();
+              if (opened && opened.id === col.id) openCollectionDetail(state.activeCollection);
+            });
           }).catch(function (err) {
             showToast(err.message || "컬렉션 추가 실패", true);
           });
@@ -1026,7 +1050,8 @@
       closeModal();
       window.VP_API.createCollection(name).then(function () {
         showToast("컬렉션을 만들었습니다");
-        loadCollectionsView();
+        if (state.view === "collections" && !openedCollection()) loadCollectionsView();
+        else refreshSidebarCollections();
       }).catch(function (err) {
         showToast(err.message || "컬렉션 생성 실패", true);
       });
@@ -1079,7 +1104,78 @@
       onOpenEdit: function (item) { openMediaItem(item, { enterEdit: true }); },
       onAddToStudio: function (item) { addItemsToStudio([item]); },
       onToggleFavorite: optimisticToggleFavorite,
+      onCardMenu: openMediaCardMenu,
     });
+  }
+
+  // Item menu shared by Library and Collection detail ("더보기" button or right-click).
+  // Inside a collection it also offers "컬렉션에서 빼기", kept separate from trashing.
+  function openMediaCardMenu(item, x, y) {
+    closeCollectionContextMenu();
+    var menu = document.createElement("div");
+    menu.className = "vp-context-menu";
+    menu.id = "mediaCardMenu";
+    menu.setAttribute("role", "menu");
+    function addItem(text, danger, fn) {
+      var b = document.createElement("button");
+      b.type = "button";
+      b.className = "vp-context-item" + (danger ? " danger" : "");
+      b.setAttribute("role", "menuitem");
+      b.textContent = text;
+      b.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        closeCollectionContextMenu();
+        fn();
+      });
+      menu.appendChild(b);
+    }
+    addItem("정보 / 이름 수정", false, function () { openMetaModal(item); });
+    addItem("컬렉션에 추가", false, function () { openCollectionPickerModal([item.id]); });
+    var col = openedCollection();
+    if (col) {
+      addItem("컬렉션에서 빼기", false, function () { optimisticRemoveFromCollection(col, item); });
+    }
+    addItem("휴지통으로 이동", true, function () { optimisticTrashMedia(item); });
+    document.body.appendChild(menu);
+    var rect = menu.getBoundingClientRect();
+    var vw = document.documentElement.clientWidth || window.innerWidth;
+    var vh = document.documentElement.clientHeight || window.innerHeight;
+    menu.style.left = Math.max(8, Math.min(x, vw - rect.width - 8)) + "px";
+    menu.style.top = Math.max(8, Math.min(y, vh - rect.height - 8)) + "px";
+    collectionMenu = menu;
+    setTimeout(function () {
+      document.addEventListener("pointerdown", function onDown(ev) {
+        if (collectionMenu && !collectionMenu.contains(ev.target)) closeCollectionContextMenu();
+        document.removeEventListener("pointerdown", onDown, true);
+      }, true);
+    }, 0);
+  }
+
+  function optimisticRemoveFromCollection(col, item) {
+    var prevItems = state.items.slice();
+    state.items = state.items.filter(function (m) { return m.id !== item.id; });
+    renderCurrentMediaGrid();
+    adjustCollectionCount(col.id, -1);
+    showToast("'" + col.name + "'에서 뺐습니다");
+    window.VP_API.removeFromCollection(col.id, item.id).then(function () {
+      refreshSidebarCollections();
+    }).catch(function (err) {
+      state.items = prevItems;
+      renderCurrentMediaGrid();
+      refreshSidebarCollections();
+      showToast(err.message || "컬렉션에서 빼기 실패", true);
+    });
+  }
+
+  // Update sidebar/overview counts immediately, then reconcile with the server.
+  function adjustCollectionCount(colId, delta) {
+    (state.collections || []).forEach(function (c) {
+      if (c.id === colId) c.item_count = Math.max(0, (c.item_count || 0) + delta);
+    });
+    renderSidebarCollections();
+    if (state.view === "collections" && !state.activeCollection && !collectionsGrid.hidden) {
+      renderCollectionsGridNow();
+    }
   }
 
   // Monotonic sequence + AbortController: a newer list request cancels the previous
@@ -1101,6 +1197,8 @@
       sort: state.sort || f.sort || "newest",
       filter: state.view === "edited" ? "edited" : "all",
     };
+    var opened = openedCollection();
+    if (opened) params.collection_id = opened.id;
     if (f.kinds && f.kinds.length) params.kinds = f.kinds.join(",");
     if (f.orientations && f.orientations.length) params.orientations = f.orientations.join(",");
     if (f.qualities && f.qualities.length) params.qualities = f.qualities.join(",");
@@ -1374,6 +1472,7 @@
 
   function loadCollectionsView() {
     state.activeCollection = null;
+    filterBar.hidden = true;
     if (renameCollectionBtn) renameCollectionBtn.hidden = true;
     collectionBackBtn.hidden = true;
     newCollectionBtn.hidden = false;
@@ -1397,6 +1496,7 @@
 
   function openFramesCollection() {
     state.activeCollection = "__frames__";
+    filterBar.hidden = true;
     if (renameCollectionBtn) renameCollectionBtn.hidden = true;
     collectionBackBtn.hidden = false;
     newCollectionBtn.hidden = true;
@@ -1430,10 +1530,8 @@
     framesGalleryGrid.hidden = true;
     collectionMediaGrid.hidden = false;
 
-    window.VP_API.listMedia({ collection_id: col.id, sort: state.sort }).then(function (res) {
-      state.items = res.items || [];
-      renderCurrentMediaGrid();
-    }).catch(function () {});
+    filterBar.hidden = false;
+    return loadMediaView();
   }
 
   function renderTrashGrid() {
@@ -1560,6 +1658,8 @@
       refreshUserQuota();
       refreshSidebarCollections();
       if (state.view === "library") loadMediaView();
+      else if (openedCollection()) openCollectionDetail(state.activeCollection);
+      else refreshCollectionsOverviewIfVisible();
     },
     onTaskbarSync: function (jobs, counts) {
       taskbar.setDownloadJobs(jobs, counts);
@@ -1685,7 +1785,7 @@
       searchClearBtn.hidden = !state.search;
       clearTimeout(searchTimer);
       searchTimer = setTimeout(function () {
-        if (state.view === "library" || state.view === "edited") loadMediaView();
+        if (isMediaListView()) loadMediaView();
       }, 180);
     });
   }
@@ -1702,10 +1802,7 @@
       state.sort = sortSelect.value;
       if (filterDropdown) filterDropdown.setSort(state.sort);
       state.filters.sort = state.sort;
-      if (state.view === "library" || state.view === "edited") loadMediaView();
-      else if (state.view === "collections" && state.activeCollection && state.activeCollection !== "__frames__") {
-        openCollectionDetail(state.activeCollection);
-      }
+      if (isMediaListView()) loadMediaView();
     });
   }
   if (collectionBackBtn) collectionBackBtn.addEventListener("click", loadCollectionsView);

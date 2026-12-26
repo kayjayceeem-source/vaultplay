@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 from pathlib import Path
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from .auth import AuthenticatedUser, require_user
 from .config import make_private_tempdir
@@ -31,7 +32,7 @@ class DownloadCreateRequest(BaseModel):
     collection_id: Optional[str] = Field(default=None, max_length=128)
     audio_bitrate: str = Field(default="192k", pattern="^(320k|256k|192k|128k)$")
     allow_playlist: Optional[bool] = None
-    max_items: Optional[int] = Field(default=None, ge=1)
+    max_items: Optional[int] = Field(default=None, ge=0, le=1_000_000)
     playlist_items: str = Field(default="", max_length=64)
     container: str = Field(default="auto", pattern="^(auto|mp4|mkv|webm)$")
     video_codec: str = Field(default="auto", pattern="^(auto|h264|vp9|av1)$")
@@ -51,7 +52,7 @@ class DownloadBatchRequest(BaseModel):
     collection_id: Optional[str] = Field(default=None, max_length=128)
     audio_bitrate: str = Field(default="192k", pattern="^(320k|256k|192k|128k)$")
     allow_playlist: Optional[bool] = None
-    max_items: Optional[int] = Field(default=None, ge=1)
+    max_items: Optional[int] = Field(default=None, ge=0, le=1_000_000)
     playlist_items: str = Field(default="", max_length=64)
     container: str = Field(default="auto", pattern="^(auto|mp4|mkv|webm)$")
     video_codec: str = Field(default="auto", pattern="^(auto|h264|vp9|av1)$")
@@ -105,17 +106,48 @@ def create_download(
     return {"job": job, "url_info": detect_url_kind(payload.url)}
 
 
+# Generous byte ceiling for one batch request body (URL count itself stays unlimited).
+MAX_BATCH_BODY_BYTES = 2 * 1024 * 1024
+
+
+async def _read_batch_payload(request: Request) -> DownloadBatchRequest:
+    """Read and validate a batch body, refusing bodies over MAX_BATCH_BODY_BYTES with 413."""
+    too_large = HTTPException(status_code=413, detail="배치 요청 본문이 너무 큽니다 (최대 2 MB).")
+    declared = request.headers.get("content-length")
+    if declared is not None:
+        try:
+            if int(declared) > MAX_BATCH_BODY_BYTES:
+                raise too_large
+        except ValueError:
+            pass
+    buf = bytearray()
+    async for chunk in request.stream():
+        buf.extend(chunk)
+        if len(buf) > MAX_BATCH_BODY_BYTES:
+            raise too_large
+    try:
+        data = json.loads(bytes(buf) or b"null")
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise HTTPException(status_code=422, detail="요청 본문이 올바른 JSON이 아닙니다.") from exc
+    try:
+        return DownloadBatchRequest.model_validate(data)
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail=json.loads(exc.json())) from exc
+
+
 @router.post("/batch", status_code=201)
-def create_download_batch(
-    payload: DownloadBatchRequest,
+async def create_download_batch(
     request: Request,
     response: Response,
     user: AuthenticatedUser = Depends(require_user),
 ) -> dict:
+    payload = await _read_batch_payload(request)
     worker = request.app.state.download_worker
     opts = _extract_options(payload)
     jobs = []
     skipped = []
+    # One DNS/SSRF verdict per (host, port) for the whole batch.
+    host_cache: dict = {}
     for raw_url in payload.urls:
         clean = (raw_url or "").strip()
         if not clean:
@@ -126,6 +158,7 @@ def create_download_batch(
             preset=payload.preset,
             options=opts,
             collection_id=payload.collection_id,
+            host_cache=host_cache,
         )
         if job.get("duplicate"):
             skipped.append(job)

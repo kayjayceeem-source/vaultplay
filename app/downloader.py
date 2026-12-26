@@ -142,6 +142,7 @@ def validate_download_url(
     raw_url: str,
     *,
     resolver: Callable[..., list[Any]] | None = None,
+    host_cache: dict[tuple[str, int], str | None] | None = None,
 ) -> str:
     """Validate http/https URL and block loopback/private/link-local/reserved IPs (SSRF)."""
     url = (raw_url or "").strip()
@@ -178,19 +179,36 @@ def validate_download_url(
         if _is_forbidden_ip(host):
             raise URLValidationError("내부 네트워크 IP 주소는 다운로드할 수 없습니다.")
         return url
+    # Batch memoization: the DNS/SSRF verdict depends only on (host, port), so a batch of
+    # many URLs on one host resolves it once. Rejections are cached too, so a blocked
+    # host stays blocked for every later URL in the same batch.
+    cache_key = (host, port)
+    if host_cache is not None and cache_key in host_cache:
+        cached_error = host_cache[cache_key]
+        if cached_error is not None:
+            raise URLValidationError(cached_error)
+        return url
+
     resolve_fn = resolver or socket.getaddrinfo
     try:
-        infos = resolve_fn(host, port, type=socket.SOCK_STREAM)
-    except OSError as exc:
-        raise URLValidationError("호스트 이름을 확인할 수 없습니다.") from exc
-    if not infos:
-        raise URLValidationError("호스트 이름을 확인할 수 없습니다.")
+        try:
+            infos = resolve_fn(host, port, type=socket.SOCK_STREAM)
+        except OSError as exc:
+            raise URLValidationError("호스트 이름을 확인할 수 없습니다.") from exc
+        if not infos:
+            raise URLValidationError("호스트 이름을 확인할 수 없습니다.")
 
-    for info in infos:
-        sockaddr = info[4]
-        ip_str = str(sockaddr[0]) if sockaddr else ""
-        if not ip_str or _is_forbidden_ip(ip_str):
-            raise URLValidationError("내부 네트워크 주소는 다운로드할 수 없습니다.")
+        for info in infos:
+            sockaddr = info[4]
+            ip_str = str(sockaddr[0]) if sockaddr else ""
+            if not ip_str or _is_forbidden_ip(ip_str):
+                raise URLValidationError("내부 네트워크 주소는 다운로드할 수 없습니다.")
+    except URLValidationError as exc:
+        if host_cache is not None:
+            host_cache[cache_key] = str(exc)
+        raise
+    if host_cache is not None:
+        host_cache[cache_key] = None
     return url
 
 
@@ -257,6 +275,35 @@ def _dir_size_bytes(directory: Path) -> int:
     except OSError:
         pass
     return total
+
+
+DEFAULT_MIN_FREE_DISK_BYTES = 5 * 1024 ** 3
+DISK_LOW_MESSAGE = "디스크 여유 공간이 부족하여 다운로드를 중단했습니다"
+
+
+def min_free_disk_bytes() -> int:
+    """Free-space reserve kept on the vault volume (KEEPPLAY_MIN_FREE_DISK_BYTES, default 5 GiB)."""
+    raw = os.environ.get("KEEPPLAY_MIN_FREE_DISK_BYTES", "").strip()
+    if not raw:
+        return DEFAULT_MIN_FREE_DISK_BYTES
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return DEFAULT_MIN_FREE_DISK_BYTES
+
+
+def disk_space_low(path: Path) -> bool:
+    """True when free space on the volume holding path is below the reserve."""
+    reserve = min_free_disk_bytes()
+    if reserve <= 0:
+        return False
+    probe = path
+    while not probe.exists() and probe.parent != probe:
+        probe = probe.parent
+    try:
+        return shutil.disk_usage(probe).free < reserve
+    except OSError:
+        return False
 
 
 def build_ytdlp_command(
@@ -977,11 +1024,12 @@ class DownloadWorker:
         preset: str = "best",
         options: dict[str, Any] | None = None,
         collection_id: str | None = None,
+        host_cache: dict[tuple[str, int], str | None] | None = None,
     ) -> dict[str, Any]:
         if preset not in VALID_PRESETS:
             raise HTTPException(status_code=422, detail="지원하지 않는 다운로드 프리셋입니다.")
         try:
-            clean_url = validate_download_url(url, resolver=self._url_resolver)
+            clean_url = validate_download_url(url, resolver=self._url_resolver, host_cache=host_cache)
         except URLValidationError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -1634,40 +1682,53 @@ class DownloadWorker:
 
     def _dispatch_loop(self) -> None:
         while not self._stop_event.is_set():
-            spec = None
-            with self._slot_cond:
-                # Drop canceled/paused heads so they never block a user's queue.
-                for owner, jobs in list(self._pending_by_user.items()):
-                    while jobs and (
-                        jobs[0][0] in self._canceled
-                        or jobs[0][0] in self._paused_jobs
-                        or owner in self._paused_users
-                    ):
-                        jobs.pop(0)
-                    if not jobs:
-                        self._pending_by_user.pop(owner, None)
-                if self._running_global < self._max_global:
-                    fair = self._fair_share_pending_locked()
-                    candidates = sorted(
-                        u for u, jobs in self._pending_by_user.items()
-                        if jobs and len(self._running_by_user.get(u, ())) < fair
-                    )
-                    pick = None
-                    if candidates:
-                        pick = candidates[0]
-                        if self._rr_last_user is not None:
-                            pick = next((u for u in candidates if u > self._rr_last_user), candidates[0])
-                    if pick is not None:
-                        spec = self._pending_by_user[pick].pop(0)
-                        if not self._pending_by_user[pick]:
-                            self._pending_by_user.pop(pick, None)
-                        self._rr_last_user = pick
-                        self._running_global += 1
-                        self._running_by_user.setdefault(pick, set()).add(spec[0])
-                if spec is None:
-                    self._slot_cond.wait(timeout=0.5)
-                    continue
+            try:
+                self._dispatch_once()
+            except Exception:
+                # A transient error (e.g. thread start failure) must never silently kill the dispatcher.
+                logger.exception("Download dispatcher iteration failed")
+                self._stop_event.wait(0.5)
+
+    def _dispatch_once(self) -> None:
+        spec = None
+        with self._slot_cond:
+            # Drop canceled/paused heads so they never block a user's queue.
+            for owner, jobs in list(self._pending_by_user.items()):
+                while jobs and (
+                    jobs[0][0] in self._canceled
+                    or jobs[0][0] in self._paused_jobs
+                    or owner in self._paused_users
+                ):
+                    jobs.pop(0)
+                if not jobs:
+                    self._pending_by_user.pop(owner, None)
+            if self._running_global < self._max_global:
+                fair = self._fair_share_pending_locked()
+                candidates = sorted(
+                    u for u, jobs in self._pending_by_user.items()
+                    if jobs and len(self._running_by_user.get(u, ())) < fair
+                )
+                pick = None
+                if candidates:
+                    pick = candidates[0]
+                    if self._rr_last_user is not None:
+                        pick = next((u for u in candidates if u > self._rr_last_user), candidates[0])
+                if pick is not None:
+                    spec = self._pending_by_user[pick].pop(0)
+                    if not self._pending_by_user[pick]:
+                        self._pending_by_user.pop(pick, None)
+                    self._rr_last_user = pick
+                    self._running_global += 1
+                    self._running_by_user.setdefault(pick, set()).add(spec[0])
+            if spec is None:
+                self._slot_cond.wait(timeout=0.5)
+                return
+        try:
             self._pool.submit(self._run_job, *spec, True)
+        except Exception:
+            # Give the reserved slot back so a failed submit cannot leak concurrency.
+            self._release_run_slot(spec[1], spec[0])
+            raise
 
     def _fair_share_pending_locked(self) -> int:
         active = {u for u, jobs in self._running_by_user.items() if jobs}
@@ -1762,6 +1823,8 @@ self, owner_id: int, job_id: str) -> bool:
 
         timed_out = threading.Event()
         quota_exceeded = threading.Event()
+        disk_low = threading.Event()
+        watch_done = threading.Event()
 
         def _on_timeout() -> None:
             timed_out.set()
@@ -1770,6 +1833,18 @@ self, owner_id: int, job_id: str) -> bool:
         watchdog = threading.Timer(float(self.settings.download_timeout_sec), _on_timeout)
         watchdog.daemon = True
         watchdog.start()
+
+        # Free-space reserve guard: runs for every account, including unlimited-quota ones,
+        # and independently of yt-dlp output so a silent download is still stopped in time.
+        def _watch_disk() -> None:
+            while not watch_done.wait(1.0):
+                if disk_space_low(self.settings.vault_dir):
+                    disk_low.set()
+                    self._terminate_proc(proc)
+                    return
+
+        disk_watcher = threading.Thread(target=_watch_disk, name="kp-dl-diskguard", daemon=True)
+        disk_watcher.start()
 
         started = time.monotonic()
         last_push = 0.0
@@ -1782,6 +1857,9 @@ self, owner_id: int, job_id: str) -> bool:
                 if self._is_canceled(job_id) or self._is_paused(job_id):
                     self._terminate_proc(proc)
                     return
+                if disk_low.is_set():
+                    self._terminate_proc(proc)
+                    raise RuntimeError(DISK_LOW_MESSAGE)
                 now_m = time.monotonic()
                 if timed_out.is_set() or (now_m - started) > self.settings.download_timeout_sec:
                     timed_out.set()
@@ -1819,6 +1897,8 @@ self, owner_id: int, job_id: str) -> bool:
             rc = proc.wait()
             if self._is_canceled(job_id) or self._is_paused(job_id):
                 return
+            if disk_low.is_set() or disk_space_low(self.settings.vault_dir):
+                raise RuntimeError(DISK_LOW_MESSAGE)
             if timed_out.is_set():
                 raise RuntimeError("다운로드 제한 시간을 초과했습니다.")
             if quota_exceeded.is_set():
@@ -1836,6 +1916,7 @@ self, owner_id: int, job_id: str) -> bool:
                 raise RuntimeError(msg)
         finally:
             watchdog.cancel()
+            watch_done.set()
             with self._lock:
                 self._procs.pop(job_id, None)
 
@@ -1895,6 +1976,9 @@ self, owner_id: int, job_id: str) -> bool:
                     if self._is_canceled(job_id) or self._is_paused(job_id):
                         return
 
+            if disk_space_low(self.settings.vault_dir):
+                raise RuntimeError(DISK_LOW_MESSAGE)
+
             self._update_job(job_id, status="downloading", progress_pct=1.0)
 
             if options.get("use_cookies"):
@@ -1950,6 +2034,9 @@ self, owner_id: int, job_id: str) -> bool:
 
             if url_info.get("is_youtube"):
                 self._clear_youtube_rate_limit()
+
+            if disk_space_low(self.settings.vault_dir):
+                raise RuntimeError(DISK_LOW_MESSAGE)
 
             files = _collect_downloaded_files(out_dir)
             if not files:

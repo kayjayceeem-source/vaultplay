@@ -237,6 +237,8 @@ def normalize_options(preset: str, options: dict[str, Any] | None) -> dict[str, 
             max_items = max(1, int(raw_max))
         except (TypeError, ValueError):
             max_items = None
+        if max_items is not None and max_items > 1_000_000:
+            raise ValueError("재생목록 최대 항목 수가 너무 큽니다.")
 
     playlist_items = str(opts.get("playlist_items") or "").strip()
     if playlist_items and not _PLAYLIST_ITEMS_RE.match(playlist_items):

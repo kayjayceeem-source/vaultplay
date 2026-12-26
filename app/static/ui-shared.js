@@ -60,8 +60,16 @@
   function positionPopover(popoverEl, anchorRect, opts) {
     if (!popoverEl || !anchorRect) return;
     opts = opts || {};
-    var vw = window.innerWidth;
-    var vh = window.innerHeight;
+    // Use the visible viewport, not window.innerWidth: on phones a too-wide top bar
+    // widens the layout viewport, and innerWidth then places the popover (and its
+    // "적용" button) partly off-screen.
+    var vv = window.visualViewport;
+    var vw = Math.min(window.innerWidth, document.documentElement.clientWidth || window.innerWidth);
+    var vh = Math.min(window.innerHeight, document.documentElement.clientHeight || window.innerHeight);
+    if (vv && vv.scale === 1) {
+      vw = Math.min(vw, vv.width);
+      vh = Math.min(vh, vv.height);
+    }
     var popW = Math.min(opts.width || 340, vw - 24);
     var left, top, maxH;
     if (opts.side === "right") {

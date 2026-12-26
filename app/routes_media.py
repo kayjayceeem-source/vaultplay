@@ -363,8 +363,10 @@ def list_media(
     _parse_group(
         qualities,
         {
-            "4k": "(MAX(m.width, m.height) >= 3840 OR MIN(m.width, m.height) >= 2160)",
-            "1080p": "(MAX(m.width, m.height) >= 1920 OR MIN(m.width, m.height) >= 1080)",
+            # Resolution class is the short side (standard "720p"/"1080p" naming), so a tall
+            # vertical 720x1920 video is 720p and must not match 1080p+.
+            "4k": "(m.width > 0 AND m.height > 0 AND MIN(m.width, m.height) >= 2160)",
+            "1080p": "(m.width > 0 AND m.height > 0 AND MIN(m.width, m.height) >= 1080)",
             "short": "(m.mime_type NOT LIKE 'image/%' AND m.duration_sec > 0 AND m.duration_sec <= 60.0)",
             "long": "(m.mime_type NOT LIKE 'image/%' AND m.duration_sec >= 180.0)",
         },

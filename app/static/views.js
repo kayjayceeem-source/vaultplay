@@ -207,8 +207,32 @@
         dlLink.innerHTML = '<svg><use href="#i-download"/></svg>';
         dlLink.addEventListener("click", function (ev) { ev.stopPropagation(); });
         acts.appendChild(dlLink);
+
+        // "더보기": same item menu in Library and inside a Collection.
+        if (typeof opts.onCardMenu === "function") {
+          var moreBtn = document.createElement("button");
+          moreBtn.type = "button";
+          moreBtn.className = "card-act-btn card-more-btn";
+          moreBtn.title = "더보기";
+          moreBtn.setAttribute("aria-label", "더보기");
+          moreBtn.setAttribute("aria-haspopup", "menu");
+          moreBtn.innerHTML = '<svg><use href="#i-more"/></svg>';
+          moreBtn.addEventListener("click", function (ev) {
+            ev.stopPropagation();
+            var rect = moreBtn.getBoundingClientRect();
+            opts.onCardMenu(item, rect.left, rect.bottom + 4);
+          });
+          acts.appendChild(moreBtn);
+        }
       }
       wrap.appendChild(acts);
+
+      if (!isTrash && typeof opts.onCardMenu === "function") {
+        wrap.addEventListener("contextmenu", function (ev) {
+          ev.preventDefault();
+          opts.onCardMenu(item, ev.clientX, ev.clientY);
+        });
+      }
 
       // Fixed 20px single-line bottom badges
       var badges = document.createElement("div");
