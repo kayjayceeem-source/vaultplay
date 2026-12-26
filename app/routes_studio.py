@@ -23,6 +23,7 @@ from .studio import (
 from .studio_youtube import (
     StudioYouTubeError,
     StudioYouTubeQueueFull,
+    StudioYouTubeQuotaExceeded,
     import_youtube_to_library,
 )
 
@@ -94,7 +95,7 @@ def download_studio_job(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     headers = {
         **NO_STORE_HEADERS,
-        "Content-Disposition": build_content_disposition(fname, attachment=True),
+        "Content-Disposition": build_content_disposition(fname),
     }
     return FileResponse(path=str(fpath), media_type="video/mp4", headers=headers)
 
@@ -118,6 +119,8 @@ def studio_youtube_import(
         )
     except StudioYouTubeQueueFull as exc:
         raise HTTPException(status_code=429, detail=str(exc)) from exc
+    except StudioYouTubeQuotaExceeded as exc:
+        raise HTTPException(status_code=413, detail=str(exc)) from exc
 
     except StudioYouTubeError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

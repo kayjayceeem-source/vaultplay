@@ -34,6 +34,8 @@ MAX_STUDIO_TOTAL_SEC = 3600.0
 MAX_PER_USER_STUDIO_JOBS = 2
 MAX_DRAFT_JSON_BYTES = 200 * 1024
 STUDIO_JOB_TTL_SEC = 1800
+# Completed mode="download" MP4s kept per user (oldest evicted beyond this).
+MAX_RETAINED_DOWNLOADS_PER_USER = 3
 
 
 class StudioQueueFull(RuntimeError):
@@ -215,6 +217,30 @@ class StudioWorker:
             j = self._jobs.pop(jid, None)
             if j and j.download_dir is not None:
                 shutil.rmtree(j.download_dir, ignore_errors=True)
+
+    def _enforce_download_retention_locked(self, owner_id: int) -> list[Path]:
+        """Drop the oldest retained download files beyond the per-user cap.
+
+        Caller holds self._lock. Returns directories to delete outside the lock.
+        """
+        retained = sorted(
+            (
+                j for j in self._jobs.values()
+                if j.owner_id == owner_id
+                and j.mode == "download"
+                and j.status == "done"
+                and j.download_dir is not None
+            ),
+            key=lambda j: j.updated_at,
+        )
+        evicted: list[Path] = []
+        excess = len(retained) - MAX_RETAINED_DOWNLOADS_PER_USER
+        for job in retained[:max(0, excess)]:
+            if job.download_dir is not None:
+                evicted.append(job.download_dir)
+            job.download_dir = None
+            job.download_file = None
+        return evicted
 
     def _verify_media_ownership(
         self, owner_id: int, req: StudioRenderRequest
@@ -479,6 +505,10 @@ class StudioWorker:
                     download_file=dl_file,
                     download_name=dl_name,
                 )
+                with self._lock:
+                    evicted_dirs = self._enforce_download_retention_locked(owner_id)
+                for old_dir in evicted_dirs:
+                    shutil.rmtree(old_dir, ignore_errors=True)
         except Exception as exc:
             for p in written_assets:
                 try:
@@ -486,7 +516,13 @@ class StudioWorker:
                 except OSError:
                     pass
             logger.exception("Studio render job %s failed", job_id)
-            self._set_job(job_id, status="failed", error=str(exc) or "편집실 내보내기에 실패했습니다.")
+            # Only our own user-facing errors are shown; anything else (OSError etc.)
+            # may embed server paths, so return a generic message.
+            if isinstance(exc, (StudioRenderError, ValueError)) and str(exc):
+                client_error = str(exc)
+            else:
+                client_error = "편집실 내보내기에 실패했습니다."
+            self._set_job(job_id, status="failed", error=client_error)
         finally:
             if not keep_work_dir:
                 shutil.rmtree(work_dir, ignore_errors=True)

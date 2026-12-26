@@ -981,6 +981,8 @@
             setTimeout(poll, 450);
           }
         }).catch(function (err) {
+          // Stale poll errors from a previous session must not toast after logout.
+          if (window.VP_API.getSessionGen && window.VP_API.getSessionGen() !== startGen) return;
           finishError(err && err.message);
         });
       }
@@ -1922,6 +1924,13 @@
     render();
   }
 
+  // Return the in-memory project so app.js can flush it to the server before logout.
+  function flushDraft() {
+    if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+    if (currentUserId === null) return null;
+    return cloneProject(project);
+  }
+
   function clearSession() {
     if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
     closePopover();
@@ -1945,6 +1954,7 @@
     mount: mount,
     appendItems: appendItems,
     clearSession: clearSession,
+    flushDraft: flushDraft,
     openAudioQuickView: function (tab) { openMediaPickerModal({ mode: "audio", tab: tab || "library" }); },
     getProjectSnapshot: function () { return cloneProject(project); },
   };

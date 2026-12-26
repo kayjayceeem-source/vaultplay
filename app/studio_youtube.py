@@ -13,6 +13,8 @@ Security controls:
 from __future__ import annotations
 
 import hashlib
+import os
+import signal
 import logging
 import socket
 import subprocess
@@ -26,10 +28,11 @@ from typing import Any, Callable, Optional
 from .auth import utc_now_iso
 from .config import Settings
 from .crypto import encrypt_file
+from .db import db_conn
 from .downloader import resolve_ytdlp_python
 from .ingest import asset_path, generate_thumb
 from .studio_render import probe_media
-from .quotas import serialized_quota_write
+from .quotas import get_remaining_quota_bytes, serialized_quota_write
 from .routes_media import _load_collections_map, _load_tags_map, _serialize_media
 from .ytdlp_guard import is_forbidden_ip
 
@@ -46,11 +49,17 @@ ALLOWED_YOUTUBE_HOSTS = frozenset({
 _YTDLP_GUARD_SCRIPT = Path(__file__).resolve().with_name("ytdlp_guard.py")
 MAX_PER_USER_YT_IMPORTS = 2
 STUDIO_YT_TIMEOUT_SEC = 240
-STUDIO_YT_MAX_FILESIZE = "300M"
+STUDIO_YT_MAX_FILESIZE_BYTES = 300 * 1024 * 1024
+# Global cap across all users so many simultaneous imports cannot exhaust
+# bandwidth/disk. Wait briefly for a slot, then reject with HTTP 429.
+MAX_GLOBAL_YT_IMPORTS = 3
+STUDIO_YT_GLOBAL_WAIT_SEC = 2.0
 
 _YT_LOCK = threading.Lock()
 _YT_INFLIGHT: dict[int, int] = {}
-_PROTO_SUPPORTED: Optional[bool] = None
+_YT_GLOBAL_SLOTS = threading.BoundedSemaphore(MAX_GLOBAL_YT_IMPORTS)
+# Only a positive detection is cached; failures are re-probed next time (I2).
+_PROTO_SUPPORTED = False
 
 
 class StudioYouTubeError(ValueError):
@@ -58,7 +67,11 @@ class StudioYouTubeError(ValueError):
 
 
 class StudioYouTubeQueueFull(RuntimeError):
-    """Raised when user exceeds concurrent Studio YouTube import limit (429)."""
+    """Raised when user or global concurrent Studio YouTube import limit is exceeded (429)."""
+
+
+class StudioYouTubeQuotaExceeded(RuntimeError):
+    """Raised when the user has no remaining storage quota before download (413)."""
 
 
 def validate_youtube_url(
@@ -109,8 +122,8 @@ def validate_youtube_url(
 
 def _ytdlp_supports_proto(py_exe: Path) -> bool:
     global _PROTO_SUPPORTED
-    if _PROTO_SUPPORTED is not None:
-        return _PROTO_SUPPORTED
+    if _PROTO_SUPPORTED:
+        return True
     try:
         proc = subprocess.run(
             [str(py_exe), str(_YTDLP_GUARD_SCRIPT), "--help"],
@@ -119,9 +132,11 @@ def _ytdlp_supports_proto(py_exe: Path) -> bool:
             timeout=15,
             check=False,
         )
-        _PROTO_SUPPORTED = "--proto" in (proc.stdout or "")
     except Exception:
-        _PROTO_SUPPORTED = False
+        # Transient failure (timeout, spawn error): do not cache, re-probe later.
+        return False
+    if proc.returncode == 0 and "--proto" in (proc.stdout or ""):
+        _PROTO_SUPPORTED = True
     return _PROTO_SUPPORTED
 
 
@@ -140,6 +155,74 @@ def _release_user_slot(owner_id: int) -> None:
             _YT_INFLIGHT.pop(owner_id, None)
         else:
             _YT_INFLIGHT[owner_id] = cur - 1
+
+
+def _acquire_global_slot() -> None:
+    if not _YT_GLOBAL_SLOTS.acquire(timeout=max(0.0, STUDIO_YT_GLOBAL_WAIT_SEC)):
+        raise StudioYouTubeQueueFull("유튜브 가져오기 요청이 많습니다. 잠시 후 다시 시도해 주세요.")
+
+
+def _download_size_limit(settings: Settings, owner_id: int) -> int:
+    """Return yt-dlp --max-filesize: min(300MB, remaining quota); 413 when nothing remains."""
+    with db_conn(settings.db_path) as con:
+        remaining = get_remaining_quota_bytes(con, owner_id)
+    if remaining is None:
+        return STUDIO_YT_MAX_FILESIZE_BYTES
+    if remaining <= 0:
+        raise StudioYouTubeQuotaExceeded("저장 공간이 부족하여 유튜브를 가져올 수 없습니다.")
+    return min(STUDIO_YT_MAX_FILESIZE_BYTES, int(remaining))
+
+
+def _terminate_process_tree(proc: subprocess.Popen) -> None:
+    """Kill yt-dlp and any grandchild ffmpeg it spawned (POSIX process group)."""
+    if os.name == "posix":
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            try:
+                os.killpg(proc.pid, sig)
+            except OSError:
+                break
+            if sig == signal.SIGTERM:
+                try:
+                    proc.wait(timeout=3.0)
+                except subprocess.TimeoutExpired:
+                    continue
+                # Leader exited; still send SIGKILL to lingering group members.
+    elif proc.poll() is None:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+    try:
+        proc.communicate(timeout=5.0)
+    except Exception:
+        pass
+
+
+def _run_ytdlp(cmd: list[str]) -> subprocess.CompletedProcess:
+    """Run yt-dlp in its own session so timeouts/errors can tear down the whole group."""
+    popen_kwargs: dict[str, Any] = {}
+    if os.name == "posix":
+        popen_kwargs["start_new_session"] = True
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        shell=False,
+        **popen_kwargs,
+    )
+    try:
+        stdout, stderr = proc.communicate(timeout=STUDIO_YT_TIMEOUT_SEC)
+    except subprocess.TimeoutExpired as exc:
+        _terminate_process_tree(proc)
+        raise StudioYouTubeError("유튜브 다운로드 시간이 초과되었습니다.") from exc
+    except BaseException:
+        _terminate_process_tree(proc)
+        raise
+    if proc.returncode != 0:
+        # yt-dlp exited, but a grandchild converter may still be running.
+        _terminate_process_tree(proc)
+    return subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
 
 
 def _sha256_file(path: Path) -> str:
@@ -164,7 +247,11 @@ def import_youtube_to_library(
         raise StudioYouTubeError("kind는 audio 또는 video여야 합니다.")
 
     _acquire_user_slot(owner_id)
+    global_acquired = False
     try:
+        _acquire_global_slot()
+        global_acquired = True
+        size_limit = _download_size_limit(settings, owner_id)
         settings.tmp_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         py_exe, _ = resolve_ytdlp_python(settings)
 
@@ -174,9 +261,12 @@ def import_youtube_to_library(
             cmd = [
                 str(py_exe),
                 str(_YTDLP_GUARD_SCRIPT),
+                "--ignore-config",
+                "--no-exec",
+                "--socket-timeout", "30",
                 "--no-playlist",
                 "--no-warnings",
-                "--max-filesize", STUDIO_YT_MAX_FILESIZE,
+                "--max-filesize", str(size_limit),
                 "-o", out_tpl,
             ]
             if _ytdlp_supports_proto(py_exe):
@@ -198,20 +288,16 @@ def import_youtube_to_library(
             cmd.append("--")
             cmd.append(clean_url)
 
-            try:
-                proc = subprocess.run(
-                    cmd,
-                    capture_output=True,
-                    text=True,
-                    timeout=STUDIO_YT_TIMEOUT_SEC,
-                    check=False,
-                )
-            except subprocess.TimeoutExpired as exc:
-                raise StudioYouTubeError("유튜브 다운로드 시간이 초과되었습니다.") from exc
+            proc = _run_ytdlp(cmd)
 
             if proc.returncode != 0:
-                err_tail = (proc.stderr or proc.stdout or "").strip()[-240:]
-                raise StudioYouTubeError(f"유튜브 가져오기에 실패했습니다: {err_tail}")
+                # Raw stderr can contain server temp paths; keep it in server logs only.
+                logger.warning(
+                    "Studio YouTube import failed (rc=%s): %s",
+                    proc.returncode,
+                    (proc.stderr or proc.stdout or "").strip()[-2000:],
+                )
+                raise StudioYouTubeError("유튜브 가져오기에 실패했습니다. 링크를 확인한 뒤 다시 시도해 주세요.")
 
             files = sorted(
                 (p for p in td_path.iterdir() if p.is_file() and not p.name.endswith(".part")),
@@ -309,4 +395,6 @@ def import_youtube_to_library(
                         pass
                 raise
     finally:
+        if global_acquired:
+            _YT_GLOBAL_SLOTS.release()
         _release_user_slot(owner_id)

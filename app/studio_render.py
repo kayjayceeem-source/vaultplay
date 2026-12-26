@@ -201,7 +201,8 @@ def probe_media(path: Path, *, is_image_hint: bool = False) -> MediaProbe:
         check=False,
     )
     if proc.returncode != 0:
-        raise StudioRenderError(f"미디어를 분석하지 못했습니다: {proc.stderr.strip()[:200]}")
+        logger.warning("Studio ffprobe failed for %s: %s", path, (proc.stderr or "").strip()[:2000])
+        raise StudioRenderError("미디어를 분석하지 못했습니다.")
     info = json.loads(proc.stdout or "{}")
     streams = info.get("streams") or []
     fmt = info.get("format") or {}
@@ -325,7 +326,8 @@ def verify_export_ffprobe(out_path: Path, planned_duration: float, fps: int = ST
         check=False,
     )
     if proc.returncode != 0:
-        raise StudioRenderError(f"출력 파일 검증 실패(ffprobe): {proc.stderr.strip()[:200]}")
+        logger.warning("Studio output ffprobe failed for %s: %s", out_path, (proc.stderr or "").strip()[:2000])
+        raise StudioRenderError("출력 파일 검증에 실패했습니다.")
 
     info = json.loads(proc.stdout or "{}")
     streams = info.get("streams") or []
@@ -657,7 +659,7 @@ def render_studio_project(
         last_err = (proc.stderr or "").strip()[-400:]
         logger.warning("Studio FFmpeg (%s) failed: %s", enc, last_err)
     else:
-        raise StudioRenderError(f"영상 렌더링에 실패했습니다: {last_err}")
+        raise StudioRenderError("영상 렌더링에 실패했습니다. 클립을 확인한 뒤 다시 시도해 주세요.")
 
     if on_progress:
         on_progress(85)

@@ -514,6 +514,55 @@
     try {
       localStorage.setItem(key, JSON.stringify(draft));
     } catch (_err) {}
+    // Mirror to the per-user server draft so it survives logout (local copy is wiped then).
+    if (window.VP_API.saveStudioDraft) {
+      window.VP_API.saveStudioDraft(draft).catch(function () {});
+    }
+  }
+
+  // Server draft hydration after login (local cache is removed on logout, see I1).
+  var studioDraftHydration = Promise.resolve();
+
+  function hydrateStudioDraftFromServer() {
+    if (!state.user || !window.VP_API.getStudioDraft) return Promise.resolve();
+    var gen = window.VP_API.getSessionGen ? window.VP_API.getSessionGen() : 0;
+    var uid = state.user.id;
+    studioDraftHydration = window.VP_API.getStudioDraft().then(function (res) {
+      if (window.VP_API.getSessionGen && window.VP_API.getSessionGen() !== gen) return;
+      if (!state.user || state.user.id !== uid) return;
+      var key = studioDraftKey();
+      if (!key || !res || !res.draft || typeof res.draft !== "object") return;
+      try {
+        // A local copy written during this session is newer; never overwrite it.
+        if (localStorage.getItem(key) !== null) return;
+        localStorage.setItem(key, JSON.stringify(res.draft));
+      } catch (_err) {}
+      updateStudioNavBadge();
+    }).catch(function () {});
+    return studioDraftHydration;
+  }
+
+  function flushStudioDraftToServer() {
+    if (!state.user || !window.VP_API.saveStudioDraft) return Promise.resolve();
+    var draft = null;
+    if (window.VP_STUDIO && typeof window.VP_STUDIO.flushDraft === "function") {
+      draft = window.VP_STUDIO.flushDraft();
+    }
+    if (!draft) draft = readLocalStudioDraft();
+    if (!draft) return Promise.resolve();
+    return window.VP_API.saveStudioDraft(draft).catch(function () {});
+  }
+
+  function clearLocalStudioDrafts() {
+    // Remove every kp_studio_draft:* entry (titles/subtitles) from this browser on logout.
+    try {
+      var doomed = [];
+      for (var i = 0; i < localStorage.length; i++) {
+        var k = localStorage.key(i);
+        if (k && k.indexOf("kp_studio_draft:") === 0) doomed.push(k);
+      }
+      doomed.forEach(function (k) { localStorage.removeItem(k); });
+    } catch (_err) {}
   }
 
   function updateStudioNavBadge(countOverride) {
@@ -536,6 +585,16 @@
     if (!state.user) return;
     var valid = (items || []).filter(function (it) { return it && it.id && !it.deleted_at; });
     if (!valid.length) return;
+    // Wait for server draft hydration so queued clips merge into the saved draft.
+    var gen = window.VP_API.getSessionGen ? window.VP_API.getSessionGen() : 0;
+    studioDraftHydration.then(function () {
+      if (window.VP_API.getSessionGen && window.VP_API.getSessionGen() !== gen) return;
+      addItemsToStudioNow(valid);
+    });
+  }
+
+  function addItemsToStudioNow(valid) {
+    if (!state.user) return;
 
     if (window.VP_STUDIO && typeof window.VP_STUDIO.appendItems === "function") {
       window.VP_STUDIO.appendItems(valid);
@@ -1444,7 +1503,8 @@
       viewCount.textContent = "";
       if (studioView) {
         studioView.innerHTML = '<div class="studio-loading">편집실을 불러오는 중...</div>';
-        ensureStudioLoaded().then(function (studio) {
+        Promise.all([ensureStudioLoaded(), studioDraftHydration]).then(function (loaded) {
+          var studio = loaded[0];
           if (state.view !== "studio" || !state.user || !studio) return;
           studio.mount(studioView, {
             user: state.user,
@@ -1784,6 +1844,8 @@
   function clearUserScopedState() {
     if (window.VP_API && window.VP_API.bumpSessionGen) window.VP_API.bumpSessionGen();
     if (window.VP_STUDIO && window.VP_STUDIO.clearSession) window.VP_STUDIO.clearSession();
+    clearLocalStudioDrafts(); // v1.1.0 review I1: server DB keeps the draft per user
+    studioDraftHydration = Promise.resolve();
     updateStudioNavBadge(0);
     cancelMediaLoad();
     closeCollectionContextMenu(); // v0.2.6.1 (I3): drop any open collection menu on logout / 401
@@ -1824,6 +1886,7 @@
   function enterApp(user) {
     state.user = user || null;
     var uid = user && user.id !== undefined ? user.id : null;
+    hydrateStudioDraftFromServer();
     jobsMgr.bindUser(uid);
     quickLook.bindUser(uid);
     updateStudioNavBadge();
@@ -1859,7 +1922,10 @@
 
   if (logoutBtn) {
     logoutBtn.addEventListener("click", function () {
-      window.VP_API.logout().finally(showLogin);
+      // Save the latest draft to the server while the session is still valid.
+      flushStudioDraftToServer().then(function () {
+        return window.VP_API.logout();
+      }).finally(showLogin);
     });
   }
 
