@@ -38,6 +38,15 @@ def invalidate_system_info_cache() -> None:
 
 PATCH_NOTES: list[dict[str, Any]] = [
     {
+        "version": "1.1.0.1",
+        "date": "2026-12-26",
+        "title": "유튜브 다운로드 오류(error code 2) 수정",
+        "highlights": [
+            "yt-dlp가 지원하지 않는 --proto 플래그 때문에 모든 다운로드가 즉시 실패하던 문제 수정",
+            "http/https 전용 프로토콜 제한은 yt-dlp 실행 보호 스크립트에서 계속 적용 (file·ftp 등 차단, 내부망 주소 차단 유지)",
+        ],
+    },
+    {
         "version": "1.1.0",
         "date": "2026-12-26",
         "title": "편집실(2트랙 타임라인 · 유튜브 파형 구간 자르기 · 한 줄 자막 · 자동 낮춤)",

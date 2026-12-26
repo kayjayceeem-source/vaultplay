@@ -205,8 +205,7 @@ def _install_fake_popen(monkeypatch, captured: list, rc=0, stderr="", write_outp
 
     monkeypatch.setattr(studio_youtube.subprocess, "Popen", fake_popen)
     monkeypatch.setattr(studio_youtube, "validate_youtube_url", lambda u, **k: u)
-    monkeypatch.setattr(studio_youtube, "_ytdlp_supports_proto", lambda _p: True)
-
+    
 
 def _settings(client) -> Settings:
     return client.app.state.settings
@@ -362,29 +361,27 @@ def test_l2_ffmpeg_and_ffprobe_stderr_not_exposed(client, tmp_path, monkeypatch)
     assert done["error"]
 
 
-# ---------------------------------------------------------------- I2
-def test_i2_proto_probe_failure_not_cached(monkeypatch):
-    monkeypatch.setattr(studio_youtube, "_PROTO_SUPPORTED", False)
-    calls = {"n": 0}
-
-    def boom(*a, **k):
-        calls["n"] += 1
-        raise subprocess.TimeoutExpired("yt-dlp", 15)
-
-    monkeypatch.setattr(studio_youtube.subprocess, "run", boom)
-    assert studio_youtube._ytdlp_supports_proto(Path("/usr/bin/python3")) is False
-    assert studio_youtube._PROTO_SUPPORTED is False
-
-    def ok(*a, **k):
-        calls["n"] += 1
-        return subprocess.CompletedProcess(a[0], 0, "usage --proto PROTOCOLS", "")
-
-    monkeypatch.setattr(studio_youtube.subprocess, "run", ok)
-    assert studio_youtube._ytdlp_supports_proto(Path("/usr/bin/python3")) is True
-    assert calls["n"] == 2
-    # Success is cached: no further probe.
-    assert studio_youtube._ytdlp_supports_proto(Path("/usr/bin/python3")) is True
-    assert calls["n"] == 2
+# ---------------------------------------------------------------- I2 (v1.1.0.1)
+def test_i2_studio_youtube_command_never_passes_proto(client, monkeypatch):
+    """Studio YouTube import must not pass curl's --proto flag (yt-dlp exits 2 on it)."""
+    login_client(client)
+    settings = _settings(client)
+    with db_conn(settings.db_path) as con:
+        owner = int(con.execute("SELECT id FROM users WHERE username = 'kayjaycee'").fetchone()["id"])
+    captured: list = []
+    _install_fake_popen(monkeypatch, captured)
+    monkeypatch.setattr(studio_youtube, "probe_media", lambda p: (_ for _ in ()).throw(RuntimeError("stop-after-download")))
+    with pytest.raises(RuntimeError):
+        studio_youtube.import_youtube_to_library(
+            settings=settings, master_key=client.app.state.master_key, owner_id=owner,
+            url="https://youtu.be/dQw4w9WgXcQ", kind="audio",
+        )
+    assert len(captured) == 1
+    cmd, _kwargs = captured[0]
+    assert "ytdlp_guard.py" in cmd[1]
+    assert "--proto" not in cmd
+    assert "-all,http,https" not in cmd
+    assert not hasattr(studio_youtube, "_ytdlp_supports_proto")
 
 
 # ---------------------------------------------------------------- I1 / I3 static checks

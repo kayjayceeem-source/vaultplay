@@ -5,7 +5,8 @@ Security controls:
   - Pre-flight DNS + IP check using ytdlp_guard.is_forbidden_ip (unwraps IPv4-mapped IPv6,
     blocks not ip.is_global including loopback, private LAN, Tailscale/CGNAT 100.64.0.0/10).
   - Child-process socket.getaddrinfo monkey-patch via app/ytdlp_guard.py (list args, shell=False).
-  - Passes --proto -all,http,https when supported by yt-dlp, --no-playlist, bounded file size & timeout.
+  - http/https-only protocol guard inside app/ytdlp_guard.py (yt-dlp has no --proto option),
+    --no-playlist, bounded file size & timeout.
   - Per-user concurrency cap (HTTP 429) and 0700 temp dir cleaned in finally.
   - Encrypts downloaded media into KeepPlay Library via serialized_quota_write.
 """
@@ -58,8 +59,6 @@ STUDIO_YT_GLOBAL_WAIT_SEC = 2.0
 _YT_LOCK = threading.Lock()
 _YT_INFLIGHT: dict[int, int] = {}
 _YT_GLOBAL_SLOTS = threading.BoundedSemaphore(MAX_GLOBAL_YT_IMPORTS)
-# Only a positive detection is cached; failures are re-probed next time (I2).
-_PROTO_SUPPORTED = False
 
 
 class StudioYouTubeError(ValueError):
@@ -118,26 +117,6 @@ def validate_youtube_url(
             raise StudioYouTubeError("내부 또는 허용되지 않는 네트워크 주소는 차단됩니다.")
 
     return url
-
-
-def _ytdlp_supports_proto(py_exe: Path) -> bool:
-    global _PROTO_SUPPORTED
-    if _PROTO_SUPPORTED:
-        return True
-    try:
-        proc = subprocess.run(
-            [str(py_exe), str(_YTDLP_GUARD_SCRIPT), "--help"],
-            capture_output=True,
-            text=True,
-            timeout=15,
-            check=False,
-        )
-    except Exception:
-        # Transient failure (timeout, spawn error): do not cache, re-probe later.
-        return False
-    if proc.returncode == 0 and "--proto" in (proc.stdout or ""):
-        _PROTO_SUPPORTED = True
-    return _PROTO_SUPPORTED
 
 
 def _acquire_user_slot(owner_id: int) -> None:
@@ -269,9 +248,6 @@ def import_youtube_to_library(
                 "--max-filesize", str(size_limit),
                 "-o", out_tpl,
             ]
-            if _ytdlp_supports_proto(py_exe):
-                cmd.extend(["--proto", "-all,http,https"])
-
             if kind == "audio":
                 cmd.extend([
                     "-f", "bestaudio/best",

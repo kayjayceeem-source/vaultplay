@@ -143,8 +143,10 @@ def test_h2_proto_flag_and_redirect_ssrf_blocked(tmp_path: Path):
         Path(sys.executable), "https://example.com/v", tmp_path, "1080p", {}
     )
     assert "ytdlp_guard.py" in cmd[1]
-    assert "--proto" in cmd
-    assert cmd[cmd.index("--proto") + 1] == "-all,http,https"
+    # v1.1.0.1: "--proto" is a curl flag that yt-dlp rejects (exit 2); protocol
+    # restriction is enforced inside ytdlp_guard.py instead.
+    assert "--proto" not in cmd
+    assert "-all,http,https" not in cmd
 
     # Spin up a local loopback server that should receive ZERO hits when guarded
     hits = {"count": 0}

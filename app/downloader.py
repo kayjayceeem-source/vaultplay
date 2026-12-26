@@ -21,6 +21,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -328,8 +329,8 @@ def build_ytdlp_command(
         str(_YTDLP_GUARD_SCRIPT),
         "--ignore-config",
         "--no-exec",
-        "--proto",
-        "-all,http,https",
+        # No "--proto": that is a curl flag yt-dlp rejects (exit 2). The http/https-only
+        # restriction and file:// blocking live in app/ytdlp_guard.py instead.
         "--socket-timeout",
         "30",
         "--continue",
@@ -418,6 +419,14 @@ def build_ytdlp_command(
     return cmd
 
 
+# (preset, options, smart_pacing_sleep) combinations whose full argv smoke_check_ytdlp parses.
+_SMOKE_PRESETS: tuple[tuple[str, dict[str, Any], bool], ...] = (
+    ("1080p", {}, False),
+    ("mp3", {"embed_metadata": True}, False),
+    ("720p", {"allow_playlist": True, "embed_subs": True, "sponsorblock": "sponsor"}, True),
+)
+
+
 def smoke_check_ytdlp(python_path: Path, timeout: int = 15) -> tuple[bool, str, str]:
     """Verify yt-dlp responds to --version and hardened CLI flags without crashing."""
     if not python_path.exists():
@@ -436,15 +445,27 @@ def smoke_check_ytdlp(python_path: Path, timeout: int = 15) -> tuple[bool, str, 
         if not version:
             return False, "", "yt-dlp 버전 출력이 비어 있습니다."
 
-        h_proc = subprocess.run(
-            [str(python_path), "-m", "yt_dlp", "--ignore-config", "--no-exec", "--help"],
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-        )
-        if h_proc.returncode != 0:
-            err = (h_proc.stderr or "CLI 플래그 점검 실패").strip()[:200]
-            return False, version, err
+        # Parse the real hardened argv through the guard (v1.1.0.1): "--version" exits
+        # before option parsing, and checking only "--ignore-config --no-exec" missed the
+        # invalid "--proto" flag that broke every download. "--help" makes yt-dlp parse
+        # every option and exit without any network access.
+        for preset, options, pacing in _SMOKE_PRESETS:
+            cmd = build_ytdlp_command(
+                python_path,
+                "https://example.invalid/keepplay-smoke",
+                Path(tempfile.gettempdir()),
+                preset,
+                options,
+                smart_pacing_sleep=pacing,
+                max_filesize_bytes=1024 ** 3,
+            )
+            cmd = cmd[: cmd.index("--")] + ["--help"]
+            if "--proto" in cmd:
+                return False, version, "yt-dlp가 지원하지 않는 --proto 플래그가 포함되어 있습니다."
+            h_proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+            if h_proc.returncode != 0:
+                err = (h_proc.stderr or h_proc.stdout or "CLI 플래그 점검 실패").strip()[:200]
+                return False, version, err
         return True, version, ""
     except subprocess.TimeoutExpired:
         return False, "", "yt-dlp 점검 시간이 초과되었습니다."
