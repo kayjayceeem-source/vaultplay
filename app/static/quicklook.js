@@ -535,7 +535,7 @@
       if (videoDownload) videoDownload.href = media.download_url || ("/api/media/" + encodeURIComponent(media.id) + "/download");
       updateQualityBtn();
 
-      var srcUrl = media.stream_url + (useProxy ? "?quality=720p" : "");
+      var srcUrl = media.stream_url + (useProxy ? "?quality=proxy" : "?quality=original");
       if (videoEl.getAttribute("src") !== srcUrl) {
         videoEl.src = srcUrl;
       }
@@ -1347,7 +1347,7 @@
         var wasPlaying = !videoEl.paused;
         useProxy = !useProxy;
         updateQualityBtn();
-        videoEl.src = currentMedia.stream_url + (useProxy ? "?quality=720p" : "");
+        videoEl.src = currentMedia.stream_url + (useProxy ? "?quality=proxy" : "?quality=original");
         videoEl.addEventListener("loadedmetadata", function onM() {
           videoEl.removeEventListener("loadedmetadata", onM);
           try { videoEl.currentTime = t; } catch (_e) {}

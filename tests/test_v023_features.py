@@ -25,10 +25,10 @@ def _register(vp_env, path: Path) -> str:
 
 
 def test_version_and_nvenc_probe_dimensions(vp_env):
-    assert __version__ == "0.2.3"
+    assert __version__ == "0.2.3.1"
     r = vp_env["client"].get("/healthz")
     assert r.status_code == 200
-    assert r.json()["version"] == "0.2.3"
+    assert r.json()["version"] == "0.2.3.1"
 
     # NVENC rejects tiny frames (<145px like 64x64); probe must be >= 256x256
     assert NVENC_PROBE_WIDTH >= 256
@@ -106,7 +106,7 @@ def test_v023_frontend_invariants(vp_env):
     assert "이어보기" not in html
     # No inline <script> (strict CSP) and theme-init.js loads before first paint
     assert "<script>" not in html
-    assert "/static/theme-init.js?v=0.2.3-" in html
+    assert "/static/theme-init.js?v=0.2.3.1-" in html
     # No floating X close button or playback minimize button on Quick Look sheet
     assert "qlVideoMinBtn" not in html
     assert "qlCloseBtn" not in html
@@ -131,3 +131,35 @@ def test_media_aspect_rejects_unknown_values(vp_env):
     assert client.get("/api/media?aspect=landscape").status_code == 200
     assert client.get("/api/media?aspect=").status_code == 200
     assert client.get("/api/media").status_code == 200
+
+
+def test_stream_quality_values_and_quicklook_requests(vp_env, tmp_path):
+    """v0.2.3.1 regression: Quick Look must request quality=proxy/original, never quality=720p (422)."""
+    from app.proxy import generate_proxy_for_media
+
+    settings = vp_env["settings"]
+    src = make_synthetic_video(tmp_path / "hd_source.mp4", duration_sec=3, width=1920, height=1080)
+    mid = _register(vp_env, src)
+    assert generate_proxy_for_media(settings, vp_env["master_key"], mid) == "done"
+
+    client = vp_env["client"]
+    login_client(client)
+    item = client.get(f"/api/media/{mid}")
+    assert item.status_code == 200 and item.json()["has_proxy"] is True
+
+    proxy = client.get(f"/api/media/{mid}/stream?quality=proxy")
+    assert proxy.status_code in (200, 206), proxy.status_code
+    assert proxy.headers.get("x-vp-stream-source") == "proxy"
+    original = client.get(f"/api/media/{mid}/stream?quality=original")
+    assert original.status_code in (200, 206), original.status_code
+    assert original.headers.get("x-vp-stream-source") != "proxy"
+    ranged = client.get(f"/api/media/{mid}/stream?quality=proxy", headers={"Range": "bytes=0-99"})
+    assert ranged.status_code == 206
+    assert client.get(f"/api/media/{mid}/stream?quality=720p").status_code == 422
+
+    static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
+    offenders = [p.name for p in static_dir.rglob("*") if p.is_file() and "quality=720p" in p.read_text(errors="ignore")]
+    assert offenders == [], offenders
+    quicklook = (static_dir / "quicklook.js").read_text()
+    assert '"?quality=proxy"' in quicklook
+    assert '"?quality=original"' in quicklook

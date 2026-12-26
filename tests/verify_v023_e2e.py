@@ -87,7 +87,15 @@ def main() -> None:
             ("Rainy Window Study #shorts #ambient.mp4", 270, 480, "0x14b8a6", 760),
         ]
         mids: list[str] = []
-        for fname, w, h, col, freq in specs:
+        # v0.2.3.1 regression: the first landscape clip is 1080p and gets a real 720p
+        # proxy (has_proxy=True), which is what exposed the Quick Look
+        # ?quality=720p -> 422 playback bug. Library stays at 6 items.
+        proxy_clip = _make_clip(tmp / specs[0][0], 1920, 1080, specs[0][3], specs[0][4], dur=4)
+        proxy_mid = _register(settings, key, uid, proxy_clip)
+        mids.append(proxy_mid)
+        from app.proxy import generate_proxy_for_media
+        proxy_result = generate_proxy_for_media(settings, key, proxy_mid)
+        for fname, w, h, col, freq in specs[1:]:
             p = _make_clip(tmp / fname, w, h, col, freq, dur=4)
             mids.append(_register(settings, key, uid, p))
 
@@ -417,6 +425,70 @@ def main() -> None:
                 page.mouse.click(350, 400)
                 page.wait_for_timeout(180)
                 check("Mobile sidebar drawer closes on click outside", page.locator("#appShell.mobile-sidebar-open").count() == 0)
+
+                # 10b. v0.2.3.1: Quick Look playback of a has_proxy=True video + quality toggle
+                page.set_viewport_size({"width": 1440, "height": 900})
+                page.click('.sidebar-nav .nav-item[data-view="library"]')
+                page.wait_for_selector(".media-card")
+                stream_hits: list[tuple[str, int]] = []
+                def _on_stream(resp):
+                    if "/stream" in resp.url:
+                        stream_hits.append((resp.url.split("/stream", 1)[1], resp.status))
+                page.on("response", _on_stream)
+                proxy_card = page.locator(f'.media-card[data-media-id="{proxy_mid}"]')
+                check("1080p test video has a generated proxy (has_proxy=True)", proxy_result == "done" and proxy_card.count() == 1, f"proxy={proxy_result}")
+                proxy_card.locator(".media-thumb-wrap").click()
+                page.wait_for_selector("#quickLookOverlay:not([hidden])")
+                play_state = None
+                for _ in range(50):
+                    play_state = page.evaluate("""() => { const v = document.getElementById('qlVideoEl');
+                        return {src: v.getAttribute('src') || '', rs: v.readyState, t: v.currentTime, err: v.error ? v.error.code : null,
+                                label: document.getElementById('qlQualityBtn').textContent.trim(), disabled: document.getElementById('qlQualityBtn').disabled}; }""")
+                    if (play_state["rs"] >= 1 and play_state["t"] > 0.2) or play_state["err"]:
+                        break
+                    page.wait_for_timeout(200)
+                proxy_hits = [h for h in stream_hits if "quality=proxy" in h[0]]
+                check(
+                    "Quick Look plays has_proxy video via ?quality=proxy (readyState>=1, advancing, no error)",
+                    "quality=proxy" in play_state["src"] and play_state["rs"] >= 1 and play_state["t"] > 0.2 and not play_state["err"]
+                    and len(proxy_hits) >= 1 and all(st in (200, 206) for _, st in proxy_hits) and play_state["label"] == "720p" and not play_state["disabled"],
+                    f"{play_state} hits={stream_hits}",
+                )
+
+                def _toggle_and_wait(expect_q: str):
+                    n_before = len(stream_hits)
+                    page.click("#qlQualityBtn", force=True)
+                    st = None
+                    for _ in range(50):
+                        st = page.evaluate("""() => { const v = document.getElementById('qlVideoEl');
+                            return {src: v.getAttribute('src') || '', rs: v.readyState, err: v.error ? v.error.code : null,
+                                    label: document.getElementById('qlQualityBtn').textContent.trim()}; }""")
+                        new_hits = [h for h in stream_hits[n_before:] if f"quality={expect_q}" in h[0]]
+                        if (st["rs"] >= 1 and new_hits) or st["err"]:
+                            break
+                        page.wait_for_timeout(200)
+                    return st, stream_hits[n_before:]
+
+                to_orig, orig_hits = _toggle_and_wait("original")
+                check(
+                    "Quality toggle 720p -> 원본 requests ?quality=original with 200/206 and stays playable",
+                    "quality=original" in to_orig["src"] and to_orig["label"] == "원본" and to_orig["rs"] >= 1 and not to_orig["err"]
+                    and any("quality=original" in u and st in (200, 206) for u, st in orig_hits),
+                    f"{to_orig} hits={orig_hits}",
+                )
+                to_proxy, back_hits = _toggle_and_wait("proxy")
+                check(
+                    "Quality toggle 원본 -> 720p requests ?quality=proxy with 200/206 and stays playable",
+                    "quality=proxy" in to_proxy["src"] and to_proxy["label"] == "720p" and to_proxy["rs"] >= 1 and not to_proxy["err"]
+                    and any("quality=proxy" in u and st in (200, 206) for u, st in back_hits),
+                    f"{to_proxy} hits={back_hits}",
+                )
+                bad_422 = [h for h in stream_hits if h[1] == 422 or "quality=720p" in h[0]]
+                check("Proxy playback + quality toggles produced 0 HTTP 422 stream errors", len(bad_422) == 0 and len(stream_hits) >= 3, f"streams={stream_hits}")
+                page.remove_listener("response", _on_stream)
+                page.mouse.click(10, 10)
+                page.wait_for_timeout(250)
+                check("Quick Look closes after proxy playback check", page.locator("#quickLookOverlay").is_hidden())
 
                 # 11. M1 regression: logout must not leak User A's minimized edits / drafts to the login screen or User B
                 page.set_viewport_size({"width": 1440, "height": 900})
