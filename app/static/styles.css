@@ -2275,6 +2275,21 @@ html.sidebar-collapsed-init .sidebar {
   line-height: 1;
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
 }
+/* The toggle badge only matters when the taskbar itself is hidden (sidebar collapsed,
+   or mobile drawer closed); otherwise it duplicates the taskbar count right below. */
+.app-shell:not(.sidebar-collapsed) #sidebarCollapseBadge {
+  display: none;
+}
+@media (max-width: 860px) {
+  /* Mobile sidebar is an off-canvas drawer: its open state is mobile-sidebar-open. */
+  .app-shell #sidebarCollapseBadge {
+    display: none;
+  }
+  .app-shell.mobile-sidebar-open #mobileTaskbarBadge {
+    display: none;
+  }
+}
+
 .sidebar-resize-handle {
   position: absolute;
   top: 0;
@@ -2494,6 +2509,16 @@ body.sidebar-resizing .sidebar {
   border-radius: 999px;
   background: var(--theme);
 }
+/* When a mini trim timeline is drawn, lift the caption above it so they never overlap. */
+.tb-tile-stage.has-trim .tb-trim-bar {
+  bottom: 4px;
+}
+.tb-tile-stage.has-trim .tb-tile-summary {
+  bottom: 11px;
+  padding-top: 10px;
+  padding-bottom: 2px;
+}
+
 .tb-tile-summary {
   position: absolute;
   left: 0;
@@ -2541,6 +2566,8 @@ body.sidebar-resizing .sidebar {
   .tb-tile-summary { font-size: 11px; padding: 4px 9px; }
   .tb-mode-badge { font-size: 10.5px; padding: 2px 8px; }
   .tb-trim-bar { height: 5px; bottom: 24px; }
+  .tb-tile-stage.has-trim .tb-trim-bar { bottom: 5px; }
+  .tb-tile-stage.has-trim .tb-tile-summary { bottom: 13px; }
 }
 
 /* Mobile fallback pill */
@@ -3087,12 +3114,15 @@ body.sidebar-resizing .sidebar {
 .ql-overlay.floating-mode .ql-top-right { display: none !important; }
 .ql-overlay.floating-mode .ql-bottom-center {
   display: flex !important;
+  flex-direction: column;
+  align-items: stretch;
   bottom: 8px;
   left: 8px;
   right: 8px;
   transform: none;
   width: auto;
-  justify-content: center;
+  /* Base rule caps at 100% - 40px; with left:8px that left a 32px gap on the right. */
+  max-width: none;
 }
 .ql-overlay.floating-mode .ql-video-controls {
   width: 100%;
@@ -3101,28 +3131,50 @@ body.sidebar-resizing .sidebar {
 }
 .ql-overlay.floating-mode .ql-bottom-dock {
   width: 100%;
+  max-width: none;
+  transform: none;
+  box-sizing: border-box;
+  align-items: stretch;
   gap: 5px;
 }
 .ql-overlay.floating-mode .glass-dock-shell {
   border-radius: 13px;
 }
 .ql-overlay.floating-mode .dock-row {
-  padding: 5px 7px;
-  gap: 3px;
+  padding: 8px 10px;
+  gap: 2px;
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+.ql-overlay.floating-mode .dock-timeline-row {
+  padding: 6px 10px;
+  gap: 6px;
+}
+/* Separators cost ~10px each; drop them so every tool fits a 380px mini-player. */
+.ql-overlay.floating-mode .dock-tools-row .glass-sep {
+  display: none;
 }
 .ql-overlay.floating-mode .dock-lbl {
   display: none;
 }
 .ql-overlay.floating-mode .dock-btn {
-  padding: 5px 6px;
+  padding: 4px 5px;
+  gap: 2px;
+  flex: none;
+}
+.ql-overlay.floating-mode .dock-btn svg {
+  width: 14px;
+  height: 14px;
 }
 .ql-overlay.floating-mode .dock-seg-btn {
-  padding: 3px 6px;
+  padding: 3px 5px;
   font-size: 10.5px;
+  flex: none;
 }
 .ql-overlay.floating-mode .dock-export-btn {
-  padding: 4px 9px;
+  padding: 4px 7px;
   font-size: 11px;
+  flex: none;
 }
 .ql-overlay.floating-mode .trim-time-input {
   width: 46px;

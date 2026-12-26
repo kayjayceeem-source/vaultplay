@@ -251,7 +251,47 @@ def run_e2e() -> None:
                     const r = row.getBoundingClientRect();
                     return { scrollW: row.scrollWidth, clientW: row.clientWidth, height: Math.round(r.height) };
                 }""")
-                assert dock_ok["height"] <= 52, f"Mini-player edit row wrapped: {dock_ok}"
+                # Row height grew with the balanced 8px vertical padding; wrapping is checked by the bounding-box test below.
+                assert dock_ok["height"] <= 60, f"Mini-player edit row wrapped: {dock_ok}"
+
+                # Polish: every control inside the mini-player bottom dock stays within the dock's inner edges,
+                # with symmetric left/right margins, at the default width and down to 380px.
+                mini_dock_js = """(width) => {
+                    const sheet = document.querySelector('#quickLookOverlay.floating-mode .ql-sheet');
+                    if (width) sheet.style.width = width + 'px';
+                    const shell = document.querySelector('#quickLookOverlay.floating-mode #qlEditDock .glass-dock-shell');
+                    const sr = sheet.getBoundingClientRect();
+                    const dr = shell.getBoundingClientRect();
+                    const cs = getComputedStyle(shell);
+                    const innerL = dr.left + (parseFloat(cs.borderLeftWidth) || 0);
+                    const innerR = dr.right - (parseFloat(cs.borderRightWidth) || 0);
+                    const controls = Array.from(shell.querySelectorAll('button, input, .dock-save-seg'))
+                        .filter(el => el.getBoundingClientRect().width > 0);
+                    const bad = controls.filter(el => {
+                        const r = el.getBoundingClientRect();
+                        return r.left < innerL - 0.5 || r.right > innerR + 0.5;
+                    }).map(el => el.id || el.className);
+                    const rows = Array.from(shell.querySelectorAll('.dock-row'));
+                    const wrapped = rows.some(row => row.scrollWidth > row.clientWidth + 1);
+                    return {
+                        sheetW: Math.round(sr.width),
+                        leftMargin: Math.round(dr.left - sr.left),
+                        rightMargin: Math.round(sr.right - dr.right),
+                        controls: controls.length,
+                        bad,
+                        wrapped,
+                    };
+                }"""
+                saved_sheet_w = page.evaluate("() => document.querySelector('#quickLookOverlay.floating-mode .ql-sheet').style.width")
+                for mini_w in (None, 440, 380):
+                    md = page.evaluate(mini_dock_js, mini_w)
+                    assert not md["bad"], f"Mini-player dock control overflows dock edge: {md}"
+                    assert not md["wrapped"], f"Mini-player dock row overflows horizontally: {md}"
+                    assert abs(md["leftMargin"] - md["rightMargin"]) <= 1, f"Mini-player dock margins asymmetric: {md}"
+                    assert md["leftMargin"] >= 6, f"Mini-player dock too close to player edge: {md}"
+                    assert md["controls"] >= 12, f"Mini-player dock controls missing: {md}"
+                page.evaluate("(w) => { document.querySelector('#quickLookOverlay.floating-mode .ql-sheet').style.width = w; }", saved_sheet_w)
+                page.wait_for_timeout(150)
 
                 # Screenshot 05: Mini-Player bottom-connected edit dock
                 page.screenshot(path=str(SHOTS_DIR / "05-mini-player-edit.png"))
@@ -281,6 +321,34 @@ def run_e2e() -> None:
                 page.locator("#sidebarResizeHandle").dblclick()
                 page.wait_for_timeout(150)
                 assert abs(page.locator("#sidebar").bounding_box()["width"] - 232) <= 4
+
+                # Polish: collapse-button badge hidden while sidebar is expanded, shown only when collapsed.
+                badge_expanded = page.evaluate("() => getComputedStyle(document.getElementById('sidebarCollapseBadge')).display")
+                assert badge_expanded == "none", f"Collapse badge visible while sidebar expanded: {badge_expanded}"
+                page.click("#sidebarCollapseBtn")
+                page.wait_for_timeout(300)
+                badge_collapsed = page.evaluate("() => getComputedStyle(document.getElementById('sidebarCollapseBadge')).display")
+                assert badge_collapsed != "none", f"Collapse badge missing while sidebar collapsed: {badge_collapsed}"
+                page.click("#sidebarCollapseBtn")
+                page.wait_for_timeout(300)
+                assert page.evaluate("() => getComputedStyle(document.getElementById('sidebarCollapseBadge')).display") == "none"
+
+                # Polish: taskbar caption sits fully above the mini trim timeline (no overlap).
+                caption_check = page.evaluate("""() => {
+                    const stages = Array.from(document.querySelectorAll('#sidebarTaskbarList .tb-tile-stage.has-trim'));
+                    return stages.map(st => {
+                        const sum = st.querySelector('.tb-tile-summary');
+                        const bar = st.querySelector('.tb-trim-bar');
+                        const range = document.createRange();
+                        range.selectNodeContents(sum);
+                        const text = range.getBoundingClientRect();
+                        const br = bar.getBoundingClientRect();
+                        return { hasBar: !!bar, textBottom: Math.round(text.bottom * 10) / 10, barTop: Math.round(br.top * 10) / 10 };
+                    });
+                }""")
+                assert len(caption_check) >= 1, "Expected taskbar tiles with a mini trim timeline"
+                for c in caption_check:
+                    assert c["textBottom"] <= c["barTop"] + 0.5, f"Taskbar caption overlaps trim timeline: {caption_check}"
 
                 # Screenshot 01: Library with unmistakable Green theme, 0px right gap, Stage Manager Sidebar Taskbar
                 page.screenshot(path=str(SHOTS_DIR / "01-library-green-taskbar.png"))

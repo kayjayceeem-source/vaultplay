@@ -343,6 +343,7 @@
         trimRange.style.width = (ePct - sPct).toFixed(1) + "%";
         trimBar.appendChild(trimRange);
         stage.appendChild(trimBar);
+        stage.classList.add("has-trim");
       }
 
       var sumBar = document.createElement("div");
