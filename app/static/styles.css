@@ -2292,8 +2292,8 @@ html.sidebar-collapsed-init .sidebar {
   .app-shell #sidebarCollapseBadge {
     display: none;
   }
-  .app-shell.mobile-sidebar-open #mobileTaskbarBadge {
-    display: none;
+  #mobileMenuBtn {
+    position: relative;
   }
 }
 

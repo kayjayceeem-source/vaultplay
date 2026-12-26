@@ -337,6 +337,24 @@
       document.head.appendChild(ljs);
     }
 
+
+    function exitFullscreenSafe() {
+      if (window.VP_UI && typeof window.VP_UI.exitFullscreenSafe === "function") {
+        return window.VP_UI.exitFullscreenSafe();
+      }
+      try {
+        var fsEl = document.fullscreenElement || document.webkitFullscreenElement;
+        if (fsEl && typeof (document.exitFullscreen || document.webkitExitFullscreen) === "function") {
+          var p = (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+          if (p && typeof p.then === "function") return p.catch(function () {});
+        }
+        if (videoEl && videoEl.webkitDisplayingFullscreen && typeof videoEl.webkitExitFullscreen === "function") {
+          videoEl.webkitExitFullscreen();
+        }
+      } catch (_e) {}
+      return Promise.resolve();
+    }
+
     function isAudioMedia(media) {
       var m = media || currentMedia;
       if (!m) return false;
@@ -739,6 +757,8 @@
       overlay.classList.toggle("editing-mode", isEditor);
       syncShortsNav();
       if (isEditor) {
+        overlay.hidden = false;
+        videoStage.hidden = false;
         videoStage.classList.remove("ql-idle-hide");
         clearTimeout(idleTimer);
       } else {
@@ -953,7 +973,9 @@
         editState = opts.editState ? Object.assign(defaultEditState(media.duration_sec), opts.editState) : defaultEditState(media.duration_sec);
         editUndoStack = [];
         cropActive = Boolean(editState.crop);
-        ensureEditor(isAudio ? "audio" : "video").then(function () {
+        exitFullscreenSafe().then(function () {
+          return ensureEditor(isAudio ? "audio" : "video");
+        }).then(function () {
           setVideoUiMode(true);
           applyVideoEditTransform();
         }).catch(function () { setVideoUiMode(true); });
@@ -1353,6 +1375,7 @@
 
     function openNotesDrawer() {
       if (!currentMedia) return;
+      exitFullscreenSafe();
       var wasOpen = !notesDrawer.hidden;
       closePopovers();
       if (wasOpen) return;
@@ -1440,6 +1463,7 @@
 
     function openFramesDrawer() {
       if (!currentMedia) return;
+      exitFullscreenSafe();
       var wasOpen = !framesDrawer.hidden;
       closePopovers();
       if (wasOpen) return;
@@ -1511,6 +1535,7 @@
 
     function openOverflowMenu(items) {
       if (!overflowMenu) return;
+      exitFullscreenSafe();
       var wasOpen = !overflowMenu.hidden;
       closePopovers();
       if (wasOpen) return;
@@ -1671,10 +1696,13 @@
       };
       enterEditBtn.addEventListener("pointerenter", prewarmCurrentMediaEditor);
       enterEditBtn.addEventListener("focus", prewarmCurrentMediaEditor);
-      enterEditBtn.addEventListener("click", function () {
+      enterEditBtn.addEventListener("click", function (ev) {
+        if (ev) ev.stopPropagation();
         if (!currentMedia) return;
         var kind = isAudioMedia(currentMedia) ? "audio" : "video";
-        ensureEditor(kind).then(function () {
+        exitFullscreenSafe().then(function () {
+          return ensureEditor(kind);
+        }).then(function () {
           closePopovers();
           resetZoom();
           mode = "editor";
@@ -1684,7 +1712,7 @@
           setVideoUiMode(true);
           applyVideoEditTransform();
         }).catch(function (err) {
-          if (typeof hooks.onToast === "function") hooks.onToast(err.message || "편집기 로딩 실패", true);
+          if (typeof hooks.onToast === "function") hooks.onToast((err && err.message) || "편집기 로딩 실패", true);
         });
       });
     }
@@ -1782,8 +1810,10 @@
           applyVideoEditTransform();
         };
         if (nextEditing) {
-          ensureEditor(isAudioMedia(currentMedia) ? "audio" : "video").then(applyToggle).catch(function (err) {
-            if (typeof hooks.onToast === "function") hooks.onToast(err.message || "편집기 로딩 실패", true);
+          exitFullscreenSafe().then(function () {
+            return ensureEditor(isAudioMedia(currentMedia) ? "audio" : "video");
+          }).then(applyToggle).catch(function (err) {
+            if (typeof hooks.onToast === "function") hooks.onToast((err && err.message) || "편집기 로딩 실패", true);
           });
         } else {
           applyToggle();
@@ -1802,14 +1832,17 @@
       var prewarmPhoto = function () { if (currentPhotoMedia) prewarmEditor("photo"); };
       qlPhotoEditBtn.addEventListener("pointerenter", prewarmPhoto);
       qlPhotoEditBtn.addEventListener("focus", prewarmPhoto);
-      qlPhotoEditBtn.addEventListener("click", function () {
+      qlPhotoEditBtn.addEventListener("click", function (ev) {
+        if (ev) ev.stopPropagation();
         if (!currentPhotoMedia) return;
-        ensureEditor("photo").then(function () {
+        exitFullscreenSafe().then(function () {
+          return ensureEditor("photo");
+        }).then(function () {
           resetZoom();
           mode = "photo-edit";
           setPhotoUiMode(true);
         }).catch(function (err) {
-          if (typeof hooks.onToast === "function") hooks.onToast(err.message || "사진 편집기 로딩 실패", true);
+          if (typeof hooks.onToast === "function") hooks.onToast((err && err.message) || "사진 편집기 로딩 실패", true);
         });
       });
     }

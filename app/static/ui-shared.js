@@ -97,7 +97,33 @@
     return v + " B";
   }
 
+
+  /** Safely exit any active browser / native video fullscreen before showing editors, modals, or Studio. */
+  function exitFullscreenSafe() {
+    try {
+      var fsEl = document.fullscreenElement || document.webkitFullscreenElement || document.mozFullScreenElement || document.msFullscreenElement;
+      if (fsEl) {
+        var exitFn = document.exitFullscreen || document.webkitExitFullscreen || document.mozCancelFullScreen || document.msExitFullscreen;
+        if (typeof exitFn === "function") {
+          var res = exitFn.call(document);
+          if (res && typeof res.then === "function") {
+            return res.catch(function () {});
+          }
+          return Promise.resolve();
+        }
+      }
+      var vids = document.querySelectorAll("video");
+      for (var i = 0; i < vids.length; i++) {
+        if (vids[i] && vids[i].webkitDisplayingFullscreen && typeof vids[i].webkitExitFullscreen === "function") {
+          try { vids[i].webkitExitFullscreen(); } catch (_ve) {}
+        }
+      }
+    } catch (_e) {}
+    return Promise.resolve();
+  }
+
   window.VP_UI = {
+    exitFullscreenSafe: exitFullscreenSafe,
     formatBytes: formatBytes,
     isSupportedMediaFile: isSupportedMediaFile,
     bindDismissable: bindDismissable,

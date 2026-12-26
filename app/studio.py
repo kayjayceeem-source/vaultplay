@@ -37,8 +37,10 @@ from .studio_projects import (
     record_job_update,
 )
 from .studio_render import (
+    MAX_CUT_RANGES_PER_CLIP,
     StudioRenderCanceled,
     StudioRenderError,
+    compute_kept_segments,
     render_studio_project,
     verify_export_ffprobe,
     terminate_process_tree,
@@ -57,6 +59,23 @@ MAX_RETAINED_DOWNLOADS_PER_USER = 3
 
 class StudioQueueFull(RuntimeError):
     """Raised when the user already has too many concurrent Studio render jobs (HTTP 429)."""
+
+
+class StudioValidationError(ValueError):
+    """Raised when clip or cut-range parameters fail semantic validation (maps to HTTP 422)."""
+
+
+class CutRange(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False, extra="forbid")
+
+    start: float = Field(ge=0.0, le=MAX_STUDIO_TOTAL_SEC, allow_inf_nan=False)
+    end: float = Field(gt=0.0, le=MAX_STUDIO_TOTAL_SEC, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def _check_order(self) -> "CutRange":
+        if self.end <= self.start:
+            raise ValueError("잘라낼 구간의 종료 시간은 시작 시간보다 커야 합니다.")
+        return self
 
 
 class SubtitleOverlay(BaseModel):
@@ -81,11 +100,19 @@ class StudioVideoClip(BaseModel):
     transition: Literal["cut", "crossfade", "fade_black"] = "cut"
     transition_duration: float = Field(default=0.6, ge=0.0, le=3.0, allow_inf_nan=False)
     subtitle: Optional[SubtitleOverlay] = None
+    cut_ranges: list[CutRange] = Field(default_factory=list, max_length=MAX_CUT_RANGES_PER_CLIP)
 
     @model_validator(mode="after")
     def _check_range(self) -> "StudioVideoClip":
         if self.out_sec is not None and self.out_sec <= self.in_sec:
             raise ValueError("클립 종료 시간은 시작 시간보다 커야 합니다.")
+        if self.cut_ranges:
+            if self.out_sec is not None:
+                compute_kept_segments(self.in_sec, self.out_sec, self.cut_ranges, strict=True)
+            else:
+                for cr in self.cut_ranges:
+                    if cr.start < self.in_sec - 1e-3:
+                        raise ValueError("잘라낼 구간은 클립의 시작~종료 범위 안에 있어야 합니다.")
         return self
 
 
@@ -101,11 +128,19 @@ class StudioAudioClip(BaseModel):
     fade_out: float = Field(default=0.0, ge=0.0, le=10.0, allow_inf_nan=False)
     transition: Literal["cut", "crossfade", "fade"] = "cut"
     transition_duration: float = Field(default=1.0, ge=0.0, le=3.0, allow_inf_nan=False)
+    cut_ranges: list[CutRange] = Field(default_factory=list, max_length=MAX_CUT_RANGES_PER_CLIP)
 
     @model_validator(mode="after")
     def _check_range(self) -> "StudioAudioClip":
         if self.out_sec is not None and self.out_sec <= self.in_sec:
             raise ValueError("오디오 종료 시간은 시작 시간보다 커야 합니다.")
+        if self.cut_ranges:
+            if self.out_sec is not None:
+                compute_kept_segments(self.in_sec, self.out_sec, self.cut_ranges, strict=True)
+            else:
+                for cr in self.cut_ranges:
+                    if cr.start < self.in_sec - 1e-3:
+                        raise ValueError("잘라낼 구간은 오디오의 시작~종료 범위 안에 있어야 합니다.")
         return self
 
 
@@ -130,7 +165,9 @@ class StudioRenderRequest(BaseModel):
         est = 0.0
         for c in self.clips:
             if c.out_sec is not None:
-                est += max(0.1, (c.out_sec - c.in_sec) / max(0.5, c.speed))
+                kept = compute_kept_segments(c.in_sec, c.out_sec, c.cut_ranges, strict=True)
+                kept_dur = sum(e - s for s, e in kept)
+                est += max(0.05, kept_dur / max(0.5, c.speed))
             else:
                 est += c.photo_duration
         if est > MAX_STUDIO_TOTAL_SEC:
@@ -308,7 +345,7 @@ class StudioWorker:
             mime = str(found[c.media_id].get("mime_type") or "")
             if mime.startswith("audio/"):
                 raise ValueError("오디오 파일은 영상 트랙에 넣을 수 없습니다.")
-        # Check actual planned duration against DB durations
+        # Check actual planned duration & cut_ranges against DB durations
         est_total = 0.0
         for c in req.clips:
             meta = found[c.media_id]
@@ -318,7 +355,24 @@ class StudioWorker:
             else:
                 src_d = float(meta.get("duration_sec") or 0.0)
                 out_s = c.out_sec if c.out_sec is not None else (src_d if src_d > 0 else 1.0)
-                est_total += max(0.1, (out_s - c.in_sec) / max(0.5, c.speed))
+                if src_d > 0 and out_s > src_d + 0.05:
+                    out_s = src_d
+                try:
+                    kept = compute_kept_segments(c.in_sec, out_s, c.cut_ranges, strict=True)
+                except ValueError as exc:
+                    raise StudioValidationError(str(exc)) from exc
+                est_total += max(0.05, sum(e - s for s, e in kept) / max(0.5, c.speed))
+        for a in req.audio_clips:
+            if a.cut_ranges:
+                ameta = found[a.media_id]
+                asrc_d = float(ameta.get("duration_sec") or 0.0)
+                aout_s = a.out_sec if a.out_sec is not None else (asrc_d if asrc_d > 0 else 1.0)
+                if asrc_d > 0 and aout_s > asrc_d + 0.05:
+                    aout_s = asrc_d
+                try:
+                    compute_kept_segments(a.in_sec, aout_s, a.cut_ranges, strict=True)
+                except ValueError as exc:
+                    raise StudioValidationError(str(exc)) from exc
         if est_total > MAX_STUDIO_TOTAL_SEC:
             raise ValueError(f"전체 편집 길이는 최대 {int(MAX_STUDIO_TOTAL_SEC)}초를 넘을 수 없습니다.")
         return found
@@ -683,6 +737,7 @@ class StudioWorker:
                     "transition": c.transition,
                     "transition_duration": c.transition_duration,
                     "subtitle": c.subtitle.model_dump() if c.subtitle else None,
+                    "cut_ranges": [{"start": r.start, "end": r.end} for r in c.cut_ranges],
                 })
 
             audio_specs: list[dict[str, Any]] = []
@@ -697,6 +752,7 @@ class StudioWorker:
                     "fade_out": a.fade_out,
                     "transition": a.transition,
                     "transition_duration": a.transition_duration,
+                    "cut_ranges": [{"start": r.start, "end": r.end} for r in a.cut_ranges],
                 })
 
             out_mp4 = work_dir / "studio_export.mp4"

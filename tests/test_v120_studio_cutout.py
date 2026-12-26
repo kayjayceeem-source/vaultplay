@@ -1,0 +1,388 @@
+"""KeepPlay v1.2.0 tests: Studio middle cut-out (LosslessCut-style), validation 422, project restore."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from app.studio_render import (
+    MAX_CUT_RANGES_PER_CLIP,
+    compute_kept_segments,
+    probe_media,
+    render_audio_cutout,
+    render_studio_project,
+)
+from tests.conftest import login_client
+
+
+def _make_video(
+    out_path: Path,
+    *,
+    width: int = 320,
+    height: int = 180,
+    duration: float = 6.0,
+    with_audio: bool = True,
+    color: str = "blue",
+) -> Path:
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        "ffmpeg", "-y", "-v", "error",
+        "-f", "lavfi", "-i", f"color=c={color}:s={width}x{height}:r=24:d={duration}",
+    ]
+    if with_audio:
+        cmd.extend(["-f", "lavfi", "-i", f"sine=frequency=440:sample_rate=48000:duration={duration}"])
+    cmd.extend(["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p"])
+    if with_audio:
+        cmd.extend(["-c:a", "aac", "-b:a", "96k", "-shortest"])
+    else:
+        cmd.append("-an")
+    cmd.append(str(out_path))
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    return out_path
+
+
+def _make_audio(out_path: Path, *, duration: float = 6.0, freq: int = 520) -> Path:
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    ext = out_path.suffix.lower()
+    if ext == ".wav":
+        codec = ["-c:a", "pcm_s16le"]
+    elif ext == ".mp3":
+        codec = ["-c:a", "libmp3lame", "-b:a", "128k"]
+    else:
+        codec = ["-c:a", "aac", "-b:a", "128k"]
+    proc = subprocess.run(
+        [
+            "ffmpeg", "-y", "-v", "error",
+            "-f", "lavfi", "-i", f"sine=frequency={freq}:sample_rate=48000:duration={duration}",
+            *codec,
+            str(out_path),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert proc.returncode == 0, proc.stderr
+    return out_path
+
+
+def _upload_video(client, csrf: str, tmp_path: Path, name: str = "clip.mp4", duration: float = 6.0) -> str:
+    src = _make_video(tmp_path / name, duration=duration, with_audio=True)
+    with src.open("rb") as fh:
+        res = client.post("/api/media/upload", headers={"X-CSRF-Token": csrf}, files={"file": (name, fh, "video/mp4")})
+    assert res.status_code in (200, 201), res.text
+    data = res.json()
+    return data.get("id") or (data.get("item") or {}).get("id") or data["items"][0]["id"]
+
+
+def test_compute_kept_segments_merges_and_validates() -> None:
+    # Overlapping cuts merged cleanly
+    kept = compute_kept_segments(0.0, 10.0, [{"start": 2.0, "end": 4.0}, {"start": 3.5, "end": 6.0}])
+    assert kept == [(0.0, 2.0), (6.0, 10.0)]
+
+    # Cutting entire range fails
+    with pytest.raises(ValueError):
+        compute_kept_segments(0.0, 5.0, [{"start": 0.0, "end": 5.0}])
+
+    # Out of bounds fails
+    with pytest.raises(ValueError):
+        compute_kept_segments(1.0, 5.0, [{"start": 0.5, "end": 2.0}])
+    with pytest.raises(ValueError):
+        compute_kept_segments(1.0, 5.0, [{"start": 2.0, "end": 5.5}])
+
+
+def test_render_video_one_and_two_middle_cutouts(tmp_path: Path) -> None:
+    src = _make_video(tmp_path / "src_6s.mp4", duration=6.0, with_audio=True)
+
+    # 1 middle cut-out: 6.0s - [2.0, 4.0] = 4.0s
+    out1 = tmp_path / "out_1cut.mp4"
+    ver1 = render_studio_project(
+        clips=[{
+            "path": str(src),
+            "is_image": False,
+            "in_sec": 0.0,
+            "out_sec": 6.0,
+            "speed": 1.0,
+            "volume": 1.0,
+            "muted": False,
+            "transition": "cut",
+            "transition_duration": 0.0,
+            "cut_ranges": [{"start": 2.0, "end": 4.0}],
+        }],
+        audio_clips=[],
+        aspect_ratio="16:9",
+        fill_mode="blur",
+        bgm_ducking=False,
+        original_volume=1.0,
+        bgm_volume=0.8,
+        quality="standard",
+        work_dir=tmp_path / "w1",
+        out_path=out1,
+    )
+    assert out1.exists()
+    p1 = probe_media(out1)
+    assert p1.has_audio
+    assert abs(p1.duration - 4.0) < 0.25
+    assert abs(ver1.duration_sec - 4.0) < 0.25
+
+    # 2 middle cut-outs: 6.0s - [1.0, 2.0] - [3.5, 5.0] = 3.5s
+    out2 = tmp_path / "out_2cuts.mp4"
+    ver2 = render_studio_project(
+        clips=[{
+            "path": str(src),
+            "is_image": False,
+            "in_sec": 0.0,
+            "out_sec": 6.0,
+            "speed": 1.0,
+            "volume": 1.0,
+            "muted": False,
+            "transition": "cut",
+            "transition_duration": 0.0,
+            "cut_ranges": [{"start": 1.0, "end": 2.0}, {"start": 3.5, "end": 5.0}],
+        }],
+        audio_clips=[],
+        aspect_ratio="16:9",
+        fill_mode="blur",
+        bgm_ducking=False,
+        original_volume=1.0,
+        bgm_volume=0.8,
+        quality="standard",
+        work_dir=tmp_path / "w2",
+        out_path=out2,
+    )
+    assert out2.exists()
+    p2 = probe_media(out2)
+    assert abs(p2.duration - 3.5) < 0.25
+    assert abs(ver2.duration_sec - 3.5) < 0.25
+
+
+def test_render_video_only_no_audio_cutout(tmp_path: Path) -> None:
+    src = _make_video(tmp_path / "silent_6s.mp4", duration=6.0, with_audio=False, color="green")
+    assert not probe_media(src).has_audio
+
+    out = tmp_path / "out_silent_cut.mp4"
+    ver = render_studio_project(
+        clips=[{
+            "path": str(src),
+            "is_image": False,
+            "in_sec": 0.0,
+            "out_sec": 6.0,
+            "speed": 1.0,
+            "volume": 1.0,
+            "muted": False,
+            "transition": "cut",
+            "transition_duration": 0.0,
+            "cut_ranges": [{"start": 1.5, "end": 4.0}],
+        }],
+        audio_clips=[],
+        aspect_ratio="16:9",
+        fill_mode="letterbox",
+        bgm_ducking=False,
+        original_volume=1.0,
+        bgm_volume=0.8,
+        quality="standard",
+        work_dir=tmp_path / "w_silent",
+        out_path=out,
+    )
+    assert out.exists()
+    p = probe_media(out)
+    assert abs(p.duration - 3.5) < 0.25
+    assert abs(ver.duration_sec - 3.5) < 0.25
+
+
+def test_render_audio_only_mp3_and_wav_cutout(tmp_path: Path) -> None:
+    wav_src = _make_audio(tmp_path / "tone.wav", duration=6.0)
+    wav_out = tmp_path / "tone_cut.wav"
+    ver_wav = render_audio_cutout(
+        src_path=wav_src,
+        out_path=wav_out,
+        in_sec=0.0,
+        out_sec=6.0,
+        cut_ranges=[{"start": 2.0, "end": 4.5}],
+    )
+    assert wav_out.exists()
+    assert abs(ver_wav.duration_sec - 3.5) < 0.2
+
+    m4a_src = _make_audio(tmp_path / "tone.m4a", duration=6.0)
+    m4a_out = tmp_path / "tone_cut.m4a"
+    ver_m4a = render_audio_cutout(
+        src_path=m4a_src,
+        out_path=m4a_out,
+        in_sec=0.0,
+        out_sec=6.0,
+        cut_ranges=[{"start": 1.0, "end": 2.0}, {"start": 3.5, "end": 4.5}],
+    )
+    assert m4a_out.exists()
+    assert abs(ver_m4a.duration_sec - 4.0) < 0.25
+
+    enc_out = subprocess.run(["ffmpeg", "-hide_banner", "-encoders"], capture_output=True, text=True, timeout=15).stdout
+    if "libmp3lame" in enc_out:
+        mp3_src = _make_audio(tmp_path / "tone.mp3", duration=6.0)
+        mp3_out = tmp_path / "tone_cut.mp3"
+        ver_mp3 = render_audio_cutout(
+            src_path=mp3_src,
+            out_path=mp3_out,
+            in_sec=0.0,
+            out_sec=6.0,
+            cut_ranges=[{"start": 1.0, "end": 2.0}, {"start": 3.5, "end": 4.5}],
+        )
+        assert mp3_out.exists()
+        assert abs(ver_mp3.duration_sec - 4.0) < 0.25
+
+
+def test_studio_cut_ranges_validation_422(vp_env, tmp_path: Path) -> None:
+    client = vp_env["client"]
+    csrf = login_client(client)
+    hdr = {"X-CSRF-Token": csrf}
+    mid = _upload_video(client, csrf, tmp_path, "v6.mp4", duration=6.0)
+
+    def post_raw(payload_str: str):
+        return client.post(
+            "/api/v1/studio/render",
+            content=payload_str,
+            headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
+        )
+
+    base = {
+        "title": "cut-val",
+        "clips": [{"media_id": mid, "in_sec": 0.0, "out_sec": 6.0, "cut_ranges": []}],
+        "mode": "preview",
+    }
+
+    # 1. Inverted start >= end
+    p_inv = json.loads(json.dumps(base))
+    p_inv["clips"][0]["cut_ranges"] = [{"start": 3.0, "end": 3.0}]
+    assert client.post("/api/v1/studio/render", headers=hdr, json=p_inv).status_code == 422
+
+    # 2. Out of bounds (end > out_sec)
+    p_oob = json.loads(json.dumps(base))
+    p_oob["clips"][0]["cut_ranges"] = [{"start": 2.0, "end": 7.0}]
+    assert client.post("/api/v1/studio/render", headers=hdr, json=p_oob).status_code == 422
+
+    # 3. Cutting entire clip (0s left)
+    p_empty = json.loads(json.dumps(base))
+    p_empty["clips"][0]["cut_ranges"] = [{"start": 0.0, "end": 6.0}]
+    r_empty = client.post("/api/v1/studio/render", headers=hdr, json=p_empty)
+    assert r_empty.status_code == 422
+
+    # 4. NaN / Inf rejected
+    r_nan = post_raw(
+        f'{{"title":"nan","clips":[{{"media_id":"{mid}","in_sec":0,"out_sec":6,"cut_ranges":[{{"start":NaN,"end":2}}]}}],"mode":"preview"}}'
+    )
+    assert r_nan.status_code == 422
+
+    # 5. Excessive cut count (> 50)
+    p_many = json.loads(json.dumps(base))
+    p_many["clips"][0]["cut_ranges"] = [
+        {"start": round(0.1 * i, 2), "end": round(0.1 * i + 0.05, 2)}
+        for i in range(MAX_CUT_RANGES_PER_CLIP + 1)
+    ]
+    assert client.post("/api/v1/studio/render", headers=hdr, json=p_many).status_code == 422
+
+
+def test_studio_project_and_snapshot_preserve_cut_ranges(vp_env, tmp_path: Path) -> None:
+    client = vp_env["client"]
+    csrf = login_client(client)
+    hdr = {"X-CSRF-Token": csrf}
+    mid = _upload_video(client, csrf, tmp_path, "proj6.mp4", duration=6.0)
+    cuts = [{"start": 1.5, "end": 3.0}, {"start": 4.0, "end": 4.8}]
+    draft_state = {
+        "title": "중간컷 프로젝트",
+        "clips": [{
+            "uid": "vc_1",
+            "media_id": mid,
+            "title": "proj6",
+            "is_photo": False,
+            "duration_sec": 6.0,
+            "in_sec": 0.0,
+            "out_sec": 6.0,
+            "cut_ranges": cuts,
+        }],
+        "audioClips": [],
+    }
+
+    # Auto-save draft -> reload via active project
+    r_put = client.put("/api/v1/studio/draft", headers=hdr, json={"draft": draft_state})
+    assert r_put.status_code == 200
+    r_get = client.get("/api/v1/studio/draft")
+    assert r_get.status_code == 200
+    assert r_get.json()["draft"]["clips"][0]["cut_ranges"] == cuts
+
+    # Create a project from snapshot (작업 -> 다시 편집 flow)
+    r_from = client.post("/api/v1/studio/projects/from-state", headers=hdr, json={"state": draft_state})
+    assert r_from.status_code == 201
+    from_data = r_from.json()
+    proj_id = from_data.get("id") or (from_data.get("project") or {}).get("id")
+    r_open = client.get(f"/api/v1/studio/projects/{proj_id}")
+    assert r_open.status_code == 200
+    assert r_open.json()["state"]["clips"][0]["cut_ranges"] == cuts
+
+
+def test_v120_version_and_patch_notes(vp_env) -> None:
+    client = vp_env["client"]
+    login_client(client)
+    r = client.get("/api/system/info")
+    assert r.status_code == 200
+    assert r.json()["version"] == "1.2.0"
+    rp = client.get("/api/system/patch-notes")
+    assert rp.status_code == 200
+    notes = rp.json().get("notes") or rp.json().get("patch_notes") or []
+    assert notes and notes[0]["version"] == "1.2.0"
+
+
+def test_v120_downloader_korean_and_dot_leading_filenames(tmp_path: Path) -> None:
+    from app.downloader import (
+        _collect_downloaded_files,
+        _sanitize_source_name,
+        build_ytdlp_command,
+    )
+
+    # (a) _collect_downloaded_files collects dot-leading media files in out_dir,
+    # while skipping hidden subdirs (.temp/) and .part files.
+    out_dir = tmp_path / "job_out"
+    out_dir.mkdir()
+    dot_vid = out_dir / ".example [abc].mp4"
+    dot_vid.write_bytes(b"fake-mp4")
+    kor_vid = out_dir / "한글 제목 영상 [xyz].mp4"
+    kor_vid.write_bytes(b"fake-mp4")
+    part_file = out_dir / "unfinished.mp4.part"
+    part_file.write_bytes(b"partial")
+    hidden_sub = out_dir / ".temp"
+    hidden_sub.mkdir()
+    (hidden_sub / "tmp.mp4").write_bytes(b"temp")
+
+    collected = _collect_downloaded_files(out_dir)
+    names = [p.name for p in collected]
+    assert ".example [abc].mp4" in names
+    assert "한글 제목 영상 [xyz].mp4" in names
+    assert "unfinished.mp4.part" not in names
+    assert "tmp.mp4" not in names
+
+    # Sanitize dot-leading display/source names cleanly
+    assert _sanitize_source_name(".example [abc].mp4") == "example [abc].mp4"
+    assert _sanitize_source_name("... .mp4") == "download.mp4"
+    assert _sanitize_source_name("한글 제목.mp4") == "한글 제목.mp4"
+
+    # (b) build_ytdlp_command uses --windows-filenames (not --restrict-filenames)
+    cmd = build_ytdlp_command(
+        python_path=Path("/usr/bin/python3"),
+        url="https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        out_dir=out_dir,
+        preset="best",
+        options={},
+    )
+    assert "--windows-filenames" in cmd
+    assert "--restrict-filenames" not in cmd
+
+    # Verify with real yt_dlp.parse_options when yt_dlp is installed
+    try:
+        import yt_dlp  # type: ignore[import-not-found]
+    except ImportError:
+        return
+    # Strip [python, guard_script] prefix
+    yt_args = cmd[2:]
+    parsed = yt_dlp.parse_options(yt_args)
+    assert parsed is not None

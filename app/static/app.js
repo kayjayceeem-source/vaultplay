@@ -359,6 +359,7 @@
   }
 
   function openMediaItem(item, opts) {
+    if (opts && opts.enterEdit && window.VP_UI && window.VP_UI.exitFullscreenSafe) window.VP_UI.exitFullscreenSafe();
     var isPhoto = item && (item.media_kind === "photo" || String(item.mime_type || "").indexOf("image/") === 0);
     if (isPhoto && quickLook.openVaultPhoto) {
       quickLook.openVaultPhoto(item, opts || {});
@@ -1676,6 +1677,7 @@
   }) : null;
 
   function switchView(nextView) {
+    if (window.VP_UI && window.VP_UI.exitFullscreenSafe) window.VP_UI.exitFullscreenSafe();
     state.view = nextView;
     if (window.VP_VIEWS.clearHoverPreviews) window.VP_VIEWS.clearHoverPreviews();
     if (nextView !== "library" && nextView !== "edited") cancelMediaLoad();

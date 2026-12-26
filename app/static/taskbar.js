@@ -10,7 +10,6 @@
     var listEl = document.getElementById("sidebarTaskbarList");
     var countEl = document.getElementById("sidebarTaskbarCount");
     var collapseBadge = document.getElementById("sidebarCollapseBadge");
-    var mobileBadge = document.getElementById("mobileTaskbarBadge");
     var mobileDock = document.getElementById("minDockMobile");
     var jobsMinSection = document.getElementById("jobsMinimizedSection");
     var jobsMinList = document.getElementById("jobsMinimizedList");
@@ -768,10 +767,6 @@
       if (collapseBadge) {
         collapseBadge.textContent = total > 0 ? String(total) : "";
         collapseBadge.hidden = total === 0;
-      }
-      if (mobileBadge) {
-        mobileBadge.textContent = total > 0 ? String(total) : "";
-        mobileBadge.hidden = total === 0;
       }
 
       if (listEl) {

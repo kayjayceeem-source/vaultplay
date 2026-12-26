@@ -296,12 +296,12 @@ def test_version_patch_notes_and_lazy_editor_assets(vp_env):
     client = vp_env["client"]
     h = client.get("/healthz").json()
     assert h["ok"] is True
-    assert h["version"] == "1.1.0.1"
+    assert h["version"] == "1.2.0"
 
     login_client(client)
     pn = client.get("/api/system/patch-notes").json()
     notes = pn["notes"]
-    assert notes[0]["version"] == "1.1.0.1"
+    assert notes[0]["version"] == "1.2.0"
     # Ensure QuickView naming rule (never Quick Look in v1.0.1 notes)
     serialized = json.dumps(notes[0], ensure_ascii=False)
     assert "Quick Look" not in serialized

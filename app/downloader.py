@@ -334,7 +334,7 @@ def build_ytdlp_command(
         "--socket-timeout",
         "30",
         "--continue",
-        "--restrict-filenames",
+        "--windows-filenames",
         "--no-write-playlist-metafiles",
         "--newline",
         "--progress",
@@ -854,12 +854,25 @@ def _serialize_job(row: Any) -> dict[str, Any]:
     }
 
 
+def _sanitize_source_name(name: str) -> str:
+    """Strip leading dots/spaces so dot-prefixed download titles never look like hidden files."""
+    p = Path(name)
+    ext = p.suffix
+    stem = p.stem.lstrip(". ").strip()
+    if not stem:
+        stem = "download"
+    return f"{stem}{ext}"
+
+
 def _collect_downloaded_files(out_dir: Path) -> list[Path]:
     files: list[Path] = []
     for child in sorted(out_dir.rglob("*")):
         if child.is_symlink() or not child.is_file():
             continue
-        if child.name.startswith("."):
+        rel_parts = child.relative_to(out_dir).parts
+        # Skip files inside hidden subdirectories (e.g. .temp/), but allow dot-leading media filenames
+        # in the private per-job output directory.
+        if any(part.startswith(".") for part in rel_parts[:-1]):
             continue
         if child.name.lower().endswith(IGNORED_SUFFIXES):
             continue
@@ -2074,18 +2087,19 @@ self, owner_id: int, job_id: str) -> bool:
                 fsize = fpath.stat().st_size
                 # Opt 2: compute SHA-256 inline during LFME2 encryption (single disk read),
                 # then check duplicate & enforce quota atomically inside serialized_quota_write.
+                clean_name = _sanitize_source_name(fpath.name)
                 mid = encrypt_and_register_video(
                     settings=self.settings,
                     master_key=self.master_key,
                     owner_id=owner_id,
                     src_path=fpath,
-                    source_name=fpath.name,
+                    source_name=clean_name,
                     file_size=fsize,
                     sha256_hex=None,
                     default_channel="다운로드",
                 )
                 if not first_title:
-                    first_title = fpath.stem[:120]
+                    first_title = Path(clean_name).stem[:120]
                 media_ids.append(mid)
                 if self._on_media_ingested is not None:
                     try:

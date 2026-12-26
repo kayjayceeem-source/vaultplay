@@ -56,10 +56,161 @@
     return (Math.max(0, Number(sec) || 0)).toFixed(1) + "초";
   }
 
+  function normalizeCutRanges(c) {
+    if (!c || c.is_photo || !Array.isArray(c.cut_ranges) || !c.cut_ranges.length) return [];
+    var inS = Math.max(0, Number(c.in_sec) || 0);
+    var outS = Math.max(inS + 0.1, Number(c.out_sec) || Number(c.duration_sec) || 1);
+    var valid = [];
+    for (var i = 0; i < c.cut_ranges.length; i++) {
+      var r = c.cut_ranges[i];
+      if (!r) continue;
+      var s = Math.max(inS, Math.min(outS, Number(r.start)));
+      var e = Math.max(inS, Math.min(outS, Number(r.end)));
+      if (isFinite(s) && isFinite(e) && e - s >= 0.05) {
+        valid.push({ start: Number(s.toFixed(3)), end: Number(e.toFixed(3)) });
+      }
+    }
+    valid.sort(function (a, b) { return a.start - b.start || a.end - b.end; });
+    var merged = [];
+    for (var j = 0; j < valid.length; j++) {
+      var cur = valid[j];
+      if (merged.length && cur.start <= merged[merged.length - 1].end + 0.02) {
+        merged[merged.length - 1].end = Math.max(merged[merged.length - 1].end, cur.end);
+      } else {
+        merged.push({ start: cur.start, end: cur.end });
+      }
+    }
+    return merged;
+  }
+
+  function keptSegments(c) {
+    if (!c || c.is_photo) return [];
+    var inS = Math.max(0, Number(c.in_sec) || 0);
+    var outS = Math.max(inS + 0.1, Number(c.out_sec) || Number(c.duration_sec) || 1);
+    var cuts = normalizeCutRanges(c);
+    if (!cuts.length) return [{ start: inS, end: outS }];
+    var segs = [];
+    var cursor = inS;
+    for (var i = 0; i < cuts.length; i++) {
+      if (cuts[i].start - cursor >= 0.02) {
+        segs.push({ start: cursor, end: cuts[i].start });
+      }
+      cursor = Math.max(cursor, cuts[i].end);
+    }
+    if (outS - cursor >= 0.02) {
+      segs.push({ start: cursor, end: outS });
+    }
+    return segs;
+  }
+
+  function cutTotalDuration(c) {
+    var cuts = normalizeCutRanges(c);
+    var sum = 0;
+    for (var i = 0; i < cuts.length; i++) sum += (cuts[i].end - cuts[i].start);
+    return sum;
+  }
+
+  function findCutAt(c, srcSec) {
+    var cuts = normalizeCutRanges(c);
+    for (var i = 0; i < cuts.length; i++) {
+      if (srcSec >= cuts[i].start - 0.02 && srcSec < cuts[i].end - 0.01) {
+        return cuts[i];
+      }
+    }
+    return null;
+  }
+
+  function sourceToEffectiveTime(c, srcSec) {
+    if (!c || c.is_photo) return 0;
+    var segs = keptSegments(c);
+    var speed = Math.max(0.5, Number(c.speed) || 1);
+    var acc = 0;
+    for (var i = 0; i < segs.length; i++) {
+      if (srcSec <= segs[i].start) break;
+      if (srcSec >= segs[i].end) {
+        acc += (segs[i].end - segs[i].start);
+      } else {
+        acc += (srcSec - segs[i].start);
+        break;
+      }
+    }
+    return acc / speed;
+  }
+
+  function effectiveToSourceTime(c, effSec) {
+    if (!c || c.is_photo) return 0;
+    var segs = keptSegments(c);
+    if (!segs.length) return Number(c.in_sec) || 0;
+    var speed = Math.max(0.5, Number(c.speed) || 1);
+    var rem = Math.max(0, effSec * speed);
+    for (var i = 0; i < segs.length; i++) {
+      var len = segs[i].end - segs[i].start;
+      if (rem <= len || i === segs.length - 1) {
+        return Math.min(segs[i].end, segs[i].start + rem);
+      }
+      rem -= len;
+    }
+    return segs[segs.length - 1].end;
+  }
+
+  function addMiddleCutRange(c, preferredSrcSec) {
+    if (!c || c.is_photo) return false;
+    var existing = normalizeCutRanges(c);
+    if (existing.length >= 50) {
+      toast("클립당 중간 잘라내기는 최대 50개까지 추가할 수 있습니다", true);
+      return false;
+    }
+    var segs = keptSegments(c);
+    if (!segs.length) {
+      toast("더 이상 잘라낼 구간이 없습니다", true);
+      return false;
+    }
+    // Prefer the kept segment containing the playhead if wide enough, else longest kept segment.
+    var target = null;
+    if (typeof preferredSrcSec === "number" && isFinite(preferredSrcSec)) {
+      for (var i = 0; i < segs.length; i++) {
+        if (preferredSrcSec >= segs[i].start && preferredSrcSec <= segs[i].end && (segs[i].end - segs[i].start) >= 0.4) {
+          target = segs[i];
+          break;
+        }
+      }
+    }
+    if (!target) {
+      target = segs[0];
+      for (var j = 1; j < segs.length; j++) {
+        if ((segs[j].end - segs[j].start) > (target.end - target.start)) target = segs[j];
+      }
+    }
+    var segLen = target.end - target.start;
+    if (segLen < 0.35) {
+      toast("남은 구간이 너무 짧아 중간을 잘라낼 수 없습니다", true);
+      return false;
+    }
+    var cutLen = Math.max(0.2, Math.min(segLen * 0.36, segLen - 0.25));
+    var center = (typeof preferredSrcSec === "number" && preferredSrcSec > target.start + 0.1 && preferredSrcSec < target.end - 0.1)
+      ? preferredSrcSec
+      : (target.start + segLen / 2);
+    var s = Math.max(target.start + 0.1, center - cutLen / 2);
+    var e = Math.min(target.end - 0.1, s + cutLen);
+    if (e - s < 0.15) {
+      s = target.start + segLen * 0.3;
+      e = target.start + segLen * 0.7;
+    }
+    pushUndo();
+    var next = existing.concat([{ start: Number(s.toFixed(2)), end: Number(e.toFixed(2)) }]);
+    c.cut_ranges = next;
+    c.cut_ranges = normalizeCutRanges(c);
+    persistDraft();
+    return true;
+  }
+
   function clipDuration(c) {
     if (!c) return 0;
     if (c.is_photo) return Math.max(1, Math.min(30, Number(c.photo_duration) || 3));
-    var raw = Math.max(0.1, (Number(c.out_sec) || Number(c.duration_sec) || 1) - (Number(c.in_sec) || 0));
+    var segs = keptSegments(c);
+    var raw = 0;
+    for (var i = 0; i < segs.length; i++) raw += (segs[i].end - segs[i].start);
+    raw = Math.max(0.05, raw);
     return raw / Math.max(0.5, Number(c.speed) || 1);
   }
 
@@ -92,6 +243,9 @@
     var merged = Object.assign(defaultProject(), parsed || {});
     if (!Array.isArray(merged.clips)) merged.clips = [];
     if (!Array.isArray(merged.audioClips)) merged.audioClips = [];
+    merged.clips.forEach(function (c) {
+      if (c && !Array.isArray(c.cut_ranges)) c.cut_ranges = [];
+    });
     delete merged._projectId;
     return merged;
   }
@@ -382,6 +536,7 @@
       duration_sec: dur,
       in_sec: 0,
       out_sec: dur,
+      cut_ranges: [],
       photo_duration: 3.0,
       gentle_zoom: false,
       speed: 1.0,
@@ -480,17 +635,40 @@
       toast("클립이 너무 짧아 나눌 수 없습니다", true);
       return;
     }
+    var splitPt = Number(splitSrc.toFixed(2));
+    var origCuts = normalizeCutRanges(c);
+    var leftCuts = [];
+    var rightCuts = [];
+    for (var ci = 0; ci < origCuts.length; ci++) {
+      var cr = origCuts[ci];
+      if (cr.end <= splitPt) {
+        leftCuts.push({ start: cr.start, end: cr.end });
+      } else if (cr.start >= splitPt) {
+        rightCuts.push({ start: cr.start, end: cr.end });
+      } else {
+        if (splitPt - cr.start >= 0.05) leftCuts.push({ start: cr.start, end: splitPt });
+        if (cr.end - splitPt >= 0.05) rightCuts.push({ start: splitPt, end: cr.end });
+      }
+    }
+    var leftTest = Object.assign({}, c, { out_sec: splitPt, cut_ranges: leftCuts });
+    var rightTest = Object.assign({}, c, { in_sec: splitPt, cut_ranges: rightCuts });
+    if (!keptSegments(leftTest).length || !keptSegments(rightTest).length) {
+      toast("잘라낸 구간 안에서는 나눌 수 없습니다. 남는 구간으로 이동해 주세요", true);
+      return;
+    }
     pushUndo();
     var right = cloneProject(c);
     right.uid = "vc_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7);
-    c.out_sec = Number(splitSrc.toFixed(2));
+    c.out_sec = splitPt;
+    c.cut_ranges = leftCuts;
     c.transition = "cut";
-    right.in_sec = Number(splitSrc.toFixed(2));
+    right.in_sec = splitPt;
+    right.cut_ranges = rightCuts;
     project.clips.splice(idx + 1, 0, right);
     selected.uid = right.uid;
     persistDraft();
     render();
-    toast("클립을 현재 위치에서 나누었습니다");
+    toast("클립을 현재 위치에서 나누었습니다 (가운데 클립을 선택해 삭제할 수 있습니다)");
   }
 
   function duplicateSelectedClip() {
@@ -1323,6 +1501,9 @@
                 size: c.subtitle.size || "medium",
               }
             : null,
+          cut_ranges: c.is_photo ? [] : normalizeCutRanges(c).map(function (r) {
+            return { start: Number(r.start.toFixed(3)), end: Number(r.end.toFixed(3)) };
+          }),
         };
       }),
       audio_clips: project.audioClips.map(function (a) {
@@ -1732,18 +1913,116 @@
     timeLbl.className = "st-time-label";
     timeLbl.textContent = fmtTime(playheadSec) + " / " + fmtTime(totalDur);
 
-    var scrub = document.createElement("input");
-    scrub.type = "range";
-    scrub.className = "st-scrub-range";
-    scrub.min = "0";
-    scrub.max = String(Math.max(1, Math.round(totalDur * 10)));
-    scrub.value = String(Math.round(playheadSec * 10));
+    // ONE unified playback/scrub/cut bar (no duplicate side trim bar!)
+    var scrubWrap = document.createElement("div");
+    scrubWrap.className = "st-unified-scrub";
+    scrubWrap.id = "stUnifiedScrub";
+    scrubWrap.title = "클릭하거나 드래그해 재생 위치를 이동하세요";
+
+    var scrubFill = document.createElement("div");
+    scrubFill.className = "st-unified-fill";
+    scrubWrap.appendChild(scrubFill);
+
+    var scrubNeedle = document.createElement("div");
+    scrubNeedle.className = "st-unified-needle";
+    scrubWrap.appendChild(scrubNeedle);
+
+    var activeCuts = (activeVisual && !activeVisual.is_photo) ? normalizeCutRanges(activeVisual) : [];
+    var activeIn = (activeVisual && !activeVisual.is_photo) ? (Number(activeVisual.in_sec) || 0) : 0;
+    var activeOut = (activeVisual && !activeVisual.is_photo) ? (Number(activeVisual.out_sec) || Number(activeVisual.duration_sec) || 1) : 1;
+    var activeSpan = Math.max(0.1, activeOut - activeIn);
+
+    // Render any middle cut-out zones directly on this single unified playback bar
+    if (activeVisual && !activeVisual.is_photo && activeCuts.length) {
+      activeCuts.forEach(function (cr, ci) {
+        var zone = document.createElement("div");
+        zone.className = "st-cut-zone";
+        zone.setAttribute("data-cut-idx", String(ci));
+        var lPct = Math.max(0, Math.min(100, ((cr.start - activeIn) / activeSpan) * 100));
+        var wPct = Math.max(1.2, Math.min(100 - lPct, ((cr.end - cr.start) / activeSpan) * 100));
+        zone.style.left = lPct.toFixed(2) + "%";
+        zone.style.width = wPct.toFixed(2) + "%";
+        zone.title = "잘라냄: " + fmtTime(cr.start) + " ~ " + fmtTime(cr.end);
+        ["left", "right"].forEach(function (side) {
+          var h = document.createElement("span");
+          h.className = "st-cut-handle " + side;
+          h.setAttribute("data-cut-handle", side);
+          h.addEventListener("pointerdown", function (ev) {
+            ev.stopPropagation();
+            ev.preventDefault();
+            pushUndo();
+            var rect = scrubWrap.getBoundingClientRect();
+            var minGap = 0.1;
+            var prevEnd = ci > 0 ? activeCuts[ci - 1].end + 0.05 : activeIn;
+            var nextStart = ci < activeCuts.length - 1 ? activeCuts[ci + 1].start - 0.05 : activeOut;
+            function onMove(mv) {
+              var frac = Math.max(0, Math.min(1, (mv.clientX - rect.left) / Math.max(1, rect.width)));
+              var sec = Number((activeIn + frac * activeSpan).toFixed(2));
+              if (side === "left") cr.start = Math.max(prevEnd, Math.min(cr.end - minGap, sec));
+              else cr.end = Math.min(nextStart, Math.max(cr.start + minGap, sec));
+              zone.style.left = (((cr.start - activeIn) / activeSpan) * 100).toFixed(2) + "%";
+              zone.style.width = Math.max(1.2, (((cr.end - cr.start) / activeSpan) * 100)).toFixed(2) + "%";
+              activeVisual.cut_ranges = activeCuts.slice();
+              if (previewVid) previewVid.currentTime = side === "left" ? cr.start : cr.end;
+            }
+            function onUp() {
+              window.removeEventListener("pointermove", onMove);
+              window.removeEventListener("pointerup", onUp);
+              activeVisual.cut_ranges = normalizeCutRanges(activeVisual);
+              persistDraft();
+              render();
+            }
+            window.addEventListener("pointermove", onMove);
+            window.addEventListener("pointerup", onUp);
+          });
+          zone.appendChild(h);
+        });
+        scrubWrap.appendChild(zone);
+      });
+    }
+
+    function syncUnifiedBar(srcSec) {
+      var frac = Math.max(0, Math.min(1, ((srcSec || activeIn) - activeIn) / activeSpan));
+      scrubFill.style.width = (frac * 100).toFixed(2) + "%";
+      scrubNeedle.style.left = (frac * 100).toFixed(2) + "%";
+    }
+    syncUnifiedBar(activeIn);
+
+    function scrubToClientX(clientX) {
+      if (!activeVisual || activeVisual.is_photo || !previewVid) return;
+      var rect = scrubWrap.getBoundingClientRect();
+      var frac = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
+      var srcSec = activeIn + frac * activeSpan;
+      previewVid.currentTime = srcSec;
+      playheadSec = sourceToEffectiveTime(activeVisual, srcSec);
+      timeLbl.textContent = fmtTime(playheadSec) + " / " + fmtTime(totalDur);
+      syncUnifiedBar(srcSec);
+    }
+
+    scrubWrap.addEventListener("pointerdown", function (ev) {
+      if (ev.target && ev.target.classList && ev.target.classList.contains("st-cut-handle")) return;
+      ev.preventDefault();
+      scrubToClientX(ev.clientX);
+      function onMove(mv) { scrubToClientX(mv.clientX); }
+      function onUp() {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+      }
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+    });
 
     if (previewVid) {
       playBtn.addEventListener("click", function () {
         if (previewVid.paused) {
-          if (previewVid.currentTime < activeVisual.in_sec || previewVid.currentTime >= activeVisual.out_sec) {
-            previewVid.currentTime = activeVisual.in_sec;
+          var segs = keptSegments(activeVisual);
+          var firstStart = segs.length ? segs[0].start : activeVisual.in_sec;
+          var lastEnd = segs.length ? segs[segs.length - 1].end : activeVisual.out_sec;
+          if (previewVid.currentTime < firstStart || previewVid.currentTime >= lastEnd - 0.03) {
+            previewVid.currentTime = firstStart;
+          } else {
+            var cutNow = findCutAt(activeVisual, previewVid.currentTime);
+            if (cutNow) previewVid.currentTime = Math.min(lastEnd, cutNow.end);
           }
           previewVid.play().catch(function () {});
         } else {
@@ -1753,26 +2032,53 @@
       previewVid.addEventListener("play", function () { isPlaying = true; playBtn.textContent = "❚❚"; });
       previewVid.addEventListener("pause", function () { isPlaying = false; playBtn.textContent = "▶"; });
       previewVid.addEventListener("timeupdate", function () {
-        if (previewVid.currentTime >= activeVisual.out_sec && !previewVid.paused) {
-          previewVid.pause();
+        var segs = keptSegments(activeVisual);
+        var lastEnd = segs.length ? segs[segs.length - 1].end : activeVisual.out_sec;
+        if (!previewVid.paused) {
+          var hitCut = findCutAt(activeVisual, previewVid.currentTime);
+          if (hitCut) {
+            if (hitCut.end >= lastEnd - 0.02) {
+              previewVid.currentTime = lastEnd;
+              previewVid.pause();
+            } else {
+              previewVid.currentTime = hitCut.end;
+            }
+          } else if (previewVid.currentTime >= lastEnd) {
+            previewVid.pause();
+          }
         }
-        playheadSec = Math.max(0, previewVid.currentTime - activeVisual.in_sec);
+        playheadSec = sourceToEffectiveTime(activeVisual, previewVid.currentTime);
         timeLbl.textContent = fmtTime(playheadSec) + " / " + fmtTime(totalDur);
-      });
-      scrub.addEventListener("input", function () {
-        var t = Number(scrub.value) / 10;
-        playheadSec = t;
-        if (activeVisual && !activeVisual.is_photo) {
-          previewVid.currentTime = Math.min(activeVisual.out_sec, activeVisual.in_sec + t);
-        }
-        timeLbl.textContent = fmtTime(t) + " / " + fmtTime(totalDur);
+        syncUnifiedBar(previewVid.currentTime);
       });
     }
+
+    var splitQuick = document.createElement("button");
+    splitQuick.type = "button";
+    splitQuick.className = "st-transport-pill primary";
+    splitQuick.id = "stTransportSplitBtn";
+    splitQuick.textContent = "✂ 나누기 (X)";
+    splitQuick.title = "현재 위치에서 나누기 (X) · Space 재생/일시정지 · ←/→ 이동 · Delete 삭제";
+    splitQuick.disabled = !activeVisual;
+    splitQuick.addEventListener("click", splitSelectedClip);
+
+    var addCutQuick = document.createElement("button");
+    addCutQuick.type = "button";
+    addCutQuick.className = "st-transport-pill";
+    addCutQuick.id = "stAddCutBtn";
+    addCutQuick.textContent = "중간 빼기";
+    addCutQuick.title = "현재 재생 위치 주변 중간 구간만 잘라내기 (앞·뒤 자동 연결)";
+    addCutQuick.disabled = !activeVisual || activeVisual.is_photo;
+    addCutQuick.addEventListener("click", function () {
+      if (!activeVisual || activeVisual.is_photo) return;
+      var pref = previewVid ? previewVid.currentTime : undefined;
+      if (addMiddleCutRange(activeVisual, pref)) render();
+    });
 
     var muteQuick = document.createElement("button");
     muteQuick.type = "button";
     muteQuick.className = "st-transport-pill" + (activeVisual && activeVisual.muted ? " active" : "");
-    muteQuick.textContent = activeVisual && activeVisual.muted ? "원본 소리 꺼짐" : "원본 소리 켜짐";
+    muteQuick.textContent = activeVisual && activeVisual.muted ? "소리 꺼짐" : "소리 켜짐";
     muteQuick.disabled = !activeVisual || activeVisual.is_photo;
     muteQuick.addEventListener("click", function () {
       if (!activeVisual) return;
@@ -1784,9 +2090,43 @@
 
     trans.appendChild(playBtn);
     trans.appendChild(timeLbl);
-    trans.appendChild(scrub);
+    trans.appendChild(scrubWrap);
+    trans.appendChild(splitQuick);
+    trans.appendChild(addCutQuick);
     trans.appendChild(muteQuick);
-    if (!audioStageClip) mon.appendChild(trans);
+    if (!audioStageClip) {
+      mon.appendChild(trans);
+      if (activeVisual && !activeVisual.is_photo && activeCuts.length) {
+        var cutStrip = document.createElement("div");
+        cutStrip.className = "st-cut-strip";
+        cutStrip.id = "stCutList";
+        activeCuts.forEach(function (cr, ci) {
+          var chip = document.createElement("span");
+          chip.className = "st-cut-chip";
+          var lbl = document.createElement("span");
+          lbl.className = "st-cut-chip-lbl";
+          lbl.textContent = "제외 " + (ci + 1) + " · " + fmtTime(cr.start) + "–" + fmtTime(cr.end) + " (-" + fmtSec1(cr.end - cr.start) + ")";
+          var rmBtn = document.createElement("button");
+          rmBtn.type = "button";
+          rmBtn.className = "st-cut-chip-del";
+          rmBtn.setAttribute("data-cut-del", String(ci));
+          rmBtn.title = "이 잘라내기 구간 해제";
+          rmBtn.setAttribute("aria-label", "잘라내기 해제");
+          rmBtn.textContent = "×";
+          rmBtn.addEventListener("click", function (ev) {
+            ev.stopPropagation();
+            pushUndo();
+            activeVisual.cut_ranges = activeCuts.filter(function (_x, idx) { return idx !== ci; });
+            persistDraft();
+            render();
+          });
+          chip.appendChild(lbl);
+          chip.appendChild(rmBtn);
+          cutStrip.appendChild(chip);
+        });
+        mon.appendChild(cutStrip);
+      }
+    }
     grid.appendChild(mon);
 
     // 3. Right Inspector Panel
@@ -1818,7 +2158,8 @@
       splitBtn.type = "button";
       splitBtn.className = "st-pill-btn small soft";
       splitBtn.id = "stSplitBtn";
-      splitBtn.textContent = "나누기";
+      splitBtn.textContent = "✂ 나누기 (S)";
+      splitBtn.title = "현재 재생 위치에서 클립을 둘로 나눕니다 (단축키 S)";
       splitBtn.addEventListener("click", splitSelectedClip);
 
       var dupBtn = document.createElement("button");
@@ -1849,7 +2190,6 @@
       delBtn.textContent = "삭제";
       delBtn.addEventListener("click", deleteSelectedClip);
 
-      actRow.appendChild(splitBtn);
       actRow.appendChild(dupBtn);
       actRow.appendChild(mvL);
       actRow.appendChild(mvR);
@@ -1902,50 +2242,24 @@
         pSec.appendChild(zRow);
         insp.appendChild(pSec);
       } else {
-        // Trim start / end
+        // Clean clip duration summary (playback, split, and cut-out live on the ONE unified bar under the preview)
         var tSec = document.createElement("div");
         tSec.className = "st-insp-section";
+        var cuts = normalizeCutRanges(selV);
+        var cutDurTotal = cutTotalDuration(selV);
+        var effDur = clipDuration(selV);
         var tRow = document.createElement("div");
         tRow.className = "st-insp-row";
         var tLbl = document.createElement("span");
         tLbl.className = "st-insp-label";
-        tLbl.textContent = "구간 자르기";
+        tLbl.textContent = "클립 구간";
         var tVal = document.createElement("span");
         tVal.className = "st-insp-val";
-        tVal.textContent = fmtTime(selV.in_sec) + " ~ " + fmtTime(selV.out_sec);
+        tVal.id = "stEffectiveDurLabel";
+        tVal.textContent = fmtSec1(effDur) + " (" + fmtTime(selV.in_sec) + " ~ " + fmtTime(selV.out_sec) + ")" + (cuts.length ? (" · -" + fmtSec1(cutDurTotal)) : "");
         tRow.appendChild(tLbl);
         tRow.appendChild(tVal);
-
-        var maxD = Math.max(0.5, Number(selV.duration_sec) || 5);
-        var inSl = document.createElement("input");
-        inSl.type = "range";
-        inSl.className = "st-slider";
-        inSl.min = "0";
-        inSl.max = String(Math.max(0, maxD - 0.2));
-        inSl.step = "0.1";
-        inSl.value = String(selV.in_sec || 0);
-        inSl.addEventListener("input", function () {
-          selV.in_sec = Math.min(Number(inSl.value), (selV.out_sec || maxD) - 0.2);
-          tVal.textContent = fmtTime(selV.in_sec) + " ~ " + fmtTime(selV.out_sec);
-        });
-        inSl.addEventListener("change", function () { persistDraft(); render(); });
-
-        var outSl = document.createElement("input");
-        outSl.type = "range";
-        outSl.className = "st-slider";
-        outSl.min = "0.2";
-        outSl.max = String(maxD);
-        outSl.step = "0.1";
-        outSl.value = String(selV.out_sec || maxD);
-        outSl.addEventListener("input", function () {
-          selV.out_sec = Math.max(Number(outSl.value), (selV.in_sec || 0) + 0.2);
-          tVal.textContent = fmtTime(selV.in_sec) + " ~ " + fmtTime(selV.out_sec);
-        });
-        outSl.addEventListener("change", function () { persistDraft(); render(); });
-
         tSec.appendChild(tRow);
-        tSec.appendChild(inSl);
-        tSec.appendChild(outSl);
         insp.appendChild(tSec);
 
         // Speed pills
@@ -2334,9 +2648,33 @@
         stag.textContent = "자막";
         dr.appendChild(stag);
       }
+      var cCuts = normalizeCutRanges(c);
+      if (cCuts.length) {
+        var cutTag = document.createElement("span");
+        cutTag.className = "st-mini-tag cut";
+        cutTag.textContent = "중간컷 " + cCuts.length;
+        dr.appendChild(cutTag);
+      }
       info.appendChild(nm);
       info.appendChild(dr);
       tile.appendChild(info);
+
+      // Quiet hover-only circular delete affordance on each clip card
+      var tileRm = document.createElement("button");
+      tileRm.type = "button";
+      tileRm.className = "st-clip-rm";
+      tileRm.title = "클립 제거";
+      tileRm.setAttribute("aria-label", "클립 제거");
+      tileRm.textContent = "×";
+      tileRm.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        pushUndo();
+        project.clips.splice(i, 1);
+        ensureValidSelection();
+        persistDraft();
+        render();
+      });
+      tile.appendChild(tileRm);
 
       tile.addEventListener("click", function () {
         selected.track = "video";
@@ -2358,13 +2696,22 @@
       });
       vLane.appendChild(tile);
 
-      // Clickable Transition Pill between adjacent clips
+      // Subtle transition connector between adjacent clips (quiet icon at rest; soft badge only when active)
       if (i < project.clips.length - 1) {
+        var hasFx = !!(c.transition && c.transition !== "cut");
         var tp = document.createElement("button");
         tp.type = "button";
-        tp.className = "st-trans-pill" + (c.transition && c.transition !== "cut" ? " has-fx" : "");
+        tp.className = "st-trans-pill" + (hasFx ? " has-fx" : "");
         tp.setAttribute("data-trans-idx", String(i));
-        tp.textContent = "+ " + transLabel(c.transition || "cut");
+        if (hasFx) {
+          var fxDur = Number(c.transition_duration || 0.6).toFixed(1) + "s";
+          tp.textContent = (c.transition === "fade_black" ? "암전 " : "페이드 ") + fxDur;
+          tp.title = "클립 전환 설정 변경";
+        } else {
+          tp.textContent = "+";
+          tp.title = "클립 사이 전환(페이드) 추가";
+          tp.setAttribute("aria-label", "클립 사이 전환 추가");
+        }
         tp.addEventListener("click", function (ev) {
           ev.stopPropagation();
           openTransitionPopover(tp, "video", i);
@@ -2376,6 +2723,7 @@
     var addClipBtn = document.createElement("button");
     addClipBtn.type = "button";
     addClipBtn.className = "st-add-dashed";
+    addClipBtn.id = "stAddClipInlineBtn";
     addClipBtn.textContent = "+ 클립 추가";
     addClipBtn.addEventListener("click", function () { openMediaPickerModal({ mode: "video", tab: "library" }); });
     vLane.appendChild(addClipBtn);
@@ -2430,10 +2778,18 @@
       aLane.appendChild(tile);
 
       if (i < project.audioClips.length - 1) {
+        var aHasFx = !!(a.transition && a.transition !== "cut");
         var atp = document.createElement("button");
         atp.type = "button";
-        atp.className = "st-trans-pill" + (a.transition && a.transition !== "cut" ? " has-fx" : "");
-        atp.textContent = "+ " + transLabel(a.transition || "cut");
+        atp.className = "st-trans-pill" + (aHasFx ? " has-fx" : "");
+        if (aHasFx) {
+          atp.textContent = "페이드 " + Number(a.transition_duration || 1.0).toFixed(1) + "s";
+          atp.title = "오디오 전환 설정 변경";
+        } else {
+          atp.textContent = "+";
+          atp.title = "오디오 사이 전환 추가";
+          atp.setAttribute("aria-label", "오디오 사이 전환 추가");
+        }
         atp.addEventListener("click", function (ev) {
           ev.stopPropagation();
           openTransitionPopover(atp, "audio", i);
@@ -2446,7 +2802,7 @@
     addAudioBtn.type = "button";
     addAudioBtn.className = "st-add-dashed";
     addAudioBtn.id = "stAddAudioTrackBtn";
-    addAudioBtn.textContent = "+ 오디오 추가 (보관함 / 유튜브 링크)";
+    addAudioBtn.textContent = "+ 오디오 추가";
     addAudioBtn.addEventListener("click", function () { openMediaPickerModal({ mode: "audio", tab: "library" }); });
     aLane.appendChild(addAudioBtn);
 
@@ -2484,12 +2840,49 @@
         }
         return;
       }
-      var tag = (ev.target && ev.target.tagName || "").toLowerCase();
-      if (tag === "input" || tag === "textarea") return;
+      var tgt = ev.target;
+      var tag = (tgt && tgt.tagName || "").toLowerCase();
+      if (tag === "input" || tag === "textarea" || tag === "select" || (tgt && tgt.isContentEditable)) return;
       if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "z") {
         ev.preventDefault();
         if (ev.shiftKey) doRedo();
         else doUndo();
+        return;
+      }
+      if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+      var keyLow = (ev.key || "").toLowerCase();
+      if (ev.key === " " || ev.code === "Space") {
+        var pv = containerEl.querySelector("#stPreviewVideo");
+        if (pv) {
+          ev.preventDefault();
+          if (pv.paused) pv.play().catch(function () {});
+          else pv.pause();
+        }
+        return;
+      }
+      if (keyLow === "x" || keyLow === "s") {
+        ev.preventDefault();
+        splitSelectedClip();
+        return;
+      }
+      if (ev.key === "Delete" || ev.key === "Backspace") {
+        if (getSelectedVideoClip() || getSelectedAudioClip()) {
+          ev.preventDefault();
+          deleteSelectedClip();
+        }
+        return;
+      }
+      if (ev.key === "ArrowLeft" || ev.key === "ArrowRight") {
+        var pvSeek = containerEl.querySelector("#stPreviewVideo");
+        var selClip = getSelectedVideoClip();
+        if (pvSeek && selClip && !selClip.is_photo) {
+          ev.preventDefault();
+          var step = ev.shiftKey ? 5.0 : 1.0;
+          var dir = ev.key === "ArrowRight" ? 1 : -1;
+          var minT = Number(selClip.in_sec) || 0;
+          var maxT = Number(selClip.out_sec) || Number(selClip.duration_sec) || pvSeek.duration || 0;
+          pvSeek.currentTime = Math.max(minT, Math.min(maxT, (pvSeek.currentTime || minT) + dir * step));
+        }
       }
     });
   }

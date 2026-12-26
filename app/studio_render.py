@@ -324,6 +324,165 @@ def _safe_float(val: Any) -> float:
         return 0.0
 
 
+
+MAX_CUT_RANGES_PER_CLIP = 50
+MIN_REMAINING_CLIP_SEC = 0.05
+
+
+def compute_kept_segments(
+    in_sec: float,
+    out_sec: float,
+    cut_ranges: list[Any] | None,
+    *,
+    strict: bool = True,
+) -> list[tuple[float, float]]:
+    """Return sorted kept (start, end) sub-segments for [in_sec, out_sec] minus cut_ranges.
+
+    Validates finiteness, ordering, bounds (when strict=True), max count, and ensures
+    at least MIN_REMAINING_CLIP_SEC remains after subtracting all cut ranges.
+    """
+    if not (math.isfinite(in_sec) and math.isfinite(out_sec)):
+        raise ValueError("클립 시작·종료 시간이 올바르지 않습니다.")
+    if in_sec < 0.0 or out_sec <= in_sec:
+        raise ValueError("클립 종료 시간은 시작 시간보다 커야 합니다.")
+    if not cut_ranges:
+        return [(in_sec, out_sec)]
+    if len(cut_ranges) > MAX_CUT_RANGES_PER_CLIP:
+        raise ValueError(f"클립당 중간 잘라내기 구간은 최대 {MAX_CUT_RANGES_PER_CLIP}개까지 가능합니다.")
+
+    parsed: list[tuple[float, float]] = []
+    eps = 1e-3
+    for item in cut_ranges:
+        if isinstance(item, dict):
+            s_raw = item.get("start")
+            e_raw = item.get("end")
+        else:
+            s_raw = getattr(item, "start", None)
+            e_raw = getattr(item, "end", None)
+        try:
+            s = float(s_raw)
+            e = float(e_raw)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("잘라낼 구간 시간이 올바르지 않습니다.") from exc
+        if not (math.isfinite(s) and math.isfinite(e)):
+            raise ValueError("잘라낼 구간 시간이 올바르지 않습니다.")
+        if e <= s:
+            raise ValueError("잘라낼 구간의 종료 시간은 시작 시간보다 커야 합니다.")
+        if strict:
+            if s < in_sec - eps or e > out_sec + eps:
+                raise ValueError("잘라낼 구간은 클립의 시작~종료 범위 안에 있어야 합니다.")
+        s_clamped = max(in_sec, min(out_sec, s))
+        e_clamped = max(in_sec, min(out_sec, e))
+        if e_clamped > s_clamped + 1e-4:
+            parsed.append((s_clamped, e_clamped))
+
+    if not parsed:
+        return [(in_sec, out_sec)]
+
+    parsed.sort(key=lambda pair: (pair[0], pair[1]))
+    merged: list[tuple[float, float]] = []
+    for s, e in parsed:
+        if merged and s <= merged[-1][1] + 1e-4:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], e))
+        else:
+            merged.append((s, e))
+
+    kept: list[tuple[float, float]] = []
+    cursor = in_sec
+    for s, e in merged:
+        if s - cursor >= 0.02:
+            kept.append((cursor, s))
+        cursor = max(cursor, e)
+    if out_sec - cursor >= 0.02:
+        kept.append((cursor, out_sec))
+
+    total_kept = sum(e - s for s, e in kept)
+    if not kept or total_kept < MIN_REMAINING_CLIP_SEC:
+        raise ValueError("잘라낸 뒤 남는 길이가 없습니다. 잘라낼 구간을 줄여 주세요.")
+    return kept
+
+
+def render_audio_cutout(
+    *,
+    src_path: Path,
+    out_path: Path,
+    in_sec: float = 0.0,
+    out_sec: Optional[float] = None,
+    cut_ranges: list[Any] | None = None,
+    volume: float = 1.0,
+    threads: int = 2,
+    should_cancel: Optional[Callable[[], bool]] = None,
+    on_process: Optional[Callable[[Optional["subprocess.Popen[str]"]], None]] = None,
+) -> ExportVerification:
+    """Render an audio-only clip (mp3/wav/m4a) with middle cut-out ranges via FFmpeg."""
+    probe = probe_media(src_path, is_image_hint=False)
+    if not probe.has_audio:
+        raise StudioRenderError("오디오 스트림이 없는 파일입니다.")
+    src_dur = probe.duration if probe.duration > 0 else max(0.2, float(out_sec or 1.0))
+    eff_in = max(0.0, min(float(in_sec or 0.0), max(0.0, src_dur - 0.05)))
+    eff_out = min(src_dur, float(out_sec)) if out_sec is not None else src_dur
+    kept = compute_kept_segments(eff_in, eff_out, cut_ranges, strict=True)
+    planned_dur = sum(e - s for s, e in kept)
+    vol = max(0.0, min(2.0, float(volume)))
+
+    graph: list[str] = []
+    if len(kept) == 1:
+        s0, e0 = kept[0]
+        graph.append(
+            f"[0:a]atrim=start={s0:.6f}:end={e0:.6f},asetpts=PTS-STARTPTS,"
+            f"aresample={STUDIO_AR},aformat=sample_fmts=fltp:channel_layouts=stereo,"
+            f"volume={vol:.4f}[aout]"
+        )
+    else:
+        k = len(kept)
+        split_lbls = "".join(f"[as_{m}]" for m in range(k))
+        graph.append(f"[0:a]asplit={k}{split_lbls}")
+        seg_lbls: list[str] = []
+        for m, (sm, em) in enumerate(kept):
+            graph.append(f"[as_{m}]atrim=start={sm:.6f}:end={em:.6f},asetpts=PTS-STARTPTS[aseg_{m}]")
+            seg_lbls.append(f"[aseg_{m}]")
+        graph.append(
+            f"{''.join(seg_lbls)}concat=n={k}:v=0:a=1,asetpts=PTS-STARTPTS,"
+            f"aresample={STUDIO_AR},aformat=sample_fmts=fltp:channel_layouts=stereo,"
+            f"volume={vol:.4f}[aout]"
+        )
+
+    ext = out_path.suffix.lower()
+    if ext == ".wav":
+        codec_args = ["-c:a", "pcm_s16le", "-ar", str(STUDIO_AR)]
+    elif ext == ".mp3":
+        codec_args = ["-c:a", "libmp3lame", "-b:a", "192k", "-ar", str(STUDIO_AR)]
+    else:
+        codec_args = ["-c:a", "aac", "-b:a", "192k", "-ar", str(STUDIO_AR)]
+
+    cmd = [
+        "ffmpeg", "-hide_banner", "-v", "error", "-y",
+        "-i", str(src_path),
+        "-filter_complex", ";".join(graph),
+        "-map", "[aout]",
+        "-vn",
+        *codec_args,
+        "-threads", str(max(1, threads)),
+        str(out_path),
+    ]
+    proc = run_cancellable(cmd, timeout=STUDIO_FFMPEG_TIMEOUT_SEC, should_cancel=should_cancel, on_process=on_process)
+    if proc.returncode != 0:
+        raise StudioRenderError("오디오 렌더링에 실패했습니다.")
+
+    out_probe = probe_media(out_path, is_image_hint=False)
+    if not out_probe.has_audio or out_probe.duration <= 0:
+        raise StudioRenderError("출력 오디오 파일을 검증할 수 없습니다.")
+    return ExportVerification(
+        width=0,
+        height=0,
+        fps=0.0,
+        video_codec="",
+        audio_codec="pcm_s16le" if ext == ".wav" else ("mp3" if ext == ".mp3" else "aac"),
+        duration_sec=round(out_probe.duration, 3),
+        size_bytes=out_path.stat().st_size,
+    )
+
+
 def resolve_canvas(aspect_ratio: str, quality: str, first_w: int, first_h: int) -> tuple[int, int]:
     """Return even (width, height) target canvas dimensions."""
     high = quality == "high"
@@ -488,12 +647,14 @@ def render_studio_project(
             raw_out = float(c.get("out_sec") or src_dur)
             out_s = min(src_dur, max(in_s + 0.1, raw_out))
             speed = max(0.5, min(2.0, float(c.get("speed") or 1.0)))
-            src_len = max(0.1, out_s - in_s)
+            kept_segs = compute_kept_segments(in_s, out_s, c.get("cut_ranges"), strict=True)
+            src_len = max(MIN_REMAINING_CLIP_SEC, sum(e - s for s, e in kept_segs))
             frames = max(1, int(round(src_len / speed * fps)))
             d = frames / fps
             c["_eff_in"] = in_s
             c["_eff_out"] = out_s
             c["_eff_speed"] = speed
+            c["_kept_segs"] = kept_segs
             inputs.extend(["-i", str(p.path)])
 
         clip_input_indices.append(input_idx)
@@ -552,12 +713,26 @@ def render_studio_project(
                     f"tpad=stop_mode=clone:stop_duration=1,trim=end_frame={frames},setpts=PTS-STARTPTS,settb=AVTB[vbase_{i}]"
                 )
         else:
-            in_s = c["_eff_in"]
-            out_s = c["_eff_out"]
+            kept_segs = c["_kept_segs"]
             speed = c["_eff_speed"]
-            graph.append(
-                f"[{in_idx}:v]trim=start={in_s:.6f}:end={out_s:.6f},setpts=(PTS-STARTPTS)/{speed:.6f}[vtrim_{i}]"
-            )
+            if len(kept_segs) == 1:
+                s0, e0 = kept_segs[0]
+                graph.append(
+                    f"[{in_idx}:v]trim=start={s0:.6f}:end={e0:.6f},setpts=(PTS-STARTPTS)/{speed:.6f}[vtrim_{i}]"
+                )
+            else:
+                k = len(kept_segs)
+                split_lbls = "".join(f"[vs_{i}_{m}]" for m in range(k))
+                graph.append(f"[{in_idx}:v]split={k}{split_lbls}")
+                seg_lbls: list[str] = []
+                for m, (sm, em) in enumerate(kept_segs):
+                    graph.append(
+                        f"[vs_{i}_{m}]trim=start={sm:.6f}:end={em:.6f},setpts=(PTS-STARTPTS)/{speed:.6f}[vseg_{i}_{m}]"
+                    )
+                    seg_lbls.append(f"[vseg_{i}_{m}]")
+                graph.append(
+                    f"{''.join(seg_lbls)}concat=n={k}:v=1:a=0,setpts=PTS-STARTPTS[vtrim_{i}]"
+                )
             fit_lines, fit_lbl = _fit_filter(f"[vtrim_{i}]", i, W, H, fill_mode)
             graph.extend(fit_lines)
             graph.append(
@@ -576,15 +751,32 @@ def render_studio_project(
         # Audio stream matching exact clip duration
         vol = 0.0 if c.get("muted") else max(0.0, min(2.0, float(c.get("volume", 1.0))))
         if p.has_audio and not p.is_image:
-            in_s = c["_eff_in"]
-            out_s = c["_eff_out"]
+            kept_segs = c["_kept_segs"]
             speed = c["_eff_speed"]
-            graph.append(
-                f"[{in_idx}:a]atrim=start={in_s:.6f}:end={out_s:.6f},asetpts=PTS-STARTPTS,"
-                f"{_atempo_chain(speed)},aresample={STUDIO_AR},"
-                f"aformat=sample_fmts=fltp:channel_layouts=stereo,"
-                f"volume={vol:.4f},apad,atrim=duration={d:.6f},asetpts=PTS-STARTPTS[a{i}]"
-            )
+            if len(kept_segs) == 1:
+                s0, e0 = kept_segs[0]
+                graph.append(
+                    f"[{in_idx}:a]atrim=start={s0:.6f}:end={e0:.6f},asetpts=PTS-STARTPTS,"
+                    f"{_atempo_chain(speed)},aresample={STUDIO_AR},"
+                    f"aformat=sample_fmts=fltp:channel_layouts=stereo,"
+                    f"volume={vol:.4f},apad,atrim=duration={d:.6f},asetpts=PTS-STARTPTS[a{i}]"
+                )
+            else:
+                k = len(kept_segs)
+                asplit_lbls = "".join(f"[as_{i}_{m}]" for m in range(k))
+                graph.append(f"[{in_idx}:a]asplit={k}{asplit_lbls}")
+                aseg_lbls: list[str] = []
+                for m, (sm, em) in enumerate(kept_segs):
+                    graph.append(
+                        f"[as_{i}_{m}]atrim=start={sm:.6f}:end={em:.6f},asetpts=PTS-STARTPTS[aseg_{i}_{m}]"
+                    )
+                    aseg_lbls.append(f"[aseg_{i}_{m}]")
+                graph.append(
+                    f"{''.join(aseg_lbls)}concat=n={k}:v=0:a=1,asetpts=PTS-STARTPTS,"
+                    f"{_atempo_chain(speed)},aresample={STUDIO_AR},"
+                    f"aformat=sample_fmts=fltp:channel_layouts=stereo,"
+                    f"volume={vol:.4f},apad,atrim=duration={d:.6f},asetpts=PTS-STARTPTS[a{i}]"
+                )
         else:
             graph.append(
                 f"anullsrc=channel_layout=stereo:sample_rate={STUDIO_AR},"
@@ -629,13 +821,27 @@ def render_studio_project(
             b_src_dur = bp.duration if bp.duration > 0 else max(0.5, float(b.get("out_sec") or 1.0))
             b_in = max(0.0, min(float(b.get("in_sec") or 0.0), max(0.0, b_src_dur - 0.1)))
             b_out = min(b_src_dur, max(b_in + 0.1, float(b.get("out_sec") or b_src_dur)))
-            seg = max(0.1, b_out - b_in)
+            b_kept = compute_kept_segments(b_in, b_out, b.get("cut_ranges"), strict=True)
+            seg = max(MIN_REMAINING_CLIP_SEC, sum(e - s for s, e in b_kept))
             bgm_durs.append(seg)
             b_vol = 0.0 if b.get("muted") else max(0.0, min(2.0, float(b.get("volume", 1.0)))) * bgm_master_vol
             fi = max(0.0, min(float(b.get("fade_in") or 0.0), seg / 2.0))
             fo = max(0.0, min(float(b.get("fade_out") or 0.0), seg / 2.0))
+            if len(b_kept) == 1:
+                bs0, be0 = b_kept[0]
+                b_src_lbl = f"[{bidx}:a]atrim=start={bs0:.6f}:end={be0:.6f},asetpts=PTS-STARTPTS,"
+            else:
+                bk = len(b_kept)
+                bsplit = "".join(f"[bs_{j}_{m}]" for m in range(bk))
+                graph.append(f"[{bidx}:a]asplit={bk}{bsplit}")
+                bseg_lbls: list[str] = []
+                for m, (bsm, bem) in enumerate(b_kept):
+                    graph.append(f"[bs_{j}_{m}]atrim=start={bsm:.6f}:end={bem:.6f},asetpts=PTS-STARTPTS[bseg_{j}_{m}]")
+                    bseg_lbls.append(f"[bseg_{j}_{m}]")
+                graph.append(f"{''.join(bseg_lbls)}concat=n={bk}:v=0:a=1,asetpts=PTS-STARTPTS[bcat_{j}]")
+                b_src_lbl = f"[bcat_{j}]"
             chain = (
-                f"[{bidx}:a]atrim=start={b_in:.6f}:end={b_out:.6f},asetpts=PTS-STARTPTS,"
+                f"{b_src_lbl}"
                 f"aresample={STUDIO_AR},aformat=sample_fmts=fltp:channel_layouts=stereo,"
                 f"volume={b_vol:.4f}"
             )

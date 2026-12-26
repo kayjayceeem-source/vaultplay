@@ -111,12 +111,12 @@ def kp_env(tmp_path: Path):
 # ===== 1. BRAND & VERSION =====
 
 def test_brand_and_version(kp_env):
-    assert __version__ == "1.1.0.1"
+    assert __version__ == "1.2.0"
     assert APP_NAME == "KeepPlay"
     client = kp_env["client"]
     h = client.get("/healthz")
     assert h.status_code == 200
-    assert h.json() == {"ok": True, "version": "1.1.0.1"}
+    assert h.json() == {"ok": True, "version": "1.2.0"}
     idx = client.get("/")
     assert idx.status_code == 200
     assert "<title>KeepPlay</title>" in idx.text
@@ -174,7 +174,7 @@ def test_build_ytdlp_command_hardened_and_no_archive(tmp_path: Path):
     )
     assert "--ignore-config" in cmd_mp3
     assert "--no-exec" in cmd_mp3
-    assert "--restrict-filenames" in cmd_mp3
+    assert "--windows-filenames" in cmd_mp3
     assert "--no-write-playlist-metafiles" in cmd_mp3
     assert "--download-archive" not in cmd_mp3
     assert "--no-playlist" in cmd_mp3

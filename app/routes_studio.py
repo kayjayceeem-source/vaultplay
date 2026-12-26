@@ -16,6 +16,7 @@ from .routes_media import NO_STORE_HEADERS
 from .studio import (
     StudioQueueFull,
     StudioRenderRequest,
+    StudioValidationError,
     delete_user_draft,
     get_user_draft,
     save_user_draft,
@@ -73,6 +74,8 @@ def create_studio_render(
         raise HTTPException(status_code=429, detail=str(exc)) from exc
     except ProjectPayloadTooLarge as exc:
         raise HTTPException(status_code=413, detail=str(exc)) from exc
+    except StudioValidationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     response.headers.update(NO_STORE_HEADERS)
