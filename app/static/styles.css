@@ -3021,7 +3021,8 @@ body.sidebar-resizing .sidebar {
   border: 0.75px solid rgba(255, 255, 255, 0.15);
   box-shadow: 0 14px 40px rgba(0, 0, 0, 0.42);
   color: #f3f4f6;
-  overflow: hidden;
+  /* visible: icon-only tool buttons show their hover tooltip above the top row. */
+  overflow: visible;
 }
 .dock-row {
   display: flex;
@@ -3030,7 +3031,8 @@ body.sidebar-resizing .sidebar {
   padding: 8px 12px;
 }
 .dock-tools-row {
-  justify-content: center;
+  /* Spread every control evenly from the left padding to the right padding. */
+  justify-content: space-between;
   flex-wrap: nowrap;
   border-bottom: 0.75px solid rgba(255, 255, 255, 0.10);
 }
@@ -3079,6 +3081,60 @@ body.sidebar-resizing .sidebar {
   font-weight: 650;
   white-space: nowrap;
   flex: none;
+}
+
+/* Uniform circular icon buttons in every edit dock (video + photo, full + mini).
+   Inactive buttons keep the same circular surface so active/inactive read as one size.
+   Labels stay in the DOM (visually hidden) so each button keeps its accessible name. */
+.dock-tools-row .dock-btn {
+  position: relative;
+  flex: 0 0 32px;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  gap: 0;
+  border-radius: 999px;
+  justify-content: center;
+  background: rgba(255, 255, 255, 0.08);
+}
+.dock-tools-row .dock-btn svg {
+  width: 15px;
+  height: 15px;
+}
+.dock-tools-row .dock-btn:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+.dock-tools-row .dock-btn.active {
+  background: color-mix(in srgb, var(--theme) 85%, rgba(255, 255, 255, 0.1));
+}
+.dock-tools-row .dock-lbl {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+}
+/* Dividers are removed (not just hidden) so they never add a second flex gap. */
+.dock-tools-row .glass-sep {
+  display: none;
+}
+.dock-tools-row .dock-save-seg {
+  height: 32px;
+  padding: 3px;
+  border-radius: 999px;
+}
+.dock-tools-row .dock-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  height: 100%;
+  border-radius: 999px;
+}
+.dock-tools-row .dock-export-btn {
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 999px;
 }
 
 /* Numeric Trim Inputs inside Bottom Dock */
@@ -3139,6 +3195,7 @@ body.sidebar-resizing .sidebar {
 }
 .ql-overlay.floating-mode .glass-dock-shell {
   border-radius: 13px;
+  container-type: inline-size;
 }
 .ql-overlay.floating-mode .dock-row {
   padding: 8px 10px;
@@ -3157,14 +3214,54 @@ body.sidebar-resizing .sidebar {
 .ql-overlay.floating-mode .dock-lbl {
   display: none;
 }
-.ql-overlay.floating-mode .dock-btn {
-  padding: 4px 5px;
-  gap: 2px;
-  flex: none;
+.ql-overlay.floating-mode .dock-tools-row {
+  justify-content: space-between;
+  gap: 4px;
 }
-.ql-overlay.floating-mode .dock-btn svg {
+.ql-overlay.floating-mode .dock-tools-row .dock-btn {
+  flex: 0 0 26px;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+}
+.ql-overlay.floating-mode .dock-tools-row .dock-btn svg {
   width: 14px;
   height: 14px;
+}
+.ql-overlay.floating-mode .dock-tools-row .dock-save-seg,
+.ql-overlay.floating-mode .dock-tools-row .dock-export-btn {
+  height: 26px;
+}
+.ql-overlay.floating-mode .dock-tools-row .dock-save-seg {
+  padding: 2px;
+}
+.ql-overlay.floating-mode .dock-tools-row .dock-export-btn {
+  padding: 0 9px;
+}
+/* 26px circles + the save cluster need ~395px; below a 410px dock use 24px circles,
+   tighter side padding and a compact save cluster so 380px mini-players never clip. */
+@container (max-width: 410px) {
+  .ql-overlay.floating-mode .dock-tools-row {
+    padding-left: 6px;
+    padding-right: 6px;
+    gap: 2px;
+  }
+  .ql-overlay.floating-mode .dock-tools-row .dock-btn {
+    flex-basis: 24px;
+    width: 24px;
+    height: 24px;
+  }
+  .ql-overlay.floating-mode .dock-tools-row .dock-save-seg,
+  .ql-overlay.floating-mode .dock-tools-row .dock-export-btn {
+    height: 24px;
+  }
+  .ql-overlay.floating-mode .dock-tools-row .dock-seg-btn {
+    padding-left: 4px;
+    padding-right: 4px;
+  }
+  .ql-overlay.floating-mode .dock-tools-row .dock-export-btn {
+    padding: 0 7px;
+  }
 }
 .ql-overlay.floating-mode .dock-seg-btn {
   padding: 3px 5px;

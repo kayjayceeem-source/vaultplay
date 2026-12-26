@@ -150,6 +150,72 @@ def verify_upload_completion_and_logout_isolation(browser, base_url: str, settin
     print("M1 + I3 upload isolation/completion checks PASSED")
 
 
+DOCK_GEOMETRY_JS = """(selector) => {
+    const row = document.querySelector(selector);
+    const shell = row.closest('.glass-dock-shell');
+    const sr = shell.getBoundingClientRect();
+    const cs = getComputedStyle(row);
+    const padL = (parseFloat(cs.borderLeftWidth) || 0) + (parseFloat(cs.paddingLeft) || 0)
+        + (parseFloat(getComputedStyle(shell).borderLeftWidth) || 0);
+    const padR = (parseFloat(cs.borderRightWidth) || 0) + (parseFloat(cs.paddingRight) || 0)
+        + (parseFloat(getComputedStyle(shell).borderRightWidth) || 0);
+    const visible = (el) => getComputedStyle(el).display !== 'none' && el.getBoundingClientRect().width > 0;
+    const icons = Array.from(row.querySelectorAll('.dock-btn')).filter(visible).map(el => {
+        const r = el.getBoundingClientRect();
+        const svg = el.querySelector('svg').getBoundingClientRect();
+        return { id: el.id, left: r.left, right: r.right, w: r.width, h: r.height, top: r.top,
+                 svgW: svg.width, svgH: svg.height, radius: getComputedStyle(el).borderRadius };
+    });
+    const box = (sel) => { const r = row.querySelector(sel).getBoundingClientRect(); return { left: r.left, right: r.right, h: r.height, top: r.top }; };
+    const seg = box('.dock-save-seg');
+    const exp = box('.dock-export-btn');
+    const gaps = icons.slice(1).map((b, i) => b.left - icons[i].right);
+    const seps = Array.from(row.querySelectorAll('.glass-sep')).filter(visible).length;
+    return {
+        icons, seg, exp, gaps, seps,
+        shellW: sr.width,
+        leftInset: icons[0].left - sr.left,
+        rightInset: sr.right - exp.right,
+        padL, padR,
+        wrapped: row.scrollWidth > row.clientWidth + 1,
+        rowH: row.getBoundingClientRect().height,
+    };
+}"""
+
+
+def assert_dock_geometry(g: dict, label: str, gap_tolerance: float = 1.0) -> None:
+    """Icon buttons share one square size and top; adjacent gaps and edge insets are even."""
+    icons = g["icons"]
+    assert len(icons) >= 6, f"{label}: icon buttons missing: {g}"
+    widths = [b["w"] for b in icons]
+    heights = [b["h"] for b in icons]
+    tops = [b["top"] for b in icons]
+    assert max(widths) - min(widths) <= 0.5, f"{label}: icon widths differ: {widths}"
+    assert max(heights) - min(heights) <= 0.5, f"{label}: icon heights differ: {heights}"
+    for b in icons:
+        assert abs(b["w"] - b["h"]) <= 0.5, f"{label}: icon button not square: {b}"
+    assert max(tops) - min(tops) <= 0.5, f"{label}: icon tops differ: {tops}"
+    svg_w = [b["svgW"] for b in icons]
+    svg_h = [b["svgH"] for b in icons]
+    assert max(svg_w) - min(svg_w) <= 0.5 and max(svg_h) - min(svg_h) <= 0.5, f"{label}: svg sizes differ: {g}"
+    assert g["seps"] == 0, f"{label}: visible divider left in tools row: {g}"
+    gaps = g["gaps"]
+    assert min(gaps) > 0, f"{label}: icon buttons touch or overlap: {gaps}"
+    assert max(gaps) - min(gaps) <= gap_tolerance, f"{label}: icon gaps uneven: {gaps}"
+    icon_h = heights[0]
+    assert abs(g["seg"]["h"] - icon_h) <= 1.0, f"{label}: save toggle height differs: {g}"
+    assert abs(g["exp"]["h"] - icon_h) <= 1.0, f"{label}: export height differs: {g}"
+    assert abs(g["seg"]["top"] - tops[0]) <= 1.0 and abs(g["exp"]["top"] - tops[0]) <= 1.0, f"{label}: cluster not aligned: {g}"
+    assert abs(g["leftInset"] - g["padL"]) <= 1.0, f"{label}: first button not at left padding: {g}"
+    assert abs(g["rightInset"] - g["padR"]) <= 1.0, f"{label}: export not at right padding: {g}"
+    assert abs(g["leftInset"] - g["rightInset"]) <= 1.0, f"{label}: edge insets asymmetric: {g}"
+    assert not g["wrapped"], f"{label}: tools row overflows: {g}"
+    # Gaps from the last icon to the save toggle and on to export follow the same rhythm.
+    tail = [g["seg"]["left"] - icons[-1]["right"], g["exp"]["left"] - g["seg"]["right"]]
+    all_gaps = gaps + tail
+    assert max(all_gaps) - min(all_gaps) <= gap_tolerance, f"{label}: cluster gaps uneven: {all_gaps}"
+
+
 def run_e2e() -> None:
     with tempfile.TemporaryDirectory(prefix="vp024-e2e-") as td:
         tmp = Path(td)
@@ -304,6 +370,12 @@ def run_e2e() -> None:
                 assert page.input_value("#edTrimStartInput") == "0:00.8"
                 assert page.input_value("#edTrimEndInput") == "0:03.2"
 
+                # Geometry: full Quick Look edit dock icon buttons are uniform circles, evenly spread edge to edge.
+                full_geo = page.evaluate(DOCK_GEOMETRY_JS, "#qlEditDock #edToolsBar")
+                assert_dock_geometry(full_geo, "full quicklook edit dock")
+                print("DOCK_GEOMETRY full", {"icon": [round(full_geo["icons"][0]["w"], 2), round(full_geo["icons"][0]["h"], 2)],
+                      "gaps": [round(x, 2) for x in full_geo["gaps"]], "insets": [round(full_geo["leftInset"], 2), round(full_geo["rightInset"], 2)]})
+
                 # Screenshot 04: Full Quick Look bottom-connected edit dock + crop + numeric trim
                 page.screenshot(path=str(SHOTS_DIR / "04-full-edit-bottom-dock.png"))
 
@@ -378,6 +450,19 @@ def run_e2e() -> None:
                     assert abs(md["leftMargin"] - md["rightMargin"]) <= 1, f"Mini-player dock margins asymmetric: {md}"
                     assert md["leftMargin"] >= 6, f"Mini-player dock too close to player edge: {md}"
                     assert md["controls"] >= 12, f"Mini-player dock controls missing: {md}"
+                page.evaluate("(w) => { document.querySelector('#quickLookOverlay.floating-mode .ql-sheet').style.width = w; }", saved_sheet_w)
+                page.wait_for_timeout(150)
+
+                # Geometry: mini-player edit dock at 450/440/400/380px keeps uniform circles, even gaps, symmetric insets.
+                for mini_w in (None, 450, 440, 400, 380):
+                    if mini_w:
+                        page.evaluate("(w) => { document.querySelector('#quickLookOverlay.floating-mode .ql-sheet').style.width = w + 'px'; }", mini_w)
+                    page.wait_for_timeout(120)
+                    mg = page.evaluate(DOCK_GEOMETRY_JS, "#quickLookOverlay.floating-mode #edToolsBar")
+                    assert_dock_geometry(mg, f"mini-player edit dock {mini_w or 'default'}px")
+                    print("DOCK_GEOMETRY mini", mini_w or "default", {"icon": [round(mg["icons"][0]["w"], 2), round(mg["icons"][0]["h"], 2)],
+                          "gaps": [round(x, 2) for x in mg["gaps"]], "insets": [round(mg["leftInset"], 2), round(mg["rightInset"], 2)],
+                          "segH": round(mg["seg"]["h"], 2), "expH": round(mg["exp"]["h"], 2)})
                 page.evaluate("(w) => { document.querySelector('#quickLookOverlay.floating-mode .ql-sheet').style.width = w; }", saved_sheet_w)
                 page.wait_for_timeout(150)
 
