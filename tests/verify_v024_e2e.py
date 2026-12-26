@@ -433,7 +433,83 @@ def run_e2e() -> None:
                 page.wait_for_selector("#qlVideoStage:not([hidden])", timeout=5000)
                 page.click("#qlFloatBtn")
                 page.wait_for_selector("#quickLookOverlay.floating-mode", timeout=5000)
+
+                # v0.2.4.1: 9:16 portrait mini-player playback bar must fit the player,
+                # including the Edit button, at 280/320/360/440/520px.
+                mini_bar_js = """(width) => {
+                    const sheet = document.querySelector('#quickLookOverlay.floating-mode .ql-sheet');
+                    if (width) {
+                        sheet.style.width = width + 'px';
+                        sheet.style.height = Math.round(width * 16 / 9) + 'px';
+                        sheet.style.left = '40px';
+                        sheet.style.top = '24px';
+                    }
+                    const bar = document.querySelector('#qlPlayControls');
+                    const mini = sheet.getBoundingClientRect();
+                    const barRect = bar.getBoundingClientRect();
+                    const ids = ['qlPlayPauseBtn', 'qlTimeCur', 'qlSeekTrack', 'qlTimeDur', 'qlMuteBtn', 'qlFloatEditBtn'];
+                    const controls = ids.map((id) => {
+                        const el = document.getElementById(id);
+                        const r = el.getBoundingClientRect();
+                        const cs = getComputedStyle(el);
+                        return { id, left: r.left, right: r.right, width: r.width, visible: cs.display !== 'none' && cs.visibility !== 'hidden' && r.width > 0 && r.height > 0 };
+                    });
+                    return {
+                        mini: { left: mini.left, right: mini.right, width: mini.width },
+                        bar: { left: barRect.left, right: barRect.right, width: barRect.width },
+                        leftMargin: barRect.left - mini.left,
+                        rightMargin: mini.right - barRect.right,
+                        controls,
+                    };
+                }"""
+                page.hover("#quickLookSheet")
+                portrait_bar_results = []
+                for mini_w in (280, 320, 360, 440, 520):
+                    mb = page.evaluate(mini_bar_js, mini_w)
+                    portrait_bar_results.append((mini_w, mb))
+                    assert mb["bar"]["right"] <= mb["mini"]["right"] - 4, f"Playback bar overflows mini-player at {mini_w}px: {mb}"
+                    assert mb["bar"]["left"] >= mb["mini"]["left"] + 4, f"Playback bar overflows left at {mini_w}px: {mb}"
+                    assert abs(mb["leftMargin"] - mb["rightMargin"]) <= 1.5, f"Playback bar margins asymmetric at {mini_w}px: {mb}"
+                    for c in mb["controls"]:
+                        assert c["visible"], f"{c['id']} hidden at {mini_w}px: {mb}"
+                        assert c["left"] >= mb["bar"]["left"] - 0.5, f"{c['id']} clipped left at {mini_w}px: {c}"
+                        assert c["right"] <= mb["bar"]["right"] + 0.5, f"{c['id']} clipped right at {mini_w}px: {c}"
+                    print("MINI_PORTRAIT_BAR", mini_w, {
+                        "miniW": round(mb["mini"]["width"], 1),
+                        "bar": [round(mb["bar"]["left"], 1), round(mb["bar"]["right"], 1)],
+                        "margins": [round(mb["leftMargin"], 1), round(mb["rightMargin"], 1)],
+                        "edit": [round(next(c["left"] for c in mb["controls"] if c["id"] == "qlFloatEditBtn"), 1),
+                                  round(next(c["right"] for c in mb["controls"] if c["id"] == "qlFloatEditBtn"), 1)],
+                    })
+
+                # Screenshot 08: narrow 9:16 mini-player with fitted controls + visible Edit
+                page.evaluate(mini_bar_js, 300)
+                page.hover("#quickLookSheet")
+                page.wait_for_timeout(200)
+                page.screenshot(path=str(SHOTS_DIR / "08-mini-portrait-controls.png"))
+
+                # Edit from a narrow portrait mini-player widens it and keeps edit controls inside.
+                page.evaluate(mini_bar_js, 300)
                 page.click("#qlFloatEditBtn")
+                page.wait_for_selector("#qlEditDock:not([hidden])", timeout=5000)
+                page.wait_for_timeout(200)
+                edit_fit = page.evaluate("""() => {
+                    const sheet = document.querySelector('#quickLookOverlay.floating-mode .ql-sheet');
+                    const dock = document.querySelector('#qlEditDock');
+                    const sr = sheet.getBoundingClientRect();
+                    const nodes = [...dock.querySelectorAll('button, input')].filter((el) => {
+                        const cs = getComputedStyle(el);
+                        return cs.display !== 'none' && cs.visibility !== 'hidden' && el.getBoundingClientRect().width > 0;
+                    });
+                    const bad = nodes.filter((el) => {
+                        const r = el.getBoundingClientRect();
+                        return r.left < sr.left + 2 || r.right > sr.right - 2;
+                    }).map((el) => el.id || el.className);
+                    return { width: sr.width, height: sr.height, bad, count: nodes.length };
+                }""")
+                assert edit_fit["width"] >= 449, f"Narrow portrait mini-player did not widen for edit: {edit_fit}"
+                assert not edit_fit["bad"], f"Edit controls clipped in mini-player: {edit_fit}"
+                print("MINI_PORTRAIT_EDIT", edit_fit)
                 page.wait_for_selector("#qlEditDock:not([hidden])", timeout=5000)
                 page.click("#edToolFlipH")
                 page.click("#edToolMute")
@@ -502,6 +578,30 @@ def run_e2e() -> None:
 
                 # Screenshot 05: Mini-Player bottom-connected edit dock
                 page.screenshot(path=str(SHOTS_DIR / "05-mini-player-edit.png"))
+
+                # v0.2.4.1: mini-player can be resized horizontally past 800px on a 1280px viewport.
+                page.set_viewport_size({"width": 1280, "height": 900})
+                page.wait_for_timeout(150)
+                sheet_box = page.locator("#quickLookOverlay.floating-mode .ql-sheet").bounding_box()
+                # Drag the player toward the top-left so the SE corner has room to grow.
+                page.mouse.move(sheet_box["x"] + sheet_box["width"] / 2, sheet_box["y"] + 40)
+                page.mouse.down()
+                page.mouse.move(sheet_box["width"] / 2 + 16, 48, steps=8)
+                page.mouse.up()
+                page.wait_for_timeout(100)
+                before_resize = page.locator("#quickLookOverlay.floating-mode .ql-sheet").bounding_box()
+                se = page.locator("#quickLookOverlay.floating-mode .float-resize.se").bounding_box()
+                page.mouse.move(se["x"] + se["width"] / 2, se["y"] + se["height"] / 2)
+                page.mouse.down()
+                page.mouse.move(se["x"] + 700, se["y"] + se["height"] / 2, steps=12)
+                page.mouse.up()
+                page.wait_for_timeout(120)
+                after_resize = page.locator("#quickLookOverlay.floating-mode .ql-sheet").bounding_box()
+                print("MINI_RESIZE", {"before": round(before_resize["width"], 1), "after": round(after_resize["width"], 1), "left": round(after_resize["x"], 1), "right": round(after_resize["x"] + after_resize["width"], 1)})
+                assert after_resize["width"] > 800, f"Mini-player horizontal resize stuck: {before_resize} -> {after_resize}"
+                assert after_resize["x"] >= -1 and after_resize["x"] + after_resize["width"] <= 1281, f"Mini-player resized outside viewport: {after_resize}"
+                page.set_viewport_size({"width": 1440, "height": 900})
+                page.wait_for_timeout(100)
 
                 # Minimize from Mini-Player -> verify restoreMode === "mini"
                 page.click("#qlFloatMinBtn")

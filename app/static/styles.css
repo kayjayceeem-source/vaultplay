@@ -1344,7 +1344,11 @@ html.sidebar-collapsed-init .sidebar {
 .ql-video-controls {
   padding: 7px 14px;
   gap: 9px;
-  min-width: min(680px, 84vw);
+  /* Never wider than the sheet: a fixed 680px floor overflowed narrow players. */
+  width: min(680px, calc(100vw - 80px));
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 
 .ql-photo-controls {
@@ -1371,7 +1375,8 @@ html.sidebar-collapsed-init .sidebar {
 .ql-zoom-readout:hover { background: rgba(255, 255, 255, 0.12); }
 
 .ql-track {
-  flex: 1;
+  flex: 1 1 0;
+  min-width: 24px;
   height: 18px;
   display: flex;
   align-items: center;
@@ -2118,7 +2123,9 @@ html.sidebar-collapsed-init .sidebar {
 .ql-overlay.floating-mode .ql-video-el {
   width: 100%;
   height: 100%;
-  object-fit: fill;
+  /* contain (not fill): the mini-player may be widened past the video aspect so the
+     edit dock fits, and the picture must letterbox instead of stretching. */
+  object-fit: contain;
 }
 
 .ql-overlay.floating-mode .ql-top-left,
@@ -3172,9 +3179,47 @@ body.sidebar-resizing .sidebar {
   max-width: none;
 }
 .ql-overlay.floating-mode .ql-video-controls {
+  /* Fill the player between the 8px side insets, never the old 680px floor. */
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
   padding: 5px 8px;
   gap: 6px;
+  overflow: hidden;
+  container-type: inline-size;
+}
+.ql-overlay.floating-mode .ql-video-controls > * {
+  flex: none;
+}
+.ql-overlay.floating-mode .ql-video-controls .ql-track {
+  flex: 1 1 0;
+  min-width: 24px;
+}
+/* Mini-player Edit button: always visible at the right end of the playback bar,
+   with a subtle glass fill so it reads as a button even before hover. */
+.ql-overlay.floating-mode #qlFloatEditBtn {
+  background: rgba(255, 255, 255, 0.10);
+}
+.ql-overlay.floating-mode #qlFloatEditBtn:hover,
+.ql-overlay.floating-mode #qlFloatEditBtn.active {
+  background: color-mix(in srgb, var(--theme) 80%, rgba(255, 255, 255, 0.12));
+  color: #fff;
+}
+/* Narrow mini-players (< ~380px wide): compact buttons, gaps and time labels so
+   play, time, scrubber, duration, mute and Edit stay on one row without clipping. */
+@container (max-width: 364px) {
+  .ql-overlay.floating-mode .ql-video-controls {
+    padding: 4px 6px;
+    gap: 3px;
+  }
+  .ql-overlay.floating-mode .ql-video-controls .ql-ico {
+    width: 26px;
+    height: 26px;
+  }
+  .ql-overlay.floating-mode .ql-video-controls .ql-time {
+    font-size: 10.5px;
+  }
 }
 .ql-overlay.floating-mode .ql-bottom-dock {
   width: 100%;

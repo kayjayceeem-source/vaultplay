@@ -844,6 +844,20 @@
       syncPlayIcons();
     }
 
+    // Edit dock needs ~380px; widen a narrow (e.g. portrait) mini-player to 450px.
+    // Height follows the aspect ratio unless that would exceed the viewport, in which
+    // case the height stops at the viewport and the picture letterboxes.
+    function widenFloatForEdit() {
+      var maxW = Math.max(160, window.innerWidth - 16);
+      var maxH = Math.max(160, window.innerHeight - 16);
+      var nextW = Math.min(Math.max(floatRect.width, 450), maxW);
+      var nextH = nextW / floatRect.ratio;
+      if (nextH > maxH) nextH = Math.min(maxH, Math.max(floatRect.height, 180));
+      floatRect.width = nextW;
+      floatRect.height = nextH;
+      applyFloatRect();
+    }
+
     function applyFloatRect() {
       floatRect.left = clamp(floatRect.left, 8, Math.max(8, window.innerWidth - floatRect.width - 8));
       floatRect.top = clamp(floatRect.top, 8, Math.max(8, window.innerHeight - floatRect.height - 8));
@@ -904,14 +918,22 @@
           var o = dragState.orig;
           var dir = dragState.dir;
           var deltaW = dir.indexOf("w") !== -1 ? -dx : dx;
-          var maxW = Math.min(760, window.innerWidth - 32);
+          // Horizontal size is limited only by the viewport (8px margin), never by a
+          // fixed cap. The anchored edge stays put, so the far edge cannot leave the screen.
+          var availW = dir.indexOf("w") !== -1
+            ? (o.left + o.width - 8)
+            : (window.innerWidth - 8 - o.left);
+          var availH = dir.indexOf("n") !== -1
+            ? (o.top + o.height - 8)
+            : (window.innerHeight - 8 - o.top);
+          var maxW = Math.max(160, Math.min(window.innerWidth - 16, availW));
+          var maxH = Math.max(120, Math.min(window.innerHeight - 16, availH));
           var minW = o.ratio < 1 ? 160 : 240;
           var nextW = clamp(o.width + deltaW, minW, maxW);
           var nextH = nextW / o.ratio;
-          if (nextH > window.innerHeight - 40) {
-            nextH = window.innerHeight - 40;
-            nextW = nextH * o.ratio;
-          }
+          // Aspect is preferred, but when the height would pass the viewport the width
+          // keeps growing and the picture letterboxes (object-fit: contain).
+          if (nextH > maxH) nextH = maxH;
           floatRect.width = nextW;
           floatRect.height = nextH;
           if (dir.indexOf("w") !== -1) floatRect.left = o.left + (o.width - nextW);
@@ -1757,10 +1779,8 @@
         if (floatingEditing && (!editState.trimEnd || editState.trimEnd <= 0)) {
           editState = defaultEditState(videoEl.duration || currentMedia.duration_sec || 0);
         }
-        if (floatingEditing && floatRect.width < 430) {
-          floatRect.width = Math.min(450, window.innerWidth - 24);
-          floatRect.height = Math.min(440, Math.max(270, Math.round(floatRect.width / floatRect.ratio)));
-          applyFloatRect();
+        if (floatingEditing && floatRect.width < 420) {
+          widenFloatForEdit();
         }
         if (floatTitle) floatTitle.textContent = (currentMedia.title || "") + (floatingEditing ? " · 편집 중" : "");
         setVideoUiMode(floatingEditing);
