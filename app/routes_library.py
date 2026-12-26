@@ -104,16 +104,27 @@ def create_collection(
     db_path: Path = request.app.state.settings.db_path
     cid = uuid.uuid4().hex
     now = utc_now_iso()
+    name = payload.name.strip()
     with db_conn(db_path) as con:
+        # v0.2.6.1 (L1): take the write lock before the name check so a concurrent
+        # POST or folder upload (ensure_named_collection) cannot create the same
+        # (owner_id, name) twice. Sequential same-name POST now answers 409 too.
+        con.execute("BEGIN IMMEDIATE")
+        clash = con.execute(
+            "SELECT 1 FROM collections WHERE owner_id = ? AND name = ? LIMIT 1",
+            (user.id, name),
+        ).fetchone()
+        if clash is not None:
+            raise HTTPException(status_code=409, detail="같은 이름의 컬렉션이 이미 있습니다.")
         con.execute(
             "INSERT INTO collections (id, owner_id, name, description, created_at) "
             "VALUES (?, ?, ?, ?, ?)",
-            (cid, user.id, payload.name.strip(), payload.description.strip(), now),
+            (cid, user.id, name, payload.description.strip(), now),
         )
     response.headers.update(NO_STORE_HEADERS)
     return {
         "id": cid,
-        "name": payload.name.strip(),
+        "name": name,
         "description": payload.description.strip(),
         "created_at": now,
         "item_count": 0,
@@ -134,6 +145,9 @@ def patch_collection(
 ) -> dict:
     db_path: Path = request.app.state.settings.db_path
     with db_conn(db_path) as con:
+        # v0.2.6.1 (L1): lock before reading so the duplicate-name check and the
+        # rename are atomic against concurrent creates, renames and folder uploads.
+        con.execute("BEGIN IMMEDIATE")
         row = con.execute(
             "SELECT id, name, description, created_at FROM collections "
             "WHERE id = ? AND owner_id = ?",

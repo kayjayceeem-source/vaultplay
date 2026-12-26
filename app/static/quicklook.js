@@ -386,6 +386,11 @@
       closeCompletely();
       renderMinDock();
       if (minDock) minDock.textContent = "";
+      // v0.2.6.1 (I3): forget this user's Shorts history and any prefetched item.
+      shortsHistory = [];
+      shortsIdx = -1;
+      shortsPrefetch = null;
+      shortsSeq += 1;
     }
 
     function closePopovers() {

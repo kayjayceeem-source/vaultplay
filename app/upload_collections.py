@@ -118,15 +118,26 @@ def file_uploaded_media(
     *,
     target_collection_id: str | None,
     folder_name: str | None,
-) -> tuple[CollectionRef | None, list[CollectionRef]]:
+) -> tuple[CollectionRef | None, list[CollectionRef], bool]:
     """Link media to "업로드" and to the requested target, in one transaction.
 
     target_collection_id must already have been validated as owned by owner_id.
     It takes precedence over folder_name. Returns (target, newly_added).
+
+    v0.2.6.1 (L2): a duplicate upload can match an item that sits in Trash.
+    Such an item is invisible in every collection, so nothing is linked (and no
+    folder collection is created) and (None, [], True) is returned instead.
     """
     with db_conn(db_path) as con:
         # Serialize concurrent uploads so two first uploads cannot both create "업로드".
         con.execute("BEGIN IMMEDIATE")
+        trashed = con.execute(
+            "SELECT 1 FROM media_items "
+            "WHERE id = ? AND owner_id = ? AND deleted_at IS NOT NULL",
+            (media_id, owner_id),
+        ).fetchone()
+        if trashed is not None:
+            return None, [], True
         added: list[CollectionRef] = []
         uploads = ensure_named_collection(con, owner_id, UPLOAD_COLLECTION_NAME)
         if link_media_to_collection(con, uploads.id, media_id):
@@ -145,7 +156,7 @@ def file_uploaded_media(
                 added.append(target)
         elif target is not None:
             target = uploads
-    return target, added
+    return target, added, False
 
 
 def owned_media_exists(db_path: Path, owner_id: int, media_id: str) -> bool:

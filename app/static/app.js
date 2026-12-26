@@ -1366,6 +1366,7 @@
   // Wipe every trace of the signed-in user's edit sessions from this browser tab.
   function clearUserScopedState() {
     cancelMediaLoad();
+    closeCollectionContextMenu(); // v0.2.6.1 (I3): drop any open collection menu on logout / 401
     if (window.VP_VIEWS.clearHoverPreviews) window.VP_VIEWS.clearHoverPreviews();
     quickLook.clearSession();
     jobsMgr.clearSession();

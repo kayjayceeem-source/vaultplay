@@ -373,7 +373,7 @@ async def upload_media(
         )
         if existing_id is not None:
             # A duplicate dropped onto a collection still joins that collection.
-            target, added = await anyio.to_thread.run_sync(
+            target, added, in_trash = await anyio.to_thread.run_sync(
                 lambda: file_uploaded_media(
                     settings.db_path,
                     user.id,
@@ -388,10 +388,13 @@ async def upload_media(
             detail = "이미 보관함에 있는 동일한 원본 영상입니다."
             if target is not None and target.name:
                 detail = f"이미 보관함에 있어 «{target.name}» 컬렉션에 추가했습니다."
+            if in_trash:
+                detail = "휴지통에 있는 동일한 파일입니다. 휴지통에서 복원해 주세요."
             return JSONResponse(
                 status_code=200,
                 content={
                     "duplicate": True,
+                    "in_trash": in_trash,
                     "media_id": existing_id,
                     "detail": detail,
                     "item": item,
@@ -415,7 +418,7 @@ async def upload_media(
                 default_channel="직접 업로드",
                 job_id=None,
             )
-            target, added = file_uploaded_media(
+            target, added, _in_trash = file_uploaded_media(
                 settings.db_path,
                 user.id,
                 media_id,

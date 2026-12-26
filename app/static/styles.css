@@ -3192,6 +3192,11 @@ body.sidebar-resizing .sidebar {
 .ql-overlay.floating-mode .ql-video-controls > * {
   flex: none;
 }
+/* v0.2.6.1: the mini-player uses the Shorts-style #qlFloatVolume pill instead,
+   so hide the bottom-bar mute button to avoid showing two mute icons. */
+.ql-overlay.floating-mode .ql-video-controls #qlMuteBtn {
+  display: none !important;
+}
 .ql-overlay.floating-mode .ql-video-controls .ql-track {
   flex: 1 1 0;
   min-width: 24px;
