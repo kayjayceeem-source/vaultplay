@@ -4,6 +4,7 @@
 
   let csrfToken = "";
   let onUnauthorized = null;
+  let sessionGen = 0;
 
   function setCsrfToken(token) {
     csrfToken = token || "";
@@ -175,6 +176,8 @@
   }
 
   window.VP_API = {
+    getSessionGen: function () { return sessionGen; },
+    bumpSessionGen: function () { sessionGen += 1; return sessionGen; },
     setCsrfToken: setCsrfToken,
     getCsrfToken: getCsrfToken,
     setUnauthorizedHandler: setUnauthorizedHandler,
@@ -474,7 +477,8 @@
         body: Object.assign({}, payload || {}, { mode: "save" }),
       });
     },
-    extractAudioDownload: async function (mediaId, payload) {
+    extractAudioDownload: async function (mediaId, payload, opts) {
+      const startGen = (opts && opts.sessionGen != null) ? opts.sessionGen : sessionGen;
       const headers = { "Content-Type": "application/json" };
       if (csrfToken) headers["X-CSRF-Token"] = csrfToken;
       const resp = await fetch("/api/v1/media/" + encodeURIComponent(mediaId) + "/extract-audio", {
@@ -505,6 +509,9 @@
         filename = plainMatch[1];
       }
       const blob = await resp.blob();
+      if (sessionGen !== startGen) {
+        return null;
+      }
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
@@ -514,6 +521,32 @@
       a.remove();
       setTimeout(function () { URL.revokeObjectURL(url); }, 30000);
       return filename;
+    },
+
+    // v1.1.0: Editing Studio APIs
+    startStudioRender: function (payload) {
+      return request("/api/v1/studio/render", { method: "POST", body: payload });
+    },
+    getStudioJob: function (jobId) {
+      return request("/api/v1/studio/jobs/" + encodeURIComponent(jobId));
+    },
+    importStudioYoutube: function (url, kind) {
+      return request("/api/v1/studio/youtube-import", {
+        method: "POST",
+        body: { url: url, kind: kind || "audio" },
+      });
+    },
+    getStudioDraft: function () {
+      return request("/api/v1/studio/draft");
+    },
+    saveStudioDraft: function (draft) {
+      return request("/api/v1/studio/draft", {
+        method: "PUT",
+        body: { draft: draft },
+      });
+    },
+    deleteStudioDraft: function () {
+      return request("/api/v1/studio/draft", { method: "DELETE" });
     },
   };
 })();

@@ -103,6 +103,7 @@ def set_poster_frame(
                 owner_id=user.id,
                 media_id=media_id,
                 at_sec=payload.at_sec,
+                thumb_cache=getattr(request.app.state, "thumb_cache", None),
             )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -259,6 +260,7 @@ def edit_photo_route(
                 crop=payload.crop.model_dump() if payload.crop is not None else None,
                 save_mode=payload.save_mode,
                 title=payload.title,
+                thumb_cache=getattr(request.app.state, "thumb_cache", None),
             )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc

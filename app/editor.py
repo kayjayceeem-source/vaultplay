@@ -393,6 +393,7 @@ def extract_and_replace_poster(
     owner_id: int,
     media_id: str,
     at_sec: float,
+    thumb_cache: Any = None,
 ) -> dict[str, Any]:
     """Extract a poster frame at at_sec, encrypt, verify, and atomically swap thumb_asset_id."""
     with db_conn(settings.db_path) as con:
@@ -443,6 +444,8 @@ def extract_and_replace_poster(
             new_thumb_dst.unlink(missing_ok=True)
             raise LookupError("미디어를 찾을 수 없습니다.")
 
+    if thumb_cache is not None and old_thumb_aid and old_thumb_aid != new_thumb_aid:
+        thumb_cache.evict_asset(owner_id, old_thumb_aid)
     try:
         asset_path(settings.vault_dir, old_thumb_aid).unlink(missing_ok=True)
     except OSError:
@@ -532,9 +535,10 @@ def serialize_edit_job(row: Any) -> dict[str, Any]:
 class EditWorker:
     """Dedicated concurrent video editing worker pool with cancellation and SSE events."""
 
-    def __init__(self, settings: Settings, master_key: bytes) -> None:
+    def __init__(self, settings: Settings, master_key: bytes, thumb_cache: Any = None) -> None:
         self.settings = settings
         self.master_key = master_key
+        self.thumb_cache = thumb_cache
         self._pool = concurrent.futures.ThreadPoolExecutor(
             max_workers=max(1, settings.edit_workers),
             thread_name_prefix="vp-edit",
@@ -1124,6 +1128,10 @@ class EditWorker:
                     )
                     if cur.rowcount == 0:
                         raise RuntimeError("원본 영상이 삭제되어 덮어쓸 수 없습니다.")
+                if self.thumb_cache is not None:
+                    old_thumb_aid = str(src["thumb_asset_id"] or "")
+                    if old_thumb_aid and old_thumb_aid != new_thumb_aid:
+                        self.thumb_cache.evict_asset(owner_id, old_thumb_aid)
                 result_media_id = source_media_id
 
             # Commit succeeded; clear written_assets list so finally/except won't delete live files.

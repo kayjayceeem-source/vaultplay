@@ -933,6 +933,25 @@ def stream_preview(
     )
 
 
+def _strip_weak_etag(tag: str) -> str:
+    t = tag.strip()
+    if t.startswith(("W/", "w/")):
+        return t[2:].strip()
+    return t
+
+
+def _if_none_match_matches(inm: str, etag: str) -> bool:
+    """RFC 9110 weak comparison for If-None-Match supporting '*' and W/"..."."""
+    target = _strip_weak_etag(etag)
+    for part in inm.split(","):
+        cand = part.strip()
+        if not cand:
+            continue
+        if cand == "*" or _strip_weak_etag(cand) == target:
+            return True
+    return False
+
+
 @router.get("/media/{media_id}/thumb")
 def get_thumb(
     media_id: str,
@@ -965,7 +984,7 @@ def get_thumb(
         cache = "private, max-age=86400"
     cache_headers = {"Cache-Control": cache, "ETag": etag, "Vary": "Cookie, Accept"}
     inm = request.headers.get("if-none-match", "")
-    if inm and etag in [part.strip() for part in inm.split(",")]:
+    if inm and _if_none_match_matches(inm, etag):
         return Response(status_code=304, headers=cache_headers)
 
     tcache: Optional[ThumbLRUCache] = getattr(request.app.state, "thumb_cache", None)

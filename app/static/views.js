@@ -174,6 +174,18 @@
         });
         acts.appendChild(favBtn);
 
+        var studioBtn = document.createElement("button");
+        studioBtn.type = "button";
+        studioBtn.className = "card-act-btn";
+        studioBtn.title = "편집실에 추가";
+        studioBtn.setAttribute("aria-label", "편집실에 추가");
+        studioBtn.innerHTML = '<svg><use href="#i-studio"/></svg>';
+        studioBtn.addEventListener("click", function (ev) {
+          ev.stopPropagation();
+          if (typeof opts.onAddToStudio === "function") opts.onAddToStudio(item);
+        });
+        acts.appendChild(studioBtn);
+
         if (!isAudio) {
         var editBtn = document.createElement("button");
         editBtn.type = "button";

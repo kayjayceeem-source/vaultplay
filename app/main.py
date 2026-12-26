@@ -29,7 +29,9 @@ from .routes_export import router as export_router
 from .routes_extras import router as extras_router
 from .routes_library import router as library_router
 from .routes_media import router as media_router
+from .routes_studio import router as studio_router
 from .routes_system import router as system_router
+from .studio import StudioWorker
 from .semantic_search import SemanticSearchService
 from .static_assets import VersionedStaticFiles, compute_asset_token, inject_asset_token
 from .thumb_cache import ThumbLRUCache
@@ -67,7 +69,9 @@ def create_app(
     vault_locked = key is None
 
     worker = IngestWorker(cfg, key)  # type: ignore[arg-type]
-    edit_worker = EditWorker(cfg, key)  # type: ignore[arg-type]
+    thumb_cache = ThumbLRUCache()
+    edit_worker = EditWorker(cfg, key, thumb_cache=thumb_cache)  # type: ignore[arg-type]
+    studio_worker = StudioWorker(cfg, key)  # type: ignore[arg-type]
     proxy_worker = ProxyWorker(cfg, key)  # type: ignore[arg-type]
     download_worker = DownloadWorker(cfg, key)
     semantic_service = SemanticSearchService(cfg, key)
@@ -77,6 +81,7 @@ def create_app(
     async def lifespan(_app: FastAPI):
         purge_stale_temp(cfg)
         edit_worker.start()
+        studio_worker.start()
         download_worker.start()
         if cfg.enable_worker and not _app.state.vault_locked:
             worker.start()
@@ -89,6 +94,7 @@ def create_app(
             worker.stop()
             proxy_worker.stop()
             download_worker.stop()
+            studio_worker.stop()
             edit_worker.stop()
 
     app = FastAPI(
@@ -107,10 +113,11 @@ def create_app(
     app.state.started_at = time.monotonic()
     app.state.ingest_worker = worker
     app.state.edit_worker = edit_worker
+    app.state.studio_worker = studio_worker
     app.state.proxy_worker = proxy_worker
     app.state.download_worker = download_worker
     app.state.semantic_service = semantic_service
-    app.state.thumb_cache = ThumbLRUCache()
+    app.state.thumb_cache = thumb_cache
     asset_token = compute_asset_token(STATIC_DIR, __version__) if STATIC_DIR.exists() else __version__
     app.state.asset_token = asset_token
 
@@ -152,6 +159,7 @@ def create_app(
     app.include_router(media_router)
     app.include_router(library_router)
     app.include_router(edit_router)
+    app.include_router(studio_router)
     app.include_router(export_router)
     app.include_router(extras_router)
     app.include_router(downloads_router)

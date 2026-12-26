@@ -163,6 +163,7 @@ def edit_photo(
     crop: dict[str, float] | None = None,
     save_mode: str = "copy",
     title: str | None = None,
+    thumb_cache: Any = None,
 ) -> dict[str, Any]:
     """Apply EXIF-safe rotate/flip/crop to an encrypted photo and persist copy or overwrite."""
     if rotate not in (0, 90, 180, 270):
@@ -185,6 +186,7 @@ def edit_photo(
             crop=crop,
             save_mode=save_mode,
             title=title,
+            thumb_cache=thumb_cache,
         )
 
 
@@ -200,6 +202,7 @@ def _edit_photo_locked(
     crop: dict[str, float] | None,
     save_mode: str,
     title: str | None,
+    thumb_cache: Any = None,
 ) -> dict[str, Any]:
     """Do the photo edit; caller holds the per-item lock for overwrite saves."""
     from .ingest import asset_path
@@ -324,6 +327,8 @@ def _edit_photo_locked(
             if old_asset_id and old_asset_id != new_asset_id:
                 old_files.append(asset_path(settings.vault_dir, old_asset_id))
             if old_thumb_id and old_thumb_id != new_thumb_id:
+                if thumb_cache is not None:
+                    thumb_cache.evict_asset(owner_id, old_thumb_id)
                 old_files.append(asset_path(settings.vault_dir, old_thumb_id))
             for p in old_files:
                 try:

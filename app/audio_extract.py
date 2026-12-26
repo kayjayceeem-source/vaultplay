@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import math
+import os
 import shutil
 import subprocess
 import tempfile
@@ -23,7 +25,20 @@ from .routes_media import _load_collections_map, _load_tags_map, _serialize_medi
 
 AUDIO_EXTRACT_SLOTS = threading.BoundedSemaphore(2)
 AUDIO_EXTRACT_TIMEOUT_SEC = 180
+AUDIO_EXTRACT_SLOT_TIMEOUT_SEC = float(os.environ.get("VAULTPLAY_AUDIO_EXTRACT_WAIT_SEC", "5.0"))
 MAX_PER_USER_EXTRACTS = 2
+
+
+@contextmanager
+def _acquire_global_extract_slot():
+    """Acquire a global audio extraction slot with bounded wait, else raise 429."""
+    acquired = AUDIO_EXTRACT_SLOTS.acquire(timeout=max(0.0, AUDIO_EXTRACT_SLOT_TIMEOUT_SEC))
+    if not acquired:
+        raise AudioExtractQueueFull("오디오 추출 대기열이 가득 찼습니다. 잠시 후 다시 시도해 주세요.")
+    try:
+        yield
+    finally:
+        AUDIO_EXTRACT_SLOTS.release()
 
 _USER_LOCK = threading.Lock()
 _USER_INFLIGHT: dict[int, int] = {}
@@ -335,7 +350,7 @@ def extract_audio_save(
         new_thumb_aid = ""
         thumb_size = 0
 
-        with AUDIO_EXTRACT_SLOTS, tempfile.TemporaryDirectory(
+        with _acquire_global_extract_slot(), tempfile.TemporaryDirectory(
             dir=settings.tmp_dir, prefix="vp-aext-"
         ) as td:
             td_path = Path(td)
@@ -494,7 +509,7 @@ def extract_audio_download(
         src_plain = td_path / "source.media"
         out_plain = td_path / f"extracted{ext}"
 
-        with AUDIO_EXTRACT_SLOTS:
+        with _acquire_global_extract_slot():
             try:
                 _stream_decrypt_to_file(
                     asset_path(settings.vault_dir, str(src["video_asset_id"])),

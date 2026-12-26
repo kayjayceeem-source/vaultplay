@@ -27,6 +27,7 @@
       <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.6"/><path d="M12 3.5v2M12 18.5v2M3.5 12h2M18.5 12h2M6 6l1.4 1.4M16.6 16.6 18 18M18 6l-1.4 1.4M7.4 16.6 6 18"/></symbol>
       <symbol id="i-moon" viewBox="0 0 24 24"><path d="M15.8 4.6a7.4 7.4 0 1 0 3.6 10.2 5.8 5.8 0 0 1-3.6-10.2z"/></symbol>
       <symbol id="i-palette" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="9.2" cy="9.5" r="1" fill="currentColor" stroke="none"/><circle cx="14.5" cy="9.2" r="1" fill="currentColor" stroke="none"/><circle cx="15.5" cy="14" r="1" fill="currentColor" stroke="none"/><circle cx="9.5" cy="14.5" r="1" fill="currentColor" stroke="none"/></symbol>
+      <symbol id="i-studio" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M3 9h18M8 4l3 5M14 4l3 5M10 13.5l5 2.75-5 2.75z"/></symbol>
       <symbol id="i-logout" viewBox="0 0 24 24"><path d="M9.5 4.5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h3.5"/><path d="M15 16.5 19.5 12 15 7.5"/><path d="M19.5 12H9.5"/></symbol>
       <symbol id="i-heart" viewBox="0 0 24 24"><path d="M12 19.2S4.8 14.6 4.8 9.6A3.8 3.8 0 0 1 12 7.6a3.8 3.8 0 0 1 7.2 2c0 5-7.2 9.6-7.2 9.6z"/></symbol>
       <symbol id="i-check" viewBox="0 0 24 24"><path d="m6 12.4 3.8 3.8 8.2-8.2"/></symbol>
@@ -122,6 +123,11 @@
           <svg><use href="#i-edited"/></svg>
           <span class="nav-label">편집본</span>
         </button>
+        <button id="studioNavBtn" type="button" class="nav-item" data-view="studio" title="편집실">
+          <svg><use href="#i-studio"/></svg>
+          <span class="nav-label">편집실</span>
+          <span id="studioNavBadge" class="nav-badge" hidden></span>
+        </button>
         <button type="button" class="nav-item" data-view="collections" title="컬렉션">
           <svg><use href="#i-collections"/></svg>
           <span class="nav-label">컬렉션</span>
@@ -206,7 +212,7 @@
           <span class="nav-label">로그아웃</span>
         </button>
         <div class="sidebar-version-row">
-          <button id="sidebarVersionBtn" type="button" class="sidebar-version-pill" title="패치노트 보기">v1.0.1</button>
+          <button id="sidebarVersionBtn" type="button" class="sidebar-version-pill" title="패치노트 보기">v1.1.0</button>
         </div>
       </div>
       <div id="sidebarResizeHandle" class="sidebar-resize-handle" role="separator" aria-orientation="vertical" aria-label="사이드바 너비 조절" title="드래그하여 너비 조절 (더블클릭 초기화)"></div>
@@ -298,6 +304,8 @@
             <p class="empty-sub">영상을 업로드하거나 필터를 초기화해 보세요.</p>
           </div>
         </section>
+
+        <section id="studioView" class="tab-view studio-view" hidden aria-label="편집실"></section>
 
         <section id="collectionsView" class="tab-view" hidden>
           <div id="collectionsGrid" class="collections-grid"></div>
@@ -735,6 +743,7 @@
   <div id="bulkBar" class="bulk-bar" hidden>
     <span id="bulkCount" class="bulk-count">0개 선택</span>
     <span class="pill-sep"></span>
+    <button id="bulkStudioBtn" type="button" class="pill-btn accent">편집실에 추가</button>
     <button id="bulkCollectionBtn" type="button" class="pill-btn">컬렉션</button>
     <button id="bulkDownloadBtn" type="button" class="pill-btn">ZIP 다운로드</button>
     <button id="bulkTrashBtn" type="button" class="pill-btn danger">휴지통</button>
