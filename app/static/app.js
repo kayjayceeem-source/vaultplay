@@ -12,6 +12,9 @@
   var sidebarEl = document.getElementById("sidebar");
   var sidebarResizeHandle = document.getElementById("sidebarResizeHandle");
   var dropOverlay = document.getElementById("dropOverlay");
+  var dropOverlayTitle = document.getElementById("dropOverlayTitle");
+  var sidebarCollections = document.getElementById("sidebarCollections");
+  var sidebarCollectionsList = document.getElementById("sidebarCollectionsList");
   var sidebarCollapseBtn = document.getElementById("sidebarCollapseBtn");
   var mobileMenuBtn = document.getElementById("mobileMenuBtn");
   var sidebarBackdrop = document.getElementById("sidebarBackdrop");
@@ -26,6 +29,7 @@
   var uploadFileInput = document.getElementById("uploadFileInput");
 
   var viewTitle = document.getElementById("viewTitle");
+  var renameCollectionBtn = document.getElementById("renameCollectionBtn");
   var viewCount = document.getElementById("viewCount");
   var collectionBackBtn = document.getElementById("collectionBackBtn");
   var newCollectionBtn = document.getElementById("newCollectionBtn");
@@ -84,6 +88,13 @@
 
   // ===== TOASTS =====
   function showToast(text, isError) {
+    // Folder drops finish many files together; keep one toast per identical message.
+    var existing = toastStack.querySelectorAll(".toast");
+    for (var i = 0; i < existing.length; i++) {
+      if (existing[i].textContent === text && existing[i].classList.contains("error") === Boolean(isError)) {
+        return;
+      }
+    }
     var el = document.createElement("div");
     el.className = "toast" + (isError ? " error" : "");
     el.textContent = text;
@@ -337,10 +348,14 @@
       showToast("편집 작업이 완료되었습니다");
       if (state.view === "library" || state.view === "edited") loadMediaView();
     },
-    onUploadDone: function () {
-      showToast("업로드가 완료되었습니다");
+    onUploadDone: function (res) {
+      if (res && res.duplicate) {
+        showToast(res.detail || "이미 보관함에 있는 동일한 원본입니다");
+      } else {
+        showToast("업로드가 완료되었습니다");
+      }
       loadKeywords();
-      if (state.view === "library") loadMediaView();
+      scheduleUploadRefresh();
     },
     onOpenMedia: function (mediaId) {
       window.VP_API.getMedia(mediaId).then(function (m) { openMediaItem(m); }).catch(function () {});
@@ -354,6 +369,16 @@
   });
 
   var quickLook = window.VP_QUICKLOOK.create({
+    // v0.2.6 Shorts navigation walks the list currently shown in the grid.
+    getActiveCollectionId: function () {
+      var col = openedCollection();
+      return col ? col.id : null;
+    },
+    getNavItems: function () {
+      if (state.view === "trash") return [];
+      if (state.view === "collections" && state.activeCollection === "__frames__") return [];
+      return state.items || [];
+    },
     onToast: showToast,
     onMinimizedChanged: function (list) {
       state.minimizedEdits = list || [];
@@ -676,8 +701,257 @@
     });
   }
 
+  function collectionsGridHooks() {
+    return {
+      onOpenFramesCollection: openFramesCollection,
+      onOpenCollection: openCollectionDetail,
+      onDeleteCollection: function (col) {
+        var prev = state.collections.slice();
+        state.collections = state.collections.filter(function (c) { return c.id !== col.id; });
+        renderCollectionsGridNow();
+        window.VP_API.deleteCollection(col.id).then(loadCollectionsView).catch(function (err) {
+          state.collections = prev;
+          loadCollectionsView();
+          showToast(err.message || "컬렉션 삭제 실패", true);
+        });
+      },
+    };
+  }
+
+  function renderCollectionsGridNow() {
+    window.VP_VIEWS.renderCollectionsGrid(
+      collectionsGrid, state.collections, state.frames, collectionsGridHooks()
+    );
+  }
+
+
+  // ===== v0.2.6 INLINE COLLECTION RENAME (Finder-style) =====
+  var activeRename = null;
+
+  function applyCollectionName(colId, newName) {
+    (state.collections || []).forEach(function (c) {
+      if (c.id === colId) c.name = newName;
+    });
+    if (state.activeCollection && state.activeCollection !== "__frames__" && state.activeCollection.id === colId) {
+      state.activeCollection.name = newName;
+      if (state.view === "collections") viewTitle.textContent = newName;
+    }
+    renderSidebarCollections();
+    if (state.view === "collections" && !state.activeCollection && !collectionsGrid.hidden) {
+      renderCollectionsGridNow();
+    }
+  }
+
+  /**
+   * Turn a label element into an inline text field.
+   * Enter saves, Escape cancels, blur commits when changed (cancels when empty
+   * or unchanged). Save is optimistic and rolls back with a toast on error.
+   */
+  function startInlineRename(labelEl, col) {
+    if (activeRename) activeRename.finish(false);
+    var original = col.name;
+    var input = document.createElement("input");
+    input.type = "text";
+    input.className = "inline-rename";
+    input.value = original;
+    input.maxLength = 120;
+    input.setAttribute("aria-label", "컬렉션 이름 바꾸기");
+    var previousText = labelEl.textContent;
+    labelEl.textContent = "";
+    labelEl.appendChild(input);
+    var finished = false;
+
+    function finish(commit) {
+      if (finished) return;
+      finished = true;
+      activeRename = null;
+      var next = input.value.trim();
+      labelEl.textContent = previousText;
+      if (!commit || !next || next === original) return;
+      applyCollectionName(col.id, next);
+      window.VP_API.renameCollection(col.id, next).then(function (res) {
+        if (res && res.name && res.name !== next) applyCollectionName(col.id, res.name);
+        refreshSidebarCollections();
+      }).catch(function (err) {
+        applyCollectionName(col.id, original);
+        showToast((err && err.message) || "이름을 바꾸지 못했습니다", true);
+      });
+    }
+
+    activeRename = { finish: finish };
+    input.addEventListener("keydown", function (ev) {
+      ev.stopPropagation();
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        finish(true);
+      } else if (ev.key === "Escape") {
+        ev.preventDefault();
+        finish(false);
+      }
+    });
+    input.addEventListener("blur", function () { finish(true); });
+    input.addEventListener("click", function (ev) { ev.stopPropagation(); });
+    input.addEventListener("dblclick", function (ev) { ev.stopPropagation(); });
+    input.addEventListener("mousedown", function (ev) { ev.stopPropagation(); });
+    input.focus();
+    input.select();
+  }
+
+  var collectionMenu = null;
+  function closeCollectionContextMenu() {
+    if (collectionMenu) {
+      collectionMenu.remove();
+      collectionMenu = null;
+    }
+  }
+
+  function openCollectionContextMenu(x, y, col, labelEl) {
+    closeCollectionContextMenu();
+    var menu = document.createElement("div");
+    menu.className = "vp-context-menu";
+    menu.setAttribute("role", "menu");
+    function addItem(text, danger, fn) {
+      var b = document.createElement("button");
+      b.type = "button";
+      b.className = "vp-context-item" + (danger ? " danger" : "");
+      b.setAttribute("role", "menuitem");
+      b.textContent = text;
+      b.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        closeCollectionContextMenu();
+        fn();
+      });
+      menu.appendChild(b);
+    }
+    addItem("이름 바꾸기", false, function () {
+      var fresh = sidebarCollectionsList.querySelector('[data-collection-id="' + CSS.escape(col.id) + '"] .sidebar-col-name');
+      startInlineRename(fresh || labelEl, col);
+    });
+    addItem("삭제", true, function () {
+      window.VP_API.deleteCollection(col.id).then(function () {
+        showToast("컬렉션을 삭제했습니다");
+        if (state.activeCollection && state.activeCollection !== "__frames__" && state.activeCollection.id === col.id) {
+          if (state.view === "collections") loadCollectionsView();
+          else state.activeCollection = null;
+        } else if (state.view === "collections" && !state.activeCollection) {
+          loadCollectionsView();
+        }
+        refreshSidebarCollections();
+      }).catch(function (err) {
+        showToast((err && err.message) || "컬렉션 삭제 실패", true);
+      });
+    });
+    document.body.appendChild(menu);
+    var rect = menu.getBoundingClientRect();
+    menu.style.left = Math.min(x, window.innerWidth - rect.width - 8) + "px";
+    menu.style.top = Math.min(y, window.innerHeight - rect.height - 8) + "px";
+    collectionMenu = menu;
+    setTimeout(function () {
+      document.addEventListener("pointerdown", function onDown(ev) {
+        if (collectionMenu && !collectionMenu.contains(ev.target)) closeCollectionContextMenu();
+        document.removeEventListener("pointerdown", onDown, true);
+      }, true);
+    }, 0);
+  }
+
+  document.addEventListener("keydown", function (ev) {
+    if (ev.key === "Escape") closeCollectionContextMenu();
+  });
+
+  // Subtle header trigger: double-click the opened collection's title, or use
+  // the small rename button shown beside it.
+  if (renameCollectionBtn) {
+    renameCollectionBtn.addEventListener("click", function () {
+      var col = openedCollection();
+      if (col && viewTitle) startInlineRename(viewTitle, col);
+    });
+  }
+  if (viewTitle) {
+    viewTitle.addEventListener("dblclick", function () {
+      var col = openedCollection();
+      if (col) startInlineRename(viewTitle, col);
+    });
+  }
+
+  // ===== v0.2.6 SIDEBAR COLLECTIONS (folder-like list + file/folder drop targets) =====
+  function refreshSidebarCollections() {
+    return window.VP_API.listCollections().then(function (res) {
+      state.collections = res.items || [];
+      renderSidebarCollections();
+    }).catch(function () {});
+  }
+
+  // Delegated: a single click re-renders the sidebar list, which would detach the
+  // button before a dblclick on it could fire. The list element itself survives.
+  if (sidebarCollectionsList) {
+    sidebarCollectionsList.addEventListener("click", function (ev) {
+      if (ev.detail < 2) return; // second click of a double-click (dblclick itself is lost when the list re-renders)
+      var hit = ev.target;
+      if (hit === sidebarCollectionsList) {
+        hit = document.elementFromPoint(ev.clientX, ev.clientY) || hit;
+      }
+      var item = hit.closest ? hit.closest(".sidebar-col-item") : null;
+      if (!item || (hit.closest && hit.closest(".inline-rename"))) return;
+      ev.preventDefault();
+      var cid = item.getAttribute("data-collection-id");
+      var col = (state.collections || []).filter(function (c) { return c.id === cid; })[0];
+      var label = item.querySelector(".sidebar-col-name");
+      if (col && label) {
+        // Defer so the click handlers that re-render the sidebar run first.
+        setTimeout(function () {
+          var fresh = sidebarCollectionsList.querySelector('[data-collection-id="' + CSS.escape(cid) + '"] .sidebar-col-name');
+          startInlineRename(fresh || label, col);
+        }, 0);
+      }
+    }, true);
+  }
+
+  function renderSidebarCollections() {
+    if (!sidebarCollections || !sidebarCollectionsList) return;
+    // Never rebuild the list while an inline rename input is open (it would drop focus).
+    if (activeRename && sidebarCollectionsList.querySelector(".inline-rename")) return;
+    sidebarCollectionsList.textContent = "";
+    var cols = state.collections || [];
+    sidebarCollections.hidden = cols.length === 0;
+    var active = openedCollection();
+    cols.forEach(function (col) {
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "sidebar-col-item" + (active && active.id === col.id ? " active" : "");
+      btn.setAttribute("role", "listitem");
+      btn.setAttribute("data-collection-id", col.id);
+      btn.title = col.name + " · 파일이나 폴더를 놓으면 여기에 업로드";
+      var icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      var use = document.createElementNS("http://www.w3.org/2000/svg", "use");
+      use.setAttribute("href", "#i-collections");
+      icon.appendChild(use);
+      btn.appendChild(icon);
+      var name = document.createElement("span");
+      name.className = "sidebar-col-name";
+      name.textContent = col.name;
+      btn.appendChild(name);
+      var count = document.createElement("span");
+      count.className = "sidebar-col-count";
+      count.textContent = String(col.item_count || 0);
+      btn.appendChild(count);
+      btn.addEventListener("click", function (ev) {
+        if (ev.target.closest && ev.target.closest(".inline-rename")) return;
+        if (state.view !== "collections") switchView("collections");
+        openCollectionDetail(col);
+        renderSidebarCollections();
+      });
+      btn.addEventListener("contextmenu", function (ev) {
+        ev.preventDefault();
+        openCollectionContextMenu(ev.clientX, ev.clientY, col, name);
+      });
+      bindCollectionDropTarget(btn, col);
+      sidebarCollectionsList.appendChild(btn);
+    });
+  }
+
   function loadCollectionsView() {
     state.activeCollection = null;
+    if (renameCollectionBtn) renameCollectionBtn.hidden = true;
     collectionBackBtn.hidden = true;
     newCollectionBtn.hidden = false;
     viewTitle.textContent = "컬렉션";
@@ -693,29 +967,14 @@
       state.collections = results[0].items || [];
       state.frames = results[1].items || [];
       viewCount.textContent = (state.collections.length + 1) + "개";
-      window.VP_VIEWS.renderCollectionsGrid(collectionsGrid, state.collections, state.frames, {
-        onOpenFramesCollection: openFramesCollection,
-        onOpenCollection: openCollectionDetail,
-        onDeleteCollection: function (col) {
-          var prev = state.collections.slice();
-          state.collections = state.collections.filter(function (c) { return c.id !== col.id; });
-          window.VP_VIEWS.renderCollectionsGrid(collectionsGrid, state.collections, state.frames, {
-            onOpenFramesCollection: openFramesCollection,
-            onOpenCollection: openCollectionDetail,
-            onDeleteCollection: function () {},
-          });
-          window.VP_API.deleteCollection(col.id).then(loadCollectionsView).catch(function (err) {
-            state.collections = prev;
-            loadCollectionsView();
-            showToast(err.message || "컬렉션 삭제 실패", true);
-          });
-        },
-      });
+      renderCollectionsGridNow();
+      renderSidebarCollections();
     }).catch(function () {});
   }
 
   function openFramesCollection() {
     state.activeCollection = "__frames__";
+    if (renameCollectionBtn) renameCollectionBtn.hidden = true;
     collectionBackBtn.hidden = false;
     newCollectionBtn.hidden = true;
     viewTitle.textContent = "추출한 프레임";
@@ -739,6 +998,8 @@
 
   function openCollectionDetail(col) {
     state.activeCollection = col;
+    renderSidebarCollections();
+    if (renameCollectionBtn) renameCollectionBtn.hidden = false;
     collectionBackBtn.hidden = false;
     newCollectionBtn.hidden = true;
     viewTitle.textContent = col.name;
@@ -792,6 +1053,7 @@
 
     collectionBackBtn.hidden = true;
     newCollectionBtn.hidden = nextView !== "collections";
+    if (renameCollectionBtn) renameCollectionBtn.hidden = true;
     emptyTrashBtn.hidden = nextView !== "trash";
     jobsRetryAllBtn.hidden = true;
 
@@ -880,7 +1142,20 @@
     });
   }
 
-  function enqueueMediaFiles(fileList) {
+  // The collection currently opened in the collections view, or null.
+  function openedCollection() {
+    if (state.view !== "collections") return null;
+    var col = state.activeCollection;
+    if (!col || col === "__frames__" || !col.id) return null;
+    return col;
+  }
+
+  function uploadTargetForOpenedCollection() {
+    var col = openedCollection();
+    return col ? { collectionId: col.id, collectionName: col.name } : null;
+  }
+
+  function enqueueMediaFiles(fileList, target) {
     var files = Array.prototype.slice.call(fileList || []);
     if (!files.length) return;
     var rejected = 0;
@@ -889,7 +1164,7 @@
         rejected += 1;
         jobsMgr.recordRejectedUpload(file, "미디어 파일이 아닙니다 (영상·사진만 가능)");
       } else {
-        jobsMgr.trackUpload(file);
+        jobsMgr.trackUpload(file, target || null);
       }
     });
     if (rejected > 0) {
@@ -897,10 +1172,136 @@
     }
   }
 
+  /**
+   * Queue files collected from a drop.
+   * destination: a collection {id, name} when dropped inside an opened collection
+   * or onto a collection in the sidebar/grid; otherwise null, so loose files go
+   * to "업로드" only and folder files also go to a collection named after the folder.
+   */
+  function enqueueDroppedMedia(collected, destination) {
+    var queued = 0;
+    collected.files.forEach(function (entry) {
+      var target = null;
+      if (destination) {
+        target = { collectionId: destination.id, collectionName: destination.name };
+      } else if (entry.folderName) {
+        target = { folderName: entry.folderName };
+      }
+      jobsMgr.trackUpload(entry.file, target);
+      queued += 1;
+    });
+    var skipped = collected.skippedHidden + collected.skippedUnsupported;
+    if (queued === 0) {
+      showToast(skipped > 0 ? "업로드할 영상·사진이 없습니다 (건너뜀 " + skipped + "개)" : "업로드할 파일이 없습니다.", true);
+      return;
+    }
+    var notes = [];
+    if (skipped > 0) notes.push("건너뜀 " + skipped + "개");
+    if (collected.truncated) notes.push("폴더가 너무 커서 일부만 읽었습니다");
+    if (destination) notes.push("«" + destination.name + "»에 추가");
+    showToast(queued + "개 업로드 시작" + (notes.length ? " · " + notes.join(" · ") : ""));
+  }
+
+  function handleDropSnapshot(snapshot, destination) {
+    window.VP_DROP_FILES.collectDroppedMedia(snapshot).then(function (collected) {
+      enqueueDroppedMedia(collected, destination);
+    }).catch(function () {
+      showToast("놓은 파일을 읽지 못했습니다.", true);
+    });
+  }
+
+  function isExternalFileDragEvent(ev) {
+    if (appShell.hidden) return false;
+    var dt = ev.dataTransfer;
+    if (!dt || !dt.types) return false;
+    return Array.prototype.slice.call(dt.types).indexOf("Files") !== -1;
+  }
+
+  // Make a sidebar item or collection card accept dropped files/folders.
+  function bindCollectionDropTarget(el, col) {
+    var depth = 0;
+    el.addEventListener("dragenter", function (ev) {
+      if (!isExternalFileDragEvent(ev)) return;
+      ev.preventDefault();
+      depth += 1;
+      el.classList.add("drop-target");
+      if (dropOverlayTitle) dropOverlayTitle.textContent = "«" + col.name + "»에 업로드하고 추가";
+    });
+    el.addEventListener("dragover", function (ev) {
+      if (!isExternalFileDragEvent(ev)) return;
+      ev.preventDefault();
+      if (ev.dataTransfer) ev.dataTransfer.dropEffect = "copy";
+      el.classList.add("drop-target");
+    });
+    el.addEventListener("dragleave", function (ev) {
+      if (!isExternalFileDragEvent(ev)) return;
+      depth = Math.max(0, depth - 1);
+      if (depth === 0) el.classList.remove("drop-target");
+    });
+    el.addEventListener("drop", function (ev) {
+      if (!isExternalFileDragEvent(ev)) return;
+      ev.preventDefault();
+      ev.stopPropagation(); // the window drop handler must not upload a second time
+      depth = 0;
+      el.classList.remove("drop-target");
+      if (dropOverlay) dropOverlay.hidden = true;
+      var snapshot = window.VP_DROP_FILES.snapshotDrop(ev.dataTransfer);
+      handleDropSnapshot(snapshot, { id: col.id, name: col.name });
+    });
+  }
+
+  // Collection cards in the collections grid behave like the sidebar list.
+  if (collectionsGrid) {
+    collectionsGrid.addEventListener("dragover", function (ev) {
+      if (!isExternalFileDragEvent(ev)) return;
+      var card = ev.target.closest ? ev.target.closest(".col-card[data-collection-id]") : null;
+      if (!card || card.getAttribute("data-collection-id") === "__frames__") return;
+      card.classList.add("drop-target");
+    });
+    collectionsGrid.addEventListener("dragleave", function (ev) {
+      var card = ev.target.closest ? ev.target.closest(".col-card[data-collection-id]") : null;
+      if (card && !card.contains(ev.relatedTarget)) card.classList.remove("drop-target");
+    });
+    collectionsGrid.addEventListener("drop", function (ev) {
+      if (!isExternalFileDragEvent(ev)) return;
+      var card = ev.target.closest ? ev.target.closest(".col-card[data-collection-id]") : null;
+      if (!card) return;
+      var cid = card.getAttribute("data-collection-id");
+      if (!cid || cid === "__frames__") return;
+      var col = (state.collections || []).filter(function (c) { return c.id === cid; })[0];
+      if (!col) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      card.classList.remove("drop-target");
+      if (dropOverlay) dropOverlay.hidden = true;
+      handleDropSnapshot(window.VP_DROP_FILES.snapshotDrop(ev.dataTransfer), { id: col.id, name: col.name });
+    });
+  }
+
+  // Coalesce refreshes when many uploads finish close together.
+  var uploadRefreshTimer = 0;
+  function scheduleUploadRefresh() {
+    clearTimeout(uploadRefreshTimer);
+    uploadRefreshTimer = setTimeout(refreshAfterUploads, 80);
+  }
+
+  function refreshAfterUploads() {
+    refreshSidebarCollections().then(function () {
+      if (state.view === "collections" && !state.activeCollection) {
+        loadCollectionsView();
+      }
+    });
+    if (state.view === "library") {
+      loadMediaView();
+    } else if (state.view === "collections" && openedCollection()) {
+      openCollectionDetail(state.activeCollection);
+    }
+  }
+
   if (uploadBtn && uploadFileInput) {
     uploadBtn.addEventListener("click", function () { uploadFileInput.click(); });
     uploadFileInput.addEventListener("change", function () {
-      enqueueMediaFiles(uploadFileInput.files);
+      enqueueMediaFiles(uploadFileInput.files, uploadTargetForOpenedCollection());
       uploadFileInput.value = "";
     });
   }
@@ -909,20 +1310,27 @@
   (function bindWindowDrop() {
     var dragDepth = 0;
     function isExternalFileDrag(ev) {
-      if (appShell.hidden) return false;
-      var dt = ev.dataTransfer;
-      if (!dt || !dt.types) return false;
-      var types = Array.prototype.slice.call(dt.types);
-      return types.indexOf("Files") !== -1;
+      return isExternalFileDragEvent(ev);
+    }
+    function updateOverlayTitle() {
+      if (!dropOverlayTitle) return;
+      var col = openedCollection();
+      dropOverlayTitle.textContent = col
+        ? "«" + col.name + "»에 업로드하고 추가"
+        : "보관함에 업로드 · 폴더는 컬렉션으로 정리";
     }
     function hideDrop() {
       dragDepth = 0;
       if (dropOverlay) dropOverlay.hidden = true;
+      document.querySelectorAll(".drop-target").forEach(function (el) {
+        el.classList.remove("drop-target");
+      });
     }
     window.addEventListener("dragenter", function (ev) {
       if (!isExternalFileDrag(ev)) return;
       ev.preventDefault();
       dragDepth += 1;
+      if (dragDepth === 1) updateOverlayTitle();
       if (dropOverlay) dropOverlay.hidden = false;
     });
     window.addEventListener("dragover", function (ev) {
@@ -935,13 +1343,18 @@
       dragDepth = Math.max(0, dragDepth - 1);
       if (dragDepth === 0 && dropOverlay) dropOverlay.hidden = true;
     });
+    // Capture phase: runs even when a sidebar/card drop calls stopPropagation(),
+    // so the overlay and drag depth always reset after any drop.
+    window.addEventListener("drop", function (ev) {
+      if (!isExternalFileDrag(ev)) return;
+      hideDrop();
+    }, true);
     window.addEventListener("drop", function (ev) {
       if (!isExternalFileDrag(ev)) return;
       ev.preventDefault();
       hideDrop();
-      if (ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files.length) {
-        enqueueMediaFiles(ev.dataTransfer.files);
-      }
+      var snapshot = window.VP_DROP_FILES.snapshotDrop(ev.dataTransfer);
+      handleDropSnapshot(snapshot, openedCollection());
     });
     window.addEventListener("blur", hideDrop);
     document.addEventListener("keydown", function (ev) {
@@ -960,7 +1373,10 @@
     state.items = [];
     state.trashItems = [];
     state.collections = [];
+    state.activeCollection = null;
     state.frames = [];
+    if (sidebarCollectionsList) sidebarCollectionsList.textContent = "";
+    if (sidebarCollections) sidebarCollections.hidden = true;
     state.minimizedEdits = [];
     state.editDrafts = [];
     state.editJobs = [];
@@ -989,6 +1405,7 @@
     initSidebar();
     syncThemeUi();
     loadKeywords();
+    refreshSidebarCollections();
     jobsMgr.syncEditJobs();
     switchView("library");
   }

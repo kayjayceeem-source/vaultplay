@@ -143,6 +143,19 @@ def patch_collection(
             raise HTTPException(status_code=404, detail="컬렉션을 찾을 수 없습니다.")
         name = payload.name.strip() if payload.name is not None else str(row["name"])
         desc = payload.description.strip() if payload.description is not None else str(row["description"])
+        # v0.2.6 inline rename: reject blank or control-character names (400) and
+        # a name another of this owner's collections already uses (409).
+        if payload.name is not None:
+            if not name:
+                raise HTTPException(status_code=400, detail="컬렉션 이름을 입력해 주세요.")
+            if any(ord(ch) < 32 or ord(ch) == 127 for ch in name):
+                raise HTTPException(status_code=400, detail="컬렉션 이름에 사용할 수 없는 문자가 있습니다.")
+            clash = con.execute(
+                "SELECT 1 FROM collections WHERE owner_id = ? AND name = ? AND id != ? LIMIT 1",
+                (user.id, name, collection_id),
+            ).fetchone()
+            if clash is not None:
+                raise HTTPException(status_code=409, detail="같은 이름의 컬렉션이 이미 있습니다.")
         con.execute(
             "UPDATE collections SET name = ?, description = ? WHERE id = ? AND owner_id = ?",
             (name, desc, collection_id, user.id),

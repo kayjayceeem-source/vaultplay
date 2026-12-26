@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import secrets
 import sqlite3
 from pathlib import Path
 from typing import Optional
@@ -439,6 +440,136 @@ def list_media(
         "trash_count": trash_count,
         "edited_count": edited_count,
     }
+
+
+MAX_EXCLUDE_IDS = 100
+ASPECT_TOLERANCE = 0.12
+
+
+def similar_duration_bounds(duration: float) -> tuple[float, float] | None:
+    """Return (min_dur, max_dur) for "similar length", or None when unknown."""
+    d = float(duration or 0.0)
+    if d <= 0:
+        return None
+    return max(0.0, min(d * 0.5, d - 15.0)), max(d * 2.0, d + 15.0)
+
+
+def _similar_candidates_sql(
+    owner_id: int,
+    current_id: str,
+    width: int,
+    height: int,
+    duration: float,
+    exclude: list[str],
+    collection_id: str | None,
+) -> tuple[str, list]:
+    ar = float(width) / float(height)
+    sql = (
+        "SELECT m.id FROM media_items m "
+        "WHERE m.owner_id = ? AND m.deleted_at IS NULL "
+        "AND m.mime_type NOT LIKE 'image/%' "
+        "AND m.width > 0 AND m.height > 0 AND m.id != ? "
+        "AND (CAST(m.width AS REAL) / m.height) BETWEEN ? AND ? "
+    )
+    params: list = [
+        owner_id,
+        current_id,
+        ar * (1.0 - ASPECT_TOLERANCE),
+        ar * (1.0 + ASPECT_TOLERANCE),
+    ]
+    bounds = similar_duration_bounds(duration)
+    if bounds is None:
+        # Unknown current length: only compare against short (<= 60 s) videos.
+        sql += "AND m.duration_sec <= 60 "
+    else:
+        sql += "AND m.duration_sec BETWEEN ? AND ? "
+        params.extend(bounds)
+    if collection_id:
+        sql += (
+            "AND EXISTS (SELECT 1 FROM collection_items ci "
+            "WHERE ci.collection_id = ? AND ci.media_id = m.id) "
+        )
+        params.append(collection_id)
+    if exclude:
+        sql += "AND m.id NOT IN (" + ",".join("?" for _ in exclude) + ") "
+        params.extend(exclude)
+    return sql, params
+
+
+
+def _choose_uniform(con: sqlite3.Connection, sql: str, params: list) -> dict | None:
+    """Fetch every matching id and pick one uniformly with secrets.choice."""
+    ids = [str(r["id"]) for r in con.execute(sql, params).fetchall()]
+    if not ids:
+        return None
+    return {"id": secrets.choice(ids)}
+
+
+@router.get("/media/random-similar")
+@router.get("/v1/media/random-similar")
+def random_similar_video(
+    request: Request,
+    response: Response,
+    media_id: str = Query(min_length=1, max_length=64),
+    exclude_ids: Optional[str] = Query(default=None, max_length=4000),
+    collection_id: Optional[str] = Query(default=None, max_length=64),
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict:
+    """v0.2.6 Shorts bar: one random video with the same aspect ratio (+-12%)
+    and a similar length as media_id, owned by the signed-in user.
+
+    exclude_ids (comma-separated, first 100) are skipped first; if that removes
+    every match, only media_id stays excluded so the reel keeps going while at
+    least 2 matching videos exist. No match returns {"item": null}.
+    """
+    db_path: Path = request.app.state.settings.db_path
+    exclude = [x.strip() for x in (exclude_ids or "").split(",") if x.strip()][:MAX_EXCLUDE_IDS]
+    cid = (collection_id or "").strip() or None
+    with db_conn(db_path) as con:
+        cur = con.execute(
+            "SELECT id, width, height, duration_sec, mime_type FROM media_items "
+            "WHERE id = ? AND owner_id = ? AND deleted_at IS NULL",
+            (media_id, user.id),
+        ).fetchone()
+        if cur is None:
+            raise HTTPException(status_code=404, detail="미디어를 찾을 수 없습니다.")
+        if cid is not None:
+            owned = con.execute(
+                "SELECT 1 FROM collections WHERE id = ? AND owner_id = ?", (cid, user.id)
+            ).fetchone()
+            if owned is None:
+                raise HTTPException(status_code=404, detail="컬렉션을 찾을 수 없습니다.")
+        row = None
+        width = int(cur["width"] or 0)
+        height = int(cur["height"] or 0)
+        is_video = not str(cur["mime_type"] or "").startswith("image/")
+        if is_video and width > 0 and height > 0:
+            duration = float(cur["duration_sec"] or 0.0)
+            sql, params = _similar_candidates_sql(
+                user.id, media_id, width, height, duration, exclude, cid
+            )
+            row = _choose_uniform(con, sql, params)
+            if row is None and exclude:
+                # Whole matching pool has been seen: restart, excluding only current.
+                sql, params = _similar_candidates_sql(
+                    user.id, media_id, width, height, duration, [], cid
+                )
+                row = _choose_uniform(con, sql, params)
+        item = None
+        if row is not None:
+            mid = str(row["id"])
+            full = con.execute(
+                "SELECT m.*, wp.position_sec, wp.updated_at AS progress_updated_at "
+                "FROM media_items m "
+                "LEFT JOIN watch_progress wp ON wp.media_id = m.id AND wp.user_id = ? "
+                "WHERE m.id = ? AND m.owner_id = ?",
+                (user.id, mid, user.id),
+            ).fetchone()
+            tags = _load_tags_map(con, [mid]).get(mid, [])
+            cols = _load_collections_map(con, [mid]).get(mid, [])
+            item = _serialize_media(full, tags, cols)
+    response.headers.update(NO_STORE_HEADERS)
+    return {"item": item}
 
 
 @router.get("/media/{media_id}")

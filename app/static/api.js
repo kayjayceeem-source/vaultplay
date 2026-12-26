@@ -117,10 +117,21 @@
     return filename;
   }
 
-  function uploadMedia(file, onProgress) {
+  // v0.2.6: optional target { collectionId } or { folderName } goes in the query
+  // string so the streaming multipart body stays a single file part.
+  function uploadMedia(file, onProgress, target) {
     const xhr = new XMLHttpRequest();
     const promise = new Promise(function (resolve, reject) {
-      xhr.open("POST", "/api/v1/media/upload", true);
+      let url = "/api/v1/media/upload";
+      const params = new URLSearchParams();
+      if (target && target.collectionId) {
+        params.set("collection_id", target.collectionId);
+      } else if (target && target.folderName) {
+        params.set("folder_name", target.folderName);
+      }
+      const qs = params.toString();
+      if (qs) url += "?" + qs;
+      xhr.open("POST", url, true);
       xhr.withCredentials = true;
       if (csrfToken) {
         xhr.setRequestHeader("X-CSRF-Token", csrfToken);
@@ -264,6 +275,12 @@
       return request("/api/collections", {
         method: "POST",
         body: { name: name, description: description || "" },
+      });
+    },
+    renameCollection: function (id, name) {
+      return request("/api/collections/" + encodeURIComponent(id), {
+        method: "PATCH",
+        body: { name: name },
       });
     },
     deleteCollection: function (id) {

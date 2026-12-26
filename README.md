@@ -1,4 +1,4 @@
-# VaultPlay (v0.2.5)
+# VaultPlay (v0.2.6)
 
 독립 실행형 **MeTube 암호화 미디어 볼트 사이드카**입니다.
 MeTube 본체를 수정하지 않고 `inbox/` 폴더의 완료된 영상만 감지해 **LFMEv2(AES-256-GCM, 64 KiB 청크 STREAM AEAD)** 로 암호화·읽기 검증 후 원본 평문을 안전하게 삭제하고, 전용 미디어 라이브러리 UI와 메모리 내 Range 복호화 스트리밍을 제공합니다.
@@ -37,6 +37,7 @@ VAULTPLAY_DATA_DIR=./data VAULTPLAY_KEY_FILE=./data/master.key .venv/bin/python 
 확정 설정: `vault.kayjaycee.fyi` → `127.0.0.1:8095`, MeTube는 **Cloudflare Access 인증 뒤** `metube.kayjaycee.fyi` → `127.0.0.1:8081`, 저장소는 2번째 NVMe(`nvme0n1p1`)를 `/mnt/vault-nvme`에 마운트하고 기존 `timeshift/`는 보존한 채 `/mnt/vault-nvme/vaultplay/{inbox,vault,db}`만 사용합니다. 자세한 절차는 [`deploy/README.md`](deploy/README.md)를 참고하세요.
 
 ## 변경 이력
+- **v0.2.6** — 직접 업로드는 «업로드» 컬렉션에 자동 정리되고, 폴더를 끌어다 놓으면 폴더 이름의 컬렉션으로 들어간다. 열린 컬렉션이나 사이드바 컬렉션에 놓으면 그 컬렉션에도 추가된다. 컬렉션 이름은 더블클릭·우클릭·헤더에서 바로 바꿀 수 있다. Shift+휠 썸네일 크기 조절이 즉시 반응한다. 영상 플레이어와 미니 플레이어에 같은 비율·비슷한 길이의 영상을 무작위로 넘기는 ▲/▼ 바가 있고, 다음 영상을 미리 받아 둔다. 미니 플레이어에서는 이 바가 평소 숨고 hover 때 나타나며, YouTube Shorts처럼 음소거 버튼과 hover 볼륨 슬라이더가 있다. 넘길 때 음소거·볼륨·배속과 미니 플레이어 위치·크기는 유지된다.
 - **v0.2.5** — `python -m app --listen [주소] --port 포트` 실행기와 쿠키 `Secure=auto`(LAN HTTP 로그인 가능, 루프백 프록시의 `X-Forwarded-Proto`만 신뢰)를 추가. 사이드바 "테마" 팝업이 화면 위쪽이 아니라 버튼 바로 오른쪽에 뜨도록 수정. 전체 Quick Look 플레이어·미니 플레이어·편집 화면의 배경, 유리 패널, 탐색바, 버튼 hover/active가 선택한 색상 테마를 아주 연하게 반영.
 - **v0.2.0** — 원본 삭제에 실패한 뒤 남은 inbox 파일이 프로세스 재시작 후 다시 암호화되어 중복 미디어가 되던 문제를 수정. DB의 완료 작업·남아 있는 미디어·파일명·크기·SHA-256이 모두 맞을 때만 건너뛰고, 원본과 수동 정리 안내는 그대로 둔다.
 - **v0.2.0** — 보안 검토 반영: `vault.kayjaycee.fyi`에도 Cloudflare Access 필수(문서), 동시 Argon2id 검증 상한, 루프백 뒤에서만 `CF-Connecting-IP` 신뢰, DB 디렉터리 0700·DB 0600, systemd 강화와 NVMe 마운트 조건, 오류 경로 마스킹 보강, 심볼릭링크 교체 차단(`O_NOFOLLOW`), 원본 삭제 실패 시 경고 기록, 암호화 큐 API·화면 관리자 전용, MeTube 이미지 고정과 컨테이너 제한, 권한 느슨한 키 파일 거부, `Secure` 쿠키는 `__Host-vp_session`, HSTS.

@@ -401,3 +401,7 @@ def init_db(db_path: Path) -> None:
     with db_conn(db_path) as con:
         _migrate_schema(con)
         _ensure_source_sha256_unique_index(con)
+        # v0.2.6: one-time backfill of existing direct uploads into "업로드".
+        from .upload_collections import backfill_uploads_collection_once
+
+        backfill_uploads_collection_once(con)

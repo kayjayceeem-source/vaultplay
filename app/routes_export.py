@@ -9,7 +9,7 @@ from typing import Any, Optional
 from urllib.parse import quote
 
 import anyio
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from python_multipart import MultipartParser
@@ -26,6 +26,11 @@ from .ingest import (
     encrypt_and_register_video,
     find_duplicate_by_source_sha256,
     sanitize_ingest_error,
+)
+from .upload_collections import (
+    MAX_COLLECTION_ID_LEN,
+    file_uploaded_media,
+    find_owned_collection,
 )
 from .routes_media import (
     NO_STORE_HEADERS,
@@ -164,6 +169,23 @@ def export_zip(
     )
 
 
+def _load_serialized_item(db_path: Path, user_id: int, media_id: str) -> dict[str, Any] | None:
+    """Serialize one owned media row with fresh tags and collection ids."""
+    with db_conn(db_path) as con:
+        row = con.execute(
+            "SELECT m.*, wp.position_sec, wp.updated_at AS progress_updated_at "
+            "FROM media_items m "
+            "LEFT JOIN watch_progress wp ON wp.media_id = m.id AND wp.user_id = ? "
+            "WHERE m.id = ? AND m.owner_id = ?",
+            (user_id, media_id, user_id),
+        ).fetchone()
+        if row is None:
+            return None
+        tags = _load_tags_map(con, [media_id]).get(media_id, [])
+        cols = _load_collections_map(con, [media_id]).get(media_id, [])
+    return _serialize_media(row, tags, cols)
+
+
 class _UploadTooLarge(Exception):
     """Raised while streaming when the uploaded file exceeds max_upload_bytes."""
 
@@ -292,6 +314,8 @@ async def _stream_multipart_file(request: Request, sink: _MultipartFileSink) -> 
 async def upload_media(
     request: Request,
     user: AuthenticatedUser = Depends(require_user),
+    collection_id: Optional[str] = Query(default=None),
+    folder_name: Optional[str] = Query(default=None),
 ) -> Response:
     """Stream-upload a video directly into VaultPlay with source_sha256 dedupe.
 
@@ -305,6 +329,15 @@ async def upload_media(
 
     if _declared_length_exceeds(request, limit):
         return _too_large_response()
+
+    # v0.2.6 collection-as-folder: validate the target before reading the body so
+    # a bad target never leaves a stored upload behind. Unknown and other users'
+    # collections both answer 404.
+    target_collection_id = (collection_id or "").strip() or None
+    if target_collection_id is not None:
+        with db_conn(settings.db_path) as con:
+            if find_owned_collection(con, user.id, target_collection_id) is None:
+                raise HTTPException(status_code=404, detail="컬렉션을 찾을 수 없습니다.")
 
     tmpdir = make_private_tempdir(settings, "vp-upload-")
     tmp_root = Path(tmpdir)
@@ -339,15 +372,36 @@ async def upload_media(
             find_duplicate_by_source_sha256, settings.db_path, user.id, sha256_hex
         )
         if existing_id is not None:
+            # A duplicate dropped onto a collection still joins that collection.
+            target, added = await anyio.to_thread.run_sync(
+                lambda: file_uploaded_media(
+                    settings.db_path,
+                    user.id,
+                    existing_id,
+                    target_collection_id=target_collection_id,
+                    folder_name=folder_name,
+                )
+            )
+            item = await anyio.to_thread.run_sync(
+                _load_serialized_item, settings.db_path, user.id, existing_id
+            )
+            detail = "이미 보관함에 있는 동일한 원본 영상입니다."
+            if target is not None and target.name:
+                detail = f"이미 보관함에 있어 «{target.name}» 컬렉션에 추가했습니다."
             return JSONResponse(
                 status_code=200,
                 content={
                     "duplicate": True,
                     "media_id": existing_id,
-                    "detail": "이미 보관함에 있는 동일한 원본 영상입니다.",
+                    "detail": detail,
+                    "item": item,
+                    "target_collection": target.as_dict() if target else None,
+                    "added_to_collections": [c.as_dict() for c in added],
                 },
                 headers=NO_STORE_HEADERS,
             )
+
+        filed: dict[str, Any] = {}
 
         def _process_upload() -> dict[str, Any]:
             media_id = encrypt_and_register_video(
@@ -361,17 +415,16 @@ async def upload_media(
                 default_channel="직접 업로드",
                 job_id=None,
             )
-            with db_conn(settings.db_path) as con:
-                row = con.execute(
-                    "SELECT m.*, wp.position_sec, wp.updated_at AS progress_updated_at "
-                    "FROM media_items m "
-                    "LEFT JOIN watch_progress wp ON wp.media_id = m.id AND wp.user_id = ? "
-                    "WHERE m.id = ? AND m.owner_id = ?",
-                    (user.id, media_id, user.id),
-                ).fetchone()
-                tags = _load_tags_map(con, [media_id]).get(media_id, [])
-                cols = _load_collections_map(con, [media_id]).get(media_id, [])
-            return _serialize_media(row, tags, cols)
+            target, added = file_uploaded_media(
+                settings.db_path,
+                user.id,
+                media_id,
+                target_collection_id=target_collection_id,
+                folder_name=folder_name,
+            )
+            filed["target"] = target
+            filed["added"] = added
+            return _load_serialized_item(settings.db_path, user.id, media_id)
 
         try:
             item = await anyio.to_thread.run_sync(_process_upload)
@@ -384,9 +437,16 @@ async def upload_media(
                 detail=f"유효한 미디어 파일이 아닙니다: {detail}",
             ) from exc
 
+        target = filed.get("target")
+        added = filed.get("added", [])
         return JSONResponse(
             status_code=201,
-            content={"duplicate": False, "item": item},
+            content={
+                "duplicate": False,
+                "item": item,
+                "target_collection": target.as_dict() if target else None,
+                "added_to_collections": [c.as_dict() for c in added],
+            },
             headers=NO_STORE_HEADERS,
         )
     finally:

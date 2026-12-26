@@ -525,7 +525,9 @@
       });
     }
 
-    function trackUpload(file) {
+    // v0.2.6: target ({ collectionId } or { folderName }) is fixed when the file
+    // is queued, so navigating elsewhere mid-upload never changes its destination.
+    function trackUpload(file, target) {
       var id = "up-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6);
       var gen = uploadSessionGen;
       var owner = activeUploadUserId;
@@ -557,7 +559,7 @@
         notifyUploadItem({ id: id, name: file.name, status: entry.status, progress: pct, error: "" });
         renderTray();
         renderView();
-      });
+      }, target);
       var xhr = handle.xhr;
       activeUploadXhrs.add(xhr);
 

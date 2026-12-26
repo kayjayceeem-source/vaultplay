@@ -537,6 +537,7 @@
       if (edCropOverlay) edCropOverlay.hidden = !(isEditor && cropActive);
       if (cropAspectPill) cropAspectPill.hidden = !(isEditor && cropActive);
       overlay.classList.toggle("editing-mode", isEditor);
+      syncShortsNav();
       if (isEditor) {
         videoStage.classList.remove("ql-idle-hide");
         clearTimeout(idleTimer);
@@ -582,6 +583,7 @@
     }
 
     function setPhotoUiMode(isEditing) {
+      syncShortsNav();
       photoStage.querySelectorAll(".photo-view-only").forEach(function (el) { el.hidden = isEditing; });
       photoStage.querySelectorAll(".photo-edit-only").forEach(function (el) { el.hidden = !isEditing; });
       if (!isEditing && qlPhotoEditBtn) qlPhotoEditBtn.hidden = !currentPhotoMedia;
@@ -716,6 +718,8 @@
       if (photoMeta) photoMeta.textContent = (media.width && media.height) ? (media.width + "×" + media.height) : "사진";
       if (photoDownload) photoDownload.href = media.download_url || ("/api/media/" + encodeURIComponent(media.id) + "/download");
       setPhotoUiMode(mode === "photo-edit");
+      syncShortsNav();
+      playShortsAnim();
       photoImg.onload = function () {
         if (mode === "photo-edit" && photoCropActive) schedulePhotoCropRender();
       };
@@ -770,6 +774,8 @@
       }
       applyVideoEditTransform();
       setIdleAutoFade();
+      syncShortsNav();
+      playShortsAnim();
     }
 
     function updateQualityBtn() {
@@ -792,6 +798,7 @@
       videoStage.hidden = true;
       mode = null;
       currentMedia = null;
+      syncShortsNav();
       currentPhotoMedia = null;
       cropActive = false;
       photoCropActive = false;
@@ -808,6 +815,7 @@
       clearTimeout(idleTimer);
       resetZoom();
       mode = "floating";
+      syncShortsNav();
       floatingEditing = wasEditing;
 
       var vw = videoEl.videoWidth || currentMedia.width || 16;
@@ -878,6 +886,7 @@
       setVideoUiMode(wasEditing);
       applyVideoEditTransform();
       if (!wasEditing) setIdleAutoFade();
+      syncShortsNav();
     }
 
     (function bindFloatingDragResize() {
@@ -2079,6 +2088,273 @@
       }
     });
 
+
+
+    // ===== v0.2.6 floating mini-player mute + hover volume =====
+    var floatVolume = document.getElementById("qlFloatVolume");
+    var floatMuteBtn = document.getElementById("qlFloatMuteBtn");
+    var floatVolumeSlider = document.getElementById("qlFloatVolumeSlider");
+
+    function syncMuteUi() {
+      var muted = videoEl.muted || videoEl.volume === 0;
+      if (muteBtn) muteBtn.innerHTML = '<svg><use href="' + (muted ? "#i-mute" : "#i-vol") + '"/></svg>';
+      if (floatMuteBtn) {
+        floatMuteBtn.innerHTML = '<svg><use href="' + (muted ? "#i-mute" : "#i-vol") + '"/></svg>';
+        floatMuteBtn.setAttribute("aria-pressed", muted ? "true" : "false");
+        floatMuteBtn.title = muted ? "소리 켜기 (M)" : "음소거 (M)";
+      }
+      if (floatVolumeSlider) floatVolumeSlider.value = String(videoEl.muted ? 0 : videoEl.volume);
+    }
+
+    function syncFloatVolumeVisibility() {
+      if (!floatVolume) return;
+      var show = mode === "floating" && !floatingEditing && !overlay.hidden;
+      floatVolume.hidden = !show;
+      if (show) syncMuteUi();
+    }
+
+    if (floatMuteBtn) {
+      floatMuteBtn.addEventListener("click", function (e) {
+        e.stopPropagation();
+        if (videoEl.muted && videoEl.volume === 0) videoEl.volume = 1;
+        videoEl.muted = !videoEl.muted;
+        syncMuteUi();
+      });
+      floatMuteBtn.addEventListener("pointerdown", function (e) { e.stopPropagation(); });
+    }
+    if (floatVolumeSlider) {
+      floatVolumeSlider.addEventListener("input", function () {
+        var v = Number(floatVolumeSlider.value);
+        videoEl.volume = v;
+        videoEl.muted = v === 0;
+        syncMuteUi();
+      });
+      floatVolumeSlider.addEventListener("pointerdown", function (e) { e.stopPropagation(); });
+    }
+    if (floatVolume) floatVolume.addEventListener("pointerdown", function (e) { e.stopPropagation(); });
+    videoEl.addEventListener("volumechange", syncMuteUi);
+
+    // ===== v0.2.6 SIMILAR-VIDEO RANDOM SHORTS BAR (full player + floating mini-player) =====
+    // The compact ▲/▼ bar shows on every video. Down plays the
+    // next reel entry or fetches a random similar (aspect + length) video; Up walks back through
+    // the exact clips already watched this session.
+    var shortsNav = document.getElementById("qlShortsNav");
+    var shortsPrev = document.getElementById("qlShortsPrev");
+    var shortsNext = document.getElementById("qlShortsNext");
+    var SHORTS_COOLDOWN_MS = 280;
+    var SHORTS_DELTA_THRESHOLD = 20;
+    var shortsLastNavAt = 0;
+    var shortsWheelAccum = 0;
+    var shortsPendingAnim = 0;
+    var shortsHistory = [];
+    var shortsIdx = -1;
+    var shortsBusy = false;
+    var shortsInternalOpen = false;
+    var shortsSeq = 0;
+
+    // The bar shows on any video; the backend picks only same-aspect, similar-length ones.
+    function isVideoMedia(media) {
+      if (!media) return false;
+      return !(media.media_kind === "photo" || String(media.mime_type || "").indexOf("image/") === 0);
+    }
+
+    function shortsAvailable() {
+      if (overlay.hidden || !currentMedia) return false;
+      if (mode === "video") return isVideoMedia(currentMedia);
+      if (mode === "floating") return !floatingEditing && isVideoMedia(currentMedia);
+      return false; // edit modes, photos
+    }
+
+    function syncShortsNav() {
+      syncFloatVolumeVisibility();
+      if (!shortsNav) return;
+      var ok = shortsAvailable();
+      shortsNav.hidden = !ok;
+      if (!ok) return;
+      // A video opened from the grid (not by the bar) starts a fresh reel.
+      if (!shortsInternalOpen && (shortsIdx < 0 || !shortsHistory[shortsIdx] || shortsHistory[shortsIdx].id !== currentMedia.id)) {
+        shortsHistory = [currentMedia];
+        shortsIdx = 0;
+      }
+      shortsPrev.disabled = false;
+      shortsNext.disabled = false;
+      shortsSchedulePrefetch();
+    }
+
+    function playShortsAnim() {
+      var dir = shortsPendingAnim;
+      shortsPendingAnim = 0;
+      if (!dir) return;
+      var cls = dir > 0 ? "ql-shorts-anim-next" : "ql-shorts-anim-prev";
+      videoStage.classList.remove("ql-shorts-anim-next", "ql-shorts-anim-prev");
+      void videoStage.offsetWidth;
+      videoStage.classList.add(cls);
+      setTimeout(function () { videoStage.classList.remove(cls); }, 200);
+    }
+
+    /** Swap the playing video in floating mode without touching the mini-player box. */
+    function swapFloatingVideo(media) {
+      currentMedia = media;
+      useProxy = Boolean(media.has_proxy);
+      zoom = { scale: 1, tx: 0, ty: 0, dragging: false, startX: 0, startY: 0 };
+      if (floatTitle) floatTitle.textContent = media.title || "";
+      if (videoTitle) videoTitle.textContent = media.title || "";
+      if (videoDownload) videoDownload.href = media.download_url || ("/api/media/" + encodeURIComponent(media.id) + "/download");
+      updateQualityBtn();
+      var srcUrl = media.stream_url + (useProxy ? "?quality=proxy" : "?quality=original");
+      var keepRate = videoEl.playbackRate;
+      var keepVolume = videoEl.volume;
+      var keepMuted = videoEl.muted;
+      videoEl.src = srcUrl;
+      videoEl.playbackRate = keepRate;
+      videoEl.volume = keepVolume;
+      videoEl.muted = keepMuted;
+      videoEl.play().catch(function () {});
+      // Intentionally no applyFloatRect()/enterFloatingMode(): left/top/width/height stay as the user left them.
+    }
+
+    function shortsPlay(media, dir) {
+      shortsPendingAnim = dir;
+      shortsInternalOpen = true;
+      try {
+        if (mode === "floating") swapFloatingVideo(media);
+        else {
+          var keepRate = videoEl.playbackRate;
+          var keepVolume = videoEl.volume;
+          var keepMuted = videoEl.muted;
+          var keepSpeedIdx = speedIdx;
+          openVideo(media, {});
+          videoEl.playbackRate = keepRate;
+          videoEl.volume = keepVolume;
+          videoEl.muted = keepMuted;
+          speedIdx = keepSpeedIdx;
+          if (speedBtn) speedBtn.textContent = keepRate + "x";
+        }
+      } finally {
+        shortsInternalOpen = false;
+      }
+      syncShortsNav();
+      playShortsAnim();
+    }
+
+    function fetchRandomSimilar(excludeIds) {
+      var params = new URLSearchParams();
+      if (excludeIds.length) params.set("exclude_ids", excludeIds.slice(0, 100).join(","));
+      var cid = typeof hooks.getActiveCollectionId === "function" ? hooks.getActiveCollectionId() : null;
+      params.set("media_id", currentMedia.id);
+      var url = "/api/v1/media/random-similar?" + params.toString();
+      function get(u) {
+        return fetch(u, { credentials: "same-origin" }).then(function (r) {
+          if (r.status === 404) return { item: null };
+          if (!r.ok) throw new Error("random similar failed");
+          return r.json();
+        });
+      }
+      if (!cid) return get(url);
+      // Inside a collection, stay within it (folder-like behavior).
+      return get(url + "&collection_id=" + encodeURIComponent(cid));
+    }
+
+    // Prefetch one next random similar video so Down feels instant.
+    var shortsPrefetch = null; // { anchorId, promise, media }
+
+    function shortsPrefetchNext() {
+      if (!shortsAvailable() || !currentMedia) return;
+      if (shortsIdx < shortsHistory.length - 1) return; // next is already in history
+      var anchorId = currentMedia.id;
+      if (shortsPrefetch && shortsPrefetch.anchorId === anchorId) return;
+      var exclude = [anchorId];
+      shortsHistory.forEach(function (m) { if (exclude.indexOf(m.id) === -1) exclude.push(m.id); });
+      var entry = { anchorId: anchorId, media: null, done: false };
+      entry.promise = fetchRandomSimilar(exclude).then(function (res) {
+        entry.done = true;
+        entry.media = res && res.item ? res.item : null;
+        return entry.media;
+      }).catch(function () { entry.done = true; return null; });
+      shortsPrefetch = entry;
+    }
+
+    function shortsSchedulePrefetch() {
+      setTimeout(shortsPrefetchNext, 120);
+    }
+
+    function shortsStep(dir) {
+      if (!shortsAvailable() || shortsBusy) return;
+      if (dir > 0 && shortsIdx < shortsHistory.length - 1) {
+        shortsIdx += 1;
+        shortsPlay(shortsHistory[shortsIdx], dir);
+        shortsSchedulePrefetch();
+        return;
+      }
+      if (dir > 0 && shortsPrefetch && shortsPrefetch.anchorId === currentMedia.id && shortsPrefetch.done && shortsPrefetch.media) {
+        var ready = shortsPrefetch.media;
+        shortsPrefetch = null;
+        shortsHistory.push(ready);
+        shortsIdx = shortsHistory.length - 1;
+        shortsPlay(ready, dir);
+        shortsSchedulePrefetch();
+        return;
+      }
+      if (dir < 0 && shortsIdx > 0) {
+        shortsIdx -= 1;
+        shortsPlay(shortsHistory[shortsIdx], dir);
+        shortsSchedulePrefetch();
+        return;
+      }
+      var seq = ++shortsSeq;
+      var anchorId = currentMedia.id;
+      var exclude = [anchorId];
+      shortsHistory.forEach(function (m) { if (exclude.indexOf(m.id) === -1) exclude.push(m.id); });
+      shortsBusy = true;
+      fetchRandomSimilar(exclude).then(function (res) {
+        shortsBusy = false;
+        if (seq !== shortsSeq || !shortsAvailable() || !currentMedia || currentMedia.id !== anchorId) return;
+        var media = res && res.item;
+        if (!media) {
+          if (typeof hooks.onToast === "function") hooks.onToast("비슷한 비율·길이의 다른 영상이 없습니다");
+          return;
+        }
+        if (dir > 0) {
+          shortsHistory.push(media);
+          shortsIdx = shortsHistory.length - 1;
+        } else {
+          shortsHistory.unshift(media);
+          shortsIdx = 0;
+        }
+        shortsPlay(media, dir);
+        shortsSchedulePrefetch();
+      }).catch(function () { shortsBusy = false; });
+    }
+
+    if (shortsPrev) shortsPrev.addEventListener("click", function (e) { e.stopPropagation(); shortsStep(-1); });
+    if (shortsNext) shortsNext.addEventListener("click", function (e) { e.stopPropagation(); shortsStep(1); });
+
+    // Wheel switches videos ONLY while the pointer is over the bar.
+    if (shortsNav) {
+      shortsNav.addEventListener("wheel", function (e) {
+        if (!shortsAvailable()) return;
+        e.preventDefault();
+        e.stopPropagation();
+        var now = performance.now();
+        if (now - shortsLastNavAt < SHORTS_COOLDOWN_MS) {
+          shortsWheelAccum = 0;
+          return;
+        }
+        var d = e.deltaY;
+        if (e.deltaMode === 1) d *= 16;
+        if ((d > 0) !== (shortsWheelAccum > 0)) shortsWheelAccum = 0;
+        shortsWheelAccum += d;
+        if (Math.abs(shortsWheelAccum) < SHORTS_DELTA_THRESHOLD) return;
+        var dir = shortsWheelAccum > 0 ? 1 : -1;
+        shortsWheelAccum = 0;
+        shortsLastNavAt = now;
+        shortsStep(dir);
+      }, { passive: false });
+      // Keep bar clicks/drags from starting mini-player drags or toggling playback.
+      shortsNav.addEventListener("pointerdown", function (e) { e.stopPropagation(); });
+      shortsNav.addEventListener("dblclick", function (e) { e.stopPropagation(); });
+    }
+
     document.addEventListener("keydown", function (e) {
       if (!mode || mode === "floating") return;
       var tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : "";
@@ -2094,6 +2370,11 @@
         }
         if (mode === "editor" || mode === "photo-edit") minimizeCurrentEdit();
         else closeCompletely();
+        return;
+      }
+      if (shortsAvailable() && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+        e.preventDefault();
+        shortsStep(e.key === "ArrowUp" ? -1 : 1);
         return;
       }
       if (mode === "photo") {
