@@ -176,6 +176,7 @@
     }
 
     function renderTray() {
+      if (trayEl) trayEl.hidden = true; return;
       if (!trayEl) return;
       var items = allJobs().filter(function (it) {
         return it.kind !== "draft" && !dismissedTrayIds.has(it.id);
@@ -235,6 +236,9 @@
 
       if (typeof hooks.onCountChange === "function") {
         hooks.onCountChange(filtered.length);
+      }
+      if (typeof hooks.onJobsChanged === "function") {
+        hooks.onJobsChanged(items);
       }
 
       viewList.textContent = "";
@@ -511,6 +515,9 @@
         sortTs: Date.now(),
       };
       uploads.set(id, entry);
+      if (typeof hooks.onUploadItem === "function") {
+        hooks.onUploadItem({ id: id, name: file.name, status: "uploading", progress: 0, error: "" });
+      }
       renderTray();
       renderView();
 
@@ -518,6 +525,9 @@
       return window.VP_API.uploadMedia(file, function (pct) {
         entry.progress = pct;
         if (pct >= 100) entry.status = "encrypting";
+        if (typeof hooks.onUploadItem === "function") {
+          hooks.onUploadItem({ id: id, name: file.name, status: entry.status, progress: pct, error: "" });
+        }
         renderTray();
         renderView();
       }).then(function (res) {
@@ -526,6 +536,9 @@
         entry.mediaId = res.media ? res.media.id : (res.id || null);
         entry.updatedAt = new Date().toISOString();
         entry.durationMs = Date.now() - startMs;
+        if (typeof hooks.onUploadItem === "function") {
+          hooks.onUploadItem({ id: id, name: file.name, status: entry.status, progress: 100, error: "" });
+        }
         renderTray();
         renderView();
         if (typeof hooks.onUploadDone === "function") hooks.onUploadDone(res);
@@ -534,6 +547,9 @@
         entry.error = err.message || "업로드 실패";
         entry.updatedAt = new Date().toISOString();
         entry.durationMs = Date.now() - startMs;
+        if (typeof hooks.onUploadItem === "function") {
+          hooks.onUploadItem({ id: id, name: file.name, status: "failed", progress: 100, error: entry.error });
+        }
         renderTray();
         renderView();
       });
@@ -580,6 +596,29 @@
       syncEditJobs: syncEditJobs,
       onJobCreated: function (job) { upsertEditJob(job); ensureSse(); },
       trackUpload: trackUpload,
+      recordRejectedUpload: function (file, reason) {
+        var id = "up-rej-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6);
+        var entry = {
+          id: id,
+          kind: "upload",
+          title: (file && file.name) || "알 수 없는 파일",
+          status: "failed",
+          progress: 100,
+          error: reason || "미디어 파일이 아닙니다 (영상·사진만 가능)",
+          summary: "지원하지 않는 파일 형식",
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+          durationMs: 0,
+          mediaId: null,
+          sortTs: Date.now(),
+        };
+        uploads.set(id, entry);
+        if (typeof hooks.onUploadItem === "function") {
+          hooks.onUploadItem({ id: id, name: entry.title, status: "failed", progress: 100, error: entry.error });
+        }
+        renderTray();
+        renderView();
+      },
       addDraft: addDraft,
       removeDraft: removeDraft,
       getDrafts: getDrafts,

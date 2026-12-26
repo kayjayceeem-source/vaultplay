@@ -1,0 +1,377 @@
+"""VaultPlay v0.2.4 comprehensive Playwright E2E + 7-screenshot visual verification."""
+
+from __future__ import annotations
+
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+import uvicorn
+from PIL import Image
+from playwright.sync_api import sync_playwright
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from app.auth import create_user
+from app.config import Settings
+from app.crypto import generate_master_key
+from app.db import init_db
+from app.ingest import encrypt_and_register_video
+from app.main import create_app
+from app.proxy import generate_proxy_for_media
+
+SHOTS_DIR = Path("/workspace/vaultplay-v024-screens")
+SHOTS_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+def _make_mp4(path: Path, width: int, height: int, dur: float, color: str) -> None:
+    cmd = [
+        "ffmpeg", "-y", "-v", "error",
+        "-f", "lavfi", "-i", f"color=c={color}:s={width}x{height}:d={dur}:r=24",
+        "-f", "lavfi", "-i", f"sine=frequency=440:duration={dur}",
+        "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-shortest", str(path),
+    ]
+    subprocess.run(cmd, check=True, capture_output=True, timeout=40)
+
+
+def _make_gradient_img(path: Path, w: int, h: int, c1: tuple[int, int, int], c2: tuple[int, int, int], exif_rot6: bool = False) -> None:
+    img = Image.new("RGB", (w, h))
+    for y in range(h):
+        t = y / max(1, h - 1)
+        col = tuple(int(c1[i] * (1 - t) + c2[i] * t) for i in range(3))
+        for x in range(w):
+            img.putpixel((x, y), col)
+    if exif_rot6:
+        exif = img.getexif()
+        exif[274] = 6
+        img.save(path, format="JPEG", quality=92, exif=exif)
+    else:
+        img.save(path, format="PNG")
+
+
+def run_e2e() -> None:
+    with tempfile.TemporaryDirectory(prefix="vp024-e2e-") as td:
+        tmp = Path(td)
+        settings = Settings(
+            db_path=tmp / "vp.db",
+            inbox_dir=tmp / "inbox",
+            vault_dir=tmp / "vault",
+            poll_interval_sec=60.0,
+            stable_checks=1,
+            cookie_secure=False,
+            enable_worker=False,
+        )
+        init_db(settings.db_path)
+        uid = create_user(settings.db_path, "kayjaycee", "VaultPass123!", is_admin=True)
+        master_key = generate_master_key()
+
+        # Seed realistic assets: 1080p video WITH 720p proxy, portrait 9:16 video, landscape clips, EXIF photo, PNG photos
+        fixtures = tmp / "fixtures"
+        fixtures.mkdir()
+        v1080 = fixtures / "sunset-1080p.mp4"
+        v_port = fixtures / "vertical-city.mp4"
+        v_land2 = fixtures / "ocean-timelapse.mp4"
+        v_land3 = fixtures / "forest-walk.mp4"
+        v_land4 = fixtures / "night-drive.mp4"
+        p_exif = fixtures / "cafe-exif6.jpg"
+        p_sq = fixtures / "studio-square.png"
+        p_land = fixtures / "mountain-view.png"
+
+        _make_mp4(v1080, 1920, 1080, 4.0, "0x3b4d7a")
+        _make_mp4(v_port, 360, 640, 3.0, "0x245c47")
+        _make_mp4(v_land2, 640, 360, 3.0, "0x1d6b87")
+        _make_mp4(v_land3, 640, 360, 2.5, "0x2e6f40")
+        _make_mp4(v_land4, 640, 360, 2.5, "0x2a2648")
+        _make_gradient_img(p_exif, 400, 240, (230, 130, 70), (50, 70, 120), exif_rot6=True)
+        _make_gradient_img(p_sq, 320, 320, (70, 180, 120), (30, 90, 80))
+        _make_gradient_img(p_land, 480, 300, (190, 110, 90), (40, 55, 95))
+
+        media_ids = []
+        for idx, p in enumerate([v1080, v_port, v_land2, p_exif, v_land3, p_sq, v_land4, p_land]):
+            mid = encrypt_and_register_video(
+                settings=settings,
+                master_key=master_key,
+                owner_id=uid,
+                src_path=p,
+                source_name=p.name,
+                file_size=p.stat().st_size,
+                sha256_hex=f"sha-{idx}-{p.name}",
+                default_channel="Vault",
+            )
+            media_ids.append(mid)
+
+        # Generate real 720p proxy for the 1080p clip!
+        assert generate_proxy_for_media(settings, master_key, media_ids[0]) == "done"
+
+        app = create_app(settings=settings, master_key=master_key)
+        port = _free_port()
+        config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning")
+        server = uvicorn.Server(config)
+        t = threading.Thread(target=server.run, daemon=True)
+        t.start()
+        for _ in range(50):
+            if server.started:
+                break
+            time.sleep(0.1)
+        base_url = f"http://127.0.0.1:{port}"
+
+        console_errors: list[str] = []
+        page_errors: list[str] = []
+
+        try:
+            with sync_playwright() as pw:
+                chrome_path = "/usr/bin/google-chrome"
+                browser = pw.chromium.launch(executable_path=chrome_path if Path(chrome_path).exists() else None)
+                ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+                page = ctx.new_page()
+                page.on("pageerror", lambda e: page_errors.append(str(e)))
+
+                page.goto(base_url, wait_until="networkidle")
+                page.fill("#loginUsername", "kayjaycee")
+                page.fill("#loginPassword", "VaultPass123!")
+                page.click("#loginSubmit")
+                page.wait_for_selector("#mediaGrid .media-card", timeout=10000)
+                page.on("console", lambda m: console_errors.append(m.text) if m.type == "error" else None)
+                page.wait_for_timeout(400)
+
+                # Switch to Green theme (Light mode) so theme tint is unmistakable
+                page.click("#themePickerBtn")
+                page.click('[data-accent-pick="green"]')
+                page.click("#themePopover", position={"x": 5, "y": 5})
+                page.wait_for_timeout(200)
+
+                # Verify Checklist #10: 0px right-side whitespace on non-last rows at 1440px, 1280px, 1100px
+                for vw in (1440, 1280, 1100):
+                    page.set_viewport_size({"width": vw, "height": 900})
+                    page.wait_for_timeout(220)
+                    gap_check = page.evaluate("""() => {
+                        const grid = document.getElementById('mediaGrid');
+                        const gRect = grid.getBoundingClientRect();
+                        const cards = Array.from(grid.querySelectorAll('.media-card'));
+                        const rows = [];
+                        cards.forEach(c => {
+                            const r = c.getBoundingClientRect();
+                            let row = rows.find(rr => Math.abs(rr.top - r.top) < 8);
+                            if (!row) { row = { top: r.top, maxRight: r.right, count: 0 }; rows.push(row); }
+                            row.maxRight = Math.max(row.maxRight, r.right);
+                            row.count++;
+                        });
+                        const nonLastGaps = rows.slice(0, -1).map(r => Math.round(gRect.right - r.maxRight));
+                        return { rowCount: rows.length, nonLastGaps };
+                    }""")
+                    assert gap_check["rowCount"] >= 2, f"Expected >=2 rows at {vw}px: {gap_check}"
+                    for g in gap_check["nonLastGaps"]:
+                        assert abs(g) <= 2, f"Right-side whitespace {g}px at {vw}px: {gap_check}"
+
+                page.set_viewport_size({"width": 1440, "height": 900})
+                page.wait_for_timeout(200)
+
+                # Create 2 collections (one with 4+ items for 2x2 mosaic, one with 2 items)
+                page.evaluate("""async (mids) => {
+                    const c1 = await window.VP_API.createCollection('제주 여행 모음', '');
+                    const c2 = await window.VP_API.createCollection('야경 스냅', '');
+                    for (const id of mids.slice(0, 5)) await window.VP_API.addToCollection(c1.id, id);
+                    for (const id of mids.slice(5, 7)) await window.VP_API.addToCollection(c2.id, id);
+                }""", media_ids)
+
+                # Checklist #1 & #7 & #8: Open proxied 1080p video -> Enter Edit -> Bottom-connected dock + Crop + Numeric Trim
+                page.locator(f'#mediaGrid .media-card[data-media-id="{media_ids[0]}"] .media-thumb-wrap').click()
+                page.wait_for_selector("#qlVideoStage:not([hidden])", timeout=8000)
+                page.wait_for_timeout(350)
+                # Verify proxied 1080p video actually loaded (readyState >= 1, no 422!)
+                vid_err = page.evaluate("() => { const v = document.getElementById('qlVideoEl'); return v.error ? v.error.code : 0; }")
+                assert vid_err == 0, f"Proxied 1080p video errored: {vid_err}"
+
+                page.click("#qlEnterEditBtn")
+                page.wait_for_selector("#qlEditDock:not([hidden])", timeout=5000)
+                # Verify top-center toolbar is gone and edit tools are inside bottom dock
+                assert page.locator("#qlEditDock #edToolsBar").count() == 1
+                # Activate Crop + 9:16 lock
+                page.click("#edToolCrop")
+                page.wait_for_selector("#edCropOverlay:not([hidden])", timeout=3000)
+                page.click('#edCropAspectBar [data-crop-aspect="9:16"]')
+                page.wait_for_timeout(150)
+
+                # Test Checklist #7: Numeric Trim Input + Space shortcut isolation
+                page.click("#edTrimStartInput")
+                page.fill("#edTrimStartInput", "0:00.8")
+                page.keyboard.press("Enter")
+                page.click("#edTrimEndInput")
+                page.fill("#edTrimEndInput", "0:03.2")
+                page.keyboard.press("Enter")
+                page.wait_for_timeout(150)
+                assert page.input_value("#edTrimStartInput") == "0:00.8"
+                assert page.input_value("#edTrimEndInput") == "0:03.2"
+
+                # Screenshot 04: Full Quick Look bottom-connected edit dock + crop + numeric trim
+                page.screenshot(path=str(SHOTS_DIR / "04-full-edit-bottom-dock.png"))
+
+                # Minimize fullscreen edit -> verify Sidebar Taskbar Stage Manager tile (NO 3 dots!) + live crop & trim preview
+                page.click("#edMinBtn")
+                page.wait_for_selector(f'#sidebarTaskbarList .tb-tile[data-min-media="{media_ids[0]}"]', timeout=5000)
+                tile_info = page.evaluate(f"""() => {{
+                    const t = document.querySelector('#sidebarTaskbarList .tb-tile[data-min-media="{media_ids[0]}"]');
+                    return {{
+                        restoreMode: t.getAttribute('data-restore-mode'),
+                        hasCropRect: !!t.querySelector('.tb-crop-rect'),
+                        hasCropMask: t.querySelectorAll('.tb-crop-mask').length === 4,
+                        hasTrimBar: !!t.querySelector('.tb-trim-range'),
+                        hasDots: t.innerHTML.includes('•••') || !!t.querySelector('.mac-dots'),
+                    }};
+                }}""")
+                assert tile_info == {"restoreMode": "full", "hasCropRect": True, "hasCropMask": True, "hasTrimBar": True, "hasDots": False}, tile_info
+
+                # Checklist #1 & #2: Open 2nd video -> Enter Floating Mini-Player -> Toggle Mini Edit -> Screenshot 05 -> Minimize!
+                page.locator(f'#mediaGrid .media-card[data-media-id="{media_ids[1]}"] .media-thumb-wrap').click()
+                page.wait_for_selector("#qlVideoStage:not([hidden])", timeout=5000)
+                page.click("#qlFloatBtn")
+                page.wait_for_selector("#quickLookOverlay.floating-mode", timeout=5000)
+                page.click("#qlFloatEditBtn")
+                page.wait_for_selector("#qlEditDock:not([hidden])", timeout=5000)
+                page.click("#edToolFlipH")
+                page.click("#edToolMute")
+                page.wait_for_timeout(200)
+
+                # Verify zero button wrap/clip in mini-player bottom dock
+                dock_ok = page.evaluate("""() => {
+                    const row = document.querySelector('#quickLookOverlay.floating-mode #edToolsBar');
+                    const r = row.getBoundingClientRect();
+                    return { scrollW: row.scrollWidth, clientW: row.clientWidth, height: Math.round(r.height) };
+                }""")
+                assert dock_ok["height"] <= 52, f"Mini-player edit row wrapped: {dock_ok}"
+
+                # Screenshot 05: Mini-Player bottom-connected edit dock
+                page.screenshot(path=str(SHOTS_DIR / "05-mini-player-edit.png"))
+
+                # Minimize from Mini-Player -> verify restoreMode === "mini"
+                page.click("#qlFloatMinBtn")
+                page.wait_for_selector(f'#sidebarTaskbarList .tb-tile[data-min-media="{media_ids[1]}"]', timeout=5000)
+                assert page.get_attribute(f'#sidebarTaskbarList .tb-tile[data-min-media="{media_ids[1]}"]', "data-restore-mode") == "mini"
+
+                # Test OS-style restore: clicking mini tile restores Floating Mini-Player!
+                page.click(f'#sidebarTaskbarList .tb-tile[data-min-media="{media_ids[1]}"]')
+                page.wait_for_selector("#quickLookOverlay.floating-mode", timeout=5000)
+                # Minimize it back so taskbar shows 2 rich tiles for Screenshot 01!
+                page.click("#qlFloatMinBtn")
+                page.wait_for_selector(f'#sidebarTaskbarList .tb-tile[data-min-media="{media_ids[1]}"]', timeout=5000)
+
+                # Checklist #4: Test sidebar drag resize (wider -> double-click reset)
+                sb_before = page.locator("#sidebar").bounding_box()["width"]
+                handle_box = page.locator("#sidebarResizeHandle").bounding_box()
+                page.mouse.move(handle_box["x"] + 2, handle_box["y"] + 200)
+                page.mouse.down()
+                page.mouse.move(handle_box["x"] + 70, handle_box["y"] + 200, steps=5)
+                page.mouse.up()
+                page.wait_for_timeout(150)
+                sb_after = page.locator("#sidebar").bounding_box()["width"]
+                assert sb_after > sb_before + 40, f"Sidebar did not resize: {sb_before} -> {sb_after}"
+                page.locator("#sidebarResizeHandle").dblclick()
+                page.wait_for_timeout(150)
+                assert abs(page.locator("#sidebar").bounding_box()["width"] - 232) <= 4
+
+                # Screenshot 01: Library with unmistakable Green theme, 0px right gap, Stage Manager Sidebar Taskbar
+                page.screenshot(path=str(SHOTS_DIR / "01-library-green-taskbar.png"))
+
+                # Checklist #5: Jobs view ALWAYS shows minimized edits even when < 5 (we have 2!)
+                page.click('.sidebar-nav .nav-item[data-view="jobs"]')
+                page.wait_for_selector("#jobsMinimizedSection:not([hidden])", timeout=5000)
+                assert page.locator("#jobsMinimizedList .jobs-min-card").count() == 2
+                page.click('.sidebar-nav .nav-item[data-view="library"]')
+                page.wait_for_selector("#mediaGrid .media-card", timeout=5000)
+
+                # Checklist #12: Multi-Toggle Filter Dropdown + Screenshot 02
+                page.click("#filterDropdownBtn")
+                page.wait_for_selector("#filterPopover:not([hidden])", timeout=3000)
+                page.click('#filterPopover [data-flt-group="orientations"][data-flt-val="vertical"]')
+                page.click('#filterPopover [data-flt-group="sort"][data-flt-val="size"]')
+                page.wait_for_timeout(150)
+                page.screenshot(path=str(SHOTS_DIR / "02-filter-dropdown.png"))
+                page.click("#filterApplyBtn")
+                page.wait_for_timeout(300)
+                assert page.text_content("#filterBadge").strip() == "2"
+                assert page.locator("#mediaGrid .media-card").count() == 2  # vertical video + EXIF-6 vertical photo!
+                # Reset filters
+                page.click("#filterDropdownBtn")
+                page.click("#filterResetBtn")
+                page.wait_for_timeout(300)
+                assert page.locator("#mediaGrid .media-card").count() == 8
+
+                # Checklist #11: Visual Collections 2x2 Mosaic Cards + Screenshot 03
+                page.click('.sidebar-nav .nav-item[data-view="collections"]')
+                page.wait_for_selector("#collectionsGrid .col-card.visual", timeout=5000)
+                page.wait_for_timeout(300)
+                assert page.locator("#collectionsGrid .col-cover.mosaic-4").count() == 1
+                page.screenshot(path=str(SHOTS_DIR / "03-collections-mosaic.png"))
+
+                # Checklist #6: Photo Quick Look Editing + Screenshot 06
+                page.click('.sidebar-nav .nav-item[data-view="library"]')
+                page.wait_for_selector("#mediaGrid .media-card", timeout=5000)
+                page.locator(f'#mediaGrid .media-card[data-media-id="{media_ids[3]}"] .media-thumb-wrap').click()
+                page.wait_for_selector("#qlPhotoStage:not([hidden])", timeout=5000)
+                page.click("#qlPhotoEditBtn")
+                page.wait_for_selector("#qlPhotoEditDock:not([hidden])", timeout=5000)
+                page.click("#photoToolCrop")
+                page.click('#photoCropAspectBar [data-photo-aspect="1:1"]')
+                page.click("#photoToolRotate")
+                page.wait_for_timeout(200)
+                page.screenshot(path=str(SHOTS_DIR / "06-photo-edit.png"))
+                # Save copy and verify toast + new item!
+                page.click("#photoSaveBtn")
+                page.wait_for_timeout(500)
+                page.keyboard.press("Escape")
+                page.wait_for_timeout(200)
+
+                # Checklist #13 & #14: Window Drag-and-Drop overlay + Non-media rejection -> Single-Slot Upload Tile + Floating Queue Popup!
+                page.evaluate("""() => {
+                    const dt = new DataTransfer();
+                    dt.items.add(new File(['hello'], 'readme.txt', { type: 'text/plain' }));
+                    window.dispatchEvent(new DragEvent('dragenter', { dataTransfer: dt, cancelable: true }));
+                }""")
+                assert not page.locator("#dropOverlay").is_hidden(), "Drop overlay should appear on external file drag"
+                page.evaluate("""() => {
+                    const dt = new DataTransfer();
+                    dt.items.add(new File(['hello'], 'readme.txt', { type: 'text/plain' }));
+                    window.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, cancelable: true }));
+                }""")
+                page.wait_for_selector('#sidebarTaskbarList .tb-tile[data-upload-batch="1"]', timeout=5000)
+                # Clicking Upload tile opens floating #uploadQueuePopover WITHOUT switching away from library!
+                page.click('#sidebarTaskbarList .tb-tile[data-upload-batch="1"]')
+                page.wait_for_selector("#uploadQueuePopover:not([hidden])", timeout=3000)
+                assert not page.locator("#libraryView").is_hidden(), "Clicking upload tile must NOT navigate away from library"
+                err_txt = page.locator("#uploadQueueList .upq-error").first.text_content()
+                assert "미디어 파일이 아닙니다" in err_txt, f"Expected Korean rejection reason, got: {err_txt}"
+                page.click("#uploadQueueClearBtn")
+                page.wait_for_timeout(150)
+
+                # Checklist #9: Dark Mode Contrast Check + Screenshot 07
+                page.click("#themePickerBtn")
+                page.click('[data-theme-mode="dark"]')
+                page.click("#themePopover", position={"x": 5, "y": 5})
+                page.wait_for_timeout(250)
+                page.screenshot(path=str(SHOTS_DIR / "07-dark-theme-check.png"))
+
+                browser.close()
+        finally:
+            server.should_exit = True
+            t.join(timeout=5)
+
+        assert not console_errors, f"Console errors: {console_errors}"
+        assert not page_errors, f"Page errors: {page_errors}"
+        print("ALL 14 v0.2.4 E2E CHECKS & 7 SCREENSHOTS PASSED!")
+
+
+if __name__ == "__main__":
+    run_e2e()

@@ -27,7 +27,9 @@ from .db import db_conn
 
 logger = logging.getLogger("vaultplay.ingest")
 
-ALLOWED_EXTS = frozenset({".mp4", ".mkv", ".webm", ".mov", ".m4v"})
+VIDEO_EXTS = frozenset({".mp4", ".mkv", ".webm", ".mov", ".m4v"})
+IMAGE_EXTS = frozenset({".jpg", ".jpeg", ".png", ".webp"})
+ALLOWED_EXTS = VIDEO_EXTS | IMAGE_EXTS
 IGNORED_SUFFIXES = (".part", ".ytdl", ".temp", ".tmp", ".aria2", ".crdownload")
 
 MIME_BY_EXT = {
@@ -36,7 +38,15 @@ MIME_BY_EXT = {
     ".webm": "video/webm",
     ".mov": "video/quicktime",
     ".mkv": "video/x-matroska",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
 }
+
+
+def is_image_ext(ext: str) -> bool:
+    return ext.lower() in IMAGE_EXTS
 
 _AV1_DECODER_LOCK = threading.Lock()
 _AV1_DECODER_NAME: str | None = None
@@ -473,6 +483,20 @@ def encrypt_and_register_video(
     job_id: str | None = None,
 ) -> str:
     """Probe, generate thumb/preview, LFMEv2-encrypt all 3 assets, and commit media_items."""
+    ext = Path(source_name).suffix.lower()
+    if is_image_ext(ext):
+        return _encrypt_and_register_image(
+            settings=settings,
+            master_key=master_key,
+            owner_id=owner_id,
+            src_path=src_path,
+            source_name=source_name,
+            file_size=file_size,
+            sha256_hex=sha256_hex,
+            default_channel=default_channel,
+            job_id=job_id,
+        )
+
     written_assets: list[Path] = []
     try:
         probe = probe_video(src_path)
@@ -578,6 +602,81 @@ def encrypt_and_register_video(
                 pass
         raise
 
+
+
+def _encrypt_and_register_image(
+    *,
+    settings: Settings,
+    master_key: bytes,
+    owner_id: int,
+    src_path: Path,
+    source_name: str,
+    file_size: int,
+    sha256_hex: str,
+    default_channel: str = "Direct Upload",
+    job_id: str | None = None,
+) -> str:
+    """EXIF-safe probe, JPEG thumb, LFMEv2-encrypt, and register a photo item."""
+    from .config import ensure_tmp_dir
+    from .photo_edit import probe_and_thumb_photo
+
+    written_assets: list[Path] = []
+    try:
+        media_id = uuid.uuid4().hex
+        video_asset_id = f"vid_{uuid.uuid4().hex}"
+        thumb_asset_id = f"thb_{uuid.uuid4().hex}"
+        vault_dir = settings.vault_dir
+        vault_dir.mkdir(parents=True, exist_ok=True)
+        asset_dst = asset_path(vault_dir, video_asset_id)
+        thumb_dst = asset_path(vault_dir, thumb_asset_id)
+
+        tmp_base = ensure_tmp_dir(settings)
+        with tempfile.TemporaryDirectory(prefix="vp-img-", dir=str(tmp_base)) as tmpdir:
+            os.chmod(tmpdir, 0o700)
+            thumb_tmp = Path(tmpdir) / "thumb.jpg"
+            probe = probe_and_thumb_photo(src_path, thumb_tmp)
+            encrypt_file(src_path, asset_dst, master_key, owner_id, video_asset_id)
+            written_assets.append(asset_dst)
+            if thumb_tmp.exists() and thumb_tmp.stat().st_size > 0:
+                encrypt_file(thumb_tmp, thumb_dst, master_key, owner_id, thumb_asset_id)
+                written_assets.append(thumb_dst)
+            else:
+                thumb_asset_id = ""
+
+        title, channel = _parse_title_and_channel(source_name, default_channel=default_channel)
+        mime_type = MIME_BY_EXT.get(Path(source_name).suffix.lower(), "image/jpeg")
+        done_at = utc_now_iso()
+
+        with db_conn(settings.db_path) as con:
+            con.execute(
+                "INSERT INTO media_items "
+                "(id, owner_id, title, channel, description, duration_sec, width, height, "
+                " fps, codec, mime_type, plain_size, video_asset_id, thumb_asset_id, "
+                " preview_asset_id, source_name, source_sha256, parent_media_id, deleted_at, "
+                " favorite, created_at, ingested_at, preview_summary) "
+                "VALUES (?, ?, ?, ?, '', 0.0, ?, ?, 0.0, ?, ?, ?, ?, ?, '', ?, ?, NULL, NULL, 0, ?, ?, 0)",
+                (
+                    media_id, owner_id, title, channel,
+                    probe.width, probe.height,
+                    probe.codec, mime_type, file_size,
+                    video_asset_id, thumb_asset_id,
+                    source_name, sha256_hex, done_at, done_at,
+                ),
+            )
+            if job_id is not None:
+                con.execute(
+                    "UPDATE ingest_jobs SET status = 'done', media_id = ?, error = '', updated_at = ? "
+                    "WHERE id = ?",
+                    (media_id, done_at, job_id),
+                )
+        return media_id
+    except Exception:
+        for p in written_assets:
+            try:
+                p.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
 
 class IngestWorker:
     """Concurrent background worker watching inbox_dir for completed MeTube downloads."""

@@ -25,10 +25,10 @@ def _register(vp_env, path: Path) -> str:
 
 
 def test_version_and_nvenc_probe_dimensions(vp_env):
-    assert __version__ == "0.2.3.1"
+    assert __version__ == (Path(__file__).resolve().parent.parent / "VERSION").read_text().strip()
     r = vp_env["client"].get("/healthz")
     assert r.status_code == 200
-    assert r.json()["version"] == "0.2.3.1"
+    assert r.json()["version"] == __version__
 
     # NVENC rejects tiny frames (<145px like 64x64); probe must be >= 256x256
     assert NVENC_PROBE_WIDTH >= 256
@@ -106,7 +106,7 @@ def test_v023_frontend_invariants(vp_env):
     assert "이어보기" not in html
     # No inline <script> (strict CSP) and theme-init.js loads before first paint
     assert "<script>" not in html
-    assert "/static/theme-init.js?v=0.2.3.1-" in html
+    assert f"/static/theme-init.js?v={__version__}-" in html
     # No floating X close button or playback minimize button on Quick Look sheet
     assert "qlVideoMinBtn" not in html
     assert "qlCloseBtn" not in html

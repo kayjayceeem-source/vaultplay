@@ -269,7 +269,7 @@ class ProxyWorker:
     def _claim_next(self) -> str | None:
         with self._lock, db_conn(self.settings.db_path) as con:
             rows = con.execute(
-                "SELECT id FROM media_items WHERE proxy_relpath IS NULL AND deleted_at IS NULL "
+                "SELECT id FROM media_items WHERE proxy_relpath IS NULL AND deleted_at IS NULL AND mime_type NOT LIKE 'image/%' "
                 "ORDER BY ingested_at DESC LIMIT 200"
             ).fetchall()
             for r in rows:

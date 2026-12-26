@@ -26,6 +26,32 @@
     return m + ":" + String(r).padStart(2, "0");
   }
 
+  function fmtSecPrecise(sec) {
+    var v = Math.max(0, Number(sec) || 0);
+    var m = Math.floor(v / 60);
+    var r = v - m * 60;
+    var rStr = (Math.abs(r - Math.round(r)) < 0.05) ? String(Math.round(r)).padStart(2, "0") : r.toFixed(1).padStart(4, "0");
+    return m + ":" + rStr;
+  }
+
+  function parseTimeStr(raw) {
+    var s = String(raw || "").trim();
+    if (!s) return NaN;
+    if (/^\d+(?:\.\d+)?$/.test(s)) return parseFloat(s);
+    var parts = s.split(":");
+    if (parts.length === 2) {
+      var m = parseFloat(parts[0]);
+      var sec = parseFloat(parts[1]);
+      if (isFinite(m) && isFinite(sec) && m >= 0 && sec >= 0) return m * 60 + sec;
+    } else if (parts.length === 3) {
+      var h = parseFloat(parts[0]);
+      var m3 = parseFloat(parts[1]);
+      var s3 = parseFloat(parts[2]);
+      if (isFinite(h) && isFinite(m3) && isFinite(s3) && h >= 0 && m3 >= 0 && s3 >= 0) return h * 3600 + m3 * 60 + s3;
+    }
+    return NaN;
+  }
+
   function clamp(v, lo, hi) {
     return Math.max(lo, Math.min(hi, v));
   }
@@ -175,7 +201,31 @@
     var edToolUndo = document.getElementById("edToolUndo");
     var edToolReset = document.getElementById("edToolReset");
     var edQualityBtn = document.getElementById("edQualityBtn");
-    var edSaveModeBtn = document.getElementById("edSaveModeBtn");
+    var edSaveOverwriteBtn = document.getElementById("edSaveOverwriteBtn");
+    var edSaveCopyBtn = document.getElementById("edSaveCopyBtn");
+    var edTrimStartInput = document.getElementById("edTrimStartInput");
+    var edTrimEndInput = document.getElementById("edTrimEndInput");
+    var qlFloatEditBtn = document.getElementById("qlFloatEditBtn");
+    var qlFloatMinBtn = document.getElementById("qlFloatMinBtn");
+    var qlEditDock = document.getElementById("qlEditDock");
+    var cropAspectPill = document.getElementById("edCropAspectBar");
+
+    // Photo Edit DOM refs
+    var qlPhotoEditBtn = document.getElementById("qlPhotoEditBtn");
+    var photoEdBackBtn = document.getElementById("photoEdBackBtn");
+    var photoEdMinBtn = document.getElementById("photoEdMinBtn");
+    var photoCropOverlay = document.getElementById("photoCropOverlay");
+    var photoCropBox = document.getElementById("photoCropBox");
+    var photoCropAspectBar = document.getElementById("photoCropAspectBar");
+    var photoToolCrop = document.getElementById("photoToolCrop");
+    var photoToolRotate = document.getElementById("photoToolRotate");
+    var photoToolFlipH = document.getElementById("photoToolFlipH");
+    var photoToolFlipV = document.getElementById("photoToolFlipV");
+    var photoToolUndo = document.getElementById("photoToolUndo");
+    var photoToolReset = document.getElementById("photoToolReset");
+    var photoSaveOverwrite = document.getElementById("photoSaveOverwrite");
+    var photoSaveCopy = document.getElementById("photoSaveCopy");
+    var photoSaveBtn = document.getElementById("photoSaveBtn");
     var edMoreBtn = document.getElementById("edMoreBtn");
     var edMinBtn = document.getElementById("edMinBtn");
     var edExportBtn = document.getElementById("edExportBtn");
@@ -213,26 +263,21 @@
     var overflowMenu = document.getElementById("qlOverflowMenu");
     var minDock = document.getElementById("minDock");
 
-    // Ultra-minimal floating Crop Aspect Ratio pill inside edCropOverlay
-    var cropAspectPill = document.createElement("div");
-    cropAspectPill.className = "glass-pill";
-    cropAspectPill.id = "edCropAspectBar";
-    cropAspectPill.style.cssText = "position:absolute;bottom:92px;left:50%;transform:translateX(-50%);z-index:11;padding:4px 8px;gap:3px;";
-    CROP_RATIOS.forEach(function (r) {
-      var b = document.createElement("button");
-      b.type = "button";
-      b.className = "ql-txt-btn" + (r.id === "free" ? " active" : "");
-      b.setAttribute("data-crop-aspect", r.id);
-      b.textContent = r.label;
-      b.addEventListener("click", function (ev) {
-        ev.stopPropagation();
-        applyCropAspect(r.id);
+    if (cropAspectPill) {
+      cropAspectPill.querySelectorAll("[data-crop-aspect]").forEach(function (b) {
+        b.addEventListener("click", function (ev) {
+          ev.stopPropagation();
+          applyCropAspect(b.getAttribute("data-crop-aspect"));
+        });
       });
-      cropAspectPill.appendChild(b);
-    });
-    if (edCropOverlay) edCropOverlay.appendChild(cropAspectPill);
+    }
 
-    var mode = null; // null | "photo" | "video" | "editor" | "floating"
+    var mode = null; // null | "photo" | "photo-edit" | "video" | "editor" | "floating"
+    var floatingEditing = false;
+    var currentPhotoMedia = null;
+    var photoEditState = { rotate: 0, flipH: false, flipV: false, crop: null, cropAspect: "free", saveMode: "copy" };
+    var photoUndoStack = [];
+    var photoCropActive = false;
     var currentMedia = null;
     var photoItems = [];
     var photoIdx = 0;
@@ -273,11 +318,25 @@
 
     // Keep only the fields the dock and restore need (no full media object / metadata).
     function minimalSnapshot(s, userId) {
+      var rect = (s.miniRect && isFinite(s.miniRect.width) && isFinite(s.miniRect.height))
+        ? {
+            left: Math.round(Number(s.miniRect.left) || 24),
+            top: Math.round(Number(s.miniRect.top) || 72),
+            width: Math.round(Number(s.miniRect.width) || 440),
+            height: Math.round(Number(s.miniRect.height) || 280),
+          }
+        : null;
       return {
         userId: String(userId),
         mediaId: s.mediaId,
+        mediaKind: s.mediaKind === "photo" ? "photo" : "video",
         title: s.title || "편집 중",
         thumbUrl: s.thumbUrl || "",
+        width: Number(s.width) || 0,
+        height: Number(s.height) || 0,
+        durationSec: Number(s.durationSec) || 0,
+        restoreMode: s.restoreMode === "mini" ? "mini" : "full",
+        miniRect: rect,
         currentTime: Number(s.currentTime) || 0,
         editState: s.editState || null,
         summary: s.summary || "",
@@ -456,8 +515,9 @@
     }
 
     function applyVideoEditTransform() {
-      applyZoomTransform(videoEl, mode === "editor" ? buildEditTransform() : "");
-      if (mode === "editor") videoEl.muted = !!editState.mute;
+      var ed = isVideoEditing();
+      applyZoomTransform(videoEl, ed ? buildEditTransform() : "");
+      if (ed) videoEl.muted = !!editState.mute;
     }
 
     function detachVideo() {
@@ -466,11 +526,17 @@
       try { videoEl.load(); } catch (_e) {}
     }
 
+    function isVideoEditing() {
+      return mode === "editor" || (mode === "floating" && floatingEditing);
+    }
+
     function setVideoUiMode(isEditor) {
       videoStage.querySelectorAll(".play-only").forEach(function (el) { el.hidden = isEditor; });
       videoStage.querySelectorAll(".edit-only").forEach(function (el) { el.hidden = !isEditor; });
-      if (edToolsBar) edToolsBar.hidden = !isEditor;
+      if (qlEditDock) qlEditDock.hidden = !isEditor;
       if (edCropOverlay) edCropOverlay.hidden = !(isEditor && cropActive);
+      if (cropAspectPill) cropAspectPill.hidden = !(isEditor && cropActive);
+      overlay.classList.toggle("editing-mode", isEditor);
       if (isEditor) {
         videoStage.classList.remove("ql-idle-hide");
         clearTimeout(idleTimer);
@@ -482,6 +548,8 @@
     }
 
     function openPhoto(items, startIndex) {
+      currentPhotoMedia = null;
+      photoCropActive = false;
       if (mode === "floating") closeCompletely();
       photoItems = items || [];
       if (!photoItems.length) return;
@@ -510,6 +578,147 @@
       if (photoDownload) photoDownload.href = (item.url || item.image_url) + "?download=1";
       photoPrev.disabled = photoItems.length <= 1;
       photoNext.disabled = photoItems.length <= 1;
+      if (qlPhotoEditBtn) qlPhotoEditBtn.hidden = !currentPhotoMedia;
+    }
+
+    function setPhotoUiMode(isEditing) {
+      photoStage.querySelectorAll(".photo-view-only").forEach(function (el) { el.hidden = isEditing; });
+      photoStage.querySelectorAll(".photo-edit-only").forEach(function (el) { el.hidden = !isEditing; });
+      if (!isEditing && qlPhotoEditBtn) qlPhotoEditBtn.hidden = !currentPhotoMedia;
+      if (photoCropOverlay) photoCropOverlay.hidden = !(isEditing && photoCropActive);
+      if (photoCropAspectBar) photoCropAspectBar.hidden = !(isEditing && photoCropActive);
+      applyPhotoEditTransform();
+      syncPhotoEditUi();
+    }
+
+    function buildPhotoEditTransform() {
+      var parts = [];
+      if (photoEditState.rotate % 360) parts.push("rotate(" + (photoEditState.rotate % 360) + "deg)");
+      if (photoEditState.flipH || photoEditState.flipV) {
+        parts.push("scale(" + (photoEditState.flipH ? -1 : 1) + ", " + (photoEditState.flipV ? -1 : 1) + ")");
+      }
+      return parts.join(" ");
+    }
+
+    function applyPhotoEditTransform() {
+      var tf = mode === "photo-edit" ? buildPhotoEditTransform() : (photoRot ? "rotate(" + photoRot + "deg)" : "");
+      applyZoomTransform(photoImg, tf);
+    }
+
+    function getPhotoRenderBounds() {
+      var vpRect = photoViewport.getBoundingClientRect();
+      var imgRect = photoImg.getBoundingClientRect();
+      // imgRect already reflects CSS rotate(90/180/270) on the <img> element!
+      var rw = Math.max(48, Math.min(vpRect.width, imgRect.width || vpRect.width));
+      var rh = Math.max(48, Math.min(vpRect.height, imgRect.height || vpRect.height));
+      return {
+        vpW: vpRect.width,
+        vpH: vpRect.height,
+        offsetX: (vpRect.width - rw) / 2,
+        offsetY: (vpRect.height - rh) / 2,
+        width: rw,
+        height: rh,
+      };
+    }
+
+    var photoCropRaf = 0;
+    var photoLastCropKey = "";
+    function applyCropDom(overlayEl, boxEl, crop, b, lastKeyRef) {
+      if (!overlayEl || !boxEl || !crop || !b) return lastKeyRef;
+      var x = Math.round(b.offsetX + crop.x * b.width);
+      var y = Math.round(b.offsetY + crop.y * b.height);
+      var w = Math.max(24, Math.round(crop.w * b.width));
+      var h = Math.max(24, Math.round(crop.h * b.height));
+      var vpW = Math.round(b.vpW || overlayEl.clientWidth || 1);
+      var vpH = Math.round(b.vpH || overlayEl.clientHeight || 1);
+      var key = x + "," + y + "," + w + "," + h + "," + vpW + "," + vpH;
+      if (key === lastKeyRef) return lastKeyRef;
+
+      boxEl.style.transform = "translate3d(" + x + "px," + y + "px,0)";
+      boxEl.style.width = w + "px";
+      boxEl.style.height = h + "px";
+
+      var mt = overlayEl.querySelector(".crop-mask-t");
+      var mb = overlayEl.querySelector(".crop-mask-b");
+      var ml = overlayEl.querySelector(".crop-mask-l");
+      var mr = overlayEl.querySelector(".crop-mask-r");
+      if (mt) { mt.style.height = Math.max(0, y) + "px"; }
+      if (mb) { mb.style.top = (y + h) + "px"; mb.style.height = Math.max(0, vpH - y - h) + "px"; }
+      if (ml) { ml.style.top = y + "px"; ml.style.height = h + "px"; ml.style.width = Math.max(0, x) + "px"; }
+      if (mr) { mr.style.top = y + "px"; mr.style.height = h + "px"; mr.style.left = (x + w) + "px"; mr.style.width = Math.max(0, vpW - x - w) + "px"; }
+      return key;
+    }
+
+    function schedulePhotoCropRender(cachedBounds) {
+      if (!photoCropActive || !photoEditState.crop) return;
+      if (cachedBounds) {
+        if (photoCropRaf) cancelAnimationFrame(photoCropRaf);
+        photoCropRaf = requestAnimationFrame(function () {
+          photoCropRaf = 0;
+          photoLastCropKey = applyCropDom(photoCropOverlay, photoCropBox, photoEditState.crop, cachedBounds, photoLastCropKey);
+        });
+        return;
+      }
+      if (photoCropRaf) return;
+      photoCropRaf = requestAnimationFrame(function () {
+        photoCropRaf = 0;
+        if (!photoCropActive || !photoEditState.crop) return;
+        photoLastCropKey = applyCropDom(photoCropOverlay, photoCropBox, photoEditState.crop, getPhotoRenderBounds(), photoLastCropKey);
+      });
+    }
+
+    function syncPhotoEditUi() {
+      if (photoToolCrop) photoToolCrop.classList.toggle("active", photoCropActive || !!photoEditState.crop);
+      if (photoToolFlipH) photoToolFlipH.classList.toggle("active", !!photoEditState.flipH);
+      if (photoToolFlipV) photoToolFlipV.classList.toggle("active", !!photoEditState.flipV);
+      if (photoSaveOverwrite) photoSaveOverwrite.classList.toggle("active", photoEditState.saveMode === "overwrite");
+      if (photoSaveCopy) photoSaveCopy.classList.toggle("active", photoEditState.saveMode !== "overwrite");
+      if (photoCropAspectBar) {
+        photoCropAspectBar.hidden = !(mode === "photo-edit" && photoCropActive);
+        photoCropAspectBar.querySelectorAll("[data-photo-aspect]").forEach(function (b) {
+          b.classList.toggle("active", b.getAttribute("data-photo-aspect") === (photoEditState.cropAspect || "free"));
+        });
+      }
+      if (photoCropActive) schedulePhotoCropRender();
+    }
+
+    function openVaultPhoto(media, opts) {
+      opts = opts || {};
+      if (mode === "floating") closeCompletely();
+      currentPhotoMedia = media;
+      currentMedia = media;
+      var rev = media.thumb_rev ? ("?r=" + encodeURIComponent(media.thumb_rev)) : "";
+      photoItems = [{
+        url: media.stream_url + rev,
+        title: media.title || "사진",
+        id: media.id,
+        isVaultPhoto: true,
+      }];
+      photoIdx = 0;
+      photoRot = 0;
+      photoUndoStack = [];
+      photoEditState = opts.editState
+        ? Object.assign({ rotate: 0, flipH: false, flipV: false, crop: null, cropAspect: "free", saveMode: "copy" }, JSON.parse(JSON.stringify(opts.editState)))
+        : { rotate: 0, flipH: false, flipV: false, crop: null, cropAspect: "free", saveMode: "copy" };
+      photoCropActive = !!(opts.enterEdit && photoEditState.crop);
+      photoLastCropKey = "";
+
+      closePopovers();
+      overlay.classList.remove("floating-mode");
+      sheet.style.cssText = "";
+      floatChrome.hidden = true;
+      videoStage.hidden = true;
+      photoStage.hidden = false;
+      overlay.hidden = false;
+
+      mode = opts.enterEdit ? "photo-edit" : "photo";
+      renderPhoto();
+      if (photoMeta) photoMeta.textContent = (media.width && media.height) ? (media.width + "×" + media.height) : "사진";
+      if (photoDownload) photoDownload.href = media.download_url || ("/api/media/" + encodeURIComponent(media.id) + "/download");
+      setPhotoUiMode(mode === "photo-edit");
+      photoImg.onload = function () {
+        if (mode === "photo-edit" && photoCropActive) schedulePhotoCropRender();
+      };
     }
 
     function openVideo(media, opts) {
@@ -583,32 +792,54 @@
       videoStage.hidden = true;
       mode = null;
       currentMedia = null;
+      currentPhotoMedia = null;
       cropActive = false;
+      photoCropActive = false;
+      floatingEditing = false;
+      overlay.classList.remove("editing-mode");
     }
 
     // ===== UNIFIED FLOATING / RESIZABLE ASPECT-LOCKED MINI-PLAYER =====
-    function enterFloatingMode() {
-      if (mode !== "video" || !currentMedia) return;
+    function enterFloatingMode(opts) {
+      opts = opts || {};
+      if ((mode !== "video" && mode !== "editor") || !currentMedia) return;
+      var wasEditing = opts.editing !== undefined ? !!opts.editing : (mode === "editor");
       closePopovers();
       clearTimeout(idleTimer);
       resetZoom();
       mode = "floating";
+      floatingEditing = wasEditing;
 
       var vw = videoEl.videoWidth || currentMedia.width || 16;
       var vh = videoEl.videoHeight || currentMedia.height || 9;
       var ratio = Math.max(0.4, Math.min(2.5, vw / Math.max(1, vh)));
-      var w = ratio < 1 ? 230 : 380;
-      var h = Math.round(w / ratio);
-      floatRect = {
-        left: Math.max(24, window.innerWidth - w - 32),
-        top: Math.max(72, window.innerHeight - h - 120),
-        width: w,
-        height: h,
-        ratio: ratio,
-      };
+      var maxFloatH = Math.min(440, Math.max(260, window.innerHeight - 140));
+      var defW = wasEditing ? Math.max(440, ratio < 1 ? 440 : 460) : (ratio < 1 ? 260 : 420);
+      var defH = Math.min(maxFloatH, Math.max(wasEditing ? 270 : 210, Math.round(defW / ratio)));
+      if (opts.rect && isFinite(opts.rect.width) && isFinite(opts.rect.height)) {
+        var rw = clamp(opts.rect.width, 260, Math.max(280, window.innerWidth - 16));
+        var rh = clamp(opts.rect.height, 180, Math.max(200, window.innerHeight - 16));
+        floatRect = {
+          left: clamp(opts.rect.left, 8, Math.max(8, window.innerWidth - rw - 8)),
+          top: clamp(opts.rect.top, 8, Math.max(8, window.innerHeight - rh - 8)),
+          width: rw,
+          height: rh,
+          ratio: ratio,
+        };
+      } else {
+        floatRect = {
+          left: Math.max(24, window.innerWidth - defW - 28),
+          top: Math.max(72, window.innerHeight - defH - 36),
+          width: defW,
+          height: defH,
+          ratio: ratio,
+        };
+      }
       overlay.classList.add("floating-mode");
       floatChrome.hidden = false;
-      if (floatTitle) floatTitle.textContent = currentMedia.title || "";
+      if (floatTitle) floatTitle.textContent = (currentMedia.title || "") + (floatingEditing ? " · 편집 중" : "");
+      setVideoUiMode(floatingEditing);
+      applyVideoEditTransform();
       applyFloatRect();
       syncPlayIcons();
     }
@@ -624,19 +855,22 @@
 
     function exitFloatingToQuickLook() {
       if (mode !== "floating" || !currentMedia) return;
-      mode = "video";
+      var wasEditing = floatingEditing;
+      floatingEditing = false;
+      mode = wasEditing ? "editor" : "video";
       overlay.classList.remove("floating-mode");
       sheet.style.cssText = "";
       floatChrome.hidden = true;
-      setVideoUiMode(false);
-      setIdleAutoFade();
+      setVideoUiMode(wasEditing);
+      applyVideoEditTransform();
+      if (!wasEditing) setIdleAutoFade();
     }
 
     (function bindFloatingDragResize() {
       var dragState = null;
       sheet.addEventListener("pointerdown", function (e) {
         if (mode !== "floating") return;
-        if (e.target.closest && e.target.closest("button")) return;
+        if (e.target.closest && e.target.closest("button, input, .ql-bottom-center, .ed-crop-box")) return;
         var resHandle = e.target.closest ? e.target.closest(".float-resize") : null;
         if (resHandle) {
           e.preventDefault();
@@ -698,19 +932,40 @@
     })();
 
     // ===== MULTITASKING EDIT MINIMIZE DOCK (ONLY in Editor mode! Cap 5, 3 visible + "+N개 더", 6th -> 작업->임시저장) =====
+    function notifyMinimizedChanged() {
+      if (typeof hooks.onMinimizedChanged === "function") {
+        hooks.onMinimizedChanged(minimizedEdits.slice());
+      }
+    }
+
     function minimizeCurrentEdit() {
-      if (mode !== "editor" || !currentMedia) return;
-      var dur = videoEl.duration || currentMedia.duration_sec || 0;
-      var snap = {
-        mediaId: currentMedia.id,
-        title: currentMedia.title || "편집 중",
-        thumbUrl: currentMedia.thumb_url + (currentMedia.thumb_rev ? ("?r=" + encodeURIComponent(currentMedia.thumb_rev)) : ""),
-        currentTime: videoEl.currentTime || 0,
-        editState: JSON.parse(JSON.stringify(editState)),
-        summary: summarizeEdit(editState, dur),
+      var isPhotoEd = mode === "photo-edit" && currentPhotoMedia;
+      var isVidEd = (mode === "editor" || mode === "floating") && currentMedia;
+      if (!isPhotoEd && !isVidEd) return;
+
+      var m = isPhotoEd ? currentPhotoMedia : currentMedia;
+      var restoreMode = (mode === "floating") ? "mini" : "full";
+      var miniRect = (mode === "floating")
+        ? { left: floatRect.left, top: floatRect.top, width: floatRect.width, height: floatRect.height }
+        : null;
+      var dur = isPhotoEd ? 0 : (videoEl.duration || m.duration_sec || 0);
+      var edCopy = JSON.parse(JSON.stringify(isPhotoEd ? photoEditState : editState));
+
+      var snap = minimalSnapshot({
+        mediaId: m.id,
+        mediaKind: isPhotoEd ? "photo" : "video",
+        title: m.title || "편집 중",
+        thumbUrl: m.thumb_url + (m.thumb_rev ? ("?r=" + encodeURIComponent(m.thumb_rev)) : ""),
+        width: isPhotoEd ? (photoImg.naturalWidth || m.width || 0) : (videoEl.videoWidth || m.width || 0),
+        height: isPhotoEd ? (photoImg.naturalHeight || m.height || 0) : (videoEl.videoHeight || m.height || 0),
+        durationSec: dur,
+        restoreMode: restoreMode,
+        miniRect: miniRect,
+        currentTime: isPhotoEd ? 0 : (videoEl.currentTime || 0),
+        editState: edCopy,
+        summary: isPhotoEd ? ("사진 · " + summarizeEdit(edCopy, 0)) : summarizeEdit(edCopy, dur),
         savedAt: new Date().toISOString(),
-      };
-      snap = minimalSnapshot(snap, dockUserId);
+      }, dockUserId);
 
       minimizedEdits = minimizedEdits.filter(function (s) { return s.mediaId !== snap.mediaId; });
       minimizedEdits.unshift(snap);
@@ -730,7 +985,7 @@
       setTimeout(function () {
         closeCompletely();
         renderMinDock();
-      }, 220);
+      }, 180);
     }
 
     function removeMinimizedEdit(mediaId) {
@@ -742,83 +997,28 @@
     function restoreMinimizedEdit(snap) {
       removeMinimizedEdit(snap.mediaId);
       if (typeof hooks.onClearDraft === "function") hooks.onClearDraft(snap.mediaId);
-      var openWith = function (m) {
-        openVideo(m, { enterEdit: true, editState: snap.editState, currentTime: snap.currentTime || 0 });
-      };
-      // Snapshots no longer carry the media object; always fetch fresh metadata.
-      window.VP_API.getMedia(snap.mediaId).then(openWith).catch(function () {
-        if (typeof hooks.onToast === "function") hooks.onToast("영상을 불러오지 못했습니다", true);
+      window.VP_API.getMedia(snap.mediaId).then(function (m) {
+        if (!m || m.deleted_at) {
+          if (typeof hooks.onToast === "function") hooks.onToast("삭제된 항목이어서 작업표시줄에서 정리했습니다", true);
+          return;
+        }
+        var isPhoto = snap.mediaKind === "photo" || m.media_kind === "photo" || String(m.mime_type || "").indexOf("image/") === 0;
+        if (isPhoto) {
+          openVaultPhoto(m, { enterEdit: true, editState: snap.editState });
+        } else {
+          openVideo(m, { enterEdit: true, editState: snap.editState, currentTime: snap.currentTime || 0 });
+          if (snap.restoreMode === "mini") {
+            enterFloatingMode({ editing: true, rect: snap.miniRect });
+          }
+        }
+      }).catch(function () {
+        if (typeof hooks.onToast === "function") hooks.onToast("삭제된 항목이어서 작업표시줄에서 정리했습니다", true);
       });
     }
 
     function renderMinDock() {
-      if (!minDock) return;
-      minDock.textContent = "";
-      if (!minimizedEdits.length) return;
-
-      var visible = dockExpanded ? minimizedEdits : minimizedEdits.slice(0, MIN_DOCK_VISIBLE);
-      var hiddenCount = minimizedEdits.length - visible.length;
-
-      if (hiddenCount > 0) {
-        var moreBtn = document.createElement("button");
-        moreBtn.type = "button";
-        moreBtn.className = "min-more-pill";
-        moreBtn.textContent = "+" + hiddenCount + "개 더";
-        moreBtn.addEventListener("click", function (ev) {
-          ev.stopPropagation();
-          dockExpanded = true;
-          renderMinDock();
-        });
-        minDock.appendChild(moreBtn);
-      }
-
-      visible.forEach(function (snap) {
-        var pill = document.createElement("div");
-        pill.className = "min-pill";
-        pill.setAttribute("data-min-media", snap.mediaId);
-
-        var img = document.createElement("img");
-        img.className = "min-pill-thumb";
-        img.src = snap.thumbUrl || "";
-        img.alt = "";
-        pill.appendChild(img);
-
-        var info = document.createElement("div");
-        info.className = "min-pill-info";
-        var t = document.createElement("span");
-        t.className = "min-pill-title";
-        t.textContent = snap.title;
-        var st = document.createElement("span");
-        st.className = "min-pill-status";
-        st.textContent = "편집 중 · " + snap.summary;
-        info.appendChild(t);
-        info.appendChild(st);
-        pill.appendChild(info);
-
-        var closeBtn = document.createElement("button");
-        closeBtn.type = "button";
-        closeBtn.className = "min-pill-close";
-        closeBtn.title = "편집 닫기";
-        closeBtn.innerHTML = '<svg><use href="#i-x"/></svg>';
-        closeBtn.addEventListener("click", function (ev) {
-          ev.stopPropagation();
-          removeMinimizedEdit(snap.mediaId);
-        });
-        pill.appendChild(closeBtn);
-
-        pill.addEventListener("click", function () {
-          restoreMinimizedEdit(snap);
-        });
-        minDock.appendChild(pill);
-      });
+      notifyMinimizedChanged();
     }
-
-    document.addEventListener("click", function (e) {
-      if (dockExpanded && minDock && !minDock.contains(e.target)) {
-        dockExpanded = false;
-        renderMinDock();
-      }
-    });
 
     // ===== IN-PLACE EDITOR LOGIC =====
     function pushUndo() {
@@ -834,8 +1034,13 @@
       if (edQualityBtn) {
         edQualityBtn.textContent = editState.quality === "high" ? "고화질" : (editState.quality === "balanced" ? "균형" : "원본");
       }
-      if (edSaveModeBtn) {
-        edSaveModeBtn.textContent = editState.saveMode === "replace" ? "덮어쓰기" : "사본";
+      if (edSaveOverwriteBtn) edSaveOverwriteBtn.classList.toggle("active", editState.saveMode === "replace");
+      if (edSaveCopyBtn) edSaveCopyBtn.classList.toggle("active", editState.saveMode !== "replace");
+      if (cropAspectPill) {
+        cropAspectPill.hidden = !(isVideoEditing() && cropActive);
+        cropAspectPill.querySelectorAll("[data-crop-aspect]").forEach(function (btn) {
+          btn.classList.toggle("active", btn.getAttribute("data-crop-aspect") === (editState.cropAspect || "free"));
+        });
       }
       var dur = videoEl.duration || (currentMedia && currentMedia.duration_sec) || 0;
       if (dur > 0 && (!editState.trimEnd || editState.trimEnd > dur)) {
@@ -863,6 +1068,12 @@
       if (edTrimStartHandle) edTrimStartHandle.style.left = sPct + "%";
       if (edTrimEndHandle) edTrimEndHandle.style.left = ePct + "%";
       if (edTrimPlayhead) edTrimPlayhead.style.left = pPct + "%";
+      if (edTrimStartInput && document.activeElement !== edTrimStartInput) {
+        edTrimStartInput.value = fmtSecPrecise(editState.trimStart);
+      }
+      if (edTrimEndInput && document.activeElement !== edTrimEndInput) {
+        edTrimEndInput.value = fmtSecPrecise(editState.trimEnd || dur);
+      }
     }
 
     function getCropRatioValue(id) {
@@ -890,17 +1101,19 @@
       // NOT the picture. At 90/270 the picture turns around the element centre and
       // its on-screen width/height swap; crop coordinates are normalized to that
       // rotated picture because the backend crops AFTER rotate/flip.
-      var rot = mode === "editor" ? ((editState.rotate % 360) + 360) % 360 : 0;
+      var rot = isVideoEditing() ? ((editState.rotate % 360) + 360) % 360 : 0;
       if (rot === 90 || rot === 270) {
         var swap = rw;
         rw = rh;
         rh = swap;
       }
       return {
+        vpW: vpRect.width,
+        vpH: vpRect.height,
         offsetX: (vpRect.width - rw) / 2,
         offsetY: (vpRect.height - rh) / 2,
-        width: Math.max(64, rw),
-        height: Math.max(64, rh),
+        width: Math.max(48, rw),
+        height: Math.max(48, rh),
       };
     }
 
@@ -955,14 +1168,26 @@
       syncEditUi();
     }
 
-    function renderCropBox() {
+    var videoCropRaf = 0;
+    var videoLastCropKey = "";
+    function renderCropBox(cachedBounds) {
       if (!edCropOverlay || !edCropBox || !cropActive) return;
       if (!editState.crop) editState.crop = { x: 0.1, y: 0.1, w: 0.8, h: 0.8 };
-      var b = getVideoRenderBounds();
-      edCropBox.style.left = (b.offsetX + editState.crop.x * b.width).toFixed(1) + "px";
-      edCropBox.style.top = (b.offsetY + editState.crop.y * b.height).toFixed(1) + "px";
-      edCropBox.style.width = (editState.crop.w * b.width).toFixed(1) + "px";
-      edCropBox.style.height = (editState.crop.h * b.height).toFixed(1) + "px";
+      if (cachedBounds) {
+        if (videoCropRaf) cancelAnimationFrame(videoCropRaf);
+        videoCropRaf = requestAnimationFrame(function () {
+          videoCropRaf = 0;
+          if (!cropActive || !editState.crop) return;
+          videoLastCropKey = applyCropDom(edCropOverlay, edCropBox, editState.crop, cachedBounds, videoLastCropKey);
+        });
+        return;
+      }
+      if (videoCropRaf) return;
+      videoCropRaf = requestAnimationFrame(function () {
+        videoCropRaf = 0;
+        if (!cropActive || !editState.crop) return;
+        videoLastCropKey = applyCropDom(edCropOverlay, edCropBox, editState.crop, getVideoRenderBounds(), videoLastCropKey);
+      });
     }
 
     (function bindCropDrag() {
@@ -1013,7 +1238,7 @@
           w: clamp(next.width / b.width, 0.05, 1),
           h: clamp(next.height / b.height, 0.05, 1),
         };
-        renderCropBox();
+        renderCropBox(b);
       });
 
       function endCrop() { drag = null; syncEditUi(); }
@@ -1471,10 +1696,289 @@
       editState.quality = order[(order.indexOf(editState.quality) + 1) % order.length];
       syncEditUi();
     });
-    if (edSaveModeBtn) edSaveModeBtn.addEventListener("click", function () {
-      editState.saveMode = editState.saveMode === "copy" ? "replace" : "copy";
+    if (edSaveOverwriteBtn) edSaveOverwriteBtn.addEventListener("click", function () {
+      editState.saveMode = "replace";
       syncEditUi();
     });
+    if (edSaveCopyBtn) edSaveCopyBtn.addEventListener("click", function () {
+      editState.saveMode = "copy";
+      syncEditUi();
+    });
+
+    // Bidirectional numeric trim inputs (validated & clamped on Enter / blur)
+    function commitTrimInput(which) {
+      var input = which === "start" ? edTrimStartInput : edTrimEndInput;
+      if (!input) return;
+      var dur = videoEl.duration || (currentMedia && currentMedia.duration_sec) || 0;
+      if (dur <= 0) return;
+      var parsed = parseTimeStr(input.value);
+      if (!isFinite(parsed)) {
+        updateTrimVisuals();
+        return;
+      }
+      pushUndo();
+      if (which === "start") {
+        var maxS = Math.max(0, (editState.trimEnd || dur) - 0.1);
+        editState.trimStart = clamp(parsed, 0, maxS);
+        videoEl.currentTime = editState.trimStart;
+      } else {
+        var minE = Math.min(dur, editState.trimStart + 0.1);
+        editState.trimEnd = clamp(parsed, minE, dur);
+        videoEl.currentTime = editState.trimEnd;
+      }
+      syncEditUi();
+    }
+    [
+      { el: edTrimStartInput, which: "start" },
+      { el: edTrimEndInput, which: "end" },
+    ].forEach(function (pair) {
+      if (!pair.el) return;
+      pair.el.addEventListener("keydown", function (ev) {
+        ev.stopPropagation();
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          commitTrimInput(pair.which);
+          pair.el.blur();
+        } else if (ev.key === "Escape") {
+          ev.preventDefault();
+          updateTrimVisuals();
+          pair.el.blur();
+        }
+      });
+      pair.el.addEventListener("blur", function () { commitTrimInput(pair.which); });
+    });
+
+    // Mini-player edit toggle & minimize button
+    if (qlFloatEditBtn) {
+      qlFloatEditBtn.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        if (mode !== "floating" || !currentMedia) return;
+        floatingEditing = !floatingEditing;
+        if (floatingEditing && (!editState.trimEnd || editState.trimEnd <= 0)) {
+          editState = defaultEditState(videoEl.duration || currentMedia.duration_sec || 0);
+        }
+        if (floatingEditing && floatRect.width < 430) {
+          floatRect.width = Math.min(450, window.innerWidth - 24);
+          floatRect.height = Math.min(440, Math.max(270, Math.round(floatRect.width / floatRect.ratio)));
+          applyFloatRect();
+        }
+        if (floatTitle) floatTitle.textContent = (currentMedia.title || "") + (floatingEditing ? " · 편집 중" : "");
+        setVideoUiMode(floatingEditing);
+        applyVideoEditTransform();
+      });
+    }
+    if (qlFloatMinBtn) {
+      qlFloatMinBtn.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        minimizeCurrentEdit();
+      });
+    }
+
+    // ===== PHOTO EDIT CONTROLS & ZERO-FLICKER CROP DRAG =====
+    function pushPhotoUndo() {
+      photoUndoStack.push(JSON.parse(JSON.stringify(photoEditState)));
+      if (photoUndoStack.length > 30) photoUndoStack.shift();
+    }
+
+    if (qlPhotoEditBtn) {
+      qlPhotoEditBtn.addEventListener("click", function () {
+        if (!currentPhotoMedia) return;
+        resetZoom();
+        mode = "photo-edit";
+        setPhotoUiMode(true);
+      });
+    }
+    if (photoEdBackBtn) {
+      photoEdBackBtn.addEventListener("click", function () {
+        mode = "photo";
+        photoCropActive = false;
+        setPhotoUiMode(false);
+      });
+    }
+    if (photoEdMinBtn) {
+      photoEdMinBtn.addEventListener("click", minimizeCurrentEdit);
+    }
+    if (photoToolCrop) {
+      photoToolCrop.addEventListener("click", function () {
+        photoCropActive = !photoCropActive;
+        if (photoCropActive && !photoEditState.crop) photoEditState.crop = { x: 0.1, y: 0.1, w: 0.8, h: 0.8 };
+        if (photoCropOverlay) photoCropOverlay.hidden = !photoCropActive;
+        photoLastCropKey = "";
+        syncPhotoEditUi();
+      });
+    }
+    if (photoToolRotate) {
+      photoToolRotate.addEventListener("click", function () {
+        pushPhotoUndo();
+        photoEditState.rotate = (photoEditState.rotate + 90) % 360;
+        photoLastCropKey = "";
+        applyPhotoEditTransform();
+        var ratio = getCropRatioValue(photoEditState.cropAspect);
+        if (ratio && photoEditState.crop) {
+          var b = getPhotoRenderBounds();
+          var w = b.width * 0.82;
+          var h = w / ratio;
+          if (h > b.height * 0.82) { h = b.height * 0.82; w = h * ratio; }
+          photoEditState.crop = {
+            x: clamp(((b.width - w) / 2) / b.width, 0, 1),
+            y: clamp(((b.height - h) / 2) / b.height, 0, 1),
+            w: clamp(w / b.width, 0.05, 1),
+            h: clamp(h / b.height, 0.05, 1),
+          };
+        }
+        syncPhotoEditUi();
+      });
+    }
+    if (photoToolFlipH) {
+      photoToolFlipH.addEventListener("click", function () {
+        pushPhotoUndo();
+        photoEditState.flipH = !photoEditState.flipH;
+        applyPhotoEditTransform();
+        syncPhotoEditUi();
+      });
+    }
+    if (photoToolFlipV) {
+      photoToolFlipV.addEventListener("click", function () {
+        pushPhotoUndo();
+        photoEditState.flipV = !photoEditState.flipV;
+        applyPhotoEditTransform();
+        syncPhotoEditUi();
+      });
+    }
+    if (photoToolUndo) {
+      photoToolUndo.addEventListener("click", function () {
+        if (!photoUndoStack.length) return;
+        photoEditState = photoUndoStack.pop();
+        photoLastCropKey = "";
+        applyPhotoEditTransform();
+        syncPhotoEditUi();
+      });
+    }
+    if (photoToolReset) {
+      photoToolReset.addEventListener("click", function () {
+        pushPhotoUndo();
+        photoEditState = { rotate: 0, flipH: false, flipV: false, crop: null, cropAspect: "free", saveMode: photoEditState.saveMode };
+        photoCropActive = false;
+        if (photoCropOverlay) photoCropOverlay.hidden = true;
+        applyPhotoEditTransform();
+        syncPhotoEditUi();
+      });
+    }
+    if (photoSaveOverwrite) photoSaveOverwrite.addEventListener("click", function () { photoEditState.saveMode = "overwrite"; syncPhotoEditUi(); });
+    if (photoSaveCopy) photoSaveCopy.addEventListener("click", function () { photoEditState.saveMode = "copy"; syncPhotoEditUi(); });
+
+    if (photoCropAspectBar) {
+      photoCropAspectBar.querySelectorAll("[data-photo-aspect]").forEach(function (btn) {
+        btn.addEventListener("click", function (ev) {
+          ev.stopPropagation();
+          var aspectId = btn.getAttribute("data-photo-aspect");
+          pushPhotoUndo();
+          photoEditState.cropAspect = aspectId;
+          var b = getPhotoRenderBounds();
+          var ratio = getCropRatioValue(aspectId);
+          if (!ratio) {
+            if (!photoEditState.crop) photoEditState.crop = { x: 0.1, y: 0.1, w: 0.8, h: 0.8 };
+          } else {
+            var w = b.width * 0.82;
+            var h = w / ratio;
+            if (h > b.height * 0.82) { h = b.height * 0.82; w = h * ratio; }
+            photoEditState.crop = {
+              x: clamp(((b.width - w) / 2) / b.width, 0, 1),
+              y: clamp(((b.height - h) / 2) / b.height, 0, 1),
+              w: clamp(w / b.width, 0.05, 1),
+              h: clamp(h / b.height, 0.05, 1),
+            };
+          }
+          photoLastCropKey = "";
+          syncPhotoEditUi();
+        });
+      });
+    }
+
+    (function bindPhotoCropDrag() {
+      if (!photoCropBox) return;
+      var pdrag = null;
+      photoCropBox.addEventListener("pointerdown", function (e) {
+        if (!photoCropActive || !photoEditState.crop) return;
+        e.stopPropagation();
+        e.preventDefault();
+        var b = getPhotoRenderBounds();
+        var hEl = e.target.closest ? e.target.closest(".crop-h") : null;
+        pushPhotoUndo();
+        pdrag = {
+          handle: hEl ? hEl.getAttribute("data-handle") : "move",
+          startX: e.clientX,
+          startY: e.clientY,
+          bounds: b,
+          startBox: {
+            left: photoEditState.crop.x * b.width,
+            top: photoEditState.crop.y * b.height,
+            width: photoEditState.crop.w * b.width,
+            height: photoEditState.crop.h * b.height,
+          },
+        };
+        photoCropBox.setPointerCapture(e.pointerId);
+      });
+      photoCropBox.addEventListener("pointermove", function (e) {
+        if (!pdrag) return;
+        var dx = e.clientX - pdrag.startX;
+        var dy = e.clientY - pdrag.startY;
+        var b = pdrag.bounds;
+        var next;
+        if (pdrag.handle === "move") {
+          next = {
+            left: clamp(pdrag.startBox.left + dx, 0, b.width - pdrag.startBox.width),
+            top: clamp(pdrag.startBox.top + dy, 0, b.height - pdrag.startBox.height),
+            width: pdrag.startBox.width,
+            height: pdrag.startBox.height,
+          };
+        } else {
+          var ratio = getCropRatioValue(photoEditState.cropAspect);
+          next = computeLockedCropBox(pdrag.startBox, pdrag.handle, dx, dy, b.width, b.height, ratio);
+        }
+        photoEditState.crop = {
+          x: clamp(next.left / b.width, 0, 0.95),
+          y: clamp(next.top / b.height, 0, 0.95),
+          w: clamp(next.width / b.width, 0.05, 1),
+          h: clamp(next.height / b.height, 0.05, 1),
+        };
+        schedulePhotoCropRender(b);
+      });
+      function endPhotoCrop() { pdrag = null; syncPhotoEditUi(); }
+      photoCropBox.addEventListener("pointerup", endPhotoCrop);
+      photoCropBox.addEventListener("pointercancel", endPhotoCrop);
+    })();
+
+    if (photoSaveBtn) {
+      photoSaveBtn.addEventListener("click", function () {
+        if (!currentPhotoMedia) return;
+        photoSaveBtn.disabled = true;
+        var payload = {
+          rotate: photoEditState.rotate % 360,
+          flip_h: !!photoEditState.flipH,
+          flip_v: !!photoEditState.flipV,
+          crop: photoEditState.crop ? {
+            x: Number(photoEditState.crop.x.toFixed(4)),
+            y: Number(photoEditState.crop.y.toFixed(4)),
+            w: Number(photoEditState.crop.w.toFixed(4)),
+            h: Number(photoEditState.crop.h.toFixed(4)),
+          } : null,
+          save_mode: photoEditState.saveMode === "overwrite" ? "overwrite" : "copy",
+        };
+        window.VP_API.editPhoto(currentPhotoMedia.id, payload).then(function (updated) {
+          removeMinimizedEdit(currentPhotoMedia.id);
+          if (typeof hooks.onToast === "function") {
+            hooks.onToast(payload.save_mode === "overwrite" ? "원본 사진이 저장되었습니다" : "편집 사본이 저장되었습니다");
+          }
+          if (typeof hooks.onMediaMutated === "function") hooks.onMediaMutated();
+          openVaultPhoto(updated, { enterEdit: false });
+        }).catch(function (err) {
+          if (typeof hooks.onToast === "function") hooks.onToast(err.message || "사진 저장 실패", true);
+        }).finally(function () {
+          photoSaveBtn.disabled = false;
+        });
+      });
+    }
     if (edMinBtn) edMinBtn.addEventListener("click", minimizeCurrentEdit);
     if (edExportBtn) edExportBtn.addEventListener("click", submitExport);
 
@@ -1558,7 +2062,7 @@
     document.addEventListener("keydown", function (e) {
       if (!mode || mode === "floating") return;
       var tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : "";
-      if (tag === "input" || tag === "textarea" || tag === "select") {
+      if (tag === "input" || tag === "textarea" || tag === "select" || (e.target && e.target.isContentEditable)) {
         if (e.key === "Escape") e.target.blur();
         return;
       }
@@ -1568,7 +2072,7 @@
           closePopovers();
           return;
         }
-        if (mode === "editor") minimizeCurrentEdit();
+        if (mode === "editor" || mode === "photo-edit") minimizeCurrentEdit();
         else closeCompletely();
         return;
       }
@@ -1588,8 +2092,10 @@
 
     return {
       openPhoto: openPhoto,
+      openVaultPhoto: openVaultPhoto,
       openVideo: openVideo,
       restoreDraft: restoreMinimizedEdit,
+      removeMinimized: removeMinimizedEdit,
       minimizeCurrentEdit: minimizeCurrentEdit,
       close: closeCompletely,
       getMode: function () { return mode; },

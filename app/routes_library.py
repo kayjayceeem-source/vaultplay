@@ -47,19 +47,34 @@ def list_collections(
             "WHERE owner_id = ? ORDER BY created_at DESC",
             (user.id,),
         ).fetchall()
+        # Single batched query across all user collections (zero N+1).
+        items_by_col: dict[str, list[sqlite3.Row]] = {}
+        if cols:
+            all_rows = con.execute(
+                "SELECT ci.collection_id, ci.media_id, m.duration_sec, m.thumb_asset_id "
+                "FROM collection_items ci "
+                "JOIN collections c ON c.id = ci.collection_id AND c.owner_id = ? "
+                "JOIN media_items m ON m.id = ci.media_id "
+                "WHERE m.deleted_at IS NULL "
+                "ORDER BY ci.position ASC, ci.added_at DESC",
+                (user.id,),
+            ).fetchall()
+            for r in all_rows:
+                items_by_col.setdefault(str(r["collection_id"]), []).append(r)
+
         out = []
         for col in cols:
             cid = str(col["id"])
-            item_rows = con.execute(
-                "SELECT ci.media_id, m.duration_sec "
-                "FROM collection_items ci "
-                "JOIN media_items m ON m.id = ci.media_id "
-                "WHERE ci.collection_id = ? AND m.deleted_at IS NULL "
-                "ORDER BY ci.position ASC, ci.added_at ASC",
-                (cid,),
-            ).fetchall()
+            item_rows = items_by_col.get(cid, [])
             mids = [str(r["media_id"]) for r in item_rows]
             total_dur = sum(float(r["duration_sec"] or 0.0) for r in item_rows)
+            covers = item_rows[:4]
+            cover_ids = [str(r["media_id"]) for r in covers]
+            cover_urls = [
+                f"/api/media/{r['media_id']}/thumb"
+                + (f"?r={r['thumb_asset_id']}" if r["thumb_asset_id"] else "")
+                for r in covers
+            ]
             out.append(
                 {
                     "id": cid,
@@ -69,8 +84,10 @@ def list_collections(
                     "item_count": len(mids),
                     "total_duration_sec": round(total_dur, 2),
                     "media_ids": mids,
-                    "cover_media_id": mids[0] if mids else None,
-                    "cover_thumb_url": f"/api/media/{mids[0]}/thumb" if mids else None,
+                    "cover_media_ids": cover_ids,
+                    "cover_thumb_urls": cover_urls,
+                    "cover_media_id": cover_ids[0] if cover_ids else None,
+                    "cover_thumb_url": cover_urls[0] if cover_urls else None,
                 }
             )
     response.headers.update(NO_STORE_HEADERS)

@@ -1,0 +1,86 @@
+/* VaultPlay v0.2.4 Shared UI Helpers — unified popover dismissal & strict media-only validation. */
+(function () {
+  "use strict";
+
+  var ALLOWED_EXTS = {
+    ".mp4": true, ".mkv": true, ".webm": true, ".mov": true, ".m4v": true,
+    ".jpg": true, ".jpeg": true, ".png": true, ".webp": true,
+  };
+  var ALLOWED_MIMES = {
+    "video/mp4": true, "video/webm": true, "video/quicktime": true, "video/x-matroska": true,
+    "video/x-m4v": true, "image/jpeg": true, "image/png": true, "image/webp": true,
+  };
+
+  function getExt(name) {
+    var s = String(name || "");
+    var dot = s.lastIndexOf(".");
+    return dot >= 0 ? s.slice(dot).toLowerCase() : "";
+  }
+
+  /** Strict media-only check matching backend ingest.ALLOWED_EXTS. */
+  function isSupportedMediaFile(file) {
+    if (!file) return false;
+    var ext = getExt(file.name);
+    if (ext && ALLOWED_EXTS[ext]) return true;
+    var mime = String(file.type || "").toLowerCase();
+    if (!ext && mime && ALLOWED_MIMES[mime]) return true;
+    return false;
+  }
+
+  /**
+   * Unified click-outside + Escape dismissal for all .vp-popover floating panels.
+   * Returns a detach function.
+   */
+  function bindDismissable(popoverEl, getTriggerEl, isOpenFn, onClose) {
+    function onDocClick(ev) {
+      if (!isOpenFn()) return;
+      if (popoverEl && popoverEl.contains(ev.target)) return;
+      var trig = typeof getTriggerEl === "function" ? getTriggerEl() : getTriggerEl;
+      if (trig && trig.contains(ev.target)) return;
+      onClose();
+    }
+    function onDocKey(ev) {
+      if (!isOpenFn()) return;
+      if (ev.key === "Escape") {
+        ev.stopPropagation();
+        onClose();
+      }
+    }
+    document.addEventListener("click", onDocClick);
+    document.addEventListener("keydown", onDocKey);
+    return function detach() {
+      document.removeEventListener("click", onDocClick);
+      document.removeEventListener("keydown", onDocKey);
+    };
+  }
+
+  /** Position a floating .vp-popover cleanly next to an anchor rect, clamped in viewport. */
+  function positionPopover(popoverEl, anchorRect, opts) {
+    if (!popoverEl || !anchorRect) return;
+    opts = opts || {};
+    var vw = window.innerWidth;
+    var vh = window.innerHeight;
+    var popW = Math.min(opts.width || 340, vw - 24);
+    var left, top, maxH;
+    if (opts.side === "right") {
+      left = Math.min(anchorRect.right + 10, vw - popW - 12);
+      if (left < 12) left = 12;
+      maxH = Math.min(opts.maxHeight || 420, vh - 24);
+      top = Math.max(12, Math.min(anchorRect.top, vh - maxH - 12));
+    } else {
+      left = Math.max(12, Math.min(anchorRect.left, vw - popW - 12));
+      top = anchorRect.bottom + 8;
+      maxH = Math.min(opts.maxHeight || 460, Math.max(220, vh - top - 16));
+    }
+    popoverEl.style.left = left + "px";
+    popoverEl.style.top = top + "px";
+    popoverEl.style.width = popW + "px";
+    popoverEl.style.maxHeight = maxH + "px";
+  }
+
+  window.VP_UI = {
+    isSupportedMediaFile: isSupportedMediaFile,
+    bindDismissable: bindDismissable,
+    positionPopover: positionPopover,
+  };
+})();

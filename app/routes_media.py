@@ -188,6 +188,7 @@ def _serialize_media(
         "fps": float(row["fps"]),
         "codec": str(row["codec"]),
         "mime_type": str(row["mime_type"]),
+        "media_kind": "photo" if str(row["mime_type"]).startswith("image/") else "video",
         "plain_size": int(row["plain_size"]),
         "source_name": str(row["source_name"]),
         "favorite": bool(row["favorite"]),
@@ -205,7 +206,7 @@ def _serialize_media(
         "thumb_url": f"/api/media/{mid}/thumb",
         # Changes whenever the poster is replaced, so cached thumbnails bust.
         "thumb_rev": str(row["thumb_asset_id"]),
-        "preview_url": f"/api/media/{mid}/preview",
+        "preview_url": f"/api/media/{mid}/preview" if row["preview_asset_id"] else None,
         "stream_url": f"/api/media/{mid}/stream",
         "download_url": f"/api/media/{mid}/download",
         "has_proxy": proxy_asset_id(
@@ -261,6 +262,10 @@ def list_media(
     collection_id: Optional[str] = Query(default=None, max_length=64),
     favorite: Optional[bool] = Query(default=None),
     aspect: Optional[str] = Query(default=None, max_length=20),
+    kinds: Optional[str] = Query(default=None, max_length=40),
+    orientations: Optional[str] = Query(default=None, max_length=60),
+    qualities: Optional[str] = Query(default=None, max_length=80),
+    states: Optional[str] = Query(default=None, max_length=80),
     filter: str = Query(default="all"),
     trashed: bool = Query(default=False),
     sort: str = Query(default="newest"),
@@ -314,6 +319,60 @@ def list_media(
         else:
             raise HTTPException(status_code=422, detail="aspect must be 'portrait' or 'landscape'")
 
+    def _parse_group(raw: Optional[str], mapping: dict[str, str], field_name: str) -> None:
+        if not raw or not raw.strip():
+            return
+        tokens = [tok.strip().lower() for tok in raw.split(",") if tok.strip()]
+        if not tokens:
+            return
+        clauses: list[str] = []
+        for tok in tokens:
+            if tok not in mapping:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Invalid {field_name} filter value: {tok}",
+                )
+            clauses.append(mapping[tok])
+        # OR within each group; groups combine via AND in outer WHERE.
+        where.append("(" + " OR ".join(clauses) + ")")
+
+    _parse_group(
+        kinds,
+        {
+            "video": "(m.mime_type NOT LIKE 'image/%')",
+            "photo": "(m.mime_type LIKE 'image/%')",
+        },
+        "kinds",
+    )
+    _parse_group(
+        orientations,
+        {
+            "vertical": "(m.width > 0 AND m.height > m.width AND (m.height - m.width) * 20 > m.height)",
+            "horizontal": "(m.width > 0 AND m.width > m.height AND (m.width - m.height) * 20 > m.width)",
+            "square": "(m.width > 0 AND m.height > 0 AND ABS(m.width - m.height) * 20 <= MAX(m.width, m.height))",
+        },
+        "orientations",
+    )
+    _parse_group(
+        qualities,
+        {
+            "4k": "(MAX(m.width, m.height) >= 3840 OR MIN(m.width, m.height) >= 2160)",
+            "1080p": "(MAX(m.width, m.height) >= 1920 OR MIN(m.width, m.height) >= 1080)",
+            "short": "(m.mime_type NOT LIKE 'image/%' AND m.duration_sec > 0 AND m.duration_sec <= 60.0)",
+            "long": "(m.mime_type NOT LIKE 'image/%' AND m.duration_sec >= 180.0)",
+        },
+        "qualities",
+    )
+    _parse_group(
+        states,
+        {
+            "favorite": "(m.favorite = 1)",
+            "edited": "(m.parent_media_id IS NOT NULL OR m.edited_at IS NOT NULL)",
+            "uncollected": "(NOT EXISTS (SELECT 1 FROM collection_items ci_u WHERE ci_u.media_id = m.id))",
+        },
+        "states",
+    )
+
     if q and q.strip():
         like = f"%{q.strip()}%"
         where.append(
@@ -328,16 +387,20 @@ def list_media(
         "oldest": "m.ingested_at ASC, m.id ASC",
         "title": "LOWER(m.title) ASC, m.ingested_at DESC",
         "duration": "m.duration_sec DESC, m.ingested_at DESC",
+        "duration_asc": "m.duration_sec ASC, m.ingested_at DESC",
         "recent": "COALESCE(wp.updated_at, '') DESC, m.ingested_at DESC",
         "edited_recent": "COALESCE(m.edited_at, m.ingested_at) DESC, m.id DESC",
         "parent": "COALESCE(mp.title, m.title) ASC, COALESCE(m.edited_at, m.ingested_at) DESC",
         "aspect": "(CAST(m.width AS REAL) / MAX(1, m.height)) DESC, m.ingested_at DESC",
         "size": "m.plain_size DESC, m.ingested_at DESC",
+        "size_asc": "m.plain_size ASC, m.ingested_at DESC",
     }
+    if sort not in order_map:
+        raise HTTPException(status_code=422, detail=f"Invalid sort value: {sort}")
     if collection_id and sort == "newest":
         order_sql = "ci.position ASC, ci.added_at ASC"
     else:
-        order_sql = order_map.get(sort, order_map["newest"])
+        order_sql = order_map[sort]
 
     sql = (
         "SELECT m.*, mp.title AS parent_title, wp.position_sec, wp.updated_at AS progress_updated_at "

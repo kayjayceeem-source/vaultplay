@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .auth import AuthenticatedUser, require_user
 from .editor import FRAME_EXTRACT_SLOTS, EditQueueFull, extract_and_replace_poster
+from .photo_edit import PHOTO_EDIT_SLOTS, edit_photo
 from .routes_media import NO_STORE_HEADERS
 
 router = APIRouter(tags=["edit"])
@@ -205,3 +206,46 @@ def retry_edit_job(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     response.headers.update(NO_STORE_HEADERS)
     return job
+
+
+class PhotoEditRequest(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    rotate: int = Field(default=0)
+    flip_h: bool = False
+    flip_v: bool = False
+    crop: Optional[CropPayload] = None
+    save_mode: Literal["copy", "overwrite"] = "copy"
+    title: Optional[str] = Field(default=None, max_length=240)
+
+
+@router.post("/api/v1/media/{media_id}/edit-photo")
+@router.post("/api/media/{media_id}/edit-photo")
+def edit_photo_route(
+    media_id: str,
+    payload: PhotoEditRequest,
+    request: Request,
+    response: Response,
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict[str, Any]:
+    """Synchronously apply EXIF-safe rotate/flip/crop to an encrypted photo."""
+    try:
+        with PHOTO_EDIT_SLOTS:
+            item = edit_photo(
+                settings=request.app.state.settings,
+                master_key=request.app.state.master_key,
+                owner_id=user.id,
+                media_id=media_id,
+                rotate=payload.rotate,
+                flip_h=payload.flip_h,
+                flip_v=payload.flip_v,
+                crop=payload.crop.model_dump() if payload.crop is not None else None,
+                save_mode=payload.save_mode,
+                title=payload.title,
+            )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    response.headers.update(NO_STORE_HEADERS)
+    return item

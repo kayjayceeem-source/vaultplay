@@ -220,6 +220,12 @@
     listEditJobs: function () {
       return request("/api/v1/jobs/edit");
     },
+    editPhoto: function (mediaId, payload) {
+      return request("/api/v1/media/" + encodeURIComponent(mediaId) + "/edit-photo", {
+        method: "POST",
+        body: payload,
+      });
+    },
     retryEditJob: function (jobId) {
       return request("/api/edit/jobs/" + encodeURIComponent(jobId) + "/retry", {
         method: "POST",

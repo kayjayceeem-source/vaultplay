@@ -194,9 +194,10 @@
         qPill.textContent = "720p";
         badges.appendChild(qPill);
       }
+      var isPhoto = item.media_kind === "photo" || String(item.mime_type || "").indexOf("image/") === 0;
       var durPill = document.createElement("span");
-      durPill.className = "card-badge";
-      durPill.textContent = fmtDur(item.duration_sec);
+      durPill.className = "card-badge" + (isPhoto ? " photo-pill" : "");
+      durPill.textContent = isPhoto ? "사진" : fmtDur(item.duration_sec);
       badges.appendChild(durPill);
       wrap.appendChild(badges);
 
@@ -228,49 +229,112 @@
     }
   }
 
-  function renderCollectionsGrid(gridEl, collections, framesCount, hooks) {
-    gridEl.textContent = "";
+  function buildCoverMosaic(urls, fallbackIconId) {
+    var cover = document.createElement("div");
+    var list = (urls || []).filter(Boolean).slice(0, 4);
+    var n = list.length;
+    cover.className = "col-cover mosaic-" + n;
+    if (n === 0) {
+      var ph = document.createElement("div");
+      ph.className = "col-cover-empty";
+      ph.innerHTML = '<svg><use href="#' + (fallbackIconId || "i-collections") + '"/></svg>';
+      cover.appendChild(ph);
+      return cover;
+    }
+    list.forEach(function (u) {
+      var cell = document.createElement("div");
+      cell.className = "col-cover-cell";
+      var img = document.createElement("img");
+      img.loading = "lazy";
+      img.decoding = "async";
+      img.alt = "";
+      img.src = u;
+      cell.appendChild(img);
+      cover.appendChild(cell);
+    });
+    return cover;
+  }
 
-    // Built-in Extracted Frames collection
-    var framesCard = document.createElement("div");
-    framesCard.className = "col-card";
+  function renderCollectionsGrid(gridEl, collections, framesOrCount, hooks) {
+    gridEl.textContent = "";
+    var frameItems = Array.isArray(framesOrCount) ? framesOrCount : [];
+    var framesCount = Array.isArray(framesOrCount) ? framesOrCount.length : (Number(framesOrCount) || 0);
+    var frameCoverUrls = frameItems.slice(0, 4).map(function (f) { return f.url || f.image_url; });
+
+    // Built-in Extracted Frames album card
+    var framesCard = document.createElement("article");
+    framesCard.className = "col-card visual";
     framesCard.setAttribute("data-collection-id", "__frames__");
-    framesCard.innerHTML =
-      '<div class="col-card-head"><span class="col-card-name">추출한 프레임</span><svg><use href="#i-frame"/></svg></div>' +
-      '<div class="col-card-meta">' + framesCount + "장</div>";
+
+    var framesCover = buildCoverMosaic(frameCoverUrls, "i-frame");
+    var framesPill = document.createElement("span");
+    framesPill.className = "col-count-pill";
+    framesPill.textContent = framesCount + "장";
+    framesCover.appendChild(framesPill);
+    framesCard.appendChild(framesCover);
+
+    var framesBody = document.createElement("div");
+    framesBody.className = "col-card-body";
+    var framesHead = document.createElement("div");
+    framesHead.className = "col-card-head";
+    framesHead.innerHTML = '<span class="col-card-name">추출한 프레임</span>';
+    framesBody.appendChild(framesHead);
+    var framesMeta = document.createElement("div");
+    framesMeta.className = "col-card-meta";
+    framesMeta.textContent = "캡처된 스틸 이미지";
+    framesBody.appendChild(framesMeta);
+    framesCard.appendChild(framesBody);
+
     framesCard.addEventListener("click", function () {
       if (typeof hooks.onOpenFramesCollection === "function") hooks.onOpenFramesCollection();
     });
     gridEl.appendChild(framesCard);
 
     collections.forEach(function (col) {
-      var card = document.createElement("div");
-      card.className = "col-card";
+      var card = document.createElement("article");
+      card.className = "col-card visual";
       card.setAttribute("data-collection-id", col.id);
 
-      var head = document.createElement("div");
-      head.className = "col-card-head";
-      var name = document.createElement("span");
-      name.className = "col-card-name";
-      name.textContent = col.name;
-      head.appendChild(name);
+      var coverUrls = Array.isArray(col.cover_thumb_urls) && col.cover_thumb_urls.length
+        ? col.cover_thumb_urls
+        : (col.cover_thumb_url ? [col.cover_thumb_url] : []);
+      var cover = buildCoverMosaic(coverUrls, "i-collections");
+
+      var countPill = document.createElement("span");
+      countPill.className = "col-count-pill";
+      countPill.textContent = (col.item_count || 0) + "개";
+      cover.appendChild(countPill);
 
       var delBtn = document.createElement("button");
       delBtn.type = "button";
-      delBtn.className = "icon-btn tiny";
+      delBtn.className = "col-del-btn";
       delBtn.title = "컬렉션 삭제";
+      delBtn.setAttribute("aria-label", "컬렉션 삭제");
       delBtn.innerHTML = '<svg><use href="#i-trash"/></svg>';
       delBtn.addEventListener("click", function (ev) {
         ev.stopPropagation();
         if (typeof hooks.onDeleteCollection === "function") hooks.onDeleteCollection(col);
       });
-      head.appendChild(delBtn);
-      card.appendChild(head);
+      cover.appendChild(delBtn);
+      card.appendChild(cover);
+
+      var body = document.createElement("div");
+      body.className = "col-card-body";
+      var head = document.createElement("div");
+      head.className = "col-card-head";
+      var name = document.createElement("span");
+      name.className = "col-card-name";
+      name.textContent = col.name;
+      name.title = col.name;
+      head.appendChild(name);
+      body.appendChild(head);
 
       var meta = document.createElement("div");
       meta.className = "col-card-meta";
-      meta.textContent = (col.item_count || 0) + "개 항목";
-      card.appendChild(meta);
+      var durText = col.total_duration_sec > 0 ? (" · " + fmtDur(col.total_duration_sec)) : "";
+      meta.textContent = (col.item_count || 0) + "개 항목" + durText;
+      body.appendChild(meta);
+      card.appendChild(body);
 
       card.addEventListener("click", function () {
         if (typeof hooks.onOpenCollection === "function") hooks.onOpenCollection(col);

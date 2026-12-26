@@ -1,0 +1,616 @@
+/* VaultPlay v0.2.4 Sidebar Taskbar (Stage Manager Mini-Window Tiles + Single-Slot Upload Tile & Floating Queue Popup). */
+(function () {
+  "use strict";
+
+  function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+
+  function createTaskbar(opts) {
+    opts = opts || {};
+    var container = document.getElementById("sidebarTaskbar");
+    var listEl = document.getElementById("sidebarTaskbarList");
+    var countEl = document.getElementById("sidebarTaskbarCount");
+    var collapseBadge = document.getElementById("sidebarCollapseBadge");
+    var mobileBadge = document.getElementById("mobileTaskbarBadge");
+    var mobileDock = document.getElementById("minDockMobile");
+    var jobsMinSection = document.getElementById("jobsMinimizedSection");
+    var jobsMinList = document.getElementById("jobsMinimizedList");
+    var jobsMinCount = document.getElementById("jobsMinimizedCount");
+
+    var uploadPopover = document.getElementById("uploadQueuePopover");
+    var uploadPopTitle = document.getElementById("uploadQueueTitle");
+    var uploadPopList = document.getElementById("uploadQueueList");
+    var uploadPopClearBtn = document.getElementById("uploadQueueClearBtn");
+
+    var minimizedEdits = [];
+    var activeExportJobs = [];
+    var uploadItems = []; // [{ id, name, status: 'queued'|'uploading'|'encrypting'|'done'|'duplicate'|'failed', progress, error }]
+    var uploadPopupOpen = false;
+    var autoClearTimer = 0;
+
+    function closeUploadPopup() {
+      uploadPopupOpen = false;
+      if (uploadPopover) uploadPopover.hidden = true;
+    }
+
+    function openUploadPopup(anchorEl) {
+      if (!uploadPopover) return;
+      uploadPopupOpen = true;
+      renderUploadPopup();
+      uploadPopover.hidden = false;
+      var rect = (anchorEl && anchorEl.getBoundingClientRect)
+        ? anchorEl.getBoundingClientRect()
+        : (container ? container.getBoundingClientRect() : { left: 16, right: 240, top: 200, bottom: 260 });
+      if (window.VP_UI && window.VP_UI.positionPopover) {
+        window.VP_UI.positionPopover(uploadPopover, rect, { side: "right", width: 340, maxHeight: 400 });
+      }
+    }
+
+    if (window.VP_UI && window.VP_UI.bindDismissable && uploadPopover) {
+      window.VP_UI.bindDismissable(
+        uploadPopover,
+        function () { return listEl ? listEl.querySelector("[data-upload-batch]") : null; },
+        function () { return uploadPopupOpen; },
+        closeUploadPopup
+      );
+    }
+
+    if (uploadPopClearBtn) {
+      uploadPopClearBtn.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        clearTimeout(autoClearTimer);
+        uploadItems = uploadItems.filter(function (u) {
+          return u.status === "queued" || u.status === "uploading" || u.status === "encrypting";
+        });
+        if (!uploadItems.length) closeUploadPopup();
+        if (typeof opts.onClearUploads === "function") opts.onClearUploads();
+        render();
+      });
+    }
+
+    function computeUploadSummary() {
+      if (!uploadItems.length) return null;
+      var total = uploadItems.length;
+      var active = 0;
+      var done = 0;
+      var failed = 0;
+      var sumPct = 0;
+      uploadItems.forEach(function (u) {
+        if (u.status === "queued" || u.status === "uploading" || u.status === "encrypting") {
+          active += 1;
+          sumPct += clamp(Number(u.progress) || 0, 0, 100);
+        } else if (u.status === "done" || u.status === "duplicate") {
+          done += 1;
+          sumPct += 100;
+        } else if (u.status === "failed") {
+          failed += 1;
+          sumPct += 100;
+        }
+      });
+      return {
+        total: total,
+        active: active,
+        done: done,
+        failed: failed,
+        pct: total ? (sumPct / total) : 0,
+      };
+    }
+
+    function renderUploadPopup() {
+      if (!uploadPopList) return;
+      var sum = computeUploadSummary();
+      if (uploadPopTitle) {
+        if (!sum) uploadPopTitle.textContent = "업로드 대기열";
+        else if (sum.active > 0) uploadPopTitle.textContent = "업로드 중 (" + (sum.done + sum.failed) + "/" + sum.total + ")";
+        else if (sum.failed > 0) uploadPopTitle.textContent = "업로드 완료 · 실패 " + sum.failed + "건";
+        else uploadPopTitle.textContent = "업로드 완료 (" + sum.done + "건)";
+      }
+      if (uploadPopClearBtn) {
+        uploadPopClearBtn.hidden = !sum || (sum.done + sum.failed) === 0;
+      }
+      uploadPopList.textContent = "";
+      uploadItems.forEach(function (item) {
+        var row = document.createElement("div");
+        row.className = "upq-row status-" + item.status;
+        row.setAttribute("data-upq-id", item.id);
+
+        var top = document.createElement("div");
+        top.className = "upq-row-top";
+
+        var name = document.createElement("span");
+        name.className = "upq-name";
+        name.textContent = item.name || "파일";
+        name.title = item.name || "";
+        top.appendChild(name);
+
+        var badge = document.createElement("span");
+        badge.className = "upq-badge " + item.status;
+        if (item.status === "queued") badge.textContent = "대기";
+        else if (item.status === "uploading") badge.textContent = "업로드 중 " + Math.round(item.progress || 0) + "%";
+        else if (item.status === "encrypting") badge.textContent = "암호화 중";
+        else if (item.status === "done") badge.textContent = "성공";
+        else if (item.status === "duplicate") badge.textContent = "성공 (중복)";
+        else badge.textContent = "실패";
+        top.appendChild(badge);
+        row.appendChild(top);
+
+        if (item.status === "uploading" || item.status === "encrypting" || item.status === "queued") {
+          var bar = document.createElement("div");
+          bar.className = "upq-bar";
+          var fill = document.createElement("div");
+          fill.className = "upq-fill";
+          fill.style.width = Math.max(4, Math.min(100, Math.round(item.progress || 0))) + "%";
+          bar.appendChild(fill);
+          row.appendChild(bar);
+        }
+
+        if (item.status === "failed" && item.error) {
+          var err = document.createElement("div");
+          err.className = "upq-error";
+          err.textContent = "실패 · " + item.error;
+          row.appendChild(err);
+        }
+
+        uploadPopList.appendChild(row);
+      });
+    }
+
+    function buildUploadBatchTile(sum) {
+      var tile = document.createElement("div");
+      tile.className = "tb-tile uploading" + (sum.failed > 0 && sum.active === 0 ? " has-error" : "");
+      tile.setAttribute("data-upload-batch", "1");
+      tile.setAttribute("role", "button");
+      tile.setAttribute("aria-haspopup", "dialog");
+      tile.setAttribute("aria-expanded", uploadPopupOpen ? "true" : "false");
+      tile.tabIndex = 0;
+
+      var head = document.createElement("div");
+      head.className = "tb-tile-head";
+
+      if (sum.active > 0) {
+        var spin = document.createElement("span");
+        spin.className = "spinner tiny";
+        head.appendChild(spin);
+      } else {
+        var ico = document.createElement("span");
+        ico.className = "tb-type-ico";
+        ico.innerHTML = sum.failed > 0 ? '<svg><use href="#i-x"/></svg>' : '<svg><use href="#i-check"/></svg>';
+        head.appendChild(ico);
+      }
+
+      var titleEl = document.createElement("span");
+      titleEl.className = "tb-tile-title";
+      if (sum.active > 0) {
+        titleEl.textContent = sum.total > 1
+          ? ("업로드 중 (" + Math.min(sum.done + sum.failed + 1, sum.total) + "/" + sum.total + ")")
+          : "업로드 중";
+      } else if (sum.failed > 0) {
+        titleEl.textContent = "업로드 실패 " + sum.failed + "건";
+      } else {
+        titleEl.textContent = "업로드 완료 (" + sum.done + "건)";
+      }
+      head.appendChild(titleEl);
+
+      var pct = document.createElement("span");
+      pct.className = "tb-export-pct";
+      pct.textContent = sum.active > 0
+        ? (Math.max(0, Math.min(100, Math.round(sum.pct))) + "%")
+        : (sum.failed > 0 ? "확인" : "완료");
+      head.appendChild(pct);
+      tile.appendChild(head);
+
+      var bar = document.createElement("div");
+      bar.className = "tb-export-bar";
+      var fill = document.createElement("div");
+      fill.className = "tb-export-fill" + (sum.failed > 0 && sum.active === 0 ? " danger" : "");
+      fill.style.width = Math.max(4, Math.min(100, Math.round(sum.pct))) + "%";
+      bar.appendChild(fill);
+      tile.appendChild(bar);
+
+      function toggle(ev) {
+        ev.stopPropagation();
+        if (uploadPopupOpen) closeUploadPopup();
+        else openUploadPopup(tile);
+      }
+      tile.addEventListener("click", toggle);
+      tile.addEventListener("keydown", function (ev) {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          toggle(ev);
+        }
+      });
+      return tile;
+    }
+
+    function buildPreviewStage(snap) {
+      var stage = document.createElement("div");
+      stage.className = "tb-tile-stage";
+
+      var ed = snap.editState || {};
+      var rot = ((Number(ed.rotate) || 0) % 360 + 360) % 360;
+      var flipH = !!ed.flipH;
+      var flipV = !!ed.flipV;
+
+      var rawW = Number(snap.width) || 16;
+      var rawH = Number(snap.height) || 9;
+      var dispW = (rot === 90 || rot === 270) ? rawH : rawW;
+      var dispH = (rot === 90 || rot === 270) ? rawW : rawH;
+      var mediaAr = clamp(dispW / Math.max(1, dispH), 0.35, 3.0);
+
+      var stageAr = 16 / 9;
+      var boxWFrac, boxHFrac, boxLFrac, boxTFrac;
+      if (mediaAr >= stageAr) {
+        boxWFrac = 1;
+        boxHFrac = stageAr / mediaAr;
+        boxLFrac = 0;
+        boxTFrac = (1 - boxHFrac) / 2;
+      } else {
+        boxHFrac = 1;
+        boxWFrac = mediaAr / stageAr;
+        boxTFrac = 0;
+        boxLFrac = (1 - boxWFrac) / 2;
+      }
+
+      var mediaFrame = document.createElement("div");
+      mediaFrame.className = "tb-media-frame";
+      mediaFrame.style.left = (boxLFrac * 100).toFixed(2) + "%";
+      mediaFrame.style.top = (boxTFrac * 100).toFixed(2) + "%";
+      mediaFrame.style.width = (boxWFrac * 100).toFixed(2) + "%";
+      mediaFrame.style.height = (boxHFrac * 100).toFixed(2) + "%";
+
+      var img = document.createElement("img");
+      img.className = "tb-tile-thumb";
+      img.src = snap.thumbUrl || "";
+      img.alt = "";
+      img.loading = "lazy";
+
+      var tf = [];
+      if (rot) tf.push("rotate(" + rot + "deg)");
+      if (flipH) tf.push("scaleX(-1)");
+      if (flipV) tf.push("scaleY(-1)");
+      if (rot === 90 || rot === 270) {
+        img.style.width = (dispH / Math.max(1, dispW) * 100).toFixed(2) + "%";
+        img.style.height = (dispW / Math.max(1, dispH) * 100).toFixed(2) + "%";
+      }
+      if (tf.length) img.style.transform = tf.join(" ");
+      mediaFrame.appendChild(img);
+
+      if (ed.crop && isFinite(ed.crop.w) && isFinite(ed.crop.h)) {
+        var cx = clamp(Number(ed.crop.x) || 0, 0, 0.95);
+        var cy = clamp(Number(ed.crop.y) || 0, 0, 0.95);
+        var cw = clamp(Number(ed.crop.w) || 1, 0.05, 1 - cx);
+        var ch = clamp(Number(ed.crop.h) || 1, 0.05, 1 - cy);
+
+        var cropWrap = document.createElement("div");
+        cropWrap.className = "tb-crop-wrap";
+
+        var mTop = document.createElement("div");
+        mTop.className = "tb-crop-mask";
+        mTop.style.cssText = "left:0;top:0;width:100%;height:" + (cy * 100).toFixed(2) + "%;";
+
+        var mBot = document.createElement("div");
+        mBot.className = "tb-crop-mask";
+        mBot.style.cssText = "left:0;top:" + ((cy + ch) * 100).toFixed(2) + "%;width:100%;height:" + (Math.max(0, 1 - cy - ch) * 100).toFixed(2) + "%;";
+
+        var mLeft = document.createElement("div");
+        mLeft.className = "tb-crop-mask";
+        mLeft.style.cssText = "left:0;top:" + (cy * 100).toFixed(2) + "%;width:" + (cx * 100).toFixed(2) + "%;height:" + (ch * 100).toFixed(2) + "%;";
+
+        var mRight = document.createElement("div");
+        mRight.className = "tb-crop-mask";
+        mRight.style.cssText = "left:" + ((cx + cw) * 100).toFixed(2) + "%;top:" + (cy * 100).toFixed(2) + "%;width:" + (Math.max(0, 1 - cx - cw) * 100).toFixed(2) + "%;height:" + (ch * 100).toFixed(2) + "%;";
+
+        var rect = document.createElement("div");
+        rect.className = "tb-crop-rect";
+        rect.style.left = (cx * 100).toFixed(2) + "%";
+        rect.style.top = (cy * 100).toFixed(2) + "%";
+        rect.style.width = (cw * 100).toFixed(2) + "%";
+        rect.style.height = (ch * 100).toFixed(2) + "%";
+
+        cropWrap.appendChild(mTop);
+        cropWrap.appendChild(mBot);
+        cropWrap.appendChild(mLeft);
+        cropWrap.appendChild(mRight);
+        cropWrap.appendChild(rect);
+        mediaFrame.appendChild(cropWrap);
+      }
+
+      stage.appendChild(mediaFrame);
+
+      var modeBadge = document.createElement("span");
+      modeBadge.className = "tb-mode-badge " + (snap.restoreMode === "mini" ? "mini" : "full");
+      modeBadge.textContent = snap.restoreMode === "mini" ? "미니창" : "전체화면";
+      stage.appendChild(modeBadge);
+
+      if (ed.mute) {
+        var muteBadge = document.createElement("span");
+        muteBadge.className = "tb-mute-badge";
+        muteBadge.title = "음소거";
+        muteBadge.innerHTML = '<svg><use href="#i-mute"/></svg>';
+        stage.appendChild(muteBadge);
+      }
+
+      var dur = Number(snap.durationSec) || 0;
+      var ts = Number(ed.trimStart) || 0;
+      var te = (ed.trimEnd !== null && ed.trimEnd !== undefined) ? Number(ed.trimEnd) : dur;
+      if (snap.mediaKind !== "photo" && dur > 0.2 && (ts > 0.05 || (te > 0 && te < dur - 0.05))) {
+        var trimBar = document.createElement("div");
+        trimBar.className = "tb-trim-bar";
+        var trimRange = document.createElement("div");
+        trimRange.className = "tb-trim-range";
+        var sPct = clamp((ts / dur) * 100, 0, 98);
+        var ePct = clamp((te / dur) * 100, sPct + 2, 100);
+        trimRange.style.left = sPct.toFixed(1) + "%";
+        trimRange.style.width = (ePct - sPct).toFixed(1) + "%";
+        trimBar.appendChild(trimRange);
+        stage.appendChild(trimBar);
+      }
+
+      var sumBar = document.createElement("div");
+      sumBar.className = "tb-tile-summary";
+      sumBar.textContent = snap.summary || (snap.mediaKind === "photo" ? "사진 편집 중" : "편집 중");
+      stage.appendChild(sumBar);
+
+      return stage;
+    }
+
+    function buildEditTile(snap) {
+      var tile = document.createElement("div");
+      tile.className = "tb-tile";
+      tile.setAttribute("data-min-media", snap.mediaId);
+      tile.setAttribute("data-restore-mode", snap.restoreMode || "full");
+      tile.setAttribute("role", "button");
+      tile.tabIndex = 0;
+
+      // Clean Stage Manager window header — NO decorative 3 dots!
+      var head = document.createElement("div");
+      head.className = "tb-tile-head";
+
+      var typeIcon = document.createElement("span");
+      typeIcon.className = "tb-type-ico";
+      typeIcon.innerHTML = snap.mediaKind === "photo"
+        ? '<svg><use href="#i-frame"/></svg>'
+        : '<svg><use href="#i-library"/></svg>';
+      head.appendChild(typeIcon);
+
+      var titleEl = document.createElement("span");
+      titleEl.className = "tb-tile-title";
+      titleEl.textContent = snap.title || "편집 중";
+      head.appendChild(titleEl);
+
+      var modeIco = document.createElement("span");
+      modeIco.className = "tb-mode-ico";
+      modeIco.title = snap.restoreMode === "mini" ? "미니창으로 복원" : "전체화면으로 복원";
+      modeIco.textContent = snap.restoreMode === "mini" ? "❐" : "⤢";
+      head.appendChild(modeIco);
+
+      var closeBtn = document.createElement("button");
+      closeBtn.type = "button";
+      closeBtn.className = "tb-tile-close";
+      closeBtn.title = "편집 닫기";
+      closeBtn.setAttribute("aria-label", "편집 닫기");
+      closeBtn.innerHTML = '<svg><use href="#i-x"/></svg>';
+      closeBtn.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        if (typeof opts.onRemove === "function") opts.onRemove(snap.mediaId);
+      });
+      head.appendChild(closeBtn);
+      tile.appendChild(head);
+
+      tile.appendChild(buildPreviewStage(snap));
+
+      tile.addEventListener("click", function () {
+        if (typeof opts.onRestore === "function") opts.onRestore(snap);
+      });
+      tile.addEventListener("keydown", function (ev) {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          if (typeof opts.onRestore === "function") opts.onRestore(snap);
+        }
+      });
+
+      return tile;
+    }
+
+    function buildExportTile(job) {
+      var tile = document.createElement("div");
+      tile.className = "tb-tile exporting";
+      tile.setAttribute("data-export-job", job.id);
+
+      var head = document.createElement("div");
+      head.className = "tb-tile-head";
+
+      var spin = document.createElement("span");
+      spin.className = "spinner tiny";
+      head.appendChild(spin);
+
+      var titleEl = document.createElement("span");
+      titleEl.className = "tb-tile-title";
+      titleEl.textContent = job.title || "내보내는 중";
+      head.appendChild(titleEl);
+
+      var pct = document.createElement("span");
+      pct.className = "tb-export-pct";
+      pct.textContent = Math.max(0, Math.min(100, Math.round(job.progress || 0))) + "%";
+      head.appendChild(pct);
+      tile.appendChild(head);
+
+      var bar = document.createElement("div");
+      bar.className = "tb-export-bar";
+      var fill = document.createElement("div");
+      fill.className = "tb-export-fill";
+      fill.style.width = Math.max(4, Math.min(100, Math.round(job.progress || 0))) + "%";
+      bar.appendChild(fill);
+      tile.appendChild(bar);
+
+      tile.addEventListener("click", function () {
+        if (typeof opts.onOpenJobs === "function") opts.onOpenJobs();
+      });
+      return tile;
+    }
+
+    function renderJobsMinimized() {
+      if (!jobsMinSection || !jobsMinList) return;
+      if (!minimizedEdits.length) {
+        jobsMinSection.hidden = true;
+        jobsMinList.textContent = "";
+        return;
+      }
+      jobsMinSection.hidden = false;
+      if (jobsMinCount) jobsMinCount.textContent = String(minimizedEdits.length);
+      jobsMinList.textContent = "";
+
+      minimizedEdits.forEach(function (snap) {
+        var row = document.createElement("div");
+        row.className = "jobs-min-card";
+        row.setAttribute("data-jobs-min-media", snap.mediaId);
+
+        var thumbWrap = document.createElement("div");
+        thumbWrap.className = "jobs-min-preview";
+        thumbWrap.appendChild(buildPreviewStage(snap));
+        row.appendChild(thumbWrap);
+
+        var info = document.createElement("div");
+        info.className = "jobs-min-info";
+        var t = document.createElement("div");
+        t.className = "jobs-min-title";
+        t.textContent = snap.title || "편집 중";
+        var meta = document.createElement("div");
+        meta.className = "jobs-min-meta";
+        meta.textContent = (snap.restoreMode === "mini" ? "미니창" : "전체화면") + " · " + (snap.summary || "편집 중");
+        info.appendChild(t);
+        info.appendChild(meta);
+        row.appendChild(info);
+
+        var acts = document.createElement("div");
+        acts.className = "jobs-min-acts";
+        var restoreBtn = document.createElement("button");
+        restoreBtn.type = "button";
+        restoreBtn.className = "btn-accent tiny";
+        restoreBtn.textContent = "복원";
+        restoreBtn.addEventListener("click", function () {
+          if (typeof opts.onRestore === "function") opts.onRestore(snap);
+        });
+        var closeBtn = document.createElement("button");
+        closeBtn.type = "button";
+        closeBtn.className = "btn-ghost tiny";
+        closeBtn.textContent = "닫기";
+        closeBtn.addEventListener("click", function () {
+          if (typeof opts.onRemove === "function") opts.onRemove(snap.mediaId);
+        });
+        acts.appendChild(restoreBtn);
+        acts.appendChild(closeBtn);
+        row.appendChild(acts);
+
+        jobsMinList.appendChild(row);
+      });
+    }
+
+    function render() {
+      var upSum = computeUploadSummary();
+      var total = minimizedEdits.length + activeExportJobs.length + (upSum ? 1 : 0);
+      if (container) container.hidden = total === 0;
+      if (countEl) countEl.textContent = total > 0 ? String(total) : "";
+
+      if (collapseBadge) {
+        collapseBadge.textContent = total > 0 ? String(total) : "";
+        collapseBadge.hidden = total === 0;
+      }
+      if (mobileBadge) {
+        mobileBadge.textContent = total > 0 ? String(total) : "";
+        mobileBadge.hidden = total === 0;
+      }
+
+      if (listEl) {
+        listEl.textContent = "";
+        if (upSum) {
+          listEl.appendChild(buildUploadBatchTile(upSum));
+        }
+        minimizedEdits.forEach(function (snap) {
+          listEl.appendChild(buildEditTile(snap));
+        });
+        activeExportJobs.forEach(function (job) {
+          listEl.appendChild(buildExportTile(job));
+        });
+      }
+
+      if (uploadPopupOpen) {
+        if (!upSum) closeUploadPopup();
+        else renderUploadPopup();
+      }
+
+      if (mobileDock) {
+        mobileDock.textContent = "";
+        if (minimizedEdits.length > 0) {
+          var btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "min-mobile-pill";
+          btn.textContent = "편집 중 " + minimizedEdits.length + "개 · 복원";
+          btn.addEventListener("click", function () {
+            if (typeof opts.onRestore === "function") opts.onRestore(minimizedEdits[0]);
+          });
+          mobileDock.appendChild(btn);
+        }
+      }
+
+      renderJobsMinimized();
+    }
+
+    function scheduleAutoClearIfAllSucceeded() {
+      clearTimeout(autoClearTimer);
+      var sum = computeUploadSummary();
+      // NEVER auto-clear if any item failed or is still active!
+      if (sum && sum.active === 0 && sum.failed === 0 && sum.done > 0) {
+        autoClearTimer = setTimeout(function () {
+          var nowSum = computeUploadSummary();
+          if (nowSum && nowSum.active === 0 && nowSum.failed === 0 && !uploadPopupOpen) {
+            uploadItems = [];
+            render();
+          }
+        }, 2600);
+      }
+    }
+
+    return {
+      setMinimizedEdits: function (list) {
+        minimizedEdits = Array.isArray(list) ? list.slice() : [];
+        render();
+      },
+      setActiveJobs: function (jobs) {
+        var all = Array.isArray(jobs) ? jobs : [];
+        activeExportJobs = all.filter(function (j) {
+          return j && j.kind !== "upload" && (j.status === "queued" || j.status === "running");
+        });
+        render();
+      },
+      upsertUploadItem: function (item) {
+        clearTimeout(autoClearTimer);
+        var idx = -1;
+        for (var i = 0; i < uploadItems.length; i++) {
+          if (uploadItems[i].id === item.id) { idx = i; break; }
+        }
+        if (idx >= 0) uploadItems[idx] = Object.assign({}, uploadItems[idx], item);
+        else uploadItems.push(Object.assign({ progress: 0, error: "" }, item));
+        render();
+        scheduleAutoClearIfAllSucceeded();
+      },
+      openUploadPopup: function () {
+        var tile = listEl ? listEl.querySelector("[data-upload-batch]") : null;
+        openUploadPopup(tile);
+      },
+      closeUploadPopup: closeUploadPopup,
+      clear: function () {
+        clearTimeout(autoClearTimer);
+        minimizedEdits = [];
+        activeExportJobs = [];
+        uploadItems = [];
+        closeUploadPopup();
+        render();
+      },
+      render: render,
+    };
+  }
+
+  window.VP_TASKBAR = {
+    create: createTaskbar,
+  };
+})();

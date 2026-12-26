@@ -1,0 +1,274 @@
+"""EXIF-safe photo thumbnailing and non-destructive/overwrite encrypted photo editing."""
+
+from __future__ import annotations
+
+import logging
+import os
+import tempfile
+import threading
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from PIL import Image, ImageOps
+
+from .auth import utc_now_iso
+from .config import Settings, ensure_tmp_dir
+from .crypto import decrypt_all, encrypt_file
+from .db import db_conn
+
+logger = logging.getLogger("vaultplay.photo_edit")
+
+# Bound concurrent Pillow decode/encode work to keep memory predictable.
+PHOTO_EDIT_SLOTS = threading.Semaphore(2)
+
+# Cap decoded image size (~80MP) to guard against decompression bombs.
+Image.MAX_IMAGE_PIXELS = 80_000_000
+
+_MIME_TO_FORMAT = {
+    "image/jpeg": ("JPEG", ".jpg"),
+    "image/png": ("PNG", ".png"),
+    "image/webp": ("WEBP", ".webp"),
+}
+
+
+@dataclass(frozen=True)
+class PhotoProbe:
+    width: int
+    height: int
+    codec: str
+
+
+def _make_jpeg_thumb(img: Image.Image, out_jpg: Path, max_w: int = 640) -> None:
+    """Create a JPEG thumbnail from an already EXIF-transposed PIL image."""
+    thumb = img.copy()
+    if thumb.width > max_w:
+        new_h = max(1, int(round(thumb.height * (max_w / float(thumb.width)))))
+        thumb = thumb.resize((max_w, new_h), Image.Resampling.LANCZOS)
+    if thumb.mode in ("RGBA", "LA") or (thumb.mode == "P" and "transparency" in thumb.info):
+        rgba = thumb.convert("RGBA")
+        bg = Image.new("RGB", rgba.size, (24, 26, 32))
+        bg.paste(rgba, mask=rgba.split()[3])
+        thumb = bg
+    elif thumb.mode != "RGB":
+        thumb = thumb.convert("RGB")
+    thumb.save(out_jpg, format="JPEG", quality=86, optimize=True)
+
+
+def probe_and_thumb_photo(src_path: Path, out_thumb_jpg: Path) -> PhotoProbe:
+    """Read an image with EXIF orientation applied and emit a JPEG thumbnail."""
+    with Image.open(src_path) as raw:
+        fmt = (raw.format or Path(src_path).suffix.lstrip(".") or "image").lower()
+        img = ImageOps.exif_transpose(raw)
+        w, h = int(img.width), int(img.height)
+        if w <= 0 or h <= 0:
+            raise ValueError("이미지 크기를 읽을 수 없습니다.")
+        _make_jpeg_thumb(img, out_thumb_jpg)
+        return PhotoProbe(width=w, height=h, codec=fmt)
+
+
+def _save_edited_image(img: Image.Image, out_path: Path, mime_type: str) -> None:
+    """Save edited image preserving format & alpha (PNG/WebP), without stale EXIF Orientation."""
+    fmt, _ext = _MIME_TO_FORMAT.get(mime_type, ("PNG", ".png"))
+    if fmt == "JPEG":
+        if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+            rgba = img.convert("RGBA")
+            bg = Image.new("RGB", rgba.size, (255, 255, 255))
+            bg.paste(rgba, mask=rgba.split()[3])
+            out = bg
+        elif img.mode != "RGB":
+            out = img.convert("RGB")
+        else:
+            out = img
+        # Omit EXIF so stale Orientation tags are never written back.
+        out.save(out_path, format="JPEG", quality=92, subsampling=0, optimize=True)
+    elif fmt == "WEBP":
+        out = img if img.mode in ("RGB", "RGBA") else img.convert("RGBA" if "A" in img.getbands() else "RGB")
+        out.save(out_path, format="WEBP", quality=92, method=4)
+    else:
+        # PNG: preserve alpha channel cleanly
+        if img.mode == "P" and "transparency" in img.info:
+            out = img.convert("RGBA")
+        elif img.mode not in ("RGB", "RGBA", "L", "LA"):
+            out = img.convert("RGBA" if "A" in img.getbands() else "RGB")
+        else:
+            out = img
+        out.save(out_path, format="PNG", optimize=True)
+
+
+def edit_photo(
+    *,
+    settings: Settings,
+    master_key: bytes,
+    owner_id: int,
+    media_id: str,
+    rotate: int = 0,
+    flip_h: bool = False,
+    flip_v: bool = False,
+    crop: dict[str, float] | None = None,
+    save_mode: str = "copy",
+    title: str | None = None,
+) -> dict[str, Any]:
+    """Apply EXIF-safe rotate/flip/crop to an encrypted photo and persist copy or overwrite."""
+    from .ingest import asset_path
+    from .routes_media import _load_collections_map, _load_tags_map, _serialize_media
+
+    if rotate not in (0, 90, 180, 270):
+        raise ValueError("rotate는 0, 90, 180, 270 중 하나여야 합니다.")
+    if save_mode not in ("copy", "overwrite"):
+        raise ValueError("save_mode는 copy 또는 overwrite여야 합니다.")
+
+    with db_conn(settings.db_path) as con:
+        src = con.execute(
+            "SELECT * FROM media_items WHERE id = ? AND owner_id = ? AND deleted_at IS NULL",
+            (media_id, owner_id),
+        ).fetchone()
+    if src is None:
+        raise LookupError("사진을 찾을 수 없습니다.")
+
+    mime_type = str(src["mime_type"] or "")
+    if not mime_type.startswith("image/"):
+        raise ValueError("사진 파일만 사진 편집 API로 편집할 수 있습니다.")
+
+    src_asset_id = str(src["video_asset_id"])
+    src_enc_path = asset_path(settings.vault_dir, src_asset_id)
+    if not src_enc_path.exists():
+        raise LookupError("암호화된 원본 사진 파일을 찾을 수 없습니다.")
+
+    _, out_ext = _MIME_TO_FORMAT.get(mime_type, ("PNG", ".png"))
+    tmp_base = ensure_tmp_dir(settings)
+    new_asset_id = f"vid_{uuid.uuid4().hex}"
+    new_thumb_id = f"thb_{uuid.uuid4().hex}"
+    new_asset_dst = asset_path(settings.vault_dir, new_asset_id)
+    new_thumb_dst = asset_path(settings.vault_dir, new_thumb_id)
+    written: list[Path] = []
+
+    try:
+        with tempfile.TemporaryDirectory(prefix="vp-photo-", dir=str(tmp_base)) as tmpdir:
+            os.chmod(tmpdir, 0o700)
+            tmp_root = Path(tmpdir)
+            src_plain = tmp_root / f"src{out_ext}"
+            out_plain = tmp_root / f"out{out_ext}"
+            out_thumb = tmp_root / "thumb.jpg"
+
+            src_plain.write_bytes(decrypt_all(src_enc_path, master_key, owner_id, src_asset_id))
+
+            with Image.open(src_plain) as raw:
+                # 1. Always normalize EXIF orientation BEFORE any transform/crop.
+                img = ImageOps.exif_transpose(raw)
+                img.load()
+
+            # 2. Match video editor transform order: rotate CW -> flip_h -> flip_v -> crop
+            if rotate == 90:
+                img = img.transpose(Image.Transpose.ROTATE_270)
+            elif rotate == 180:
+                img = img.transpose(Image.Transpose.ROTATE_180)
+            elif rotate == 270:
+                img = img.transpose(Image.Transpose.ROTATE_90)
+
+            if flip_h:
+                img = img.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+            if flip_v:
+                img = img.transpose(Image.Transpose.FLIP_TOP_BOTTOM)
+
+            if crop is not None:
+                cx = float(crop["x"])
+                cy = float(crop["y"])
+                cw = float(crop["w"])
+                ch = float(crop["h"])
+                if cx < 0 or cy < 0 or cw < 0.05 or ch < 0.05 or cx + cw > 1.001 or cy + ch > 1.001:
+                    raise ValueError("크롭 영역이 유효 범위를 벗어났습니다.")
+                iw, ih = img.width, img.height
+                left = max(0, min(iw - 1, int(round(cx * iw))))
+                top = max(0, min(ih - 1, int(round(cy * ih))))
+                right = max(left + 1, min(iw, int(round((cx + cw) * iw))))
+                bottom = max(top + 1, min(ih, int(round((cy + ch) * ih))))
+                img = img.crop((left, top, right, bottom))
+
+            out_w, out_h = int(img.width), int(img.height)
+            _save_edited_image(img, out_plain, mime_type)
+            _make_jpeg_thumb(img, out_thumb)
+            out_size = out_plain.stat().st_size
+
+            settings.vault_dir.mkdir(parents=True, exist_ok=True)
+            encrypt_file(out_plain, new_asset_dst, master_key, owner_id, new_asset_id)
+            written.append(new_asset_dst)
+            encrypt_file(out_thumb, new_thumb_dst, master_key, owner_id, new_thumb_id)
+            written.append(new_thumb_dst)
+
+        now = utc_now_iso()
+        old_files: list[Path] = []
+
+        if save_mode == "overwrite":
+            old_asset = asset_path(settings.vault_dir, src_asset_id)
+            old_thumb = asset_path(settings.vault_dir, str(src["thumb_asset_id"])) if src["thumb_asset_id"] else None
+            with db_conn(settings.db_path) as con:
+                con.execute(
+                    "UPDATE media_items SET width = ?, height = ?, plain_size = ?, "
+                    "video_asset_id = ?, thumb_asset_id = ?, edited_at = ? "
+                    "WHERE id = ? AND owner_id = ?",
+                    (out_w, out_h, out_size, new_asset_id, new_thumb_id, now, media_id, owner_id),
+                )
+                row = con.execute(
+                    "SELECT m.*, mp.title AS parent_title, wp.position_sec, wp.updated_at AS progress_updated_at "
+                    "FROM media_items m "
+                    "LEFT JOIN watch_progress wp ON wp.media_id = m.id AND wp.user_id = ? "
+                    "LEFT JOIN media_items mp ON mp.id = m.parent_media_id "
+                    "WHERE m.id = ? AND m.owner_id = ?",
+                    (owner_id, media_id, owner_id),
+                ).fetchone()
+                tags = _load_tags_map(con, [media_id]).get(media_id, [])
+                cols = _load_collections_map(con, [media_id]).get(media_id, [])
+            old_files.append(old_asset)
+            if old_thumb:
+                old_files.append(old_thumb)
+            for p in old_files:
+                try:
+                    p.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            return _serialize_media(row, tags, cols)
+
+        # save_mode == "copy"
+        new_id = uuid.uuid4().hex
+        base_title = (title or "").strip() or f"{src['title']} (편집본)"
+        with db_conn(settings.db_path) as con:
+            con.execute(
+                "INSERT INTO media_items "
+                "(id, owner_id, title, channel, description, duration_sec, width, height, "
+                " fps, codec, mime_type, plain_size, video_asset_id, thumb_asset_id, "
+                " preview_asset_id, source_name, source_sha256, parent_media_id, edited_at, "
+                " deleted_at, favorite, created_at, ingested_at, preview_summary) "
+                "VALUES (?, ?, ?, ?, ?, 0.0, ?, ?, 0.0, ?, ?, ?, ?, ?, '', ?, NULL, ?, ?, NULL, 0, ?, ?, 0)",
+                (
+                    new_id, owner_id, base_title, str(src["channel"]), str(src["description"]),
+                    out_w, out_h, str(src["codec"]), mime_type, out_size,
+                    new_asset_id, new_thumb_id, str(src["source_name"]),
+                    media_id, now, now, now,
+                ),
+            )
+            # Copy source tags to edited copy
+            con.execute(
+                "INSERT OR IGNORE INTO media_tags (media_id, tag_id) "
+                "SELECT ?, tag_id FROM media_tags WHERE media_id = ?",
+                (new_id, media_id),
+            )
+            row = con.execute(
+                "SELECT m.*, mp.title AS parent_title, wp.position_sec, wp.updated_at AS progress_updated_at "
+                "FROM media_items m "
+                "LEFT JOIN watch_progress wp ON wp.media_id = m.id AND wp.user_id = ? "
+                "LEFT JOIN media_items mp ON mp.id = m.parent_media_id "
+                "WHERE m.id = ? AND m.owner_id = ?",
+                (owner_id, new_id, owner_id),
+            ).fetchone()
+            tags = _load_tags_map(con, [new_id]).get(new_id, [])
+            cols = _load_collections_map(con, [new_id]).get(new_id, [])
+        return _serialize_media(row, tags, cols)
+    except Exception:
+        for p in written:
+            try:
+                p.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
