@@ -253,8 +253,8 @@ CREATE INDEX IF NOT EXISTS idx_download_jobs_owner_created
     ON download_jobs(owner_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_download_jobs_owner_status
     ON download_jobs(owner_id, status, created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_download_jobs_owner_dedup
-    ON download_jobs(owner_id, dedup_key, status);
+-- idx_download_jobs_owner_dedup is created in _ensure_download_dedup_key(),
+-- after the dedup_key column is added to pre-v1.1.0 databases.
 
 CREATE TABLE IF NOT EXISTS media_embeddings (
     media_id TEXT PRIMARY KEY REFERENCES media_items(id) ON DELETE CASCADE,
