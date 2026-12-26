@@ -3083,16 +3083,16 @@ body.sidebar-resizing .sidebar {
   flex: none;
 }
 
-/* Uniform circular icon buttons in every edit dock (video + photo, full + mini).
-   Inactive buttons keep the same circular surface so active/inactive read as one size.
-   Labels stay in the DOM (visually hidden) so each button keeps its accessible name. */
+/* Edit dock tool buttons (video + photo, full + mini).
+   Inactive buttons keep the same subtle surface so active/inactive read as one size. */
+/* Full Quick Look (video + photo): labeled pills of one height; widths follow the label.
+   The mini-player overrides below turn them back into fixed square circles. */
 .dock-tools-row .dock-btn {
   position: relative;
-  flex: 0 0 32px;
-  width: 32px;
+  flex: 0 0 auto;
   height: 32px;
-  padding: 0;
-  gap: 0;
+  padding: 0 11px;
+  gap: 5px;
   border-radius: 999px;
   justify-content: center;
   background: rgba(255, 255, 255, 0.08);
@@ -3106,15 +3106,6 @@ body.sidebar-resizing .sidebar {
 }
 .dock-tools-row .dock-btn.active {
   background: color-mix(in srgb, var(--theme) 85%, rgba(255, 255, 255, 0.1));
-}
-.dock-tools-row .dock-lbl {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  margin: -1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  white-space: nowrap;
 }
 /* Dividers are removed (not just hidden) so they never add a second flex gap. */
 .dock-tools-row .glass-sep {
@@ -3223,6 +3214,7 @@ body.sidebar-resizing .sidebar {
   width: 26px;
   height: 26px;
   padding: 0;
+  gap: 0;
 }
 .ql-overlay.floating-mode .dock-tools-row .dock-btn svg {
   width: 14px;

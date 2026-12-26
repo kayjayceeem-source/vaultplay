@@ -163,8 +163,14 @@ DOCK_GEOMETRY_JS = """(selector) => {
     const icons = Array.from(row.querySelectorAll('.dock-btn')).filter(visible).map(el => {
         const r = el.getBoundingClientRect();
         const svg = el.querySelector('svg').getBoundingClientRect();
+        const lbl = el.querySelector('.dock-lbl');
+        const lr = lbl ? lbl.getBoundingClientRect() : null;
+        const labelVisible = !!lbl && getComputedStyle(lbl).display !== 'none'
+            && lr.width > 4 && lr.height > 4 && lbl.textContent.trim().length > 0;
         return { id: el.id, left: r.left, right: r.right, w: r.width, h: r.height, top: r.top,
-                 svgW: svg.width, svgH: svg.height, radius: getComputedStyle(el).borderRadius };
+                 svgW: svg.width, svgH: svg.height, radius: getComputedStyle(el).borderRadius,
+                 label: lbl ? lbl.textContent.trim() : '', labelVisible,
+                 clipped: (() => { const lr = el.querySelector(".dock-lbl").getBoundingClientRect(); const sr = el.querySelector("svg").getBoundingClientRect(); return lr.right > r.right - 2 || sr.left < r.left + 2 || lr.left < sr.right; })() };
     });
     const box = (sel) => { const r = row.querySelector(sel).getBoundingClientRect(); return { left: r.left, right: r.right, h: r.height, top: r.top }; };
     const seg = box('.dock-save-seg');
@@ -214,6 +220,33 @@ def assert_dock_geometry(g: dict, label: str, gap_tolerance: float = 1.0) -> Non
     tail = [g["seg"]["left"] - icons[-1]["right"], g["exp"]["left"] - g["seg"]["right"]]
     all_gaps = gaps + tail
     assert max(all_gaps) - min(all_gaps) <= gap_tolerance, f"{label}: cluster gaps uneven: {all_gaps}"
+
+
+def assert_full_dock_labeled_pills(g: dict, label: str, gap_tolerance: float = 1.5) -> None:
+    """Full Quick Look tool buttons are labeled pills of one height, spread evenly edge to edge."""
+    icons = g["icons"]
+    assert len(icons) >= 6, f"{label}: tool buttons missing: {g}"
+    for b in icons:
+        assert b["labelVisible"], f"{label}: tool label not visible: {b}"
+        assert not b["clipped"], f"{label}: tool button content clipped: {b}"
+        assert b["w"] > b["h"], f"{label}: labeled pill should be wider than tall: {b}"
+    heights = [b["h"] for b in icons]
+    tops = [b["top"] for b in icons]
+    assert max(heights) - min(heights) <= 0.5, f"{label}: pill heights differ: {heights}"
+    assert abs(heights[0] - 32) <= 0.5, f"{label}: pill height is not 32px: {heights}"
+    assert max(tops) - min(tops) <= 0.5, f"{label}: pill tops differ: {tops}"
+    assert g["seps"] == 0, f"{label}: visible divider left in tools row: {g}"
+    assert abs(g["seg"]["h"] - heights[0]) <= 1.0, f"{label}: save toggle height differs: {g}"
+    assert abs(g["exp"]["h"] - heights[0]) <= 1.0, f"{label}: export height differs: {g}"
+    assert abs(g["seg"]["top"] - tops[0]) <= 1.0 and abs(g["exp"]["top"] - tops[0]) <= 1.0, f"{label}: cluster not aligned: {g}"
+    assert abs(g["leftInset"] - g["padL"]) <= 1.0, f"{label}: first button not at left padding: {g}"
+    assert abs(g["rightInset"] - g["padR"]) <= 1.0, f"{label}: export not at right padding: {g}"
+    assert abs(g["leftInset"] - g["rightInset"]) <= 1.0, f"{label}: edge insets asymmetric: {g}"
+    assert not g["wrapped"], f"{label}: tools row overflows: {g}"
+    tail = [g["seg"]["left"] - icons[-1]["right"], g["exp"]["left"] - g["seg"]["right"]]
+    all_gaps = g["gaps"] + tail
+    assert min(all_gaps) > 0, f"{label}: controls touch or overlap: {all_gaps}"
+    assert max(all_gaps) - min(all_gaps) <= gap_tolerance, f"{label}: gaps uneven: {all_gaps}"
 
 
 def run_e2e() -> None:
@@ -372,8 +405,9 @@ def run_e2e() -> None:
 
                 # Geometry: full Quick Look edit dock icon buttons are uniform circles, evenly spread edge to edge.
                 full_geo = page.evaluate(DOCK_GEOMETRY_JS, "#qlEditDock #edToolsBar")
-                assert_dock_geometry(full_geo, "full quicklook edit dock")
-                print("DOCK_GEOMETRY full", {"icon": [round(full_geo["icons"][0]["w"], 2), round(full_geo["icons"][0]["h"], 2)],
+                assert_full_dock_labeled_pills(full_geo, "full quicklook edit dock")
+                print("DOCK_GEOMETRY full", {"pillH": round(full_geo["icons"][0]["h"], 2),
+                      "widths": [round(b["w"], 2) for b in full_geo["icons"]],
                       "gaps": [round(x, 2) for x in full_geo["gaps"]], "insets": [round(full_geo["leftInset"], 2), round(full_geo["rightInset"], 2)]})
 
                 # Screenshot 04: Full Quick Look bottom-connected edit dock + crop + numeric trim
@@ -568,6 +602,12 @@ def run_e2e() -> None:
                 page.click('#photoCropAspectBar [data-photo-aspect="1:1"]')
                 page.click("#photoToolRotate")
                 page.wait_for_timeout(200)
+                photo_geo = page.evaluate(DOCK_GEOMETRY_JS, "#qlPhotoEditDock .dock-tools-row")
+                assert_full_dock_labeled_pills(photo_geo, "full photo edit dock")
+                print("DOCK_GEOMETRY photo", {"pillH": round(photo_geo["icons"][0]["h"], 2),
+                      "widths": [round(b["w"], 2) for b in photo_geo["icons"]],
+                      "gaps": [round(x, 2) for x in photo_geo["gaps"]],
+                      "insets": [round(photo_geo["leftInset"], 2), round(photo_geo["rightInset"], 2)]})
                 page.screenshot(path=str(SHOTS_DIR / "06-photo-edit.png"))
                 # Save copy and verify toast + new item!
                 page.click("#photoSaveBtn")
