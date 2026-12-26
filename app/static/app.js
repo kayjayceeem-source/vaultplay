@@ -132,13 +132,48 @@
     syncThemeUi();
   }
 
+  // v0.2.5: the card sits inside a full-screen .popover-layer, and the shared
+  // ".popover-layer .vp-popover" rule makes it position:relative, so the old
+  // fixed left/bottom never applied and it rendered at the top-left. Anchor it
+  // to the right of the sidebar "테마" button, bottoms aligned, clamped inside
+  // the viewport.
+  var THEME_POP_GAP = 8;
+  var THEME_POP_MARGIN = 12;
+
+  function positionThemePopover() {
+    if (!themePopover || themePopover.hidden || !themePickerBtn) return;
+    var card = themePopover.querySelector(".theme-popover-card");
+    if (!card) return;
+    var btn = themePickerBtn.getBoundingClientRect();
+    var vw = window.innerWidth;
+    var vh = window.innerHeight;
+    var popW = card.offsetWidth;
+    var popH = card.offsetHeight;
+    var left = btn.right + THEME_POP_GAP;
+    if (left + popW > vw - THEME_POP_MARGIN) {
+      // Not enough room on the right (narrow screens): open above the button.
+      left = Math.max(THEME_POP_MARGIN, Math.min(btn.left, vw - popW - THEME_POP_MARGIN));
+    }
+    var top = btn.bottom - popH;
+    if (left < btn.right + THEME_POP_GAP && left + popW > btn.left && top > btn.top - THEME_POP_GAP - popH) {
+      var above = btn.top - THEME_POP_GAP - popH;
+      if (above >= THEME_POP_MARGIN) top = above;
+    }
+    top = Math.max(THEME_POP_MARGIN, Math.min(top, vh - popH - THEME_POP_MARGIN));
+    left = Math.max(THEME_POP_MARGIN, Math.min(left, vw - popW - THEME_POP_MARGIN));
+    card.style.left = Math.round(left) + "px";
+    card.style.top = Math.round(top) + "px";
+  }
+
   if (themePickerBtn) {
     themePickerBtn.addEventListener("click", function (e) {
       e.stopPropagation();
       themePopover.hidden = !themePopover.hidden;
       syncThemeUi();
+      positionThemePopover();
     });
   }
+  window.addEventListener("resize", positionThemePopover);
   if (themePopover) {
     themePopover.addEventListener("click", function (e) {
       if (e.target === themePopover) themePopover.hidden = true;

@@ -30,6 +30,27 @@ def _env_int(name: str, default: int) -> int:
     return int(raw)
 
 
+COOKIE_SECURE_MODES = ("true", "false", "auto")
+_TRUE_WORDS = ("1", "true", "yes", "on")
+_FALSE_WORDS = ("0", "false", "no", "off")
+
+
+def normalize_cookie_secure_mode(raw: str | None) -> str | None:
+    """Map a VAULTPLAY_COOKIE_SECURE / --cookie-secure value to true|false|auto.
+
+    Returns None when unset/blank. Unknown values keep the historical
+    _env_bool behavior (treated as false).
+    """
+    if raw is None or not raw.strip():
+        return None
+    value = raw.strip().lower()
+    if value == "auto":
+        return "auto"
+    if value in _TRUE_WORDS:
+        return "true"
+    return "false"
+
+
 def _clamp(value: int, lo: int, hi: int) -> int:
     return max(lo, min(hi, value))
 
@@ -46,6 +67,10 @@ class Settings:
     poll_interval_sec: float = 5.0
     stable_checks: int = 2
     cookie_secure: bool = False
+    # v0.2.5: "true" | "false" | "auto". Empty derives from cookie_secure so
+    # existing Settings(cookie_secure=...) callers keep their behavior.
+    # "auto" decides per request (see auth.request_cookie_secure).
+    cookie_secure_mode: str = ""
     bind_host: str = "127.0.0.1"
     bind_port: int = 8095
     session_ttl_sec: int = 7 * 24 * 3600
@@ -73,10 +98,20 @@ class Settings:
     def __post_init__(self) -> None:
         if self.tmp_dir is None:
             object.__setattr__(self, "tmp_dir", self.vault_dir.parent / ".tmp")
+        mode = normalize_cookie_secure_mode(self.cookie_secure_mode)
+        if mode is None:
+            mode = "true" if self.cookie_secure else "false"
+        object.__setattr__(self, "cookie_secure_mode", mode)
+        # cookie_secure stays the static answer; "auto" is resolved per request.
+        object.__setattr__(self, "cookie_secure", mode == "true")
 
     @property
     def session_cookie_name(self) -> str:
-        """__Host- prefix requires Secure, Path=/, and no Domain."""
+        """__Host- prefix requires Secure, Path=/, and no Domain.
+
+        In "auto" mode the name depends on the request; use
+        auth.request_cookie_secure(request) instead of this property.
+        """
         if self.cookie_secure:
             return "__Host-vp_session"
         return "vp_session"
@@ -106,6 +141,9 @@ class Settings:
             poll_interval_sec=_env_float("VAULTPLAY_POLL_INTERVAL_SEC", 5.0),
             stable_checks=_env_int("VAULTPLAY_STABLE_CHECKS", 2),
             cookie_secure=_env_bool("VAULTPLAY_COOKIE_SECURE", False),
+            cookie_secure_mode=normalize_cookie_secure_mode(
+                os.environ.get("VAULTPLAY_COOKIE_SECURE")
+            ) or "",
             bind_host=os.environ.get("VAULTPLAY_BIND_HOST", "127.0.0.1"),
             bind_port=_env_int("VAULTPLAY_BIND_PORT", 8095),
             session_ttl_sec=_env_int("VAULTPLAY_SESSION_TTL_SEC", 7 * 24 * 3600),

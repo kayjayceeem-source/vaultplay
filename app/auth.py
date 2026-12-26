@@ -269,9 +269,34 @@ def session_cookie_name(secure: bool) -> str:
     return HOST_SESSION_COOKIE if secure else SESSION_COOKIE
 
 
+def is_request_secure(request: Request) -> bool:
+    """True when the browser reached us over HTTPS.
+
+    Direct TLS shows up as request.url.scheme == "https". A TLS-terminating
+    proxy on this host (cloudflared on loopback) forwards plain HTTP with
+    X-Forwarded-Proto: https; that header is honored ONLY when the direct peer
+    is loopback, so a LAN client cannot spoof it.
+    """
+    if request.url.scheme == "https":
+        return True
+    peer = request.client.host if request.client else ""
+    if peer not in ("127.0.0.1", "::1"):
+        return False
+    forwarded = request.headers.get("x-forwarded-proto", "")
+    return forwarded.split(",", 1)[0].strip().lower() == "https"
+
+
+def request_cookie_secure(request: Request) -> bool:
+    """Whether this request's session cookie must carry Secure (and __Host-)."""
+    settings = request.app.state.settings
+    if settings.cookie_secure_mode == "auto":
+        return is_request_secure(request)
+    return bool(settings.cookie_secure)
+
+
 def read_session_token(request: Request) -> str | None:
     """Read the session cookie that matches the active Secure setting."""
-    name = request.app.state.settings.session_cookie_name
+    name = session_cookie_name(request_cookie_secure(request))
     return request.cookies.get(name)
 
 
@@ -373,7 +398,9 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         response.headers.setdefault("Referrer-Policy", "no-referrer")
         response.headers.setdefault("Content-Security-Policy", self.CSP_VALUE)
         settings = getattr(request.app.state, "settings", None)
-        if settings is not None and settings.cookie_secure:
+        # HSTS only on responses that are actually served securely, so a LAN
+        # HTTP session in "auto" mode never pins the browser to HTTPS.
+        if settings is not None and request_cookie_secure(request):
             response.headers.setdefault(
                 "Strict-Transport-Security",
                 "max-age=31536000; includeSubDomains",

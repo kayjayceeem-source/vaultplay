@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel, Field
 
 from .auth import (
+    request_cookie_secure,
     AuthenticatedUser,
     authenticate_user,
     clear_session_cookie,
@@ -37,7 +38,7 @@ def login(payload: LoginRequest, request: Request, response: Response) -> dict:
         response,
         raw_token,
         max_age=settings.session_ttl_sec,
-        secure=settings.cookie_secure,
+        secure=request_cookie_secure(request),
     )
     response.headers["Cache-Control"] = "private, no-store"
     return {
@@ -54,7 +55,7 @@ def logout(
 ) -> dict:
     settings = request.app.state.settings
     delete_session(settings.db_path, user.token_hash)
-    clear_session_cookie(response, secure=settings.cookie_secure)
+    clear_session_cookie(response, secure=request_cookie_secure(request))
     response.headers["Cache-Control"] = "private, no-store"
     return {"ok": True}
 

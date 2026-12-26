@@ -737,6 +737,82 @@ def run_e2e() -> None:
                 page.click("#uploadQueueClearBtn")
                 page.wait_for_timeout(150)
 
+                # v0.2.5: Theme popover opens right beside the sidebar "테마" button,
+                # bottoms aligned, fully inside the viewport (was stuck at the top-left).
+                theme_geo_js = """() => {
+                    const btn = document.getElementById('themePickerBtn').getBoundingClientRect();
+                    const card = document.querySelector('#themePopover .theme-popover-card').getBoundingClientRect();
+                    return {
+                        btn: { left: btn.left, right: btn.right, top: btn.top, bottom: btn.bottom },
+                        card: { left: card.left, right: card.right, top: card.top, bottom: card.bottom },
+                        vw: window.innerWidth, vh: window.innerHeight,
+                    };
+                }"""
+                for vp_h in (900, 420):
+                    page.set_viewport_size({"width": 1440, "height": vp_h})
+                    page.wait_for_timeout(150)
+                    page.click("#themePickerBtn")
+                    page.wait_for_selector("#themePopover:not([hidden])", timeout=3000)
+                    page.wait_for_timeout(250)
+                    tg = page.evaluate(theme_geo_js)
+                    gap = tg["card"]["left"] - tg["btn"]["right"]
+                    assert 0 <= gap <= 16, f"Theme popover not beside theme button (h={vp_h}): gap={gap} {tg}"
+                    assert abs(tg["card"]["bottom"] - tg["btn"]["bottom"]) <= 3, f"Theme popover bottom not aligned with button (h={vp_h}): {tg}"
+                    assert tg["card"]["top"] >= 0 and tg["card"]["bottom"] <= tg["vh"] + 0.5, f"Theme popover clipped vertically (h={vp_h}): {tg}"
+                    assert tg["card"]["left"] >= 0 and tg["card"]["right"] <= tg["vw"] + 0.5, f"Theme popover clipped horizontally (h={vp_h}): {tg}"
+                    assert tg["card"]["top"] > tg["vh"] * 0.3, f"Theme popover floating near top of viewport (h={vp_h}): {tg}"
+                    print("THEME_POPOVER", vp_h, {"gap": round(gap, 1), "bottomDelta": round(tg["card"]["bottom"] - tg["btn"]["bottom"], 1), "cardTop": round(tg["card"]["top"], 1)})
+                    if vp_h == 900:
+                        page.screenshot(path=str(SHOTS_DIR / "09-theme-popover.png"))
+                    # Click outside closes cleanly.
+                    page.mouse.click(900, 60)
+                    page.wait_for_timeout(150)
+                    assert page.locator("#themePopover").is_hidden(), "Click outside did not close theme popover"
+                page.set_viewport_size({"width": 1440, "height": 900})
+
+                # v0.2.5: Quick Look player + Edit mode very subtly reflect the active accent.
+                tint_js = """() => {
+                    const pick = (sel, prop) => {
+                        const el = document.querySelector(sel);
+                        return el ? getComputedStyle(el)[prop] : null;
+                    };
+                    return {
+                        accent: document.documentElement.getAttribute('data-accent'),
+                        sheet: pick('#quickLookOverlay .ql-sheet', 'backgroundColor'),
+                        viewport: pick('#quickLookOverlay .ql-viewport', 'backgroundColor'),
+                        controls: pick('#qlPlayControls', 'backgroundColor'),
+                        fill: pick('#qlSeekFill', 'backgroundColor'),
+                        dock: pick('#qlEditDock .glass-dock-shell', 'backgroundColor'),
+                    };
+                }"""
+                # Accent is green (light mode) from the earlier theme switch.
+                page.locator(f'#mediaGrid .media-card[data-media-id="{media_ids[0]}"] .media-thumb-wrap').click()
+                page.wait_for_selector("#qlVideoStage:not([hidden])", timeout=8000)
+                page.mouse.move(720, 450)
+                page.wait_for_timeout(600)
+                tint_before = page.evaluate(tint_js)
+                page.screenshot(path=str(SHOTS_DIR / "10-themed-quicklook-player.png"))
+                page.click("#qlEnterEditBtn")
+                page.wait_for_selector("#qlEditDock:not([hidden])", timeout=5000)
+                page.wait_for_timeout(400)
+                edit_before = page.evaluate(tint_js)
+                page.screenshot(path=str(SHOTS_DIR / "11-themed-edit-mode.png"))
+                print("THEME_TINT player", tint_before)
+                print("THEME_TINT edit", edit_before)
+                for key in ("sheet", "viewport", "fill"):
+                    assert tint_before[key] not in (None, "rgb(13, 15, 18)", "rgb(0, 0, 0)"), f"Player {key} not theme tinted: {tint_before}"
+                assert edit_before["dock"], edit_before
+                # Switching the accent while Edit is open must retint player + dock live.
+                page.evaluate("() => document.documentElement.setAttribute('data-accent', 'pink')")
+                page.wait_for_timeout(150)
+                edit_pink = page.evaluate(tint_js)
+                assert edit_pink["dock"] != edit_before["dock"], f"Edit dock did not follow accent change: {edit_before} -> {edit_pink}"
+                assert edit_pink["sheet"] != edit_before["sheet"], f"Sheet backdrop did not follow accent change: {edit_before} -> {edit_pink}"
+                page.screenshot(path=str(SHOTS_DIR / "12-themed-edit-mode-pink.png"))
+                page.evaluate("() => document.documentElement.setAttribute('data-accent', 'green')")
+                page.click("#edMinBtn")
+                page.wait_for_timeout(500)
+
                 # Checklist #9: Dark Mode Contrast Check + Screenshot 07
                 page.click("#themePickerBtn")
                 page.click('[data-theme-mode="dark"]')
