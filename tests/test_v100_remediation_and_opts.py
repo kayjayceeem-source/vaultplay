@@ -549,3 +549,47 @@ def test_vector_index_isolation_and_accuracy():
     # Invalidate owner drops bucket
     v_idx_np.invalidate_owner(1)
     assert v_idx_np.is_loaded(1) is False
+
+
+# ---- v1.0.0.1: yt-dlp venv detection must compare bin/ dirs, not resolved interpreters ----
+def test_resolve_ytdlp_python_distinguishes_venvs_sharing_base_interpreter(tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    from app import downloader
+
+    base = Path(sys.executable).resolve()
+    venv_a_bin = tmp_path / "venv-a" / "bin"
+    venv_b_bin = tmp_path / "venv-b" / "bin"
+    venv_a_bin.mkdir(parents=True)
+    venv_b_bin.mkdir(parents=True)
+    # Both venvs' interpreters are symlinks to the SAME base interpreter,
+    # exactly like two real venvs created from /usr/bin/python3.x.
+    (venv_a_bin / "python").symlink_to(base)
+    (venv_a_bin / "python3").symlink_to(base)
+    (venv_b_bin / "python").symlink_to(base)
+    assert (venv_a_bin / "python").resolve() == (venv_b_bin / "python").resolve()
+
+    monkeypatch.setattr(downloader.sys, "executable", str(venv_a_bin / "python"))
+    base_settings = Settings(
+        db_path=tmp_path / "app.db",
+        vault_dir=tmp_path / "vault",
+        inbox_dir=tmp_path / "inbox",
+    )
+
+    # Dedicated yt-dlp venv B while the app runs from venv A -> isolated.
+    _, isolated_b = downloader.resolve_ytdlp_python(
+        replace(base_settings, ytdlp_python=venv_b_bin / "python")
+    )
+    assert isolated_b is True
+
+    # Same venv A (different name in the same bin/ dir) -> not isolated.
+    _, isolated_a = downloader.resolve_ytdlp_python(
+        replace(base_settings, ytdlp_python=venv_a_bin / "python3")
+    )
+    assert isolated_a is False
+
+    # Default isolated path follows the same rule.
+    monkeypatch.setattr(downloader, "DEFAULT_ISOLATED_YTDLP_PYTHON", venv_b_bin / "python")
+    assert downloader.resolve_ytdlp_python(base_settings) == (venv_b_bin / "python", True)
+    monkeypatch.setattr(downloader, "DEFAULT_ISOLATED_YTDLP_PYTHON", venv_a_bin / "python3")
+    assert downloader.resolve_ytdlp_python(base_settings)[1] is False

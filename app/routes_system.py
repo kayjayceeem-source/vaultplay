@@ -38,6 +38,14 @@ def invalidate_system_info_cache() -> None:
 
 PATCH_NOTES: list[dict[str, Any]] = [
     {
+        "version": "1.0.0.1",
+        "date": "2026-12-26",
+        "title": "전용 yt-dlp 가상환경 인식 오류 수정",
+        "highlights": [
+            "전용 yt-dlp 가상환경 심볼릭 링크 인식 오류 수정 — 관리자 화면에서 최신 버전 확인 및 자동 업데이트 정상 동작",
+        ],
+    },
+    {
         "version": "1.0.0",
         "date": "2026-12-26",
         "title": "KeepPlay v1.0.0 정식 출시",

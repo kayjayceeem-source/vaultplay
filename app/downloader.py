@@ -168,16 +168,23 @@ def validate_download_url(
 
 def resolve_ytdlp_python(settings: Settings) -> tuple[Path, bool]:
     """Return (python_executable, is_isolated_venv) for running yt-dlp."""
-    app_py = Path(sys.executable).resolve()
+    # Compare the containing bin/ directories, not the resolved interpreters:
+    # separate venvs built from the same base Python share one symlink target
+    # (e.g. /usr/bin/python3.x), so resolving the executable itself would make a
+    # dedicated yt-dlp venv look like the app's own interpreter (v1.0.0.1).
+    app_bin_dir = Path(sys.executable).parent.resolve()
+
+    def is_other_venv(candidate: Path) -> bool:
+        try:
+            return candidate.parent.resolve() != app_bin_dir
+        except OSError:
+            return True
+
     if settings.ytdlp_python is not None:
         candidate = settings.ytdlp_python
-        try:
-            isolated = candidate.resolve() != app_py
-        except OSError:
-            isolated = True
-        return candidate, isolated
+        return candidate, is_other_venv(candidate)
     if DEFAULT_ISOLATED_YTDLP_PYTHON.exists():
-        return DEFAULT_ISOLATED_YTDLP_PYTHON, True
+        return DEFAULT_ISOLATED_YTDLP_PYTHON, is_other_venv(DEFAULT_ISOLATED_YTDLP_PYTHON)
     return Path(sys.executable), False
 
 
