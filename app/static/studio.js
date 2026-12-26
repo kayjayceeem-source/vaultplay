@@ -1,4 +1,4 @@
-/* KeepPlay v1.1.0 — Lazy-Loaded Editing Studio (Option A 2-Track Timeline + Option C Waveform QuickView) */
+/* KeepPlay v1.1.0 — Lazy-Loaded Editing Studio (Option A 2-Track Timeline + Inline Stage Waveform Editor) */
 (function () {
   "use strict";
 
@@ -20,6 +20,8 @@
   var activePopover = null;
   var activeModal = null;
   var activeWaveSurfer = null;
+  var stageMode = "video"; // "video" | "audio" — which editor the main Stage shows
+  var ytState = { open: false, kind: "audio", url: "", busy: false, status: "", error: false };
   var keyHandlerBound = false;
 
   function defaultProject() {
@@ -429,13 +431,12 @@
     activePopover = pop;
   }
 
-  // ===== Option C: Mini QuickView Waveform Trimmer & Library/YouTube Picker =====
+  // ===== Library / YouTube Picker (adding media only; trimming happens inline on the Stage) =====
   function openMediaPickerModal(opts) {
     closeModal();
     closePopover();
     var mode = (opts && opts.mode) || "audio"; // "audio" | "video"
     var initialTab = (opts && opts.tab) || "library"; // "library" | "youtube"
-    var editAudioClip = (opts && opts.editAudioClip) || null;
 
     var backdrop = document.createElement("div");
     backdrop.className = "st-modal-backdrop";
@@ -447,12 +448,12 @@
     var card = document.createElement("div");
     card.className = "st-modal-card";
     card.setAttribute("role", "dialog");
-    card.setAttribute("aria-label", mode === "audio" ? "오디오 추가 및 파형 자르기" : "영상·사진 추가");
+    card.setAttribute("aria-label", mode === "audio" ? "오디오 추가" : "영상·사진 추가");
 
     var head = document.createElement("div");
     head.className = "st-modal-head";
     var h3 = document.createElement("h3");
-    h3.textContent = editAudioClip ? "파형으로 오디오 구간 자르기" : (mode === "audio" ? "오디오 추가" : "영상 · 사진 추가");
+    h3.textContent = mode === "audio" ? "오디오 추가" : "영상 · 사진 추가";
     var closeBtn = document.createElement("button");
     closeBtn.type = "button";
     closeBtn.className = "st-pill-btn small icon-only";
@@ -475,7 +476,7 @@
     tabYt.textContent = "유튜브 링크 붙여넣기";
     tabs.appendChild(tabLib);
     tabs.appendChild(tabYt);
-    if (!editAudioClip) card.appendChild(tabs);
+    card.appendChild(tabs);
 
     var body = document.createElement("div");
     body.style.display = "flex";
@@ -483,187 +484,16 @@
     body.style.gap = "12px";
     card.appendChild(body);
 
-    var waveWrap = document.createElement("div");
-    card.appendChild(waveWrap);
-
     var activeTab = initialTab;
-    var activeAudioItem = null;
-    var rangeState = { start: 0, end: 10, fadeOut: true };
 
-    function mountWaveformPlayer(item, initStart, initEnd, initFade) {
-      if (activeWaveSurfer) {
-        try { activeWaveSurfer.destroy(); } catch (_err) {}
-        activeWaveSurfer = null;
-      }
-      activeAudioItem = item;
-      var totalDur = Number(item.duration_sec) || 10;
-      rangeState.start = Math.max(0, Number(initStart) || 0);
-      rangeState.end = Math.min(totalDur, Number(initEnd) > rangeState.start ? Number(initEnd) : Math.min(totalDur, Math.max(1, totalDur)));
-      rangeState.fadeOut = initFade !== undefined ? !!initFade : true;
-
-      waveWrap.textContent = "";
-      var wcard = document.createElement("div");
-      wcard.className = "st-wave-card";
-
-      var whead = document.createElement("div");
-      whead.className = "st-wave-head";
-      var winfo = document.createElement("div");
-      var wt = document.createElement("div");
-      wt.className = "st-wave-title";
-      wt.textContent = item.title || "오디오";
-      var ws = document.createElement("div");
-      ws.className = "st-wave-sub";
-      ws.textContent = "원하는 구간을 드래그해서 선택하세요 · 전체 " + fmtTime(totalDur);
-      winfo.appendChild(wt);
-      winfo.appendChild(ws);
-      whead.appendChild(winfo);
-      wcard.appendChild(whead);
-
-      var wbox = document.createElement("div");
-      wbox.className = "st-wave-box";
-      wbox.id = "stWaveSurferContainer";
-      wcard.appendChild(wbox);
-
-      var wctrls = document.createElement("div");
-      wctrls.className = "st-wave-controls";
-      var playBtn = document.createElement("button");
-      playBtn.type = "button";
-      playBtn.className = "st-play-circle";
-      playBtn.textContent = "▶";
-      playBtn.setAttribute("aria-label", "구간 미리 듣기");
-
-      var rangePill = document.createElement("span");
-      rangePill.className = "st-wave-range-pill";
-      function syncRangePill() {
-        var span = Math.max(0.1, rangeState.end - rangeState.start);
-        rangePill.textContent = fmtTime(rangeState.start) + " ~ " + fmtTime(rangeState.end) + " · " + Math.round(span) + "초 선택됨";
-      }
-      syncRangePill();
-
-      wctrls.appendChild(playBtn);
-      wctrls.appendChild(rangePill);
-      wcard.appendChild(wctrls);
-      waveWrap.appendChild(wcard);
-
-      var footer = document.createElement("div");
-      footer.className = "st-modal-footer";
-
-      var fadeLbl = document.createElement("label");
-      fadeLbl.className = "st-toggle-row";
-      var fadeChk = document.createElement("input");
-      fadeChk.type = "checkbox";
-      fadeChk.checked = rangeState.fadeOut;
-      fadeChk.addEventListener("change", function () { rangeState.fadeOut = fadeChk.checked; });
-      var fadeTxt = document.createElement("span");
-      fadeTxt.textContent = "끝부분 부드럽게 페이드";
-      fadeLbl.appendChild(fadeTxt);
-      fadeLbl.appendChild(fadeChk);
-
-      var fBtns = document.createElement("div");
-      fBtns.style.display = "flex";
-      fBtns.style.gap = "8px";
-      var cancelBtn = document.createElement("button");
-      cancelBtn.type = "button";
-      cancelBtn.className = "st-pill-btn";
-      cancelBtn.textContent = "취소";
-      cancelBtn.addEventListener("click", closeModal);
-
-      var insertBtn = document.createElement("button");
-      insertBtn.type = "button";
-      insertBtn.className = "st-pill-btn primary";
-      insertBtn.id = "stWaveInsertBtn";
-      insertBtn.textContent = editAudioClip ? "구간 적용하기" : "+ 트랙에 넣기";
-      insertBtn.addEventListener("click", function () {
-        pushUndo();
-        if (editAudioClip) {
-          editAudioClip.in_sec = Number(rangeState.start.toFixed(2));
-          editAudioClip.out_sec = Number(rangeState.end.toFixed(2));
-          editAudioClip.fade_out = rangeState.fadeOut ? Math.max(1.0, editAudioClip.fade_out || 1.0) : 0;
-        } else {
-          var ac = makeAudioClip(activeAudioItem, {
-            in_sec: Number(rangeState.start.toFixed(2)),
-            out_sec: Number(rangeState.end.toFixed(2)),
-            fade_out: rangeState.fadeOut ? 1.5 : 0,
-          });
-          project.audioClips.push(ac);
-          selected.track = "audio";
-          selected.uid = ac.uid;
-        }
-        closeModal();
-        persistDraft();
-        render();
-        toast(editAudioClip ? "오디오 구간을 적용했습니다" : "선택한 오디오 구간을 트랙에 넣었습니다");
-      });
-
-      fBtns.appendChild(cancelBtn);
-      fBtns.appendChild(insertBtn);
-      footer.appendChild(fadeLbl);
-      footer.appendChild(fBtns);
-      waveWrap.appendChild(footer);
-
-      // Initialize real WaveSurfer + Regions plugin
-      if (window.WaveSurfer) {
-        try {
-          var regionsPlugin = window.WaveSurfer.Regions ? window.WaveSurfer.Regions.create() : null;
-          var wsInst = window.WaveSurfer.create({
-            container: wbox,
-            waveColor: "#64748b",
-            progressColor: "#8b5cf6",
-            cursorColor: "#f43f5e",
-            barWidth: 3,
-            barGap: 2,
-            barRadius: 3,
-            height: 88,
-            url: item.stream_url || ("/api/media/" + encodeURIComponent(item.id) + "/stream"),
-            plugins: regionsPlugin ? [regionsPlugin] : [],
-          });
-          activeWaveSurfer = wsInst;
-          var activeRegion = null;
-
-          wsInst.on("ready", function (dur) {
-            if (dur > 0) {
-              totalDur = dur;
-              if (rangeState.end > dur || rangeState.end <= rangeState.start) rangeState.end = dur;
-              syncRangePill();
-            }
-            if (regionsPlugin) {
-              activeRegion = regionsPlugin.addRegion({
-                start: rangeState.start,
-                end: rangeState.end,
-                color: "rgba(139, 92, 246, 0.30)",
-                drag: true,
-                resize: true,
-              });
-              regionsPlugin.on("region-updated", function (reg) {
-                rangeState.start = Math.max(0, reg.start);
-                rangeState.end = Math.max(rangeState.start + 0.2, reg.end);
-                syncRangePill();
-              });
-            }
-          });
-          wsInst.on("play", function () { playBtn.textContent = "❚❚"; });
-          wsInst.on("pause", function () { playBtn.textContent = "▶"; });
-          wsInst.on("timeupdate", function (t) {
-            if (t >= rangeState.end && wsInst.isPlaying()) {
-              wsInst.pause();
-            }
-          });
-
-          playBtn.addEventListener("click", function () {
-            if (wsInst.isPlaying()) {
-              wsInst.pause();
-            } else {
-              if (activeRegion && typeof activeRegion.play === "function") {
-                activeRegion.play();
-              } else {
-                wsInst.setTime(rangeState.start);
-                wsInst.play();
-              }
-            }
-          });
-        } catch (_err) {
-          ws.textContent = "파형 미리보기 준비 중 오류가 발생했습니다. 구간은 그대로 삽입할 수 있습니다.";
-        }
+    // Audio picked here lands on the track right away and opens in the inline Stage editor.
+    function addPickedItem(item) {
+      closeModal();
+      if (mode === "audio") {
+        addAudioClipAndEdit(item);
+      } else {
+        appendItems([item]);
+        showVideoStage();
       }
     }
 
@@ -701,15 +531,8 @@
             if (window.VP_API.getSessionGen && window.VP_API.getSessionGen() !== startGen) return;
             var item = res && res.item;
             if (!item) throw new Error("가져온 항목 정보가 없습니다.");
-            statusEl.className = "st-yt-status";
-            statusEl.textContent = "✓ 다운로드 · 보관함 저장 완료 (다음에도 보관함에서 바로 쓸 수 있어요)";
             if (hooks && typeof hooks.onMediaCreated === "function") hooks.onMediaCreated();
-            if (kindSel === "audio") {
-              mountWaveformPlayer(item, 0, Math.min(item.duration_sec || 30, 30), true);
-            } else {
-              appendItems([item]);
-              closeModal();
-            }
+            addPickedItem(item);
           }).catch(function (err) {
             if (window.VP_API.getSessionGen && window.VP_API.getSessionGen() !== startGen) return;
             statusEl.className = "st-yt-status error";
@@ -772,15 +595,7 @@
             right.textContent = it.duration_sec ? fmtTime(it.duration_sec) : "사진";
             r.appendChild(left);
             r.appendChild(right);
-
-            r.addEventListener("click", function () {
-              if (mode === "audio") {
-                mountWaveformPlayer(it, 0, it.duration_sec || 10, true);
-              } else {
-                appendItems([it]);
-                closeModal();
-              }
-            });
+            r.addEventListener("click", function () { addPickedItem(it); });
             list.appendChild(r);
           });
         }).catch(function () {
@@ -802,21 +617,7 @@
       renderTabBody();
     });
 
-    if (editAudioClip) {
-      mountWaveformPlayer(
-        {
-          id: editAudioClip.media_id,
-          title: editAudioClip.title,
-          duration_sec: editAudioClip.duration_sec,
-          stream_url: editAudioClip.stream_url,
-        },
-        editAudioClip.in_sec,
-        editAudioClip.out_sec,
-        editAudioClip.fade_out > 0
-      );
-    } else {
-      renderTabBody();
-    }
+    renderTabBody();
 
     var hint = document.createElement("div");
     hint.className = "st-modal-hint";
@@ -826,6 +627,479 @@
     backdrop.appendChild(hint);
     document.body.appendChild(backdrop);
     activeModal = backdrop;
+  }
+
+  // ===== Inline Stage modes: Video Preview <-> Audio Waveform Editor =====
+  function destroyWaveSurfer() {
+    if (activeWaveSurfer) {
+      try { activeWaveSurfer.destroy(); } catch (_err) {}
+      activeWaveSurfer = null;
+    }
+  }
+
+  function showVideoStage() {
+    stageMode = "video";
+  }
+
+  function showAudioStage(clip) {
+    if (!clip) return;
+    selected.track = "audio";
+    selected.uid = clip.uid;
+    stageMode = "audio";
+    render();
+  }
+
+  function addAudioClipAndEdit(item) {
+    if (!item || !item.id) return;
+    pushUndo();
+    var ac = makeAudioClip(item, { fade_out: 1.5 });
+    project.audioClips.push(ac);
+    persistDraft();
+    toast("오디오를 배경음악 트랙에 넣었습니다 · 위 파형에서 구간을 바로 다듬을 수 있어요");
+    showAudioStage(ac);
+  }
+
+  function fmtClock(sec) {
+    var s = Math.max(0, Number(sec) || 0);
+    var m = Math.floor(s / 60);
+    var r = s - m * 60;
+    var whole = Math.floor(r);
+    var tenth = Math.floor((r - whole) * 10 + 1e-6);
+    return m + ":" + (whole < 10 ? "0" : "") + whole + "." + tenth;
+  }
+
+  // Apple-style switch used instead of native checkboxes in the inline editor.
+  function makeSwitch(label, on, onToggle, id) {
+    var btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "st-switch" + (on ? " on" : "");
+    btn.id = id;
+    btn.setAttribute("role", "switch");
+    btn.setAttribute("aria-checked", on ? "true" : "false");
+    var txt = document.createElement("span");
+    txt.className = "st-switch-label";
+    txt.textContent = label;
+    var track = document.createElement("span");
+    track.className = "st-switch-track";
+    track.setAttribute("aria-hidden", "true");
+    var knob = document.createElement("span");
+    knob.className = "st-switch-knob";
+    track.appendChild(knob);
+    btn.appendChild(txt);
+    btn.appendChild(track);
+    btn.addEventListener("click", function () { onToggle(!on); });
+    return btn;
+  }
+
+  // Regions live in WaveSurfer's open shadow root; style the grab handles directly.
+  function styleRegionHandles(region) {
+    var el = region && region.element;
+    if (!el) return;
+    el.style.borderRadius = "12px";
+    el.style.borderTop = "2px solid color-mix(in srgb, var(--theme) 70%, white)";
+    el.style.borderBottom = "2px solid color-mix(in srgb, var(--theme) 70%, white)";
+    var handles = el.querySelectorAll('[part*="region-handle"]');
+    handles.forEach(function (h) {
+      var isLeft = String(h.getAttribute("part")).indexOf("left") !== -1;
+      h.style.width = "16px";
+      h.style.height = "56px";
+      h.style.top = "50%";
+      h.style.marginTop = "-28px";
+      h.style.borderRadius = "999px";
+      h.style.background = "var(--theme)";
+      h.style.border = "2px solid #ffffff";
+      h.style.borderLeft = "2px solid #ffffff";
+      h.style.borderRight = "2px solid #ffffff";
+      h.style.boxShadow = "0 2px 8px rgba(15, 23, 42, 0.28)";
+      h.style.boxSizing = "border-box";
+      h.style.left = isLeft ? "2px" : "";
+      h.style.right = isLeft ? "" : "2px";
+      h.style.backgroundImage = "linear-gradient(#ffffff, #ffffff)";
+      h.style.backgroundSize = "2px 18px";
+      h.style.backgroundRepeat = "no-repeat";
+      h.style.backgroundPosition = "center";
+      h.style.cursor = "ew-resize";
+    });
+  }
+
+  // Refresh timeline tile + inspector readouts while dragging, without rebuilding the Stage.
+  function syncAudioTrimReadouts(clip) {
+    if (!containerEl || !clip) return;
+    var tile = containerEl.querySelector('[data-audio-uid="' + clip.uid + '"] .st-clip-dur');
+    if (tile) {
+      tile.textContent = fmtTime(clip.in_sec) + "~" + fmtTime(clip.out_sec) + " (" + fmtSec1(audioClipDuration(clip)) + ")";
+    }
+    var insp = containerEl.querySelector("#stAudioTrimValue");
+    if (insp) insp.textContent = fmtClock(clip.in_sec) + " ~ " + fmtClock(clip.out_sec);
+  }
+
+  function buildInlineAudioStage(mon, clip) {
+    mon.classList.add("audio-mode");
+    var panel = document.createElement("div");
+    panel.className = "st-inline-wave";
+    panel.id = "stInlineWaveEditor";
+    panel.setAttribute("data-stage-mode", "audio");
+
+    var head = document.createElement("div");
+    head.className = "st-inline-wave-head";
+    var meta = document.createElement("div");
+    meta.className = "st-inline-wave-meta";
+    var kicker = document.createElement("div");
+    kicker.className = "st-inline-wave-kicker";
+    kicker.textContent = "배경음악 파형 편집";
+    var title = document.createElement("div");
+    title.className = "st-inline-wave-title";
+    title.id = "stInlineWaveTitle";
+    title.textContent = clip.title || "오디오";
+    var sub = document.createElement("div");
+    sub.className = "st-inline-wave-sub";
+    sub.textContent = "양쪽 손잡이를 끌면 아래 타임라인에 바로 반영돼요 · 전체 " + fmtTime(clip.duration_sec);
+    meta.appendChild(kicker);
+    meta.appendChild(title);
+    meta.appendChild(sub);
+
+    var seg = document.createElement("div");
+    seg.className = "st-stage-seg";
+    seg.setAttribute("role", "tablist");
+    var vidTab = document.createElement("button");
+    vidTab.type = "button";
+    vidTab.className = "st-stage-seg-btn";
+    vidTab.id = "stStageVideoTab";
+    vidTab.textContent = "영상 미리보기";
+    vidTab.addEventListener("click", function () {
+      showVideoStage();
+      render();
+    });
+    var audTab = document.createElement("button");
+    audTab.type = "button";
+    audTab.className = "st-stage-seg-btn active";
+    audTab.id = "stStageAudioTab";
+    audTab.textContent = "오디오 파형";
+    seg.appendChild(vidTab);
+    seg.appendChild(audTab);
+    head.appendChild(meta);
+    head.appendChild(seg);
+    panel.appendChild(head);
+
+    var waveShell = document.createElement("div");
+    waveShell.className = "st-inline-wave-shell";
+    var wbox = document.createElement("div");
+    wbox.className = "st-inline-wave-box";
+    wbox.id = "stWaveSurferContainer";
+    waveShell.appendChild(wbox);
+
+    var dimL = document.createElement("div");
+    dimL.className = "st-wave-dim left";
+    var dimR = document.createElement("div");
+    dimR.className = "st-wave-dim right";
+    waveShell.appendChild(dimL);
+    waveShell.appendChild(dimR);
+
+    var badgeStart = document.createElement("span");
+    badgeStart.className = "st-wave-badge start";
+    badgeStart.id = "stWaveBadgeStart";
+    var badgeEnd = document.createElement("span");
+    badgeEnd.className = "st-wave-badge end";
+    badgeEnd.id = "stWaveBadgeEnd";
+    waveShell.appendChild(badgeStart);
+    waveShell.appendChild(badgeEnd);
+    panel.appendChild(waveShell);
+
+    var ctrls = document.createElement("div");
+    ctrls.className = "st-inline-wave-controls";
+    var playBtn = document.createElement("button");
+    playBtn.type = "button";
+    playBtn.className = "st-play-circle st-inline-play";
+    playBtn.id = "stInlineWavePlay";
+    playBtn.textContent = "▶";
+    playBtn.setAttribute("aria-label", "선택한 구간만 듣기");
+
+    var badges = document.createElement("div");
+    badges.className = "st-wave-time-badges";
+    function makeTimeBadge(label, id) {
+      var b = document.createElement("span");
+      b.className = "st-wave-time-badge";
+      var l = document.createElement("span");
+      l.className = "st-wave-time-badge-label";
+      l.textContent = label;
+      var v = document.createElement("span");
+      v.className = "st-wave-time-badge-value";
+      v.id = id;
+      b.appendChild(l);
+      b.appendChild(v);
+      return b;
+    }
+    badges.appendChild(makeTimeBadge("시작", "stWaveStartVal"));
+    badges.appendChild(makeTimeBadge("끝", "stWaveEndVal"));
+    badges.appendChild(makeTimeBadge("길이", "stWaveDurVal"));
+
+    var switches = document.createElement("div");
+    switches.className = "st-inline-wave-switches";
+    switches.appendChild(makeSwitch("시작 페이드", (clip.fade_in || 0) > 0, function (on) {
+      pushUndo();
+      clip.fade_in = on ? 1.5 : 0;
+      persistDraft();
+      render();
+    }, "stWaveFadeInToggle"));
+    switches.appendChild(makeSwitch("끝부분 부드럽게 페이드", (clip.fade_out || 0) > 0, function (on) {
+      pushUndo();
+      clip.fade_out = on ? 1.5 : 0;
+      persistDraft();
+      render();
+    }, "stWaveFadeOutToggle"));
+
+    ctrls.appendChild(playBtn);
+    ctrls.appendChild(badges);
+    ctrls.appendChild(switches);
+    panel.appendChild(ctrls);
+    mon.appendChild(panel);
+
+    var totalDur = Math.max(0.2, Number(clip.duration_sec) || 1);
+    var gestureUndoPushed = false;
+
+    function paintTrim() {
+      var start = Math.max(0, Number(clip.in_sec) || 0);
+      var end = Math.max(start + 0.2, Number(clip.out_sec) || totalDur);
+      var dur = Math.max(0.2, totalDur);
+      var lp = Math.max(0, Math.min(100, (start / dur) * 100));
+      var rp = Math.max(0, Math.min(100, (end / dur) * 100));
+      dimL.style.width = lp + "%";
+      dimR.style.width = Math.max(0, 100 - rp) + "%";
+      badgeStart.textContent = fmtClock(start);
+      badgeEnd.textContent = fmtClock(end);
+      badgeStart.style.left = "calc(" + lp + "% + 22px)";
+      badgeEnd.style.left = "calc(" + rp + "% - 22px)";
+      var sv = panel.querySelector("#stWaveStartVal");
+      var ev = panel.querySelector("#stWaveEndVal");
+      var dv = panel.querySelector("#stWaveDurVal");
+      if (sv) sv.textContent = fmtClock(start);
+      if (ev) ev.textContent = fmtClock(end);
+      if (dv) dv.textContent = fmtSec1(end - start);
+      syncAudioTrimReadouts(clip);
+    }
+    paintTrim();
+
+    if (!window.WaveSurfer) {
+      sub.textContent = "파형을 불러오지 못했습니다. 오른쪽 설정에서 구간을 조절할 수 있어요.";
+      return;
+    }
+    try {
+      var regionsPlugin = window.WaveSurfer.Regions ? window.WaveSurfer.Regions.create() : null;
+      var wsInst = window.WaveSurfer.create({
+        container: wbox,
+        waveColor: "#94a3b8",
+        progressColor: "#3b82f6",
+        cursorColor: "#2563eb",
+        barWidth: 3,
+        barGap: 2,
+        barRadius: 3,
+        height: 148,
+        normalize: true,
+        url: clip.stream_url || ("/api/media/" + encodeURIComponent(clip.media_id) + "/stream"),
+        plugins: regionsPlugin ? [regionsPlugin] : [],
+      });
+      activeWaveSurfer = wsInst;
+      var activeRegion = null;
+
+      wsInst.on("ready", function (dur) {
+        if (activeWaveSurfer !== wsInst) return;
+        if (dur > 0) {
+          totalDur = dur;
+          if (!clip.duration_sec || Math.abs(clip.duration_sec - dur) > 0.5) clip.duration_sec = dur;
+          if (clip.out_sec > dur) clip.out_sec = dur;
+          if (clip.out_sec <= clip.in_sec) clip.out_sec = dur;
+        }
+        if (regionsPlugin) {
+          activeRegion = regionsPlugin.addRegion({
+            start: Math.max(0, clip.in_sec || 0),
+            end: Math.max((clip.in_sec || 0) + 0.2, clip.out_sec || totalDur),
+            color: "rgba(59, 130, 246, 0.16)",
+            drag: true,
+            resize: true,
+            minLength: 0.2,
+          });
+          styleRegionHandles(activeRegion);
+          regionsPlugin.on("region-updated", function (reg) {
+            if (!gestureUndoPushed) {
+              pushUndo();
+              gestureUndoPushed = true;
+            }
+            var start = Math.max(0, reg.start);
+            var end = Math.min(totalDur, Math.max(start + 0.2, reg.end));
+            clip.in_sec = Number(start.toFixed(2));
+            clip.out_sec = Number(end.toFixed(2));
+            paintTrim();
+          });
+        }
+        paintTrim();
+      });
+      wsInst.on("play", function () { playBtn.textContent = "❚❚"; });
+      wsInst.on("pause", function () { playBtn.textContent = "▶"; });
+      wsInst.on("timeupdate", function (t) {
+        if (t >= (clip.out_sec || totalDur) && wsInst.isPlaying()) wsInst.pause();
+      });
+      playBtn.addEventListener("click", function () {
+        if (wsInst.isPlaying()) {
+          wsInst.pause();
+        } else if (activeRegion && typeof activeRegion.play === "function") {
+          activeRegion.play();
+        } else {
+          wsInst.setTime(clip.in_sec || 0);
+          wsInst.play();
+        }
+      });
+      // One undo step per drag gesture; save the draft when the gesture ends.
+      // Listen on window: a handle drag can be released outside the waveform shell.
+      var endGesture = function () {
+        if (gestureUndoPushed) {
+          gestureUndoPushed = false;
+          persistDraft();
+        }
+      };
+      window.addEventListener("pointerup", endGesture);
+      wsInst.on("destroy", function () {
+        endGesture();
+        window.removeEventListener("pointerup", endGesture);
+      });
+    } catch (_err) {
+      sub.textContent = "파형 미리보기를 준비하지 못했습니다. 오른쪽 설정에서 구간을 조절할 수 있어요.";
+    }
+  }
+
+  function buildStageModeSwitch() {
+    var seg = document.createElement("div");
+    seg.className = "st-stage-seg on-video";
+    var vidTab = document.createElement("button");
+    vidTab.type = "button";
+    vidTab.className = "st-stage-seg-btn active";
+    vidTab.id = "stStageVideoTab";
+    vidTab.textContent = "영상 미리보기";
+    seg.appendChild(vidTab);
+    var audTab = document.createElement("button");
+    audTab.type = "button";
+    audTab.className = "st-stage-seg-btn";
+    audTab.id = "stStageAudioTab";
+    audTab.textContent = "오디오 파형";
+    audTab.addEventListener("click", function () {
+      var target = getSelectedAudioClip() || project.audioClips[0] || null;
+      if (target) showAudioStage(target);
+    });
+    seg.appendChild(audTab);
+    return seg;
+  }
+
+  // ===== Inline collapsible YouTube import bar (inside the timeline card) =====
+  function buildYoutubeInlineBar() {
+    var bar = document.createElement("div");
+    bar.className = "st-yt-inline";
+    bar.id = "stYoutubeInlineBar";
+
+    var kindSeg = document.createElement("div");
+    kindSeg.className = "st-stage-seg";
+    [["audio", "오디오"], ["video", "영상"]].forEach(function (pair) {
+      var b = document.createElement("button");
+      b.type = "button";
+      b.className = "st-stage-seg-btn" + (ytState.kind === pair[0] ? " active" : "");
+      b.setAttribute("data-yt-kind", pair[0]);
+      b.textContent = pair[1];
+      b.addEventListener("click", function () {
+        ytState.kind = pair[0];
+        render();
+        focusYoutubeInput();
+      });
+      kindSeg.appendChild(b);
+    });
+
+    var urlIn = document.createElement("input");
+    urlIn.type = "url";
+    urlIn.className = "st-text-input st-yt-inline-input";
+    urlIn.id = "stYoutubeInlineInput";
+    urlIn.placeholder = "유튜브 링크 붙여넣기 (https://youtu.be/...)";
+    urlIn.value = ytState.url;
+    urlIn.setAttribute("aria-label", "유튜브 링크");
+    urlIn.addEventListener("input", function () { ytState.url = urlIn.value; });
+    urlIn.addEventListener("keydown", function (ev) {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        goBtn.click();
+      }
+      if (ev.key === "Escape") {
+        ev.stopPropagation();
+        ytState.open = false;
+        render();
+      }
+    });
+
+    var goBtn = document.createElement("button");
+    goBtn.type = "button";
+    goBtn.className = "st-pill-btn primary small";
+    goBtn.id = "stYoutubeInlineGo";
+    goBtn.textContent = ytState.busy ? "받는 중..." : "가져오기";
+    goBtn.disabled = ytState.busy;
+    goBtn.addEventListener("click", function () { importYoutubeInline(); });
+
+    var closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "st-pill-btn small icon-only";
+    closeBtn.setAttribute("aria-label", "유튜브 가져오기 닫기");
+    closeBtn.textContent = "✕";
+    closeBtn.addEventListener("click", function () {
+      ytState.open = false;
+      render();
+    });
+
+    bar.appendChild(kindSeg);
+    bar.appendChild(urlIn);
+    bar.appendChild(goBtn);
+    bar.appendChild(closeBtn);
+
+    if (ytState.status) {
+      var st = document.createElement("div");
+      st.className = "st-yt-status" + (ytState.error ? " error" : "");
+      st.id = "stYoutubeInlineStatus";
+      st.textContent = ytState.status;
+      bar.appendChild(st);
+    }
+    return bar;
+  }
+
+  function focusYoutubeInput() {
+    var el = containerEl && containerEl.querySelector("#stYoutubeInlineInput");
+    if (el) el.focus();
+  }
+
+  function importYoutubeInline() {
+    var url = String(ytState.url || "").trim();
+    if (!url || ytState.busy) return;
+    var kind = ytState.kind === "video" ? "video" : "audio";
+    var startGen = window.VP_API.getSessionGen ? window.VP_API.getSessionGen() : 0;
+    ytState.busy = true;
+    ytState.error = false;
+    ytState.status = "유튜브에서 안전하게 내려받아 보관함에 저장하는 중...";
+    render();
+    window.VP_API.importStudioYoutube(url, kind).then(function (res) {
+      if (window.VP_API.getSessionGen && window.VP_API.getSessionGen() !== startGen) return;
+      var item = res && res.item;
+      if (!item) throw new Error("가져온 항목 정보가 없습니다.");
+      if (hooks && typeof hooks.onMediaCreated === "function") hooks.onMediaCreated();
+      ytState.busy = false;
+      ytState.url = "";
+      ytState.status = "";
+      ytState.open = false;
+      if (kind === "audio") {
+        addAudioClipAndEdit(item);
+      } else {
+        appendItems([item]);
+        showVideoStage();
+        render();
+      }
+    }).catch(function (err) {
+      if (window.VP_API.getSessionGen && window.VP_API.getSessionGen() !== startGen) return;
+      ytState.busy = false;
+      ytState.error = true;
+      ytState.status = (err && err.message) || "유튜브 가져오기에 실패했습니다.";
+      render();
+    });
   }
 
   // ===== Export Modal =====
@@ -997,6 +1271,8 @@
   function render() {
     if (!containerEl) return;
     ensureValidSelection();
+    // The Stage is rebuilt below, so release the previous waveform instance first.
+    destroyWaveSurfer();
     containerEl.textContent = "";
 
     var totalDur = totalTimelineDuration();
@@ -1142,7 +1418,14 @@
       emp.appendChild(ebtn);
       stage.appendChild(emp);
     }
-    mon.appendChild(stage);
+    var audioStageClip = stageMode === "audio" ? getSelectedAudioClip() : null;
+    if (audioStageClip) {
+      buildInlineAudioStage(mon, audioStageClip);
+    } else {
+      stageMode = "video";
+      if (project.audioClips.length) stage.appendChild(buildStageModeSwitch());
+      mon.appendChild(stage);
+    }
 
     // Transport bar
     var trans = document.createElement("div");
@@ -1211,7 +1494,7 @@
     trans.appendChild(timeLbl);
     trans.appendChild(scrub);
     trans.appendChild(muteQuick);
-    mon.appendChild(trans);
+    if (!audioStageClip) mon.appendChild(trans);
     grid.appendChild(mon);
 
     // 3. Right Inspector Panel
@@ -1529,7 +1812,7 @@
       waveBtn.id = "stAudioWaveformBtn";
       waveBtn.textContent = "파형으로 자르기";
       waveBtn.addEventListener("click", function () {
-        openMediaPickerModal({ mode: "audio", editAudioClip: selA });
+        showAudioStage(selA);
       });
       var aDup = document.createElement("button");
       aDup.type = "button";
@@ -1545,6 +1828,22 @@
       aActs.appendChild(aDup);
       aActs.appendChild(aDel);
       insp.appendChild(aActs);
+
+      var aTrimSec = document.createElement("div");
+      aTrimSec.className = "st-insp-section";
+      var aTrimRow = document.createElement("div");
+      aTrimRow.className = "st-insp-row";
+      var aTrimLbl = document.createElement("span");
+      aTrimLbl.className = "st-insp-label";
+      aTrimLbl.textContent = "선택 구간";
+      var aTrimVal = document.createElement("span");
+      aTrimVal.className = "st-insp-val";
+      aTrimVal.id = "stAudioTrimValue";
+      aTrimVal.textContent = fmtClock(selA.in_sec) + " ~ " + fmtClock(selA.out_sec);
+      aTrimRow.appendChild(aTrimLbl);
+      aTrimRow.appendChild(aTrimVal);
+      aTrimSec.appendChild(aTrimRow);
+      insp.appendChild(aTrimSec);
 
       // Audio volume & fade in/out (Item 4)
       var avSec = document.createElement("div");
@@ -1702,16 +2001,23 @@
 
     var addYtBtn = document.createElement("button");
     addYtBtn.type = "button";
-    addYtBtn.className = "st-pill-btn small soft";
-    addYtBtn.id = "stAddYoutubeBtn";
+    addYtBtn.className = "st-pill-btn small soft" + (ytState.open ? " active" : "");
     addYtBtn.textContent = "+ 유튜브에서 오디오/영상 가져오기";
-    addYtBtn.addEventListener("click", function () { openMediaPickerModal({ mode: "audio", tab: "youtube" }); });
+    addYtBtn.id = "stAddYoutubeBtn";
+    addYtBtn.setAttribute("aria-expanded", ytState.open ? "true" : "false");
+    addYtBtn.addEventListener("click", function () {
+      ytState.open = !ytState.open;
+      ytState.status = "";
+      render();
+      if (ytState.open) focusYoutubeInput();
+    });
 
     tlActs.appendChild(addLibBtn);
     tlActs.appendChild(addYtBtn);
     tlHead.appendChild(tlMeta);
     tlHead.appendChild(tlActs);
     tl.appendChild(tlHead);
+    if (ytState.open) tl.appendChild(buildYoutubeInlineBar());
 
     // Video Track
     var vTrackRow = document.createElement("div");
@@ -1763,6 +2069,7 @@
       tile.addEventListener("click", function () {
         selected.track = "video";
         selected.uid = c.uid;
+        showVideoStage();
         render();
       });
       tile.addEventListener("dragstart", function () { dragState = { track: "video", idx: i }; });
@@ -1834,9 +2141,7 @@
       tile.appendChild(info);
 
       tile.addEventListener("click", function () {
-        selected.track = "audio";
-        selected.uid = a.uid;
-        render();
+        showAudioStage(a);
       });
       tile.addEventListener("dragstart", function () { dragState = { track: "audio", idx: i }; });
       tile.addEventListener("dragover", function (ev) { ev.preventDefault(); });
@@ -1937,6 +2242,8 @@
     closeModal();
     currentUserId = null;
     project = defaultProject();
+    stageMode = "video";
+    ytState = { open: false, kind: "audio", url: "", busy: false, status: "", error: false };
     selected = { track: "video", uid: null };
     undoStack = [];
     redoStack = [];
@@ -1955,7 +2262,15 @@
     appendItems: appendItems,
     clearSession: clearSession,
     flushDraft: flushDraft,
-    openAudioQuickView: function (tab) { openMediaPickerModal({ mode: "audio", tab: tab || "library" }); },
+    openAudioQuickView: function (tab) {
+      if (tab === "youtube") {
+        ytState.open = true;
+        render();
+        focusYoutubeInput();
+        return;
+      }
+      openMediaPickerModal({ mode: "audio", tab: tab || "library" });
+    },
     getProjectSnapshot: function () { return cloneProject(project); },
   };
 })();

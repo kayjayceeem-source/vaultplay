@@ -213,20 +213,93 @@ def main() -> None:
                 page.screenshot(path=str(SHOTS_DIR / "02-studio-timeline-overview.png"))
                 print("SHOT 2 SAVED: 02-studio-timeline-overview.png")
 
-                # 4. Open Option C Mini QuickView Waveform Trimmer modal on the audio clip
+                # 4. Inline Stage waveform editor: clicking an audio clip swaps the Stage (no pop-up modal)
                 page.locator("#stAudioTrackLane .st-clip-tile").first.click()
-                page.wait_for_selector("#stAudioWaveformBtn", timeout=5000)
-                page.click("#stAudioWaveformBtn")
-                page.wait_for_selector("#stWaveSurferContainer", timeout=5000)
-                page.wait_for_timeout(700)
+                page.wait_for_selector("#stInlineWaveEditor", timeout=5000)
+                page.wait_for_selector("#stWaveSurferContainer canvas, #stWaveSurferContainer wave", timeout=8000)
+                page.wait_for_timeout(900)
+                assert page.locator('[data-st-modal="picker"]').count() == 0, "Waveform editor must not be a modal"
+                assert page.locator("#stVideoTrackLane").is_visible(), "Timeline must stay visible below the inline editor"
+                assert page.locator(".st-inspector").is_visible(), "Audio inspector must stay visible"
+                assert page.locator("#stInlineWaveEditor input[type=checkbox]").count() == 0
+
+                handles = page.evaluate(
+                    """() => {
+                        const host = document.querySelector('#stWaveSurferContainer > div');
+                        const root = host && host.shadowRoot;
+                        if (!root) return null;
+                        const left = root.querySelector('[part*="region-handle-left"]');
+                        const right = root.querySelector('[part*="region-handle-right"]');
+                        if (!left || !right) return {found: false};
+                        const lr = left.getBoundingClientRect();
+                        const rr = right.getBoundingClientRect();
+                        return {found: true, lw: lr.width, lh: lr.height, rw: rr.width, rh: rr.height,
+                                lx: lr.x + lr.width / 2, ly: lr.y + lr.height / 2,
+                                rx: rr.x + rr.width / 2, ry: rr.y + rr.height / 2};
+                    }"""
+                )
+                assert handles and handles["found"], f"Region handles missing: {handles}"
+                assert handles["lw"] >= 12 and handles["rw"] >= 12, f"Handles too thin: {handles}"
+                print(f"CHECK 4a PASS: Inline waveform stage, handles {handles['lw']:.0f}x{handles['lh']:.0f}px")
+
+                before_tile = page.locator("#stAudioTrackLane .st-clip-tile .st-clip-dur").first.text_content()
+                before_insp = page.locator("#stAudioTrimValue").text_content()
+                page.mouse.move(handles["rx"], handles["ry"])
+                page.mouse.down()
+                page.mouse.move(handles["rx"] - 120, handles["ry"], steps=12)
+                page.mouse.up()
+                page.wait_for_timeout(300)
+                after_tile = page.locator("#stAudioTrackLane .st-clip-tile .st-clip-dur").first.text_content()
+                after_insp = page.locator("#stAudioTrimValue").text_content()
+                assert after_tile != before_tile, f"Timeline tile did not update live: {before_tile!r}"
+                assert after_insp != before_insp, f"Inspector did not update live: {before_insp!r}"
+                draft_out = page.evaluate("() => window.VP_STUDIO.getProjectSnapshot().audioClips[0].out_sec")
+                assert draft_out < 5, f"Trim end not applied to project: {draft_out}"
+                print(f"CHECK 4b PASS: Handle drag updated timeline live ({before_tile} -> {after_tile}), out_sec={draft_out}")
+
+                # Undo restores the previous trim (one undo step per drag gesture)
+                page.click("#stUndoBtn")
+                page.wait_for_timeout(400)
+                undone_out = page.evaluate("() => window.VP_STUDIO.getProjectSnapshot().audioClips[0].out_sec")
+                assert undone_out > draft_out, f"Undo did not restore trim: {undone_out}"
+                page.click("#stRedoBtn")
+                page.wait_for_timeout(600)
+                print("CHECK 4c PASS: Undo/Redo of inline trim verified")
+
+                # Fade pill toggle (switch) updates the clip
+                page.click("#stWaveFadeInToggle")
+                page.wait_for_timeout(300)
+                assert page.evaluate("() => window.VP_STUDIO.getProjectSnapshot().audioClips[0].fade_in") > 0
+                page.locator("#stAudioTrackLane .st-clip-tile").first.click()
+                page.wait_for_selector("#stInlineWaveEditor", timeout=5000)
+                page.wait_for_timeout(900)
                 page.screenshot(path=str(SHOTS_DIR / "03-studio-waveform-quickview.png"))
                 print("SHOT 3 SAVED: 03-studio-waveform-quickview.png")
 
-                # Click outside dark backdrop closes cleanly
-                page.mouse.click(20, 20)
-                page.wait_for_timeout(250)
+                # Clicking a video clip returns the Stage to the video preview
+                page.locator("#stVideoTrackLane .st-clip-tile").first.click()
+                page.wait_for_selector(".st-stage-wrap", timeout=5000)
+                page.wait_for_timeout(300)
+                assert page.locator("#stInlineWaveEditor").count() == 0
+                assert page.locator("#stStageAudioTab").is_visible()
+                page.screenshot(path=str(SHOTS_DIR / "02-studio-timeline-overview.png"))
+                print("SHOT 2 REFRESHED: 02-studio-timeline-overview.png")
+
+                # Stage header pill switches to the audio waveform editor
+                page.click("#stStageAudioTab")
+                page.wait_for_selector("#stInlineWaveEditor", timeout=5000)
+                page.click("#stStageVideoTab")
+                page.wait_for_selector(".st-stage-wrap", timeout=5000)
+                print("CHECK 4d PASS: Video clip click and stage pills switch Stage modes")
+
+                # YouTube import opens an inline collapsible bar, not a modal
+                page.click("#stAddYoutubeBtn")
+                page.wait_for_selector("#stYoutubeInlineBar", timeout=5000)
                 assert page.locator('[data-st-modal="picker"]').count() == 0
-                print("CHECK 4 PASS: Mini QuickView waveform modal backdrop close verified")
+                page.click("#stAddYoutubeBtn")
+                page.wait_for_timeout(200)
+                assert page.locator("#stYoutubeInlineBar").count() == 0
+                print("CHECK 4e PASS: YouTube import is an inline collapsible bar")
 
                 # 5. Export -> Save to Library -> wait for completion -> capture 04-studio-export-result.png
                 t0 = time.monotonic()

@@ -925,3 +925,284 @@
   border-radius: 999px;
   transition: width 0.25s ease;
 }
+
+/* ===== Inline Stage Audio Waveform Editor (part of the Studio, not a pop-up) ===== */
+.st-monitor-card.audio-mode {
+  background: var(--surface-card);
+}
+
+.st-inline-wave {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 18px 20px 20px;
+  min-height: 390px;
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--theme) 7%, var(--surface-card)),
+    var(--surface-card)
+  );
+  animation: st-stage-in 0.18s ease;
+}
+
+@keyframes st-stage-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+
+.st-inline-wave-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.st-inline-wave-meta {
+  min-width: 0;
+}
+
+.st-inline-wave-kicker {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  color: var(--theme-deep);
+}
+
+.st-inline-wave-title {
+  margin-top: 2px;
+  font-size: 18px;
+  font-weight: 750;
+  color: var(--fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.st-inline-wave-sub {
+  margin-top: 3px;
+  font-size: 12.5px;
+  color: var(--fg-muted);
+}
+
+.st-stage-seg {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--bg-soft);
+  border: 1px solid var(--line);
+  flex-shrink: 0;
+}
+
+.st-stage-seg.on-video {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 4;
+  background: rgba(15, 19, 27, 0.72);
+  border-color: rgba(255, 255, 255, 0.12);
+  backdrop-filter: blur(8px);
+}
+
+.st-stage-seg-btn {
+  height: 30px;
+  padding: 0 12px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--fg-muted);
+  font-size: 12.5px;
+  font-weight: 650;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.st-stage-seg.on-video .st-stage-seg-btn {
+  color: rgba(255, 255, 255, 0.78);
+}
+
+.st-stage-seg-btn.active {
+  background: var(--surface-card);
+  color: var(--theme-deep);
+  box-shadow: var(--shadow-sm);
+}
+
+.st-stage-seg.on-video .st-stage-seg-btn.active {
+  background: #ffffff;
+  color: #111318;
+}
+
+.st-inline-wave-shell {
+  position: relative;
+  flex: 1;
+  display: flex;
+  align-items: center;
+  min-height: 196px;
+  padding: 26px 10px 22px;
+  border-radius: 18px;
+  background: color-mix(in srgb, var(--theme) 5%, var(--bg-soft));
+  border: 1px solid var(--line);
+  overflow: hidden;
+}
+
+.st-inline-wave-box {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+}
+
+.st-wave-dim {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 0;
+  pointer-events: none;
+  background: color-mix(in srgb, var(--fg-muted) 22%, transparent);
+}
+
+.st-wave-dim.left {
+  left: 0;
+  width: 0;
+}
+
+.st-wave-dim.right {
+  right: 0;
+  width: 0;
+}
+
+.st-wave-badge {
+  position: absolute;
+  top: 6px;
+  z-index: 3;
+  transform: translateX(-50%);
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--theme);
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.st-inline-wave-controls {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.st-inline-play {
+  background: var(--theme);
+  color: #ffffff;
+  box-shadow: var(--shadow-sm);
+}
+
+.st-wave-time-badges {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.st-wave-time-badge {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: var(--surface-card);
+  border: 1px solid var(--line);
+  font-variant-numeric: tabular-nums;
+}
+
+.st-wave-time-badge-label {
+  font-size: 11.5px;
+  font-weight: 650;
+  color: var(--fg-muted);
+}
+
+.st-wave-time-badge-value {
+  font-size: 13.5px;
+  font-weight: 750;
+  color: var(--fg);
+}
+
+.st-inline-wave-switches {
+  display: flex;
+  gap: 8px;
+  margin-left: auto;
+  flex-wrap: wrap;
+}
+
+.st-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  padding: 0 6px 0 12px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface-card);
+  color: var(--fg);
+  font-size: 12.5px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.st-switch-track {
+  position: relative;
+  width: 36px;
+  height: 22px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--fg-muted) 35%, transparent);
+  transition: background 0.16s ease;
+}
+
+.st-switch-knob {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.3);
+  transition: transform 0.16s ease;
+}
+
+.st-switch.on .st-switch-track {
+  background: var(--theme);
+}
+
+.st-switch.on .st-switch-knob {
+  transform: translateX(14px);
+}
+
+/* ===== Inline collapsible YouTube import bar ===== */
+.st-yt-inline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: 16px;
+  background: var(--bg-soft);
+  border: 1px solid var(--line);
+  animation: st-stage-in 0.16s ease;
+}
+
+.st-yt-inline-input {
+  flex: 1;
+  min-width: 220px;
+}
+
+.st-yt-inline .st-yt-status {
+  flex-basis: 100%;
+}
+
+.st-pill-btn.soft.active {
+  border-color: var(--theme);
+  color: var(--theme-deep);
+}
