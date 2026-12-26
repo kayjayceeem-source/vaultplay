@@ -105,7 +105,7 @@ def _make_jpeg_thumb(img: Image.Image, out_jpg: Path, max_w: int = 640) -> None:
         thumb = bg
     elif thumb.mode != "RGB":
         thumb = thumb.convert("RGB")
-    thumb.save(out_jpg, format="JPEG", quality=86, optimize=True)
+    thumb.save(out_jpg, format="JPEG", quality=80, optimize=True)
 
 
 def probe_and_thumb_photo(src_path: Path, out_thumb_jpg: Path) -> PhotoProbe:

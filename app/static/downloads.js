@@ -725,6 +725,7 @@
         var img = document.createElement("img");
         img.className = "thumb-img";
         img.loading = "lazy";
+        img.decoding = "async";
         img.alt = "";
         img.src = "/api/media/" + encodeURIComponent(mid) + "/thumb";
         thumbWrap.appendChild(img);
@@ -1016,3 +1017,4 @@
     detectUrlClient: detectUrlClient,
   };
 })();
+

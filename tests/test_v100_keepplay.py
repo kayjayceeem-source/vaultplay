@@ -111,12 +111,12 @@ def kp_env(tmp_path: Path):
 # ===== 1. BRAND & VERSION =====
 
 def test_brand_and_version(kp_env):
-    assert __version__ == "1.0.0.1"
+    assert __version__ == "1.0.1"
     assert APP_NAME == "KeepPlay"
     client = kp_env["client"]
     h = client.get("/healthz")
     assert h.status_code == 200
-    assert h.json() == {"ok": True, "version": "1.0.0.1"}
+    assert h.json() == {"ok": True, "version": "1.0.1"}
     idx = client.get("/")
     assert idx.status_code == 200
     assert "<title>KeepPlay</title>" in idx.text
@@ -511,3 +511,4 @@ def test_ytdlp_update_verify_and_automatic_rollback(kp_env):
     auto_res = worker.maybe_run_auto_update(pip_runner=_good_pip, smoke_checker=_good_smoke)
     assert auto_res is not None and auto_res["ok"] is True
     assert called["n"] == 1
+

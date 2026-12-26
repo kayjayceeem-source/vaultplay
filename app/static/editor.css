@@ -1,0 +1,140 @@
+/* KeepPlay v1.0.1 — On-demand lazy editor styles (loaded on Edit hover/focus/click) */
+
+/* Audio-mode editing: hide video-only controls so Audio Edit stays minimal & clean */
+.ql-overlay.audio-mode.editing-mode .video-only-tool {
+  display: none !important;
+}
+
+/* Video-mode editing: hide audio-direct bar */
+.ql-overlay:not(.audio-mode) .audio-only-tool {
+  display: none !important;
+}
+
+/* Video floating mini-player: NEVER show Extract Audio (high-ceiling belongs in Full View) */
+.ql-overlay.floating-mode:not(.audio-mode) #edToolExtractAudio,
+.ql-overlay.floating-mode:not(.audio-mode) #edAudioExtractPanel {
+  display: none !important;
+}
+
+/* Direct Audio Extract bar inside dock for Audio items */
+.ed-audio-direct-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: nowrap;
+}
+
+.ed-audio-fmt-seg {
+  display: inline-flex;
+  align-items: center;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+  padding: 2px;
+  gap: 2px;
+}
+
+.ed-audio-fmt-btn {
+  border: 0;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.78);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.ed-audio-fmt-btn.active {
+  background: rgba(255, 255, 255, 0.94);
+  color: #111318;
+}
+
+.ed-audio-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.1);
+  color: #fff;
+  transition: background 140ms ease, opacity 140ms ease;
+}
+
+.ed-audio-action-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.2);
+}
+
+.ed-audio-action-btn.primary {
+  background: var(--accent, #2f7df6);
+  border-color: transparent;
+  color: #fff;
+}
+
+.ed-audio-action-btn.primary:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.ed-audio-action-btn:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+/* Video Full View: Frosted-glass Extract Audio popover above the edit dock */
+.ed-audio-extract-panel {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 0 auto 10px;
+  padding: 10px 14px;
+  max-width: 680px;
+  border-radius: 16px;
+  background: rgba(22, 24, 30, 0.88);
+  backdrop-filter: blur(18px) saturate(1.4);
+  -webkit-backdrop-filter: blur(18px) saturate(1.4);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.42);
+  color: #fff;
+}
+
+.ed-audio-extract-panel[hidden] {
+  display: none !important;
+}
+
+.ed-audio-panel-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ed-audio-panel-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: #fff;
+}
+
+.ed-audio-range-chip {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  color: rgba(255, 255, 255, 0.9);
+}
+
+.ed-audio-panel-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}

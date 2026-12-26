@@ -262,7 +262,7 @@ def test_batched_collections_cover_media_ids_and_proxy_1080p(vp_env, tmp_path: P
     assert match["item_count"] == 5
     assert len(match["cover_media_ids"]) == 4
     assert len(match["cover_thumb_urls"]) == 4
-    assert all("?r=" in u for u in match["cover_thumb_urls"])
+    assert all("?v=" in u for u in match["cover_thumb_urls"])
 
 
 # ===== v0.2.4 security review fixes (L1, L2, L3 + index) =====
@@ -458,3 +458,4 @@ def test_collection_items_media_id_index_exists(vp_env) -> None:
     with db_conn(vp_env["settings"].db_path) as con:
         names = {r["name"] for r in con.execute("PRAGMA index_list(collection_items)").fetchall()}
     assert "idx_collection_items_media_id" in names
+

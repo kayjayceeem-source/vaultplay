@@ -4,14 +4,23 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
 from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
+from starlette.background import BackgroundTask
 
+from .audio_extract import (
+    AudioExtractQueueFull,
+    NoAudioTrackError,
+    extract_audio_download,
+    extract_audio_save,
+)
 from .auth import AuthenticatedUser, require_user
 from .db import db_conn
+from .naming import build_content_disposition
 from .quotas import enforce_user_quota
 from .editor import FRAME_EXTRACT_SLOTS, EditQueueFull, extract_and_replace_poster
 from .photo_edit import PHOTO_EDIT_SLOTS, ImageTooLargeError, edit_photo
@@ -259,3 +268,79 @@ def edit_photo_route(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     response.headers.update(NO_STORE_HEADERS)
     return item
+
+
+class ExtractAudioRequest(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    start_sec: Optional[float] = Field(default=None, ge=0.0)
+    end_sec: Optional[float] = Field(default=None, gt=0.0)
+    format: Literal["mp3", "m4a"] = "mp3"
+    mode: Literal["save", "download"] = "save"
+    title: Optional[str] = Field(default=None, max_length=240)
+
+
+@router.post("/api/v1/media/{media_id}/extract-audio")
+@router.post("/api/media/{media_id}/extract-audio")
+def extract_audio_route(
+    media_id: str,
+    payload: ExtractAudioRequest,
+    request: Request,
+    response: Response,
+    user: AuthenticatedUser = Depends(require_user),
+) -> Any:
+    """Extract full or trimmed audio (MP3/M4A) from a video or audio item."""
+    if payload.mode == "save":
+        with db_conn(request.app.state.settings.db_path) as con:
+            enforce_user_quota(con, user.id, 0)
+        try:
+            item = extract_audio_save(
+                settings=request.app.state.settings,
+                master_key=request.app.state.master_key,
+                owner_id=user.id,
+                media_id=media_id,
+                start_sec=payload.start_sec,
+                end_sec=payload.end_sec,
+                fmt=payload.format,
+                title=payload.title,
+            )
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except AudioExtractQueueFull as exc:
+            raise HTTPException(status_code=429, detail=str(exc)) from exc
+        except (NoAudioTrackError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+        response.headers.update(NO_STORE_HEADERS)
+        return item
+
+    try:
+        dl = extract_audio_download(
+            settings=request.app.state.settings,
+            master_key=request.app.state.master_key,
+            owner_id=user.id,
+            media_id=media_id,
+            start_sec=payload.start_sec,
+            end_sec=payload.end_sec,
+            fmt=payload.format,
+            title=payload.title,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except AudioExtractQueueFull as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
+    except (NoAudioTrackError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+    return FileResponse(
+        path=dl.file_path,
+        media_type=dl.media_type,
+        headers={
+            **NO_STORE_HEADERS,
+            "Content-Disposition": build_content_disposition(dl.filename),
+        },
+        background=BackgroundTask(shutil.rmtree, dl.temp_dir, ignore_errors=True),
+    )

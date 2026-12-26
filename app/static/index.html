@@ -7,7 +7,7 @@
   <script src="/static/theme-init.js"></script>
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
-<body data-has-session="__VP_HAS_SESSION__">
+<body data-has-session="__VP_HAS_SESSION__" data-asset-token="__VP_ASSET_TOKEN__">
   <!-- Crisp 1.55px stroke SF-inspired icon sprite -->
   <svg width="0" height="0" class="sr-only" aria-hidden="true">
     <defs>
@@ -206,7 +206,7 @@
           <span class="nav-label">로그아웃</span>
         </button>
         <div class="sidebar-version-row">
-          <button id="sidebarVersionBtn" type="button" class="sidebar-version-pill" title="패치노트 보기">v1.0.0</button>
+          <button id="sidebarVersionBtn" type="button" class="sidebar-version-pill" title="패치노트 보기">v1.0.1</button>
         </div>
       </div>
       <div id="sidebarResizeHandle" class="sidebar-resize-handle" role="separator" aria-orientation="vertical" aria-label="사이드바 너비 조절" title="드래그하여 너비 조절 (더블클릭 초기화)"></div>
@@ -947,7 +947,7 @@
           </div>
 
           <div class="ql-ed-right edit-only" hidden>
-            <button id="edQualityBtn" type="button" class="glass-pill ql-txt-btn" data-tip="내보내기 화질">원본</button>
+            <button id="edQualityBtn" type="button" class="glass-pill ql-txt-btn video-only-tool" data-tip="내보내기 화질">원본</button>
             <button id="edMoreBtn" type="button" class="glass-circle" data-tip="더보기" aria-label="더보기">
               <svg><use href="#i-more"/></svg>
             </button>
@@ -989,9 +989,23 @@
             </a>
           </div>
 
-          <!-- Unified Bottom-Connected 2-Row Glass Edit Dock (Full Quick Look + Mini-Player) -->
+          <!-- Unified Bottom-Connected 2-Row Glass Edit Dock (Full QuickView + Mini-Player) -->
           <div id="qlEditDock" class="ql-bottom-dock edit-only" hidden>
-            <div id="edCropAspectBar" class="ed-crop-aspect-pill" hidden>
+            <div id="edAudioExtractPanel" class="ed-audio-extract-panel float-hide" hidden role="dialog" aria-label="오디오 추출">
+              <div class="ed-audio-panel-meta">
+                <span class="ed-audio-panel-title">오디오 추출</span>
+                <span id="edAudioRangeLabel" class="ed-audio-range-chip">전체</span>
+              </div>
+              <div class="ed-audio-panel-controls">
+                <div class="ed-audio-fmt-seg" role="group" aria-label="오디오 형식">
+                  <button type="button" class="ed-audio-fmt-btn active" data-v-audio-fmt="mp3">MP3 · 192k</button>
+                  <button type="button" class="ed-audio-fmt-btn" data-v-audio-fmt="m4a">M4A · AAC</button>
+                </div>
+                <button id="edVideoAudioSaveBtn" type="button" class="ed-audio-action-btn primary">보관함에 저장</button>
+                <button id="edVideoAudioDlBtn" type="button" class="ed-audio-action-btn">바로 다운로드</button>
+              </div>
+            </div>
+            <div id="edCropAspectBar" class="ed-crop-aspect-pill video-only-tool" hidden>
               <button type="button" class="crop-ar-btn active" data-crop-aspect="free">자유</button>
               <button type="button" class="crop-ar-btn" data-crop-aspect="9:16">9:16</button>
               <button type="button" class="crop-ar-btn" data-crop-aspect="16:9">16:9</button>
@@ -1002,21 +1016,30 @@
             <div class="glass-dock-shell">
               <div id="edToolsBar" class="dock-row dock-tools-row" role="toolbar" aria-label="편집 도구">
                 <button id="edToolTrim" type="button" class="dock-btn active" data-tip="구간 자르기 (I / O)"><svg><use href="#i-trim"/></svg><span class="dock-lbl">구간</span></button>
-                <button id="edToolCrop" type="button" class="dock-btn" data-tip="크롭 영역 지정"><svg><use href="#i-crop"/></svg><span class="dock-lbl">크롭</span></button>
-                <button id="edToolRotate" type="button" class="dock-btn" data-tip="90° 회전"><svg><use href="#i-rotate"/></svg><span class="dock-lbl">90° 회전</span></button>
-                <button id="edToolFlipH" type="button" class="dock-btn" data-tip="좌우 반전"><svg><use href="#i-fliph"/></svg><span class="dock-lbl">좌우반전</span></button>
-                <button id="edToolFlipV" type="button" class="dock-btn" data-tip="상하 반전"><svg><use href="#i-flipv"/></svg><span class="dock-lbl">상하반전</span></button>
-                <button id="edToolMute" type="button" class="dock-btn" data-tip="오디오 음소거"><svg><use href="#i-mute"/></svg><span class="dock-lbl">음소거</span></button>
-                <button id="edToolCapture" type="button" class="dock-btn" data-tip="현재 프레임 캡처"><svg><use href="#i-cam"/></svg><span class="dock-lbl">캡처</span></button>
+                <button id="edToolCrop" type="button" class="dock-btn video-only-tool" data-tip="크롭 영역 지정"><svg><use href="#i-crop"/></svg><span class="dock-lbl">크롭</span></button>
+                <button id="edToolRotate" type="button" class="dock-btn video-only-tool" data-tip="90° 회전"><svg><use href="#i-rotate"/></svg><span class="dock-lbl">90° 회전</span></button>
+                <button id="edToolFlipH" type="button" class="dock-btn video-only-tool" data-tip="좌우 반전"><svg><use href="#i-fliph"/></svg><span class="dock-lbl">좌우반전</span></button>
+                <button id="edToolFlipV" type="button" class="dock-btn video-only-tool" data-tip="상하 반전"><svg><use href="#i-flipv"/></svg><span class="dock-lbl">상하반전</span></button>
+                <button id="edToolMute" type="button" class="dock-btn video-only-tool" data-tip="오디오 음소거"><svg><use href="#i-mute"/></svg><span class="dock-lbl">음소거</span></button>
+                <button id="edToolCapture" type="button" class="dock-btn video-only-tool" data-tip="현재 프레임 캡처"><svg><use href="#i-cam"/></svg><span class="dock-lbl">캡처</span></button>
+                <button id="edToolExtractAudio" type="button" class="dock-btn video-only-tool float-hide" data-tip="구간 오디오 추출 (전체 보기)"><svg><use href="#i-music"/></svg><span class="dock-lbl">오디오 추출</span></button>
                 <span class="glass-sep"></span>
                 <button id="edToolUndo" type="button" class="dock-btn" data-tip="실행 취소"><svg><use href="#i-undo"/></svg><span class="dock-lbl">실행취소</span></button>
                 <button id="edToolReset" type="button" class="dock-btn" data-tip="편집 초기화"><svg><use href="#i-reset"/></svg><span class="dock-lbl">초기화</span></button>
                 <span class="glass-sep"></span>
-                <div class="dock-save-seg" role="group" aria-label="저장 방식">
+                <div class="dock-save-seg video-only-tool" role="group" aria-label="저장 방식">
                   <button id="edSaveOverwriteBtn" type="button" class="dock-seg-btn" data-save-mode="overwrite">원본</button>
                   <button id="edSaveCopyBtn" type="button" class="dock-seg-btn active" data-save-mode="copy">사본</button>
                 </div>
-                <button id="edExportBtn" type="button" class="btn-accent dock-export-btn">내보내기</button>
+                <button id="edExportBtn" type="button" class="btn-accent dock-export-btn video-only-tool">내보내기</button>
+                <div id="edAudioDirectBar" class="ed-audio-direct-bar audio-only-tool">
+                  <div class="ed-audio-fmt-seg" role="group" aria-label="오디오 형식">
+                    <button type="button" class="ed-audio-fmt-btn active" data-a-audio-fmt="mp3">MP3</button>
+                    <button type="button" class="ed-audio-fmt-btn" data-a-audio-fmt="m4a">M4A</button>
+                  </div>
+                  <button id="edAudioSaveBtn" type="button" class="ed-audio-action-btn primary">보관함에 저장</button>
+                  <button id="edAudioDownloadBtn" type="button" class="ed-audio-action-btn">다운로드</button>
+                </div>
               </div>
               <div id="qlEditTimeline" class="dock-row dock-timeline-row">
                 <button id="edPlayBtn" type="button" class="ql-ico" aria-label="재생/일시정지"><svg><use href="#i-play"/></svg></button>
@@ -1129,3 +1152,4 @@
   <script defer src="/static/app.js"></script>
 </body>
 </html>
+

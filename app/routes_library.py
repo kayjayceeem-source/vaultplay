@@ -73,7 +73,7 @@ def list_collections(
             cover_ids = [str(r["media_id"]) for r in covers]
             cover_urls = [
                 f"/api/media/{r['media_id']}/thumb"
-                + (f"?r={r['thumb_asset_id']}" if r["thumb_asset_id"] else "")
+                + (f"?v={r['thumb_asset_id']}" if r["thumb_asset_id"] else "")
                 for r in covers
             ]
             out.append(
@@ -487,3 +487,4 @@ def retry_ingest_job(
 
     response.headers.update(NO_STORE_HEADERS)
     return {"ok": True, "filename": filename, "ingested_ids": ingested}
+

@@ -32,6 +32,7 @@ from .routes_media import router as media_router
 from .routes_system import router as system_router
 from .semantic_search import SemanticSearchService
 from .static_assets import VersionedStaticFiles, compute_asset_token, inject_asset_token
+from .thumb_cache import ThumbLRUCache
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -109,6 +110,7 @@ def create_app(
     app.state.proxy_worker = proxy_worker
     app.state.download_worker = download_worker
     app.state.semantic_service = semantic_service
+    app.state.thumb_cache = ThumbLRUCache()
     asset_token = compute_asset_token(STATIC_DIR, __version__) if STATIC_DIR.exists() else __version__
     app.state.asset_token = asset_token
 
@@ -172,6 +174,7 @@ def create_app(
         has_cookie = "1" if read_session_token(request) else "0"
         html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
         html = html.replace("__VP_HAS_SESSION__", has_cookie)
+        html = html.replace("__VP_ASSET_TOKEN__", asset_token)
         html = inject_asset_token(html, asset_token)
         headers = {"Cache-Control": "private, no-store"}
         if request.method.upper() == "HEAD":

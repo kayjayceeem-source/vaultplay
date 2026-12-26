@@ -74,10 +74,15 @@
       } else {
         var img = document.createElement("img");
         img.className = "media-thumb-img";
-        img.loading = "lazy";
         img.decoding = "async";
+        if (idx < 12) {
+          img.loading = "eager";
+          img.setAttribute("fetchpriority", "high");
+        } else {
+          img.loading = "lazy";
+        }
         img.alt = item.title || "";
-        img.src = (item.thumb_url || "") + (item.thumb_rev ? ("?r=" + encodeURIComponent(item.thumb_rev)) : "");
+        img.src = (item.thumb_url || "") + (item.thumb_rev ? ("?v=" + encodeURIComponent(item.thumb_rev)) : "");
         wrap.appendChild(img);
       }
 
@@ -370,6 +375,7 @@
       tile.className = "frame-tile";
       var img = document.createElement("img");
       img.loading = "lazy";
+      img.decoding = "async";
       img.src = fr.url || fr.image_url;
       img.alt = fr.media_title || "";
       tile.appendChild(img);
@@ -396,3 +402,4 @@
     renderFramesGallery: renderFramesGallery,
   };
 })();
+

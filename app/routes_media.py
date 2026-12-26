@@ -18,6 +18,7 @@ from .db import db_conn
 from .ingest import asset_path
 from .preview_hd import preview_cache_paths, resolve_preview_variant
 from .proxy import proxy_asset_id
+from .thumb_cache import ThumbLRUCache, detect_image_mime, maybe_transcode_webp
 from .naming import MAX_NAME_LEN, build_content_disposition, sanitize_export_filename, validate_display_name
 from .zipstream import sanitize_zip_filename
 
@@ -731,6 +732,9 @@ def delete_media(
     for cached in cache_paths:
         cached.unlink(missing_ok=True)
 
+    tcache = getattr(request.app.state, "thumb_cache", None)
+    if tcache is not None and row["thumb_asset_id"]:
+        tcache.evict_asset(user.id, str(row["thumb_asset_id"]))
     sem = getattr(request.app.state, "semantic_service", None)
     if sem is not None:
         sem.remove_media(user.id, media_id)
@@ -815,6 +819,9 @@ def empty_trash(
 
     for cached in trash_cache_paths:
         cached.unlink(missing_ok=True)
+    tcache = getattr(request.app.state, "thumb_cache", None)
+    if tcache is not None and deleted_count:
+        tcache.evict_owner(user.id)
 
 
     sem = getattr(request.app.state, "semantic_service", None)
@@ -931,34 +938,63 @@ def get_thumb(
     media_id: str,
     request: Request,
     v: Optional[str] = Query(default=None, max_length=80),
+    r: Optional[str] = Query(default=None, max_length=80),
     user: AuthenticatedUser = Depends(require_user),
 ) -> Response:
-    """Decrypted poster. Versioned URLs (?v=thumb asset id) are privately cacheable."""
+    """Decrypted poster with owner-verified LRU cache and optional WebP transcoding.
+
+    Versioned URLs (?v=thumb asset id, with legacy ?r= fallback) receive
+    private immutable caching. Always verifies DB ownership before cache reads.
+    """
     import hashlib
 
     settings = request.app.state.settings
     row = _fetch_media_assets(settings.db_path, media_id, user.id)
+    owner_id = int(row["owner_id"])
     thumb_aid = str(row["thumb_asset_id"])
-    etag = '"' + hashlib.sha256(f"{media_id}:{thumb_aid}".encode()).hexdigest()[:32] + '"'
-    if v is not None and v == thumb_aid:
+    ver = v if v is not None else r
+    accept = request.headers.get("accept", "").lower()
+    wants_webp = "image/webp" in accept
+    fmt = "webp" if wants_webp else "orig"
+    etag_suffix = "w" if wants_webp else "j"
+
+    etag = '"' + hashlib.sha256(f"{media_id}:{thumb_aid}:{etag_suffix}".encode()).hexdigest()[:32] + '"'
+    if ver is not None and ver == thumb_aid:
         cache = "private, max-age=31536000, immutable"
     else:
         cache = "private, max-age=86400"
-    cache_headers = {"Cache-Control": cache, "ETag": etag, "Vary": "Cookie"}
+    cache_headers = {"Cache-Control": cache, "ETag": etag, "Vary": "Cookie, Accept"}
     inm = request.headers.get("if-none-match", "")
     if inm and etag in [part.strip() for part in inm.split(",")]:
         return Response(status_code=304, headers=cache_headers)
+
+    tcache: Optional[ThumbLRUCache] = getattr(request.app.state, "thumb_cache", None)
+    if tcache is not None:
+        cached = tcache.get(owner_id, thumb_aid, fmt)
+        if cached is not None:
+            return Response(content=cached[0], media_type=cached[1], headers=cache_headers)
+
     fpath = asset_path(settings.vault_dir, thumb_aid)
     try:
-        data = decrypt_all(
+        raw = decrypt_all(
             fpath,
             request.app.state.master_key,
-            int(row["owner_id"]),
+            owner_id,
             thumb_aid,
         )
     except VaultCryptoError as exc:
         raise HTTPException(status_code=404, detail="썸네일을 복호화할 수 없습니다.") from exc
-    return Response(content=data, media_type="image/jpeg", headers=cache_headers)
+
+    src_mime = detect_image_mime(raw)
+    if wants_webp:
+        out_bytes, out_mime = maybe_transcode_webp(raw, src_mime)
+    else:
+        out_bytes, out_mime = raw, src_mime
+
+    if tcache is not None:
+        tcache.put(owner_id, thumb_aid, fmt, out_bytes, out_mime)
+
+    return Response(content=out_bytes, media_type=out_mime, headers=cache_headers)
 
 
 @router.get("/media/{media_id}/progress")

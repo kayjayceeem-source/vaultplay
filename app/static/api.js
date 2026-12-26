@@ -466,5 +466,55 @@
     triggerSemanticReindex: function () {
       return request("/api/admin/semantic/reindex", { method: "POST" });
     },
+
+    // v1.0.1: Full or trimmed audio extraction (MP3 / M4A) — save to library or direct download
+    extractAudioSave: function (mediaId, payload) {
+      return request("/api/v1/media/" + encodeURIComponent(mediaId) + "/extract-audio", {
+        method: "POST",
+        body: Object.assign({}, payload || {}, { mode: "save" }),
+      });
+    },
+    extractAudioDownload: async function (mediaId, payload) {
+      const headers = { "Content-Type": "application/json" };
+      if (csrfToken) headers["X-CSRF-Token"] = csrfToken;
+      const resp = await fetch("/api/v1/media/" + encodeURIComponent(mediaId) + "/extract-audio", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: headers,
+        body: JSON.stringify(Object.assign({}, payload || {}, { mode: "download" })),
+      });
+      if (resp.status === 401 && typeof onUnauthorized === "function") {
+        csrfToken = "";
+        onUnauthorized();
+      }
+      if (!resp.ok) {
+        let msg = "오디오 추출 실패 (" + resp.status + ")";
+        try {
+          const d = await resp.json();
+          if (d && d.detail) msg = d.detail;
+        } catch (_err) {}
+        throw new Error(msg);
+      }
+      const cd = resp.headers.get("content-disposition") || "";
+      let filename = "audio." + ((payload && payload.format) || "mp3");
+      const utf8Match = cd.match(/filename\*=UTF-8''([^;]+)/i);
+      const plainMatch = cd.match(/filename="([^"]+)"/i);
+      if (utf8Match) {
+        try { filename = decodeURIComponent(utf8Match[1]); } catch (_err) {}
+      } else if (plainMatch) {
+        filename = plainMatch[1];
+      }
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(function () { URL.revokeObjectURL(url); }, 30000);
+      return filename;
+    },
   };
 })();
+

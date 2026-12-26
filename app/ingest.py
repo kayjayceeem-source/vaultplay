@@ -311,7 +311,7 @@ def generate_thumb(
         "-i", source,
         "-frames:v", "1",
         "-vf", "scale='min(640,iw)':-2",
-        "-q:v", "3",
+        "-q:v", "5",
         str(out_jpg),
     ]
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60, pass_fds=pass_fds)
@@ -323,7 +323,7 @@ def generate_thumb(
             "-i", source,
             "-frames:v", "1",
             "-vf", "scale='min(640,iw)':-2",
-            "-q:v", "3",
+            "-q:v", "5",
             str(out_jpg),
         ]
         proc2 = subprocess.run(
@@ -399,7 +399,7 @@ def generate_thumb_and_preview(
         "-map", f"{thumb_idx}:v:0",
         "-frames:v", "1",
         "-vf", "scale='min(640,iw)':-2",
-        "-q:v", "3",
+        "-q:v", "5",
         str(out_jpg),
     ]
 
@@ -1237,3 +1237,4 @@ class IngestWorker:
                     (err_msg, utc_now_iso(), job_id),
                 )
             return None
+

@@ -264,6 +264,14 @@
     var edStateSummary = document.getElementById("edStateSummary");
     var edCropOverlay = document.getElementById("edCropOverlay");
     var edCropBox = document.getElementById("edCropBox");
+    var edToolExtractAudio = document.getElementById("edToolExtractAudio");
+    var edAudioExtractPanel = document.getElementById("edAudioExtractPanel");
+    var edAudioRangeLabel = document.getElementById("edAudioRangeLabel");
+    var edVideoAudioSaveBtn = document.getElementById("edVideoAudioSaveBtn");
+    var edVideoAudioDlBtn = document.getElementById("edVideoAudioDlBtn");
+    var edAudioDirectBar = document.getElementById("edAudioDirectBar");
+    var edAudioSaveBtn = document.getElementById("edAudioSaveBtn");
+    var edAudioDownloadBtn = document.getElementById("edAudioDownloadBtn");
 
     // Floating mini-player chrome
     var floatChrome = document.getElementById("qlFloatChrome");
@@ -287,13 +295,175 @@
     var overflowMenu = document.getElementById("qlOverflowMenu");
     var minDock = document.getElementById("minDock");
 
-    if (cropAspectPill) {
-      cropAspectPill.querySelectorAll("[data-crop-aspect]").forEach(function (b) {
-        b.addEventListener("click", function (ev) {
-          ev.stopPropagation();
-          applyCropAspect(b.getAttribute("data-crop-aspect"));
+    // v1.0.1: On-demand lazy editor loader + hover/focus pre-warming (0 editor fetches on initial load / passive playback)
+    var assetToken = (document.body && document.body.getAttribute("data-asset-token")) || "";
+    var editorPromises = {};
+    var editorPrewarmed = {};
+    var editorCssLoaded = false;
+    var editorCssPrewarmed = false;
+    var videoEditorApi = null;
+    var audioEditorApi = null;
+    var photoEditorApi = null;
+    var editorMetrics = (window.__VP_EDITOR_METRICS__ = window.__VP_EDITOR_METRICS__ || {});
+
+    function versionedStatic(file) {
+      return "/static/" + file + (assetToken ? ("?v=" + encodeURIComponent(assetToken)) : "");
+    }
+
+    function ensureEditorCss() {
+      if (editorCssLoaded) return;
+      editorCssLoaded = true;
+      var link = document.createElement("link");
+      link.rel = "stylesheet";
+      link.href = versionedStatic("editor.css");
+      document.head.appendChild(link);
+    }
+
+    function prewarmEditor(kind) {
+      if (!kind || editorPrewarmed[kind] || editorPromises[kind]) return;
+      editorPrewarmed[kind] = true;
+      if (!editorCssPrewarmed && !editorCssLoaded) {
+        editorCssPrewarmed = true;
+        var lcss = document.createElement("link");
+        lcss.rel = "preload";
+        lcss.as = "style";
+        lcss.href = versionedStatic("editor.css");
+        document.head.appendChild(lcss);
+      }
+      var ljs = document.createElement("link");
+      ljs.rel = "preload";
+      ljs.as = "script";
+      ljs.href = versionedStatic("editor-" + kind + ".js");
+      document.head.appendChild(ljs);
+    }
+
+    function isAudioMedia(media) {
+      var m = media || currentMedia;
+      if (!m) return false;
+      return m.media_kind === "audio" || String(m.mime_type || "").indexOf("audio/") === 0;
+    }
+
+    function getEditorContext() {
+      return {
+        el: {
+          videoViewport: videoViewport,
+          videoEl: videoEl,
+          edCropOverlay: edCropOverlay,
+          edCropBox: edCropBox,
+          cropAspectPill: cropAspectPill,
+          edToolTrim: edToolTrim,
+          edToolCrop: edToolCrop,
+          edToolRotate: edToolRotate,
+          edToolFlipH: edToolFlipH,
+          edToolFlipV: edToolFlipV,
+          edToolMute: edToolMute,
+          edQualityBtn: edQualityBtn,
+          edSaveOverwriteBtn: edSaveOverwriteBtn,
+          edSaveCopyBtn: edSaveCopyBtn,
+          edExportBtn: edExportBtn,
+          edToolExtractAudio: edToolExtractAudio,
+          edAudioExtractPanel: edAudioExtractPanel,
+          edAudioRangeLabel: edAudioRangeLabel,
+          edVideoAudioSaveBtn: edVideoAudioSaveBtn,
+          edVideoAudioDlBtn: edVideoAudioDlBtn,
+          edAudioDirectBar: edAudioDirectBar,
+          edAudioSaveBtn: edAudioSaveBtn,
+          edAudioDownloadBtn: edAudioDownloadBtn,
+          photoViewport: photoViewport,
+          photoImg: photoImg,
+          photoCropOverlay: photoCropOverlay,
+          photoCropBox: photoCropBox,
+          photoCropAspectBar: photoCropAspectBar,
+          photoToolCrop: photoToolCrop,
+          photoToolRotate: photoToolRotate,
+          photoToolFlipH: photoToolFlipH,
+          photoToolFlipV: photoToolFlipV,
+          photoToolUndo: photoToolUndo,
+          photoToolReset: photoToolReset,
+          photoSaveOverwrite: photoSaveOverwrite,
+          photoSaveCopy: photoSaveCopy,
+          photoSaveBtn: photoSaveBtn,
+        },
+        hooks: hooks,
+        clamp: clamp,
+        fmtSec: fmtSec,
+        fmtSecPrecise: fmtSecPrecise,
+        applyCropDom: applyCropDom,
+        getCropRatioValue: getCropRatioValue,
+        getMode: function () { return mode; },
+        isFloating: function () { return mode === "floating"; },
+        isVideoEditing: isVideoEditing,
+        isAudioMedia: function () { return isAudioMedia(currentMedia); },
+        getCurrentMedia: function () { return currentMedia; },
+        getCurrentPhotoMedia: function () { return currentPhotoMedia; },
+        getEditState: function () { return editState; },
+        isCropActive: function () { return cropActive; },
+        setCropActive: function (v) { cropActive = !!v; },
+        pushUndo: pushUndo,
+        syncEditUi: syncEditUi,
+        applyVideoEditTransform: applyVideoEditTransform,
+        getPhotoEditState: function () { return photoEditState; },
+        resetPhotoEditState: function () {
+          photoEditState = { rotate: 0, flipH: false, flipV: false, crop: null, cropAspect: "free", saveMode: photoEditState.saveMode };
+        },
+        isPhotoCropActive: function () { return photoCropActive; },
+        setPhotoCropActive: function (v) { photoCropActive = !!v; },
+        pushPhotoUndo: function () {
+          photoUndoStack.push(JSON.parse(JSON.stringify(photoEditState)));
+          if (photoUndoStack.length > 30) photoUndoStack.shift();
+        },
+        popPhotoUndo: function () {
+          if (!photoUndoStack.length) return false;
+          photoEditState = photoUndoStack.pop();
+          return true;
+        },
+        applyPhotoEditTransform: applyPhotoEditTransform,
+        removeMinimizedEdit: removeMinimizedEdit,
+        closeCompletely: closeCompletely,
+        openVaultPhoto: openVaultPhoto,
+        registerVideoEditor: function (api) { videoEditorApi = api; },
+        registerAudioEditor: function (api) { audioEditorApi = api; },
+        registerPhotoEditor: function (api) { photoEditorApi = api; },
+      };
+    }
+
+    function ensureEditor(kind) {
+      var t0 = performance.now();
+      ensureEditorCss();
+      if (editorPromises[kind]) {
+        return editorPromises[kind].then(function () {
+          var m = editorMetrics[kind] || {};
+          m.warmMs = Number((performance.now() - t0).toFixed(2));
+          editorMetrics[kind] = m;
         });
+      }
+      var wasPrewarmed = !!editorPrewarmed[kind];
+      editorPromises[kind] = new Promise(function (resolve, reject) {
+        if (window.VP_EDITORS && window.VP_EDITORS[kind]) {
+          window.VP_EDITORS[kind].bind(getEditorContext());
+          resolve();
+          return;
+        }
+        var s = document.createElement("script");
+        s.src = versionedStatic("editor-" + kind + ".js");
+        s.async = false;
+        s.onload = function () {
+          if (window.VP_EDITORS && window.VP_EDITORS[kind]) {
+            window.VP_EDITORS[kind].bind(getEditorContext());
+          }
+          editorMetrics[kind] = {
+            coldMs: Number((performance.now() - t0).toFixed(2)),
+            prewarmed: wasPrewarmed,
+          };
+          resolve();
+        };
+        s.onerror = function () {
+          delete editorPromises[kind];
+          reject(new Error("편집 모듈을 불러오지 못했습니다."));
+        };
+        document.head.appendChild(s);
       });
+      return editorPromises[kind];
     }
 
     var mode = null; // null | "photo" | "photo-edit" | "video" | "editor" | "floating"
@@ -419,6 +589,7 @@
 
     function closePopovers() {
       if (overflowMenu) overflowMenu.hidden = true;
+      if (videoEditorApi && typeof videoEditorApi.closePopovers === "function") videoEditorApi.closePopovers();
       if (drawerBackdrop) drawerBackdrop.hidden = true;
       if (notesDrawer) notesDrawer.hidden = true;
       if (framesDrawer) framesDrawer.hidden = true;
@@ -636,24 +807,7 @@
       applyZoomTransform(photoImg, tf);
     }
 
-    function getPhotoRenderBounds() {
-      var vpRect = photoViewport.getBoundingClientRect();
-      var imgRect = photoImg.getBoundingClientRect();
-      // imgRect already reflects CSS rotate(90/180/270) on the <img> element!
-      var rw = Math.max(48, Math.min(vpRect.width, imgRect.width || vpRect.width));
-      var rh = Math.max(48, Math.min(vpRect.height, imgRect.height || vpRect.height));
-      return {
-        vpW: vpRect.width,
-        vpH: vpRect.height,
-        offsetX: (vpRect.width - rw) / 2,
-        offsetY: (vpRect.height - rh) / 2,
-        width: rw,
-        height: rh,
-      };
-    }
-
-    var photoCropRaf = 0;
-    var photoLastCropKey = "";
+    // Photo crop bounds & drag live in lazy editor-photo.js
     function applyCropDom(overlayEl, boxEl, crop, b, lastKeyRef) {
       if (!overlayEl || !boxEl || !crop || !b) return lastKeyRef;
       var x = Math.round(b.offsetX + crop.x * b.width);
@@ -681,36 +835,15 @@
     }
 
     function schedulePhotoCropRender(cachedBounds) {
-      if (!photoCropActive || !photoEditState.crop) return;
-      if (cachedBounds) {
-        if (photoCropRaf) cancelAnimationFrame(photoCropRaf);
-        photoCropRaf = requestAnimationFrame(function () {
-          photoCropRaf = 0;
-          photoLastCropKey = applyCropDom(photoCropOverlay, photoCropBox, photoEditState.crop, cachedBounds, photoLastCropKey);
-        });
-        return;
+      if (photoEditorApi && typeof photoEditorApi.scheduleCropRender === "function") {
+        photoEditorApi.scheduleCropRender(cachedBounds);
       }
-      if (photoCropRaf) return;
-      photoCropRaf = requestAnimationFrame(function () {
-        photoCropRaf = 0;
-        if (!photoCropActive || !photoEditState.crop) return;
-        photoLastCropKey = applyCropDom(photoCropOverlay, photoCropBox, photoEditState.crop, getPhotoRenderBounds(), photoLastCropKey);
-      });
     }
 
     function syncPhotoEditUi() {
-      if (photoToolCrop) photoToolCrop.classList.toggle("active", photoCropActive || !!photoEditState.crop);
-      if (photoToolFlipH) photoToolFlipH.classList.toggle("active", !!photoEditState.flipH);
-      if (photoToolFlipV) photoToolFlipV.classList.toggle("active", !!photoEditState.flipV);
-      if (photoSaveOverwrite) photoSaveOverwrite.classList.toggle("active", photoEditState.saveMode === "overwrite");
-      if (photoSaveCopy) photoSaveCopy.classList.toggle("active", photoEditState.saveMode !== "overwrite");
-      if (photoCropAspectBar) {
-        photoCropAspectBar.hidden = !(mode === "photo-edit" && photoCropActive);
-        photoCropAspectBar.querySelectorAll("[data-photo-aspect]").forEach(function (b) {
-          b.classList.toggle("active", b.getAttribute("data-photo-aspect") === (photoEditState.cropAspect || "free"));
-        });
+      if (photoEditorApi && typeof photoEditorApi.syncUi === "function") {
+        photoEditorApi.syncUi();
       }
-      if (photoCropActive) schedulePhotoCropRender();
     }
 
     function openVaultPhoto(media, opts) {
@@ -718,7 +851,7 @@
       if (mode === "floating") closeCompletely();
       currentPhotoMedia = media;
       currentMedia = media;
-      var rev = media.thumb_rev ? ("?r=" + encodeURIComponent(media.thumb_rev)) : "";
+      var rev = media.thumb_rev ? ("?v=" + encodeURIComponent(media.thumb_rev)) : "";
       photoItems = [{
         url: media.stream_url + rev,
         title: media.title || "사진",
@@ -732,7 +865,6 @@
         ? Object.assign({ rotate: 0, flipH: false, flipV: false, crop: null, cropAspect: "free", saveMode: "copy" }, JSON.parse(JSON.stringify(opts.editState)))
         : { rotate: 0, flipH: false, flipV: false, crop: null, cropAspect: "free", saveMode: "copy" };
       photoCropActive = !!(opts.enterEdit && photoEditState.crop);
-      photoLastCropKey = "";
 
       closePopovers();
       overlay.classList.remove("floating-mode");
@@ -746,7 +878,13 @@
       renderPhoto();
       if (photoMeta) photoMeta.textContent = (media.width && media.height) ? (media.width + "×" + media.height) : "사진";
       if (photoDownload) photoDownload.href = media.download_url || ("/api/media/" + encodeURIComponent(media.id) + "/download");
-      setPhotoUiMode(mode === "photo-edit");
+      if (opts.enterEdit) {
+        ensureEditor("photo").then(function () {
+          setPhotoUiMode(true);
+        }).catch(function () { setPhotoUiMode(true); });
+      } else {
+        setPhotoUiMode(false);
+      }
       syncShortsNav();
       playShortsAnim();
       photoImg.onload = function () {
@@ -773,6 +911,7 @@
 
       var isAudio = media.media_kind === "audio" || String(media.mime_type || "").indexOf("audio/") === 0;
       overlay.classList.toggle("audio-mode", isAudio);
+      if (enterEditBtn) { var tip = isAudio ? "오디오 편집" : "영상 편집"; enterEditBtn.setAttribute("data-tip", tip); enterEditBtn.setAttribute("aria-label", tip); }
       if (isAudio && hooks && hooks.onAudioOpen) {
         hooks.onAudioOpen(videoEl);
       }
@@ -785,7 +924,7 @@
             qlAudioArt.textContent = "";
             if (media.thumb_url) {
               var aImg = document.createElement("img");
-              aImg.src = media.thumb_url + (media.thumb_rev ? ("?r=" + encodeURIComponent(media.thumb_rev)) : "");
+              aImg.src = media.thumb_url + (media.thumb_rev ? ("?v=" + encodeURIComponent(media.thumb_rev)) : "");
               aImg.alt = "";
               qlAudioArt.appendChild(aImg);
             } else {
@@ -814,7 +953,10 @@
         editState = opts.editState ? Object.assign(defaultEditState(media.duration_sec), opts.editState) : defaultEditState(media.duration_sec);
         editUndoStack = [];
         cropActive = Boolean(editState.crop);
-        setVideoUiMode(true);
+        ensureEditor(isAudio ? "audio" : "video").then(function () {
+          setVideoUiMode(true);
+          applyVideoEditTransform();
+        }).catch(function () { setVideoUiMode(true); });
         if (opts.currentTime) {
           videoEl.addEventListener("loadedmetadata", function onMeta() {
             videoEl.removeEventListener("loadedmetadata", onMeta);
@@ -1046,7 +1188,7 @@
         mediaId: m.id,
         mediaKind: isPhotoEd ? "photo" : "video",
         title: m.title || "편집 중",
-        thumbUrl: m.thumb_url + (m.thumb_rev ? ("?r=" + encodeURIComponent(m.thumb_rev)) : ""),
+        thumbUrl: m.thumb_url + (m.thumb_rev ? ("?v=" + encodeURIComponent(m.thumb_rev)) : ""),
         width: isPhotoEd ? (photoImg.naturalWidth || m.width || 0) : (videoEl.videoWidth || m.width || 0),
         height: isPhotoEd ? (photoImg.naturalHeight || m.height || 0) : (videoEl.videoHeight || m.height || 0),
         durationSec: dur,
@@ -1118,21 +1260,6 @@
     }
 
     function syncEditUi() {
-      if (edToolFlipH) edToolFlipH.classList.toggle("active", !!editState.flipH);
-      if (edToolFlipV) edToolFlipV.classList.toggle("active", !!editState.flipV);
-      if (edToolMute) edToolMute.classList.toggle("active", !!editState.mute);
-      if (edToolCrop) edToolCrop.classList.toggle("active", cropActive || !!editState.crop);
-      if (edQualityBtn) {
-        edQualityBtn.textContent = editState.quality === "high" ? "고화질" : (editState.quality === "balanced" ? "균형" : "원본");
-      }
-      if (edSaveOverwriteBtn) edSaveOverwriteBtn.classList.toggle("active", editState.saveMode === "replace");
-      if (edSaveCopyBtn) edSaveCopyBtn.classList.toggle("active", editState.saveMode !== "replace");
-      if (cropAspectPill) {
-        cropAspectPill.hidden = !(isVideoEditing() && cropActive);
-        cropAspectPill.querySelectorAll("[data-crop-aspect]").forEach(function (btn) {
-          btn.classList.toggle("active", btn.getAttribute("data-crop-aspect") === (editState.cropAspect || "free"));
-        });
-      }
       var dur = videoEl.duration || (currentMedia && currentMedia.duration_sec) || 0;
       if (dur > 0 && (!editState.trimEnd || editState.trimEnd > dur)) {
         editState.trimEnd = dur;
@@ -1144,7 +1271,11 @@
         edStateSummary.textContent = summarizeEdit(editState, dur);
       }
       updateTrimVisuals();
-      if (cropActive) renderCropBox();
+      if (isAudioMedia(currentMedia)) {
+        if (audioEditorApi && typeof audioEditorApi.syncUi === "function") audioEditorApi.syncUi();
+      } else {
+        if (videoEditorApi && typeof videoEditorApi.syncUi === "function") videoEditorApi.syncUi();
+      }
     }
 
     function updateTrimVisuals() {
@@ -1174,168 +1305,7 @@
       return null;
     }
 
-    function getVideoRenderBounds() {
-      var vpRect = videoViewport.getBoundingClientRect();
-      var vw = videoEl.videoWidth || (currentMedia && currentMedia.width) || 16;
-      var vh = videoEl.videoHeight || (currentMedia && currentMedia.height) || 9;
-      var vr = vw / Math.max(1, vh);
-      var pr = vpRect.width / Math.max(1, vpRect.height);
-      var rw, rh;
-      if (vr > pr) {
-        rw = vpRect.width;
-        rh = rw / vr;
-      } else {
-        rh = vpRect.height;
-        rw = rh * vr;
-      }
-      // The <video> fills the viewport (object-fit: contain), so its element box is
-      // NOT the picture. At 90/270 the picture turns around the element centre and
-      // its on-screen width/height swap; crop coordinates are normalized to that
-      // rotated picture because the backend crops AFTER rotate/flip.
-      var rot = isVideoEditing() ? ((editState.rotate % 360) + 360) % 360 : 0;
-      if (rot === 90 || rot === 270) {
-        var swap = rw;
-        rw = rh;
-        rh = swap;
-      }
-      return {
-        vpW: vpRect.width,
-        vpH: vpRect.height,
-        offsetX: (vpRect.width - rw) / 2,
-        offsetY: (vpRect.height - rh) / 2,
-        width: Math.max(48, rw),
-        height: Math.max(48, rh),
-      };
-    }
-
-    /** Re-fit a ratio-locked crop to the current picture bounds, keeping its centre. */
-    function refitLockedCrop() {
-      var ratio = getCropRatioValue(editState.cropAspect);
-      if (!ratio || !editState.crop) return;
-      var b = getVideoRenderBounds();
-      var c = editState.crop;
-      var cx = (c.x + c.w / 2) * b.width;
-      var cy = (c.y + c.h / 2) * b.height;
-      var w = c.w * b.width;
-      var h = w / ratio;
-      if (h > b.height) {
-        h = b.height;
-        w = h * ratio;
-      }
-      if (w > b.width) {
-        w = b.width;
-        h = w / ratio;
-      }
-      var left = clamp(cx - w / 2, 0, b.width - w);
-      var top = clamp(cy - h / 2, 0, b.height - h);
-      editState.crop = { x: left / b.width, y: top / b.height, w: w / b.width, h: h / b.height };
-    }
-
-    function applyCropAspect(aspectId) {
-      pushUndo();
-      editState.cropAspect = aspectId;
-      var b = getVideoRenderBounds();
-      var ratio = getCropRatioValue(aspectId);
-      if (!ratio) {
-        if (!editState.crop) editState.crop = { x: 0.1, y: 0.1, w: 0.8, h: 0.8 };
-      } else {
-        var w = b.width * 0.82;
-        var h = w / ratio;
-        if (h > b.height * 0.82) {
-          h = b.height * 0.82;
-          w = h * ratio;
-        }
-        editState.crop = {
-          x: clamp(((b.width - w) / 2) / b.width, 0, 1),
-          y: clamp(((b.height - h) / 2) / b.height, 0, 1),
-          w: clamp(w / b.width, 0.05, 1),
-          h: clamp(h / b.height, 0.05, 1),
-        };
-      }
-      cropAspectPill.querySelectorAll("[data-crop-aspect]").forEach(function (btn) {
-        btn.classList.toggle("active", btn.getAttribute("data-crop-aspect") === aspectId);
-      });
-      renderCropBox();
-      syncEditUi();
-    }
-
-    var videoCropRaf = 0;
-    var videoLastCropKey = "";
-    function renderCropBox(cachedBounds) {
-      if (!edCropOverlay || !edCropBox || !cropActive) return;
-      if (!editState.crop) editState.crop = { x: 0.1, y: 0.1, w: 0.8, h: 0.8 };
-      if (cachedBounds) {
-        if (videoCropRaf) cancelAnimationFrame(videoCropRaf);
-        videoCropRaf = requestAnimationFrame(function () {
-          videoCropRaf = 0;
-          if (!cropActive || !editState.crop) return;
-          videoLastCropKey = applyCropDom(edCropOverlay, edCropBox, editState.crop, cachedBounds, videoLastCropKey);
-        });
-        return;
-      }
-      if (videoCropRaf) return;
-      videoCropRaf = requestAnimationFrame(function () {
-        videoCropRaf = 0;
-        if (!cropActive || !editState.crop) return;
-        videoLastCropKey = applyCropDom(edCropOverlay, edCropBox, editState.crop, getVideoRenderBounds(), videoLastCropKey);
-      });
-    }
-
-    (function bindCropDrag() {
-      if (!edCropBox) return;
-      var drag = null;
-      edCropBox.addEventListener("pointerdown", function (e) {
-        if (!cropActive || !editState.crop) return;
-        e.stopPropagation();
-        e.preventDefault();
-        var b = getVideoRenderBounds();
-        var hEl = e.target.closest ? e.target.closest(".crop-h") : null;
-        pushUndo();
-        drag = {
-          handle: hEl ? hEl.getAttribute("data-handle") : "move",
-          startX: e.clientX,
-          startY: e.clientY,
-          bounds: b,
-          startBox: {
-            left: editState.crop.x * b.width,
-            top: editState.crop.y * b.height,
-            width: editState.crop.w * b.width,
-            height: editState.crop.h * b.height,
-          },
-        };
-        edCropBox.setPointerCapture(e.pointerId);
-      });
-
-      edCropBox.addEventListener("pointermove", function (e) {
-        if (!drag) return;
-        var dx = e.clientX - drag.startX;
-        var dy = e.clientY - drag.startY;
-        var b = drag.bounds;
-        var next;
-        if (drag.handle === "move") {
-          next = {
-            left: clamp(drag.startBox.left + dx, 0, b.width - drag.startBox.width),
-            top: clamp(drag.startBox.top + dy, 0, b.height - drag.startBox.height),
-            width: drag.startBox.width,
-            height: drag.startBox.height,
-          };
-        } else {
-          var ratio = getCropRatioValue(editState.cropAspect);
-          next = computeLockedCropBox(drag.startBox, drag.handle, dx, dy, b.width, b.height, ratio);
-        }
-        editState.crop = {
-          x: clamp(next.left / b.width, 0, 0.95),
-          y: clamp(next.top / b.height, 0, 0.95),
-          w: clamp(next.width / b.width, 0.05, 1),
-          h: clamp(next.height / b.height, 0.05, 1),
-        };
-        renderCropBox(b);
-      });
-
-      function endCrop() { drag = null; syncEditUi(); }
-      edCropBox.addEventListener("pointerup", endCrop);
-      edCropBox.addEventListener("pointercancel", endCrop);
-    })();
+    // Video crop math, drag & export live in lazy editor-video.js
 
     (function bindTrimDrag() {
       function startHandle(which, e) {
@@ -1376,45 +1346,6 @@
         });
       }
     })();
-
-    function submitExport() {
-      if (!currentMedia) return;
-      var mediaId = currentMedia.id;
-      var dur = videoEl.duration || currentMedia.duration_sec || 0;
-      var payload = {
-        rotate: editState.rotate % 360,
-        flip_h: !!editState.flipH,
-        flip_v: !!editState.flipV,
-        mute: !!editState.mute,
-        quality: editState.quality || "original",
-        save_mode: editState.saveMode || "copy",
-        trim_mode: "accurate",
-      };
-      if (dur > 0 && (editState.trimStart > 0.05 || (editState.trimEnd > 0 && editState.trimEnd < dur - 0.05))) {
-        payload.trim_start = Number(editState.trimStart.toFixed(3));
-        payload.trim_end = Number(editState.trimEnd.toFixed(3));
-      }
-      if (editState.crop) {
-        payload.crop = {
-          x: Number(editState.crop.x.toFixed(4)),
-          y: Number(editState.crop.y.toFixed(4)),
-          w: Number(editState.crop.w.toFixed(4)),
-          h: Number(editState.crop.h.toFixed(4)),
-        };
-      }
-      edExportBtn.disabled = true;
-      window.VP_API.createEditJob(mediaId, payload).then(function (job) {
-        removeMinimizedEdit(mediaId);
-        if (typeof hooks.onClearDraft === "function") hooks.onClearDraft(mediaId);
-        if (typeof hooks.onEditSubmitted === "function") hooks.onEditSubmitted(job);
-        if (typeof hooks.onToast === "function") hooks.onToast("편집 내보내기 작업이 시작되었습니다");
-        closeCompletely();
-      }).catch(function (err) {
-        if (typeof hooks.onToast === "function") hooks.onToast(err.message || "편집 요청 실패", true);
-      }).finally(function () {
-        edExportBtn.disabled = false;
-      });
-    }
 
     // ===== SEPARATE NOTES & FRAMES DRAWERS (Optimistic UI) =====
     var currentNotes = [];
@@ -1734,21 +1665,33 @@
     });
 
     if (enterEditBtn) {
+      var prewarmCurrentMediaEditor = function () {
+        if (!currentMedia) return;
+        prewarmEditor(isAudioMedia(currentMedia) ? "audio" : "video");
+      };
+      enterEditBtn.addEventListener("pointerenter", prewarmCurrentMediaEditor);
+      enterEditBtn.addEventListener("focus", prewarmCurrentMediaEditor);
       enterEditBtn.addEventListener("click", function () {
         if (!currentMedia) return;
-        closePopovers();
-        resetZoom();
-        mode = "editor";
-        editState = defaultEditState(videoEl.duration || currentMedia.duration_sec || 0);
-        editUndoStack = [];
-        cropActive = false;
-        setVideoUiMode(true);
-        applyVideoEditTransform();
+        var kind = isAudioMedia(currentMedia) ? "audio" : "video";
+        ensureEditor(kind).then(function () {
+          closePopovers();
+          resetZoom();
+          mode = "editor";
+          editState = defaultEditState(videoEl.duration || currentMedia.duration_sec || 0);
+          editUndoStack = [];
+          cropActive = false;
+          setVideoUiMode(true);
+          applyVideoEditTransform();
+        }).catch(function (err) {
+          if (typeof hooks.onToast === "function") hooks.onToast(err.message || "편집기 로딩 실패", true);
+        });
       });
     }
 
     if (edBackBtn) {
       edBackBtn.addEventListener("click", function () {
+        closePopovers();
         mode = "video";
         cropActive = false;
         setVideoUiMode(false);
@@ -1756,18 +1699,6 @@
       });
     }
 
-    if (edToolTrim) edToolTrim.addEventListener("click", function () { cropActive = false; if (edCropOverlay) edCropOverlay.hidden = true; syncEditUi(); });
-    if (edToolCrop) edToolCrop.addEventListener("click", function () {
-      cropActive = !cropActive;
-      if (cropActive && !editState.crop) editState.crop = { x: 0.1, y: 0.1, w: 0.8, h: 0.8 };
-      if (edCropOverlay) edCropOverlay.hidden = !cropActive;
-      renderCropBox();
-      syncEditUi();
-    });
-    if (edToolRotate) edToolRotate.addEventListener("click", function () { pushUndo(); editState.rotate = (editState.rotate + 90) % 360; applyVideoEditTransform(); refitLockedCrop(); syncEditUi(); });
-    if (edToolFlipH) edToolFlipH.addEventListener("click", function () { pushUndo(); editState.flipH = !editState.flipH; applyVideoEditTransform(); syncEditUi(); });
-    if (edToolFlipV) edToolFlipV.addEventListener("click", function () { pushUndo(); editState.flipV = !editState.flipV; applyVideoEditTransform(); syncEditUi(); });
-    if (edToolMute) edToolMute.addEventListener("click", function () { pushUndo(); editState.mute = !editState.mute; applyVideoEditTransform(); syncEditUi(); });
     if (edToolUndo) edToolUndo.addEventListener("click", function () {
       if (!editUndoStack.length) return;
       editState = editUndoStack.pop();
@@ -1780,19 +1711,6 @@
       cropActive = false;
       if (edCropOverlay) edCropOverlay.hidden = true;
       applyVideoEditTransform();
-      syncEditUi();
-    });
-    if (edQualityBtn) edQualityBtn.addEventListener("click", function () {
-      var order = ["original", "high", "balanced"];
-      editState.quality = order[(order.indexOf(editState.quality) + 1) % order.length];
-      syncEditUi();
-    });
-    if (edSaveOverwriteBtn) edSaveOverwriteBtn.addEventListener("click", function () {
-      editState.saveMode = "replace";
-      syncEditUi();
-    });
-    if (edSaveCopyBtn) edSaveCopyBtn.addEventListener("click", function () {
-      editState.saveMode = "copy";
       syncEditUi();
     });
 
@@ -1839,21 +1757,37 @@
       pair.el.addEventListener("blur", function () { commitTrimInput(pair.which); });
     });
 
-    // Mini-player edit toggle & minimize button
+    // Mini-player edit toggle & minimize button (with hover/focus pre-warming)
     if (qlFloatEditBtn) {
+      var prewarmFloatEditor = function () {
+        if (!currentMedia) return;
+        prewarmEditor(isAudioMedia(currentMedia) ? "audio" : "video");
+      };
+      qlFloatEditBtn.addEventListener("pointerenter", prewarmFloatEditor);
+      qlFloatEditBtn.addEventListener("focus", prewarmFloatEditor);
       qlFloatEditBtn.addEventListener("click", function (ev) {
         ev.stopPropagation();
         if (mode !== "floating" || !currentMedia) return;
-        floatingEditing = !floatingEditing;
-        if (floatingEditing && (!editState.trimEnd || editState.trimEnd <= 0)) {
-          editState = defaultEditState(videoEl.duration || currentMedia.duration_sec || 0);
+        var nextEditing = !floatingEditing;
+        var applyToggle = function () {
+          floatingEditing = nextEditing;
+          if (floatingEditing && (!editState.trimEnd || editState.trimEnd <= 0)) {
+            editState = defaultEditState(videoEl.duration || currentMedia.duration_sec || 0);
+          }
+          if (floatingEditing && floatRect.width < 420) {
+            widenFloatForEdit();
+          }
+          if (floatTitle) floatTitle.textContent = (currentMedia.title || "") + (floatingEditing ? " · 편집 중" : "");
+          setVideoUiMode(floatingEditing);
+          applyVideoEditTransform();
+        };
+        if (nextEditing) {
+          ensureEditor(isAudioMedia(currentMedia) ? "audio" : "video").then(applyToggle).catch(function (err) {
+            if (typeof hooks.onToast === "function") hooks.onToast(err.message || "편집기 로딩 실패", true);
+          });
+        } else {
+          applyToggle();
         }
-        if (floatingEditing && floatRect.width < 420) {
-          widenFloatForEdit();
-        }
-        if (floatTitle) floatTitle.textContent = (currentMedia.title || "") + (floatingEditing ? " · 편집 중" : "");
-        setVideoUiMode(floatingEditing);
-        applyVideoEditTransform();
       });
     }
     if (qlFloatMinBtn) {
@@ -1863,18 +1797,20 @@
       });
     }
 
-    // ===== PHOTO EDIT CONTROLS & ZERO-FLICKER CROP DRAG =====
-    function pushPhotoUndo() {
-      photoUndoStack.push(JSON.parse(JSON.stringify(photoEditState)));
-      if (photoUndoStack.length > 30) photoUndoStack.shift();
-    }
-
+    // ===== PHOTO EDIT ENTRY (heavy controls lazy-loaded from editor-photo.js) =====
     if (qlPhotoEditBtn) {
+      var prewarmPhoto = function () { if (currentPhotoMedia) prewarmEditor("photo"); };
+      qlPhotoEditBtn.addEventListener("pointerenter", prewarmPhoto);
+      qlPhotoEditBtn.addEventListener("focus", prewarmPhoto);
       qlPhotoEditBtn.addEventListener("click", function () {
         if (!currentPhotoMedia) return;
-        resetZoom();
-        mode = "photo-edit";
-        setPhotoUiMode(true);
+        ensureEditor("photo").then(function () {
+          resetZoom();
+          mode = "photo-edit";
+          setPhotoUiMode(true);
+        }).catch(function (err) {
+          if (typeof hooks.onToast === "function") hooks.onToast(err.message || "사진 편집기 로딩 실패", true);
+        });
       });
     }
     if (photoEdBackBtn) {
@@ -1887,189 +1823,7 @@
     if (photoEdMinBtn) {
       photoEdMinBtn.addEventListener("click", minimizeCurrentEdit);
     }
-    if (photoToolCrop) {
-      photoToolCrop.addEventListener("click", function () {
-        photoCropActive = !photoCropActive;
-        if (photoCropActive && !photoEditState.crop) photoEditState.crop = { x: 0.1, y: 0.1, w: 0.8, h: 0.8 };
-        if (photoCropOverlay) photoCropOverlay.hidden = !photoCropActive;
-        photoLastCropKey = "";
-        syncPhotoEditUi();
-      });
-    }
-    if (photoToolRotate) {
-      photoToolRotate.addEventListener("click", function () {
-        pushPhotoUndo();
-        photoEditState.rotate = (photoEditState.rotate + 90) % 360;
-        photoLastCropKey = "";
-        applyPhotoEditTransform();
-        var ratio = getCropRatioValue(photoEditState.cropAspect);
-        if (ratio && photoEditState.crop) {
-          var b = getPhotoRenderBounds();
-          var w = b.width * 0.82;
-          var h = w / ratio;
-          if (h > b.height * 0.82) { h = b.height * 0.82; w = h * ratio; }
-          photoEditState.crop = {
-            x: clamp(((b.width - w) / 2) / b.width, 0, 1),
-            y: clamp(((b.height - h) / 2) / b.height, 0, 1),
-            w: clamp(w / b.width, 0.05, 1),
-            h: clamp(h / b.height, 0.05, 1),
-          };
-        }
-        syncPhotoEditUi();
-      });
-    }
-    if (photoToolFlipH) {
-      photoToolFlipH.addEventListener("click", function () {
-        pushPhotoUndo();
-        photoEditState.flipH = !photoEditState.flipH;
-        applyPhotoEditTransform();
-        syncPhotoEditUi();
-      });
-    }
-    if (photoToolFlipV) {
-      photoToolFlipV.addEventListener("click", function () {
-        pushPhotoUndo();
-        photoEditState.flipV = !photoEditState.flipV;
-        applyPhotoEditTransform();
-        syncPhotoEditUi();
-      });
-    }
-    if (photoToolUndo) {
-      photoToolUndo.addEventListener("click", function () {
-        if (!photoUndoStack.length) return;
-        photoEditState = photoUndoStack.pop();
-        photoLastCropKey = "";
-        applyPhotoEditTransform();
-        syncPhotoEditUi();
-      });
-    }
-    if (photoToolReset) {
-      photoToolReset.addEventListener("click", function () {
-        pushPhotoUndo();
-        photoEditState = { rotate: 0, flipH: false, flipV: false, crop: null, cropAspect: "free", saveMode: photoEditState.saveMode };
-        photoCropActive = false;
-        if (photoCropOverlay) photoCropOverlay.hidden = true;
-        applyPhotoEditTransform();
-        syncPhotoEditUi();
-      });
-    }
-    if (photoSaveOverwrite) photoSaveOverwrite.addEventListener("click", function () { photoEditState.saveMode = "overwrite"; syncPhotoEditUi(); });
-    if (photoSaveCopy) photoSaveCopy.addEventListener("click", function () { photoEditState.saveMode = "copy"; syncPhotoEditUi(); });
-
-    if (photoCropAspectBar) {
-      photoCropAspectBar.querySelectorAll("[data-photo-aspect]").forEach(function (btn) {
-        btn.addEventListener("click", function (ev) {
-          ev.stopPropagation();
-          var aspectId = btn.getAttribute("data-photo-aspect");
-          pushPhotoUndo();
-          photoEditState.cropAspect = aspectId;
-          var b = getPhotoRenderBounds();
-          var ratio = getCropRatioValue(aspectId);
-          if (!ratio) {
-            if (!photoEditState.crop) photoEditState.crop = { x: 0.1, y: 0.1, w: 0.8, h: 0.8 };
-          } else {
-            var w = b.width * 0.82;
-            var h = w / ratio;
-            if (h > b.height * 0.82) { h = b.height * 0.82; w = h * ratio; }
-            photoEditState.crop = {
-              x: clamp(((b.width - w) / 2) / b.width, 0, 1),
-              y: clamp(((b.height - h) / 2) / b.height, 0, 1),
-              w: clamp(w / b.width, 0.05, 1),
-              h: clamp(h / b.height, 0.05, 1),
-            };
-          }
-          photoLastCropKey = "";
-          syncPhotoEditUi();
-        });
-      });
-    }
-
-    (function bindPhotoCropDrag() {
-      if (!photoCropBox) return;
-      var pdrag = null;
-      photoCropBox.addEventListener("pointerdown", function (e) {
-        if (!photoCropActive || !photoEditState.crop) return;
-        e.stopPropagation();
-        e.preventDefault();
-        var b = getPhotoRenderBounds();
-        var hEl = e.target.closest ? e.target.closest(".crop-h") : null;
-        pushPhotoUndo();
-        pdrag = {
-          handle: hEl ? hEl.getAttribute("data-handle") : "move",
-          startX: e.clientX,
-          startY: e.clientY,
-          bounds: b,
-          startBox: {
-            left: photoEditState.crop.x * b.width,
-            top: photoEditState.crop.y * b.height,
-            width: photoEditState.crop.w * b.width,
-            height: photoEditState.crop.h * b.height,
-          },
-        };
-        photoCropBox.setPointerCapture(e.pointerId);
-      });
-      photoCropBox.addEventListener("pointermove", function (e) {
-        if (!pdrag) return;
-        var dx = e.clientX - pdrag.startX;
-        var dy = e.clientY - pdrag.startY;
-        var b = pdrag.bounds;
-        var next;
-        if (pdrag.handle === "move") {
-          next = {
-            left: clamp(pdrag.startBox.left + dx, 0, b.width - pdrag.startBox.width),
-            top: clamp(pdrag.startBox.top + dy, 0, b.height - pdrag.startBox.height),
-            width: pdrag.startBox.width,
-            height: pdrag.startBox.height,
-          };
-        } else {
-          var ratio = getCropRatioValue(photoEditState.cropAspect);
-          next = computeLockedCropBox(pdrag.startBox, pdrag.handle, dx, dy, b.width, b.height, ratio);
-        }
-        photoEditState.crop = {
-          x: clamp(next.left / b.width, 0, 0.95),
-          y: clamp(next.top / b.height, 0, 0.95),
-          w: clamp(next.width / b.width, 0.05, 1),
-          h: clamp(next.height / b.height, 0.05, 1),
-        };
-        schedulePhotoCropRender(b);
-      });
-      function endPhotoCrop() { pdrag = null; syncPhotoEditUi(); }
-      photoCropBox.addEventListener("pointerup", endPhotoCrop);
-      photoCropBox.addEventListener("pointercancel", endPhotoCrop);
-    })();
-
-    if (photoSaveBtn) {
-      photoSaveBtn.addEventListener("click", function () {
-        if (!currentPhotoMedia) return;
-        photoSaveBtn.disabled = true;
-        var payload = {
-          rotate: photoEditState.rotate % 360,
-          flip_h: !!photoEditState.flipH,
-          flip_v: !!photoEditState.flipV,
-          crop: photoEditState.crop ? {
-            x: Number(photoEditState.crop.x.toFixed(4)),
-            y: Number(photoEditState.crop.y.toFixed(4)),
-            w: Number(photoEditState.crop.w.toFixed(4)),
-            h: Number(photoEditState.crop.h.toFixed(4)),
-          } : null,
-          save_mode: photoEditState.saveMode === "overwrite" ? "overwrite" : "copy",
-        };
-        window.VP_API.editPhoto(currentPhotoMedia.id, payload).then(function (updated) {
-          removeMinimizedEdit(currentPhotoMedia.id);
-          if (typeof hooks.onToast === "function") {
-            hooks.onToast(payload.save_mode === "overwrite" ? "원본 사진이 저장되었습니다" : "편집 사본이 저장되었습니다");
-          }
-          if (typeof hooks.onMediaMutated === "function") hooks.onMediaMutated();
-          openVaultPhoto(updated, { enterEdit: false });
-        }).catch(function (err) {
-          if (typeof hooks.onToast === "function") hooks.onToast(err.message || "사진 저장 실패", true);
-        }).finally(function () {
-          photoSaveBtn.disabled = false;
-        });
-      });
-    }
     if (edMinBtn) edMinBtn.addEventListener("click", minimizeCurrentEdit);
-    if (edExportBtn) edExportBtn.addEventListener("click", submitExport);
 
     if (photoMoreBtn) {
       photoMoreBtn.addEventListener("click", function (e) {
@@ -2472,3 +2226,5 @@
     computeLockedCropBox: computeLockedCropBox,
   };
 })();
+
+
