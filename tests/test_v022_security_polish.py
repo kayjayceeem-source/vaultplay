@@ -127,11 +127,12 @@ def test_l1_preview_generation_bounds_plaintext_temp_dirs(vp_env, tmp_path: Path
     sampler_thread.join(timeout=5)
 
     assert live["peak"] >= 1, "no preview generation observed"
-    assert live["peak"] <= 2, live
+    limit = preview_hd._MAX_CONCURRENT_ENCODES  # CPU-scaled pool size (2..4)
+    assert live["peak"] <= limit, (live, limit)
     leftovers = list(settings.tmp_dir.glob("vp-prevvar-*")) if settings.tmp_dir.exists() else []
     assert leftovers == []
     workers = [t for t in threading.enumerate() if t.name.startswith("vp-prev-")]
-    assert len(workers) <= 2, [t.name for t in workers]
+    assert len(workers) <= limit, ([t.name for t in workers], limit)
 
 
 def test_l1_full_queue_falls_back_without_marking_in_flight(vp_env, monkeypatch) -> None:

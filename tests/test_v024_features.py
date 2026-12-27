@@ -333,10 +333,15 @@ def test_l1_over_80mp_photo_rejected_on_upload_and_edit(vp_env, tmp_path: Path) 
 
 
 def test_l1_photo_upload_decode_shares_two_slots(vp_env, tmp_path: Path, monkeypatch) -> None:
+    """Photo decode slots scale with CPU count (2..8); upload more photos than the cap."""
     import threading
     import time
 
     from app import photo_edit
+    from app.config import auto_worker_defaults
+
+    limit = auto_worker_defaults()["photo_edit_slots"]
+    assert 2 <= limit <= 8, limit
 
     client = vp_env["client"]
     csrf = _login(vp_env)
@@ -359,7 +364,8 @@ def test_l1_photo_upload_decode_shares_two_slots(vp_env, tmp_path: Path, monkeyp
 
     monkeypatch.setattr(photo_edit, "_make_jpeg_thumb", slow_thumb)
     paths = []
-    for i in range(4):
+    count = limit + 2
+    for i in range(count):
         p = tmp_path / f"slot-{i}.png"
         Image.new("RGB", (300 + i, 200), (10 * i, 80, 160)).save(p, format="PNG")
         paths.append(p)
@@ -374,8 +380,9 @@ def test_l1_photo_upload_decode_shares_two_slots(vp_env, tmp_path: Path, monkeyp
         t.start()
     for t in threads:
         t.join(timeout=60)
-    assert sorted(results) == [201, 201, 201, 201]
-    assert peak <= 2, f"photo decode concurrency peaked at {peak}"
+    assert sorted(results) == [201] * count
+    assert peak >= 1, "no photo decode observed"
+    assert peak <= limit, f"photo decode concurrency peaked at {peak} (limit {limit})"
 
 
 def test_l2_overwrite_updates_source_sha256_so_original_reupload_succeeds(vp_env, tmp_path: Path) -> None:

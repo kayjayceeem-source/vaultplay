@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import socket
 import sqlite3
 import sys
@@ -388,10 +389,10 @@ def test_v130_m2a_media_info_exif_and_advanced_filters(vp_env, tmp_path: Path):
 
 
 def test_v130_m2a_playwright_e2e_and_screenshots(tmp_path: Path):
-    """End-to-end Playwright verification + capture 2A preview screenshots into /workspace/kp-v130-preview/."""
+    """End-to-end Playwright verification + capture 2A preview screenshots into KP_SCREENSHOT_DIR (default: tmp_path/screenshots)."""
     from playwright.sync_api import sync_playwright
 
-    preview_dir = Path("/workspace/kp-v130-preview")
+    preview_dir = Path(os.environ["KP_SCREENSHOT_DIR"]) if os.environ.get("KP_SCREENSHOT_DIR") else (tmp_path / "screenshots")
     preview_dir.mkdir(parents=True, exist_ok=True)
 
     db_path = tmp_path / "m2a_e2e.db"

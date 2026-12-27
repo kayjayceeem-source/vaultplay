@@ -467,7 +467,7 @@ def test_m2b_playwright_e2e_xss_and_screenshots(tmp_path: Path):
     """Full Playwright E2E verifying People view, Search chips, QuickLook face popover, AI settings, XSS safety + 4 screenshots."""
     from playwright.sync_api import sync_playwright
 
-    preview_dir = Path("/workspace/kp-v130-preview")
+    preview_dir = Path(os.environ["KP_SCREENSHOT_DIR"]) if os.environ.get("KP_SCREENSHOT_DIR") else (tmp_path / "screenshots")
     preview_dir.mkdir(parents=True, exist_ok=True)
 
     db_path = tmp_path / "m2b_e2e.db"

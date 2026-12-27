@@ -169,7 +169,8 @@ def test_fair_share_round_robin_lets_second_user_start_quickly(kp_env):
     client = kp_env["client"]
     app = kp_env["app"]
     worker = app.state.download_worker
-    assert worker.get_concurrency()[0] == 4
+    global_slots = worker.get_concurrency()[0]  # CPU-scaled default (4..12)
+    assert 1 <= global_slots <= 12, global_slots
 
     gate = __import__("threading").Event()
     started: list[tuple[str, float]] = []
@@ -188,7 +189,7 @@ def test_fair_share_round_robin_lets_second_user_start_quickly(kp_env):
     time.sleep(1.0)
     with lock:
         a_started = len(started)
-    assert a_started == 4, a_started  # single active user may use all 4 slots
+    assert a_started == global_slots, (a_started, global_slots)  # single active user may use all slots
 
     csrf_b, _ = _login(client, "dad", "DadPass1234!")
     t_b = time.monotonic()
@@ -210,7 +211,9 @@ def test_fair_share_round_robin_lets_second_user_start_quickly(kp_env):
     with lock:
         a_after_b = len([1 for u, t in started if u.startswith("https://example.com/bulk/") and t < b_start])
     print(f"B waited {b_start - t_b:.2f}s; A jobs started before B: {a_after_b}")
-    assert a_after_b < 12, a_after_b  # B did not wait behind A's 40 queued jobs
+    # B did not wait behind A's 40 queued jobs (same slack as the original < 12 for 4 slots).
+    assert a_after_b < max(12, 3 * global_slots), (a_after_b, global_slots)
+    assert a_after_b < 40, a_after_b
 
 
 def test_manual_pause_is_never_auto_resumed(kp_env):

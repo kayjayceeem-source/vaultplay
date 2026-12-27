@@ -283,14 +283,25 @@ def test_l1_ffmpeg_timeout_marks_job_failed(vp_env, tmp_path: Path, monkeypatch)
 
 
 def test_l1_frame_extraction_slots_limited_to_two() -> None:
+    """The cap scales with CPU count (2..8), so assert against the configured value."""
+    from app.config import auto_worker_defaults
+
+    limit = auto_worker_defaults()["frame_extract_slots"]
+    assert 2 <= limit <= 8, limit
     slots = editor_mod.FRAME_EXTRACT_SLOTS
-    assert slots.acquire(blocking=False)
-    assert slots.acquire(blocking=False)
+    acquired = 0
+    extra_acquired = False
     try:
-        assert not slots.acquire(blocking=False)
+        for _ in range(limit):
+            assert slots.acquire(blocking=False), f"slot {acquired + 1}/{limit} unavailable"
+            acquired += 1
+        extra_acquired = slots.acquire(blocking=False)
+        assert not extra_acquired, f"frame extraction allowed more than {limit} slots"
     finally:
-        slots.release()
-        slots.release()
+        if extra_acquired:
+            slots.release()
+        for _ in range(acquired):
+            slots.release()
 
 
 # ---------------------------------------------------------------- L3

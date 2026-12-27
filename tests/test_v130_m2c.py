@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import socket
 import stat
 import subprocess
@@ -516,7 +517,7 @@ def test_m2c_playwright_e2e_and_screenshots(tmp_path: Path):
         time.sleep(0.1)
     assert server.started
 
-    shot_dir = Path("/workspace/kp-v130-preview")
+    shot_dir = Path(os.environ["KP_SCREENSHOT_DIR"]) if os.environ.get("KP_SCREENSHOT_DIR") else (tmp_path / "screenshots")
     shot_dir.mkdir(parents=True, exist_ok=True)
 
     vid_file = _make_sample_video(tmp_path / "clip_e2e.mp4", duration=4.0, fps=30, size="640x360", gop=30)
