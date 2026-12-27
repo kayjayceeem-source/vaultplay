@@ -1678,9 +1678,10 @@
 
   function switchView(nextView) {
     if (window.VP_UI && window.VP_UI.exitFullscreenSafe) window.VP_UI.exitFullscreenSafe();
+    var prevView = state.view;
     state.view = nextView;
     if (window.VP_VIEWS.clearHoverPreviews) window.VP_VIEWS.clearHoverPreviews();
-    if (state.view === "studio" && nextView !== "studio" && window.VP_STUDIO && typeof window.VP_STUDIO.clearWarmup === "function") window.VP_STUDIO.clearWarmup();
+    if (prevView === "studio" && nextView !== "studio" && window.VP_STUDIO && typeof window.VP_STUDIO.clearWarmup === "function") window.VP_STUDIO.clearWarmup();
     if (nextView !== "library" && nextView !== "edited") cancelMediaLoad();
     clearSelection();
     closeMobileSidebar();

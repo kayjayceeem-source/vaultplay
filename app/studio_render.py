@@ -609,6 +609,8 @@ def _try_prerender_concat(
     work_dir: Path,
     out_path: Path,
     on_progress: Optional[Callable[[int], None]] = None,
+    should_cancel: Optional[Callable[[], bool]] = None,
+    on_process: Optional[Callable[[Optional["subprocess.Popen[str]"]], None]] = None,
 ) -> Optional[ExportVerification]:
     """Sub-second concat (-c copy) when every clip already has a valid pre-rendered segment."""
     if not clips or audio_clips or bgm_ducking or abs(float(original_volume) - 1.0) > 0.01:
@@ -643,17 +645,25 @@ def _try_prerender_concat(
                 "-fps_mode", "cfr", "-video_track_timescale", "30000", "-movflags", "+faststart",
                 str(out_path),
             ]
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+            proc = run_cancellable(
+                cmd,
+                timeout=60,
+                should_cancel=should_cancel,
+                on_process=on_process,
+            )
             if proc.returncode != 0:
                 out_path.unlink(missing_ok=True)
                 return None
         if on_progress:
             on_progress(95)
-        first_probe = probe_media(seg_paths[0])
-        ver = verify_export_ffprobe(out_path, expected_has_audio=first_probe.has_audio)
+        expected_dur = sum(max(0.0, probe_media(sp).duration) for sp in seg_paths)
+        ver = verify_export_ffprobe(out_path, expected_dur)
         if on_progress:
             on_progress(100)
         return ver
+    except StudioRenderCanceled:
+        out_path.unlink(missing_ok=True)
+        raise
     except Exception:
         out_path.unlink(missing_ok=True)
         return None
@@ -712,6 +722,7 @@ def _try_fast_cut_render(
     out_path: Path,
     on_progress: Optional[Callable[[int], None]] = None,
     should_cancel: Optional[Callable[[], bool]] = None,
+    on_process: Optional[Callable[[Optional["subprocess.Popen[str]"]], None]] = None,
 ) -> Optional[ExportVerification]:
     """Attempt lossless stream-copy (-c copy) fast-cut export; return None to fall back."""
     segments: list[tuple[Path, float, float]] = []
@@ -741,7 +752,7 @@ def _try_fast_cut_render(
                 "-movflags", "+faststart",
                 str(out_path),
             ]
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+            proc = run_cancellable(cmd, timeout=60, should_cancel=should_cancel, on_process=on_process)
             if proc.returncode != 0:
                 out_path.unlink(missing_ok=True)
                 return None
@@ -759,7 +770,7 @@ def _try_fast_cut_render(
                     "-avoid_negative_ts", "make_zero",
                     str(seg_out),
                 ]
-                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+                proc = run_cancellable(cmd, timeout=60, should_cancel=should_cancel, on_process=on_process)
                 if proc.returncode != 0 or not seg_out.exists() or seg_out.stat().st_size == 0:
                     return None
                 seg_files.append(seg_out)
@@ -768,7 +779,7 @@ def _try_fast_cut_render(
                 "\n".join(f"file '{sf.resolve().as_posix()}'" for sf in seg_files) + "\n",
                 encoding="utf-8",
             )
-            first_p = probe_media(seg_paths[0])
+            first_p = probe_media(seg_files[0])
             cmd = [
                 "ffmpeg", "-y", "-v", "error",
                 "-f", "concat", "-safe", "0",
@@ -781,14 +792,14 @@ def _try_fast_cut_render(
             else:
                 cmd.append("-an")
             cmd.extend(["-movflags", "+faststart", str(out_path)])
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+            proc = run_cancellable(cmd, timeout=60, should_cancel=should_cancel, on_process=on_process)
             if proc.returncode != 0:
                 out_path.unlink(missing_ok=True)
                 return None
 
         if on_progress:
             on_progress(95)
-        ver = verify_export_ffprobe(out_path, expected_has_audio=probes[0].has_audio)
+        ver = verify_export_ffprobe(out_path, expected_dur)
         # Ensure keyframe-aligned copy didn't wildly distort duration; otherwise fall back to accurate re-encode
         if ver.duration_sec <= 0.05 or abs(ver.duration_sec - expected_dur) > max(1.5, expected_dur * 0.35):
             out_path.unlink(missing_ok=True)
@@ -842,6 +853,8 @@ def render_studio_project(
         work_dir=work_dir,
         out_path=out_path,
         on_progress=on_progress,
+        should_cancel=should_cancel,
+        on_process=on_process,
     )
     if pre_ver is not None:
         return pre_ver
@@ -855,6 +868,7 @@ def render_studio_project(
             out_path=out_path,
             on_progress=on_progress,
             should_cancel=should_cancel,
+            on_process=on_process,
         )
         if fast_ver is not None:
             return fast_ver

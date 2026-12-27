@@ -482,7 +482,7 @@ def test_studio_warmup_auth_idor_and_wipe(vp_env, tmp_path):
         time.sleep(0.05)
     assert entry is not None
     assert entry.path.exists()
-    assert str(cfg.tmp_dir) in str(entry.path)
+    assert str(entry.path).startswith(str(warmup.root_dir))
     assert entry.probe.has_video and entry.probe.duration > 2.5
 
     # DELETE /api/studio/warmup immediately wipes alice's warmed file
@@ -603,3 +603,332 @@ def test_studio_prerender_segment_cache_and_fast_concat(vp_env, tmp_path):
     r_del = client.delete("/api/studio/warmup", headers={"X-CSRF-Token": csrf})
     assert r_del.status_code == 200
     assert not p1.exists() and not p2.exists()
+
+
+def test_m1_fast_cut_and_prerender_stitch_succeed_without_fallback(tmp_path):
+    """M1: fast-cut and pre-render stitch return verified output instead of falling back."""
+    from app.studio_render import _try_fast_cut_render, _try_prerender_concat
+
+    # All-intra so stream-copy cuts that do not start on the first keyframe stay duration-accurate.
+    src = tmp_path / "m1_src.mp4"
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-v", "error",
+            "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24:duration=4",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=4",
+            "-c:v", "libx264", "-preset", "ultrafast", "-g", "1", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "96k", "-shortest", str(src),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    probe = probe_media(src)
+
+    one = [{
+        "path": str(src), "is_image": False, "in_sec": 0.5, "out_sec": 3.5,
+        "speed": 1.0, "volume": 1.0, "muted": False, "transition": "cut",
+        "transition_duration": 0.0, "cut_ranges": [],
+    }]
+    out_one = tmp_path / "fast_one.mp4"
+    ver_one = _try_fast_cut_render(
+        clips=one, probes=[probe], work_dir=tmp_path / "w_one", out_path=out_one,
+    )
+    assert ver_one is not None, "single-segment fast-cut fell back"
+    assert out_one.exists() and ver_one.size_bytes > 0
+
+    two = [{
+        "path": str(src), "is_image": False, "in_sec": 0.0, "out_sec": 4.0,
+        "speed": 1.0, "volume": 1.0, "muted": False, "transition": "cut",
+        "transition_duration": 0.0, "cut_ranges": [{"start": 1.5, "end": 2.5}],
+    }]
+    out_two = tmp_path / "fast_two.mp4"
+    ver_two = _try_fast_cut_render(
+        clips=two, probes=[probe], work_dir=tmp_path / "w_two", out_path=out_two,
+    )
+    assert ver_two is not None, "multi-segment fast-cut fell back"
+    assert out_two.exists() and ver_two.size_bytes > 0
+
+    seg_a = tmp_path / "seg_a.mp4"
+    seg_b = tmp_path / "seg_b.mp4"
+    for dst, start, end in ((seg_a, 0.0, 2.0), (seg_b, 2.0, 4.0)):
+        subprocess.run(
+            ["ffmpeg", "-y", "-v", "error", "-ss", str(start), "-to", str(end),
+             "-i", str(src), "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac",
+             "-ar", "48000", "-ac", "2", str(dst)],
+            check=True, capture_output=True,
+        )
+    out_st = tmp_path / "stitch.mp4"
+    ver_st = _try_prerender_concat(
+        clips=[
+            {"prerendered_path": str(seg_a), "transition": "cut"},
+            {"prerendered_path": str(seg_b), "transition": "cut"},
+        ],
+        audio_clips=[],
+        bgm_ducking=False,
+        original_volume=1.0,
+        work_dir=tmp_path / "w_st",
+        out_path=out_st,
+    )
+    assert ver_st is not None, "pre-render stitch fell back"
+    assert out_st.exists() and ver_st.size_bytes > 0
+
+
+def test_m2_clear_user_during_inflight_warmup_leaves_no_plaintext(vp_env, tmp_path):
+    """M2: clear_user while warm-up waits on the semaphore must not resurrect plaintext."""
+    import threading
+    import time
+
+    client = vp_env["client"]
+    cfg = vp_env["settings"]
+    csrf = login_client(client)
+    mid = _upload_video(client, csrf, tmp_path, name="m2.mp4", duration=2.0)
+    from app.db import db_conn
+    with db_conn(cfg.db_path) as conn:
+        row = dict(conn.execute(
+            "SELECT id, owner_id, source_name, mime_type, video_asset_id FROM media_items WHERE id = ?",
+            (mid,),
+        ).fetchone())
+    uid = int(row["owner_id"])
+    warmup = client.app.state.studio_warmup
+
+    held = []
+    for _ in range(2):
+        assert warmup._sem.acquire(timeout=2)
+        held.append(True)
+
+    done = threading.Event()
+
+    def run():
+        try:
+            warmup.warm_sync(uid, row)
+        finally:
+            done.set()
+
+    th = threading.Thread(target=run, daemon=True)
+    th.start()
+    time.sleep(0.15)
+    warmup.clear_user(uid)
+    for _ in held:
+        warmup._sem.release()
+    assert done.wait(8)
+    th.join(timeout=2)
+
+    assert warmup.get(uid, mid) is None
+    udir = warmup._user_dir(uid)
+    leftovers = [p for p in udir.rglob("*") if p.is_file()] if udir.exists() else []
+    assert leftovers == [], leftovers
+    assert uid not in warmup._entries or not warmup._entries.get(uid)
+    assert uid not in warmup._segments or not warmup._segments.get(uid)
+
+
+def test_m3_sweep_expires_segments_and_combined_byte_cap_evicts_lru(vp_env, tmp_path):
+    """M3: sweep_expired unlinks expired segments; combined byte cap evicts LRU across both caches."""
+    import time
+
+    client = vp_env["client"]
+    cfg = vp_env["settings"]
+    csrf = login_client(client)
+    mid = _upload_video(client, csrf, tmp_path, name="m3.mp4", duration=2.0)
+    from app.db import db_conn
+    with db_conn(cfg.db_path) as conn:
+        row = dict(conn.execute(
+            "SELECT id, owner_id, source_name, mime_type, video_asset_id FROM media_items WHERE id = ?",
+            (mid,),
+        ).fetchone())
+    uid = int(row["owner_id"])
+    warmup = client.app.state.studio_warmup
+    spec = {
+        "in_sec": 0.0, "out_sec": 2.0, "speed": 1.0, "muted": False, "volume": 1.0,
+        "subtitle": None, "cut_ranges": [], "aspect_ratio": "16:9", "fill_mode": "blur",
+        "quality": "standard",
+    }
+    seg = warmup.prerender_sync(uid, row, spec)
+    assert seg is not None and seg.exists()
+    with warmup._lock:
+        smap = warmup._segments[uid]
+        for key, (path, size, _ts) in list(smap.items()):
+            smap[key] = (path, size, time.monotonic() - warmup._idle_ttl - 5)
+    removed = warmup.sweep_expired()
+    assert removed >= 1
+    assert not seg.exists()
+
+    entry = warmup.warm_sync(uid, row)
+    assert entry is not None and entry.path.exists()
+    seg2 = warmup.prerender_sync(uid, row, spec)
+    assert seg2 is not None and seg2.exists()
+    old_cap = warmup._max_bytes
+    try:
+        warmup._max_bytes = 1
+        with warmup._lock:
+            # Make the warmed source older than the segment so LRU drops the source first.
+            emap = warmup._entries[uid]
+            for key, e in list(emap.items()):
+                e.last_used = time.monotonic() - 30
+            warmup._evict_user_locked(uid)
+        assert not entry.path.exists() or not seg2.exists()
+        assert warmup._combined_bytes_locked(uid) <= 1 or (
+            len(warmup._entries.get(uid, {})) + len(warmup._segments.get(uid, {})) == 0
+        )
+    finally:
+        warmup._max_bytes = old_cap
+
+
+def test_l1_prerender_segment_rejects_invalid_inputs(vp_env, tmp_path):
+    """L1: invalid prerender-segment payloads return HTTP 422."""
+    client = vp_env["client"]
+    csrf = login_client(client)
+    mid = _upload_video(client, csrf, tmp_path, name="l1.mp4", duration=2.0)
+    base = {
+        "media_id": mid,
+        "in_sec": 0.0,
+        "out_sec": 2.0,
+        "speed": 1.0,
+        "aspect_ratio": "16:9",
+    }
+    bad_payloads = [
+        {**base, "subtitle": {"text": "x" * 50000, "position": "bottom", "size": "medium"}},
+        {**base, "cut_ranges": [{"start": 1.5, "end": 0.5}]},
+        {**base, "aspect_ratio": "999:1"},
+    ]
+    for payload in bad_payloads:
+        res = client.post(
+            "/api/studio/prerender-segment",
+            json=payload,
+            headers={"X-CSRF-Token": csrf},
+        )
+        assert res.status_code == 422, (payload.get("aspect_ratio"), res.status_code, res.text[:300])
+
+    for raw in (
+        '{"media_id":"%s","in_sec":0,"out_sec":2,"speed":NaN,"aspect_ratio":"16:9"}' % mid,
+        '{"media_id":"%s","in_sec":Infinity,"out_sec":2,"speed":1,"aspect_ratio":"16:9"}' % mid,
+    ):
+        res = client.post(
+            "/api/studio/prerender-segment",
+            content=raw,
+            headers={"X-CSRF-Token": csrf, "Content-Type": "application/json"},
+        )
+        assert res.status_code == 422, (raw, res.status_code, res.text[:300])
+
+    ok = client.post(
+        "/api/studio/prerender-segment",
+        json={**base, "aspect_ratio": "source"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert ok.status_code == 200, ok.text
+
+
+def test_l2_fast_paths_use_cancellable_runner():
+    """L2: fast-cut and stitch invoke run_cancellable rather than subprocess.run."""
+    import inspect
+    from app import studio_render
+
+    fast_src = inspect.getsource(studio_render._try_fast_cut_render)
+    stitch_src = inspect.getsource(studio_render._try_prerender_concat)
+    assert "subprocess.run(" not in fast_src
+    assert "subprocess.run(" not in stitch_src
+    assert fast_src.count("run_cancellable(") == 3
+    assert stitch_src.count("run_cancellable(") == 1
+
+
+def test_l3_leaving_studio_clears_warmup_uses_previous_view():
+    """L3: navigation away from Studio compares the view before it is overwritten."""
+    src = (Path(__file__).resolve().parents[1] / "app" / "static" / "app.js").read_text(encoding="utf-8")
+    assert "var prevView = state.view;" in src
+    assert 'prevView === "studio" && nextView !== "studio"' in src
+    assert 'state.view === "studio" && nextView !== "studio"' not in src
+
+
+def test_i1_warmup_uses_bounded_executor(vp_env):
+    """I1: warm-up scheduling uses a bounded ThreadPoolExecutor."""
+    import concurrent.futures
+
+    warmup = vp_env["client"].app.state.studio_warmup
+    assert isinstance(warmup._warmup_pool, concurrent.futures.ThreadPoolExecutor)
+    assert warmup._warmup_pool._max_workers == 2
+
+
+def test_ram_backed_shm_selection_and_cleanup(vp_env, monkeypatch, tmp_path):
+    """Warm-up prefers /dev/shm when available, honors STUDIO_WARMUP_DIR, and removes the RAM dir."""
+    import os
+    from app.studio_warmup import StudioWarmupCache, select_warmup_root
+
+    cfg = vp_env["settings"]
+    monkeypatch.delenv("STUDIO_WARMUP_DIR", raising=False)
+    chosen = select_warmup_root(cfg)
+    shm = Path("/dev/shm")
+    if shm.is_dir() and os.access(shm, os.W_OK) and __import__("shutil").disk_usage(shm).free >= 512 * 1024 * 1024:
+        assert str(chosen).startswith("/dev/shm/keepplay-ram-")
+        assert chosen.parent.name.endswith(str(os.getpid()))
+    else:
+        assert chosen == cfg.tmp_dir / "studio-warmup"
+
+    custom = tmp_path / "custom-warmup"
+    monkeypatch.setenv("STUDIO_WARMUP_DIR", str(custom))
+    assert select_warmup_root(cfg) == custom
+
+    monkeypatch.delenv("STUDIO_WARMUP_DIR", raising=False)
+    cache = StudioWarmupCache(cfg, vp_env["master_key"])
+    root = cache.root_dir
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    marker = root / "marker.bin"
+    marker.write_bytes(b"x")
+    cache.clear_all()
+    assert not root.exists()
+    cache.stop()
+
+
+def test_ram_cache_cap_clamps_to_12g_and_honors_env(monkeypatch, tmp_path):
+    """RAM cache cap is min(32 GiB, 50% of /dev/shm); disk fallback stays 2 GiB."""
+    import shutil as _shutil
+    from app import studio_warmup as sw
+
+    monkeypatch.delenv("STUDIO_WARMUP_MAX_BYTES", raising=False)
+
+    class Usage:
+        def __init__(self, total, free=None):
+            self.total = total
+            self.free = total if free is None else free
+            self.used = self.total - self.free
+
+    monkeypatch.setattr(sw.shutil, "disk_usage", lambda _p: Usage(128 * 1024**3))
+    assert sw.compute_warmup_max_bytes(Path("/dev/shm/keepplay-warmup-1-1")) == 32 * 1024**3
+
+    monkeypatch.setattr(sw.shutil, "disk_usage", lambda _p: Usage(64 * 1024**3))
+    assert sw.compute_warmup_max_bytes(Path("/dev/shm/keepplay-warmup-1-1")) == 32 * 1024**3
+
+    monkeypatch.setattr(sw.shutil, "disk_usage", lambda _p: Usage(1 * 1024**3))
+    assert sw.compute_warmup_max_bytes(Path("/dev/shm/keepplay-warmup-1-1")) == 512 * 1024**2
+
+    monkeypatch.setattr(sw.shutil, "disk_usage", lambda _p: Usage(512 * 1024**2))
+    assert sw.compute_warmup_max_bytes(Path("/dev/shm/keepplay-warmup-1-1")) == 256 * 1024**2
+
+    assert sw.compute_warmup_max_bytes(tmp_path / "studio-warmup") == 2 * 1024**3
+
+    monkeypatch.setenv("STUDIO_WARMUP_MAX_BYTES", str(3 * 1024**3))
+    assert sw.compute_warmup_max_bytes(Path("/dev/shm/keepplay-warmup-1-1")) == 3 * 1024**3
+    assert sw.compute_warmup_max_bytes(tmp_path / "studio-warmup") == 3 * 1024**3
+
+
+def test_shm_free_space_guard_keeps_headroom(vp_env, monkeypatch):
+    """Free-space guard refuses writes that would leave less than the shm headroom."""
+    from app import studio_warmup as sw
+
+    cache = vp_env["client"].app.state.studio_warmup
+    cache._root_dir = Path("/dev/shm/keepplay-warmup-test-headroom")
+
+    class Usage:
+        def __init__(self, total, free):
+            self.total = total
+            self.free = free
+            self.used = total - free
+
+    monkeypatch.setattr(sw.shutil, "disk_usage", lambda _p: Usage(1 * 1024**3, 600 * 1024**2))
+    assert cache._has_free_disk(0) is True
+    monkeypatch.setattr(sw.shutil, "disk_usage", lambda _p: Usage(1 * 1024**3, 400 * 1024**2))
+    assert cache._has_free_disk(0) is False
+
+    monkeypatch.setattr(sw.shutil, "disk_usage", lambda _p: Usage(32 * 1024**3, 1500 * 1024**2))
+    assert cache._has_free_disk(0) is True
+    monkeypatch.setattr(sw.shutil, "disk_usage", lambda _p: Usage(32 * 1024**3, 800 * 1024**2))
+    assert cache._has_free_disk(0) is False
+    cache.stop()

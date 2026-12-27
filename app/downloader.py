@@ -34,6 +34,7 @@ from fastapi import HTTPException
 
 from .auth import utc_now_iso
 from .config import Settings, make_private_tempdir
+from .ram_staging import cleanup_stale_ram_roots, make_download_staging_dir
 from .db import db_conn
 from .downloader_options import (
     HEIGHT_BY_PRESET,
@@ -991,6 +992,7 @@ class DownloadWorker:
         self._url_resolver = resolver
 
     def start(self) -> None:
+        cleanup_stale_ram_roots()
         self._stop_event.clear()
         if (
             self.settings.enable_worker
@@ -1014,6 +1016,15 @@ class DownloadWorker:
         if self._auto_thread is not None and self._auto_thread.is_alive():
             self._auto_thread.join(timeout=timeout)
         self._pool.shutdown(wait=False, cancel_futures=True)
+        downloads = None
+        try:
+            from .ram_staging import ram_root
+            downloads = ram_root() / "downloads"
+            if downloads.exists() and not downloads.is_symlink():
+                import shutil
+                shutil.rmtree(downloads, ignore_errors=True)
+        except Exception:
+            pass
 
     def active_count(self) -> int:
         with self._lock:
@@ -1965,7 +1976,7 @@ self, owner_id: int, job_id: str) -> bool:
         url_info: dict[str, Any],
         slot_acquired: bool = False,
     ) -> None:
-        job_tmpdir = Path(make_private_tempdir(self.settings, prefix="vp-dl-"))
+        job_tmpdir = make_download_staging_dir(self.settings, prefix="vp-dl-")
         out_dir = job_tmpdir / "out"
         out_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         cookies_path: Path | None = None

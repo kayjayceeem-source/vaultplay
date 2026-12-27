@@ -342,7 +342,8 @@ def test_l2_ffmpeg_and_ffprobe_stderr_not_exposed(client, tmp_path, monkeypatch)
     real_run = subprocess.run
 
     def fake_run(cmd, *a, **kw):
-        if isinstance(cmd, list) and cmd and cmd[0] == "ffmpeg" and "-filter_complex" in cmd:
+        # v1.2.0 fast-cut also runs FFmpeg through run_cancellable, without -filter_complex.
+        if isinstance(cmd, list) and cmd and cmd[0] == "ffmpeg":
             return subprocess.CompletedProcess(cmd, 1, "", f"boom {SECRET}/x.mp4")
         return real_run(cmd, *a, **kw)
 

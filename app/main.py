@@ -82,6 +82,8 @@ def create_app(
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         purge_stale_temp(cfg)
+        from .ram_staging import cleanup_stale_ram_roots
+        cleanup_stale_ram_roots()
         edit_worker.start()
         studio_warmup.start()
         studio_worker.start()

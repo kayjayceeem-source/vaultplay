@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from .config import Settings
+from .ram_staging import select_studio_root, studio_ram_cap_bytes, cleanup_own_ram_root, cleanup_stale_ram_roots
 from .crypto import VaultCryptoError, decrypt_range, read_header
 from .ingest import asset_path, generate_thumb
 from .studio_render import MediaProbe, probe_media, render_studio_project
@@ -36,6 +37,13 @@ MAX_BYTES_PER_USER = 2 * 1024 * 1024 * 1024  # 2 GiB
 IDLE_TTL_SEC = 20 * 60  # 20 minutes
 MAX_CONCURRENT_WARMUPS = 2
 STUDIO_PRERENDER_WORKERS = 3
+MIN_FREE_DISK_BYTES = 256 * 1024 * 1024  # refuse new plaintext writes below this free space
+SHM_MIN_FREE_BYTES = 512 * 1024 * 1024  # only prefer /dev/shm when it has room for the cache
+SHM_CACHE_CAP_BYTES = 32 * 1024 * 1024 * 1024  # Kaycee: up to 32 GiB RAM cache
+SHM_CACHE_MIN_CAP_BYTES = 256 * 1024 * 1024
+SHM_HEADROOM_BYTES = 1024 * 1024 * 1024  # keep >= 1 GiB free on a large /dev/shm
+SHM_SMALL_HEADROOM_BYTES = 512 * 1024 * 1024  # small containers
+SHM_SMALL_TOTAL_BYTES = 4 * 1024 * 1024 * 1024
 
 
 def compute_ffmpeg_threads(active_jobs: int) -> int:
@@ -110,6 +118,41 @@ def compute_segment_key(user_id: int, media_id: str, spec: dict[str, Any]) -> st
     return hashlib.sha256(raw).hexdigest()[:24]
 
 
+
+
+def _is_shm_root(root: Path) -> bool:
+    try:
+        resolved = root.resolve()
+    except OSError:
+        resolved = root
+    return str(resolved).startswith("/dev/shm/") or str(root).startswith("/dev/shm/")
+
+
+def compute_warmup_max_bytes(root: Path) -> int:
+    """Combined warm-up + pre-render byte cap.
+
+    STUDIO_WARMUP_MAX_BYTES overrides everything when it is a positive integer.
+    RAM-backed /dev/shm: min(32 GiB, 50% of shm total), floored at 256 MiB when that stays within half of shm.
+    Disk fallback: 2 GiB.
+    """
+    override = os.environ.get("STUDIO_WARMUP_MAX_BYTES", "").strip()
+    if override:
+        try:
+            value = int(override)
+        except ValueError:
+            value = 0
+        if value > 0:
+            return value
+    if _is_shm_root(root):
+        return max(1024, studio_ram_cap_bytes())
+    return MAX_BYTES_PER_USER
+
+
+def select_warmup_root(settings: Settings) -> Path:
+    """Pick the Studio warm-up root via the shared RAM staging helper."""
+    return select_studio_root(settings)
+
+
 class StudioWarmupCache:
     """Thread-safe per-user Studio warm-up cache stored under vault tmp_dir."""
 
@@ -125,7 +168,11 @@ class StudioWarmupCache:
         self.settings = settings
         self._master_key: Optional[bytes] = master_key
         self._max_items = max(1, int(max_items_per_user))
-        self._max_bytes = max(1024, int(max_bytes_per_user))
+        self._root_dir = select_warmup_root(settings)
+        if os.environ.get("STUDIO_WARMUP_MAX_BYTES", "").strip() or max_bytes_per_user == MAX_BYTES_PER_USER:
+            self._max_bytes = max(1024, compute_warmup_max_bytes(self._root_dir))
+        else:
+            self._max_bytes = max(1024, int(max_bytes_per_user))
         self._idle_ttl = max(1.0, float(idle_ttl_sec))
         self._lock = threading.Lock()
         self._sem = threading.Semaphore(MAX_CONCURRENT_WARMUPS)
@@ -147,10 +194,17 @@ class StudioWarmupCache:
         self._waiting_users: set[int] = set()
         self._stop_event = threading.Event()
         self._sweeper: Optional[threading.Thread] = None
+        # Per-user generation: bumped by clear_user/clear_all so in-flight decrypt/render
+        # cannot re-register plaintext after logout or DELETE /api/studio/warmup.
+        self._user_gen: dict[int, int] = {}
+        self._warmup_pool = concurrent.futures.ThreadPoolExecutor(
+            max_workers=MAX_CONCURRENT_WARMUPS,
+            thread_name_prefix="vp-studio-warm",
+        )
 
     @property
     def root_dir(self) -> Path:
-        return self.settings.tmp_dir / "studio-warmup"
+        return self._root_dir
 
     def _user_dir(self, user_id: int) -> Path:
         return self.root_dir / f"u_{int(user_id)}"
@@ -162,6 +216,7 @@ class StudioWarmupCache:
             self.clear_all()
 
     def start(self) -> None:
+        cleanup_stale_ram_roots()
         self._stop_event.clear()
         if self._sweeper is not None and self._sweeper.is_alive():
             return
@@ -192,6 +247,12 @@ class StudioWarmupCache:
             self._prerender_pool.shutdown(wait=False, cancel_futures=True)
         except Exception:
             pass
+        try:
+            self._warmup_pool.shutdown(wait=False, cancel_futures=True)
+        except Exception:
+            pass
+        if str(self.root_dir).startswith("/dev/shm/keepplay-ram-"):
+            cleanup_own_ram_root()
 
     def _sweep_loop(self) -> None:
         while not self._stop_event.wait(60.0):
@@ -241,13 +302,13 @@ class StudioWarmupCache:
                     continue
                 self._inflight.add(key)
                 scheduled.append(mid)
-                t = threading.Thread(
-                    target=self._warm_one,
-                    args=(user_id, dict(row)),
-                    name=f"studio-warm-{mid[:8]}",
-                    daemon=True,
-                )
-                t.start()
+                gen = self._user_gen.get(user_id, 0)
+                try:
+                    self._warmup_pool.submit(self._warm_one, user_id, dict(row), gen)
+                except RuntimeError:
+                    self._inflight.discard(key)
+                    if mid in scheduled:
+                        scheduled.remove(mid)
         return {"cached": cached, "scheduled": scheduled}
 
     def warm_sync(self, user_id: int, row: dict[str, Any]) -> Optional[WarmupEntry]:
@@ -258,10 +319,43 @@ class StudioWarmupCache:
             if self._master_key is None:
                 return None
             self._inflight.add(key)
-        self._warm_one(user_id, dict(row))
+        with self._lock:
+            gen = self._user_gen.get(user_id, 0)
+        self._warm_one(user_id, dict(row), gen)
         return self.get(user_id, mid)
 
-    def _warm_one(self, user_id: int, row: dict[str, Any]) -> None:
+    def _gen_matches(self, user_id: int, gen: int) -> bool:
+        return self._user_gen.get(user_id, 0) == gen
+
+    def _ensure_private_root(self) -> None:
+        """Create the cache root as a private 0700 directory; refuse symlinks."""
+        root = self.root_dir
+        if root.is_symlink():
+            raise OSError("studio warmup root must not be a symlink")
+        root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if root.is_symlink() or not root.is_dir():
+            raise OSError("studio warmup root is not a private directory")
+        try:
+            os.chmod(root, 0o700)
+        except OSError:
+            pass
+
+    def _has_free_disk(self, need_bytes: int = 0) -> bool:
+        probe_dir = self.root_dir if self.root_dir.exists() else self.root_dir.parent
+        try:
+            free = shutil.disk_usage(probe_dir).free
+        except OSError:
+            return False
+        headroom = MIN_FREE_DISK_BYTES
+        if _is_shm_root(self.root_dir):
+            try:
+                total = shutil.disk_usage("/dev/shm").total
+            except OSError:
+                total = 0
+            headroom = SHM_SMALL_HEADROOM_BYTES if total < SHM_SMALL_TOTAL_BYTES else SHM_HEADROOM_BYTES
+        return free >= headroom + max(0, int(need_bytes))
+
+    def _warm_one(self, user_id: int, row: dict[str, Any], gen: int = 0) -> None:
         mid = str(row["id"])
         key = (user_id, mid)
         part_path: Optional[Path] = None
@@ -271,10 +365,11 @@ class StudioWarmupCache:
             acquired = True
             with self._lock:
                 mk = self._master_key
-            if mk is None or self._stop_event.is_set():
+                stale = not self._gen_matches(user_id, gen)
+            if mk is None or self._stop_event.is_set() or stale:
                 return
             self.settings.tmp_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-            self.root_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+            self._ensure_private_root()
             udir = self._user_dir(user_id)
             udir.mkdir(parents=True, exist_ok=True, mode=0o700)
             try:
@@ -287,6 +382,8 @@ class StudioWarmupCache:
             aid = str(row["video_asset_id"])
             src = asset_path(self.settings.vault_dir, aid)
             if not src.exists():
+                return
+            if not self._has_free_disk(src.stat().st_size):
                 return
             dst = udir / f"w_{mid}{ext}"
             part_path = udir / f".w_{mid}_{os.getpid()}_{threading.get_ident()}.part"
@@ -304,6 +401,11 @@ class StudioWarmupCache:
             except OSError:
                 pass
             probe = replace(probe, path=dst)
+            with self._lock:
+                stale_after = not self._gen_matches(user_id, gen)
+            if stale_after or self._stop_event.is_set():
+                self._unlink_safe(dst)
+                return
 
             entry = WarmupEntry(
                 user_id=user_id,
@@ -314,7 +416,11 @@ class StudioWarmupCache:
                 last_used=time.monotonic(),
             )
             with self._lock:
-                if self._master_key is None or self._stop_event.is_set():
+                if (
+                    self._master_key is None
+                    or self._stop_event.is_set()
+                    or not self._gen_matches(user_id, gen)
+                ):
                     self._unlink_safe(dst)
                     return
                 user_map = self._entries.setdefault(user_id, OrderedDict())
@@ -333,15 +439,48 @@ class StudioWarmupCache:
             with self._lock:
                 self._inflight.discard(key)
 
-    def _evict_user_locked(self, user_id: int) -> None:
+    def _combined_bytes_locked(self, user_id: int) -> int:
+        total = 0
         user_map = self._entries.get(user_id)
-        if not user_map:
-            return
-        total = sum(e.size_bytes for e in user_map.values())
-        while len(user_map) > self._max_items or (total > self._max_bytes and len(user_map) > 1):
-            _, oldest = user_map.popitem(last=False)
-            total -= oldest.size_bytes
-            self._unlink_safe(oldest.path)
+        if user_map:
+            total += sum(e.size_bytes for e in user_map.values())
+        smap = self._segments.get(user_id)
+        if smap:
+            total += sum(sz for _, sz, _ in smap.values())
+        return total
+
+    def _evict_user_locked(self, user_id: int) -> None:
+        """Evict LRU items across warmed sources and pre-rendered segments together."""
+        user_map = self._entries.get(user_id)
+        smap = self._segments.get(user_id)
+        if user_map:
+            while len(user_map) > self._max_items:
+                _, oldest = user_map.popitem(last=False)
+                self._unlink_safe(oldest.path)
+        if smap:
+            while len(smap) > self._max_items:
+                _, (old_p, _, _) = smap.popitem(last=False)
+                self._unlink_safe(old_p)
+        while self._combined_bytes_locked(user_id) > self._max_bytes:
+            candidates: list[tuple[float, str, str]] = []
+            if user_map:
+                for mid, e in user_map.items():
+                    candidates.append((e.last_used, "entry", mid))
+            if smap:
+                for sk, (_p, _sz, ts) in smap.items():
+                    candidates.append((ts, "seg", sk))
+            if not candidates:
+                break
+            candidates.sort(key=lambda item: item[0])
+            _, kind, key = candidates[0]
+            if kind == "entry" and user_map is not None:
+                oldest = user_map.pop(key, None)
+                if oldest is not None:
+                    self._unlink_safe(oldest.path)
+            elif smap is not None:
+                old = smap.pop(key, None)
+                if old is not None:
+                    self._unlink_safe(old[0])
 
 
     def get_segment(self, user_id: int, seg_key: str) -> Optional[Path]:
@@ -374,6 +513,8 @@ class StudioWarmupCache:
                 prev.set()
             cancel_ev = threading.Event()
             self._seg_cancel[slot] = cancel_ev
+        with self._lock:
+            gen = self._user_gen.get(user_id, 0)
         self._prerender_pool.submit(
             self._prerender_one,
             user_id,
@@ -381,6 +522,7 @@ class StudioWarmupCache:
             dict(spec),
             seg_key,
             cancel_ev,
+            gen,
         )
         return {"key": seg_key, "cached": False}
 
@@ -388,7 +530,9 @@ class StudioWarmupCache:
         mid = str(row["id"])
         seg_key = compute_segment_key(user_id, mid, spec)
         cancel_ev = threading.Event()
-        self._prerender_one(user_id, dict(row), dict(spec), seg_key, cancel_ev)
+        with self._lock:
+            gen = self._user_gen.get(user_id, 0)
+        self._prerender_one(user_id, dict(row), dict(spec), seg_key, cancel_ev, gen)
         return self.get_segment(user_id, seg_key)
 
     def _prerender_one(
@@ -398,6 +542,7 @@ class StudioWarmupCache:
         spec: dict[str, Any],
         seg_key: str,
         cancel_ev: threading.Event,
+        gen: int = 0,
     ) -> None:
         mid = str(row["id"])
         part_out: Optional[Path] = None
@@ -406,6 +551,9 @@ class StudioWarmupCache:
         try:
             if cancel_ev.is_set() or self._stop_event.is_set():
                 return
+            with self._lock:
+                if not self._gen_matches(user_id, gen):
+                    return
             entry = self.get(user_id, mid) or self.warm_sync(user_id, row)
             if entry is None or cancel_ev.is_set() or self._stop_event.is_set():
                 return
@@ -436,6 +584,9 @@ class StudioWarmupCache:
                 dyn_threads = compute_ffmpeg_threads(self._active_prerenders + self._priority_renders)
             if cancel_ev.is_set() or self._stop_event.is_set():
                 return
+            if not self._has_free_disk(entry.size_bytes):
+                return
+            self._ensure_private_root()
             udir = self._user_dir(user_id)
             udir.mkdir(parents=True, exist_ok=True, mode=0o700)
             seg_work = udir / f".segw_{seg_key}_{threading.get_ident()}"
@@ -471,7 +622,9 @@ class StudioWarmupCache:
                 threads=dyn_threads,
                 should_cancel=lambda: cancel_ev.is_set() or self._stop_event.is_set(),
             )
-            if cancel_ev.is_set() or self._stop_event.is_set():
+            with self._lock:
+                stale_after = not self._gen_matches(user_id, gen)
+            if cancel_ev.is_set() or self._stop_event.is_set() or stale_after:
                 self._unlink_safe(part_out)
                 return
             sz = part_out.stat().st_size
@@ -482,15 +635,17 @@ class StudioWarmupCache:
             except OSError:
                 pass
             with self._lock:
-                if self._master_key is None or self._stop_event.is_set():
+                if (
+                    self._master_key is None
+                    or self._stop_event.is_set()
+                    or not self._gen_matches(user_id, gen)
+                ):
                     self._unlink_safe(dst)
                     return
                 smap = self._segments.setdefault(user_id, OrderedDict())
                 smap[seg_key] = (dst, sz, time.monotonic())
                 smap.move_to_end(seg_key)
-                while len(smap) > self._max_items:
-                    _, (old_p, _, _) = smap.popitem(last=False)
-                    self._unlink_safe(old_p)
+                self._evict_user_locked(user_id)
         except Exception:
             logger.debug("studio segment prerender skipped/failed key=%s", seg_key, exc_info=True)
             if part_out is not None:
@@ -522,11 +677,32 @@ class StudioWarmupCache:
                         removed += 1
                 if not user_map:
                     self._entries.pop(uid, None)
-                    shutil.rmtree(self._user_dir(uid), ignore_errors=True)
+            for uid in list(self._segments.keys()):
+                smap = self._segments[uid]
+                for sk in list(smap.keys()):
+                    seg_path, _sz, ts = smap[sk]
+                    if now - ts > self._idle_ttl or not seg_path.exists():
+                        smap.pop(sk, None)
+                        self._unlink_safe(seg_path)
+                        removed += 1
+                if not smap:
+                    self._segments.pop(uid, None)
+            live_users = set(self._entries) | set(self._segments)
+            if self.root_dir.exists():
+                for child in list(self.root_dir.iterdir()):
+                    if not child.is_dir() or not child.name.startswith("u_"):
+                        continue
+                    try:
+                        uid = int(child.name[2:])
+                    except ValueError:
+                        continue
+                    if uid not in live_users:
+                        shutil.rmtree(child, ignore_errors=True)
         return removed
 
     def clear_user(self, user_id: int) -> int:
         with self._lock:
+            self._user_gen[user_id] = self._user_gen.get(user_id, 0) + 1
             for k in [k for k in self._seg_cancel if k[0] == user_id]:
                 ev = self._seg_cancel.pop(k, None)
                 if ev is not None:
@@ -545,6 +721,11 @@ class StudioWarmupCache:
 
     def clear_all(self) -> None:
         with self._lock:
+            known = set(self._user_gen) | set(self._entries) | set(self._segments)
+            known.update(uid for uid, _mid in self._inflight)
+            known.update(uid for uid, _mid in self._seg_cancel)
+            for uid in known:
+                self._user_gen[uid] = self._user_gen.get(uid, 0) + 1
             for ev in self._seg_cancel.values():
                 ev.set()
             self._seg_cancel.clear()

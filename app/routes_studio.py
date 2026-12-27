@@ -6,7 +6,7 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .auth import AuthenticatedUser, require_user
 from .db import db_conn
@@ -14,9 +14,11 @@ from .naming import build_content_disposition
 from .quotas import enforce_user_quota
 from .routes_media import NO_STORE_HEADERS
 from .studio import (
+    CutRange,
     StudioQueueFull,
     StudioRenderRequest,
     StudioValidationError,
+    SubtitleOverlay,
     delete_user_draft,
     get_user_draft,
     save_user_draft,
@@ -396,18 +398,30 @@ def api_studio_warmup_clear(
 
 
 class StudioPrerenderSegmentRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    media_id: str
-    in_sec: float = Field(default=0.0, ge=0.0)
-    out_sec: float = Field(default=0.0, ge=0.0)
-    speed: float = Field(default=1.0, ge=0.2, le=4.0)
+    model_config = ConfigDict(allow_inf_nan=False, extra="forbid")
+    media_id: str = Field(min_length=1, max_length=80)
+    in_sec: float = Field(default=0.0, ge=0.0, le=3600.0, allow_inf_nan=False)
+    out_sec: float = Field(default=0.0, ge=0.0, le=3600.0, allow_inf_nan=False)
+    speed: float = Field(default=1.0, ge=0.2, le=4.0, allow_inf_nan=False)
     muted: bool = False
-    volume: float = Field(default=1.0, ge=0.0, le=2.0)
-    subtitle: dict[str, Any] | None = None
-    cut_ranges: list[dict[str, float]] = Field(default_factory=list, max_length=32)
-    aspect_ratio: str = "16:9"
-    fill_mode: str = "blur"
-    quality: str = "standard"
+    volume: float = Field(default=1.0, ge=0.0, le=2.0, allow_inf_nan=False)
+    subtitle: SubtitleOverlay | None = None
+    cut_ranges: list[CutRange] = Field(default_factory=list, max_length=32)
+    # UI sends source/1:1 as well as the render literals; reject arbitrary ratios like 999:1.
+    aspect_ratio: Literal["16:9", "9:16", "1:1", "source", "auto", "original"] = "16:9"
+    fill_mode: Literal["blur", "letterbox"] = "blur"
+    quality: Literal["standard", "high"] = "standard"
+
+    @model_validator(mode="after")
+    def _check_bounds(self) -> "StudioPrerenderSegmentRequest":
+        if self.out_sec > 0 and self.out_sec <= self.in_sec:
+            raise ValueError("클립 종료 시간은 시작 시간보다 커야 합니다.")
+        for cr in self.cut_ranges:
+            if cr.start < self.in_sec - 1e-3:
+                raise ValueError("잘라낼 구간은 클립의 시작~종료 범위 안에 있어야 합니다.")
+            if self.out_sec > 0 and cr.end > self.out_sec + 1e-3:
+                raise ValueError("잘라낼 구간은 클립의 시작~종료 범위 안에 있어야 합니다.")
+        return self
 
 
 @router.post("/api/studio/prerender-segment")
