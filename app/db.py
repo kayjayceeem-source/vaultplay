@@ -281,17 +281,42 @@ def _restrict_db_permissions(db_path: Path) -> None:
 
 
 _INIT_DB_LOCK = threading.Lock()
-_INITIALIZED_DB_PATHS: set[str] = set()
+# Keys are (resolved path, st_dev, st_ino) so a DB file replaced at the same
+# path (restore/copy) is re-initialized: WAL mode + chmod 0600 (L2).
+_INITIALIZED_DBS: set[tuple[str, int, int]] = set()
+
+
+def _db_file_key(db_path: Path) -> tuple[str, int, int] | None:
+    """Identity of the DB file on disk, or None if it does not exist yet.
+
+    Also returns None when the file is not 0600 or its header is not in WAL
+    mode (bytes 18-19 of the SQLite header are 2 for WAL). Inode numbers are
+    reused quickly after unlink+replace on some filesystems (e.g. tmpfs), so
+    (dev, ino) alone can miss a replaced file; these cheap checks catch it.
+    """
+    try:
+        st = db_path.stat()
+        if (st.st_mode & 0o777) != 0o600:
+            return None
+        with open(db_path, "rb") as fh:
+            header = fh.read(20)
+    except OSError:
+        return None
+    if len(header) < 20 or header[18] != 2 or header[19] != 2:
+        return None
+    return (str(db_path.resolve()), st.st_dev, st.st_ino)
 
 
 def open_connection(db_path: Path) -> sqlite3.Connection:
     """Open a configured SQLite connection (caller must close in finally).
 
-    One-time WAL mode + directory/sidecar chmod run once per resolved db_path
+    One-time WAL mode + directory/sidecar chmod run once per DB file identity
     instead of acquiring a WAL lock + 4 chmod syscalls on every thumbnail/API read.
     """
     key = str(db_path)
-    needs_init = key not in _INITIALIZED_DB_PATHS or not db_path.exists()
+    file_key = _db_file_key(db_path)
+    with _INIT_DB_LOCK:
+        needs_init = file_key is None or file_key not in _INITIALIZED_DBS
     if needs_init:
         db_path.parent.mkdir(parents=True, exist_ok=True)
         try:
@@ -309,8 +334,15 @@ def open_connection(db_path: Path) -> sqlite3.Connection:
     con.execute("PRAGMA cache_size=-32000")
     if needs_init:
         _restrict_db_permissions(db_path)
-        with _INIT_DB_LOCK:
-            _INITIALIZED_DB_PATHS.add(key)
+        # Stat after init: SQLite may have just created the file.
+        new_key = _db_file_key(db_path)
+        if new_key is not None:
+            resolved = new_key[0]
+            with _INIT_DB_LOCK:
+                # Forget older identities of the same path (replaced files).
+                for old in [k for k in _INITIALIZED_DBS if k[0] == resolved]:
+                    _INITIALIZED_DBS.discard(old)
+                _INITIALIZED_DBS.add(new_key)
     return con
 
 

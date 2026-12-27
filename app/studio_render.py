@@ -561,6 +561,31 @@ def _even(n: int) -> int:
     return max(2, int(n) - (int(n) % 2))
 
 
+# Studio output caps (M1): tall screenshots / huge photos must not produce
+# canvases whose overlay RGBA buffers (one per overlay, up to 30) exhaust RAM.
+MAX_STUDIO_DIM = 3840
+MAX_STUDIO_PIXELS = 3840 * 2160
+
+
+def _cap_canvas(w: int, h: int) -> tuple[int, int]:
+    """Scale (w, h) down, keeping aspect ratio, so it fits the Studio caps."""
+    w, h = max(2, int(w)), max(2, int(h))
+    if max(w, h) <= MAX_STUDIO_DIM and w * h <= MAX_STUDIO_PIXELS:
+        return (w, h)
+    scale = min(MAX_STUDIO_DIM / max(w, h), math.sqrt(MAX_STUDIO_PIXELS / (w * h)))
+    w = _even(math.floor(w * scale))
+    h = _even(math.floor(h * scale))
+    # _even() rounds down, but guard against float edge cases explicitly.
+    while max(w, h) > MAX_STUDIO_DIM or w * h > MAX_STUDIO_PIXELS:
+        if w >= h and w > 2:
+            w -= 2
+        elif h > 2:
+            h -= 2
+        else:
+            break
+    return (max(2, w), max(2, h))
+
+
 def resolve_canvas(
     aspect_ratio: str,
     quality: str,
@@ -579,28 +604,28 @@ def resolve_canvas(
         short_side = 2160
     elif res == "original" and first_w > 0 and first_h > 0:
         if aspect_ratio in ("auto", "source", "original"):
-            return (_even(first_w), _even(first_h))
+            return _cap_canvas(_even(first_w), _even(first_h))
         short_side = min(first_w, first_h)
     else:
         short_side = 1080 if quality == "high" else 720
 
     if aspect_ratio == "16:9":
-        return (_even(round(short_side * 16 / 9)), _even(short_side))
+        return _cap_canvas(_even(round(short_side * 16 / 9)), _even(short_side))
     if aspect_ratio == "9:16":
-        return (_even(short_side), _even(round(short_side * 16 / 9)))
+        return _cap_canvas(_even(short_side), _even(round(short_side * 16 / 9)))
     if aspect_ratio == "1:1":
-        return (_even(short_side), _even(short_side))
+        return _cap_canvas(_even(short_side), _even(short_side))
     if aspect_ratio == "4:3":
-        return (_even(round(short_side * 4 / 3)), _even(short_side))
+        return _cap_canvas(_even(round(short_side * 4 / 3)), _even(short_side))
 
     # "auto" / "source" / "original"
     if first_w > 0 and first_h > 0:
         if first_h > first_w:
             h = _even(round(short_side * first_h / first_w))
-            return (_even(short_side), h)
+            return _cap_canvas(_even(short_side), h)
         w = _even(round(short_side * first_w / first_h))
-        return (w, _even(short_side))
-    return (_even(round(short_side * 16 / 9)), _even(short_side))
+        return _cap_canvas(w, _even(short_side))
+    return _cap_canvas(_even(round(short_side * 16 / 9)), _even(short_side))
 
 
 def _has_clip_transform(clip: dict[str, Any]) -> bool:
@@ -674,8 +699,16 @@ def _is_keyframe_aligned(src_path: Path, in_sec: float, tol: float = 0.15) -> bo
         return False
     for line in (proc.stdout or "").splitlines():
         for tok in line.strip().split(","):
-            val = _safe_float(tok.strip())
-            if tok.strip() and abs(val - in_sec) <= tol:
+            tok = tok.strip()
+            if not tok:
+                continue
+            # Skip "N/A" / non-numeric timestamps instead of treating them as 0.0,
+            # which would falsely align 0.05 < in_sec <= tol.
+            try:
+                val = float(tok)
+            except ValueError:
+                continue
+            if math.isfinite(val) and abs(val - in_sec) <= tol:
                 return True
     return False
 

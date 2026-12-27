@@ -384,6 +384,12 @@ class StudioWorker:
             mime = str(found[a.media_id].get("mime_type") or "")
             if mime.startswith("image/"):
                 raise ValueError("사진 파일은 오디오 트랙에 넣을 수 없습니다.")
+        # L3: image overlays must reference an actual image media item.
+        for o in req.overlays:
+            if o.kind == "image" and o.media_id:
+                mime = str(found[o.media_id].get("mime_type") or "")
+                if not mime.lower().startswith("image/"):
+                    raise ValueError("Image overlay requires an image media item")
         # Ensure video clips aren't audio-only
         for c in req.clips:
             mime = str(found[c.media_id].get("mime_type") or "")
@@ -421,6 +427,19 @@ class StudioWorker:
             raise ValueError(f"전체 편집 길이는 최대 {int(MAX_STUDIO_TOTAL_SEC)}초를 넘을 수 없습니다.")
         return found
 
+    def _resolve_owned_project_id(self, owner_id: int, project_id: Optional[str]) -> Optional[str]:
+        """Use the requested project only if owner_id owns it; otherwise fall back to the active one (I3)."""
+        requested = (project_id or "").strip()
+        if requested:
+            with db_conn(self.settings.db_path) as con:
+                row = con.execute(
+                    "SELECT id FROM studio_projects WHERE id = ? AND user_id = ?",
+                    (requested, owner_id),
+                ).fetchone()
+            if row is not None:
+                return requested
+        return active_project_id(self.settings.db_path, owner_id)
+
     def submit_render(self, owner_id: int, req: StudioRenderRequest) -> dict[str, Any]:
         media_map = self._verify_media_ownership(owner_id, req)
         with self._lock:
@@ -433,7 +452,7 @@ class StudioWorker:
                 raise StudioQueueFull("동시에 진행할 수 있는 편집실 내보내기 한도를 초과했습니다. 잠시 후 다시 시도해 주세요.")
             job_id = uuid.uuid4().hex
             job = StudioJob(job_id=job_id, owner_id=owner_id, title=derive_export_title(req), mode=req.mode)
-            job.project_id = (req.project_id or "").strip() or active_project_id(self.settings.db_path, owner_id)
+            job.project_id = self._resolve_owned_project_id(owner_id, req.project_id)
             self._jobs[job_id] = job
             snapshot = req.project_snapshot or req.model_dump(mode="json", exclude={"project_snapshot"})
             snapshot_bytes = len(json.dumps(snapshot, ensure_ascii=False, allow_nan=False).encode("utf-8"))

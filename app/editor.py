@@ -1133,6 +1133,9 @@ class EditWorker:
                     old_thumb_aid = str(src["thumb_asset_id"] or "")
                     if old_thumb_aid and old_thumb_aid != new_thumb_aid:
                         self.thumb_cache.evict_asset(owner_id, old_thumb_aid)
+                # L1: drop stale decrypted plaintext / pre-rendered segments of the replaced original.
+                if self.warmup_cache is not None:
+                    self.warmup_cache.invalidate_media(source_media_id, owner_id)
                 result_media_id = source_media_id
 
             # Commit succeeded; clear written_assets list so finally/except won't delete live files.

@@ -499,6 +499,7 @@ class StudioWarmupCache:
             while len(smap) > self._max_items:
                 old_sk, (old_p, _, _) = smap.popitem(last=False)
                 self._seg_media.pop((user_id, old_sk), None)
+                self._seg_version.pop((user_id, old_sk), None)
                 self._unlink_safe(old_p)
         # Global cross-user byte cap (e.g. 32 GiB Studio RAM budget shared across all users)
         while self._combined_all_users_bytes_locked() > self._max_bytes:
@@ -522,6 +523,7 @@ class StudioWarmupCache:
                 sm = self._segments.get(ev_uid)
                 old = sm.pop(ev_key, None) if sm is not None else None
                 self._seg_media.pop((ev_uid, ev_key), None)
+                self._seg_version.pop((ev_uid, ev_key), None)
                 if old is not None:
                     self._unlink_safe(old[0])
 
@@ -548,6 +550,7 @@ class StudioWarmupCache:
                     for sk in stale_keys:
                         old_seg = smap.pop(sk, None)
                         self._seg_media.pop((uid, sk), None)
+                        self._seg_version.pop((uid, sk), None)
                         if old_seg is not None:
                             self._unlink_safe(old_seg[0])
                             removed += 1
@@ -768,6 +771,8 @@ class StudioWarmupCache:
                     seg_path, _sz, ts = smap[sk]
                     if now - ts > self._idle_ttl or not seg_path.exists():
                         smap.pop(sk, None)
+                        self._seg_media.pop((uid, sk), None)
+                        self._seg_version.pop((uid, sk), None)
                         self._unlink_safe(seg_path)
                         removed += 1
                 if not smap:
@@ -794,6 +799,8 @@ class StudioWarmupCache:
                     ev.set()
             for k in [k for k in self._seg_media if k[0] == user_id]:
                 self._seg_media.pop(k, None)
+            for k in [k for k in self._seg_version if k[0] == user_id]:
+                self._seg_version.pop(k, None)
             smap = self._segments.pop(user_id, None)
             if smap:
                 for p, _, _ in smap.values():

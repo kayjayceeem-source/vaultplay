@@ -391,8 +391,8 @@ def list_media(
         tok_clauses: list[str] = []
         tok_params: list[Any] = []
         for tok in tokens:
-            if tok.startswith("#") and len(tok) > 1:
-                tag_tok = tok.lstrip("#").strip()
+            tag_tok = tok.lstrip("#").strip() if tok.startswith("#") and len(tok) > 1 else ""
+            if tag_tok:
                 t_like = f"%{tag_tok}%"
                 tok_clauses.append(
                     "(EXISTS (SELECT 1 FROM media_tags mt_q JOIN tags t_q ON t_q.id = mt_q.tag_id "

@@ -431,7 +431,7 @@ class StudioPrerenderSegmentRequest(BaseModel):
     subtitle: SubtitleOverlay | None = None
     cut_ranges: list[CutRange] = Field(default_factory=list, max_length=32)
     # UI sends source/1:1 as well as the render literals; reject arbitrary ratios like 999:1.
-    aspect_ratio: Literal["16:9", "9:16", "1:1", "source", "auto", "original"] = "16:9"
+    aspect_ratio: Literal["16:9", "9:16", "1:1", "4:3", "source", "auto", "original"] = "16:9"
     fill_mode: Literal["blur", "letterbox"] = "blur"
     quality: Literal["standard", "high"] = "standard"
     resolution: Literal["auto", "original", "720p", "1080p", "4k"] = "auto"
