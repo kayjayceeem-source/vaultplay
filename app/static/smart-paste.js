@@ -60,6 +60,25 @@
     return hostname === suffix || hostname.endsWith("." + suffix);
   }
 
+
+  // Client-side guard only; backend validate_download_url is the real enforcement.
+  function isPrivateOrLoopbackHost(hostname) {
+    var host = String(hostname || "").toLowerCase().replace(/^\[|\]$/g, "");
+    if (!host) return true;
+    if (host === "localhost" || host.endsWith(".localhost")) return true;
+    if (host === "::1" || host === "::" || host === "0.0.0.0") return true;
+    if (host.indexOf("::ffff:") === 0) host = host.slice(7);
+    var m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+    if (!m) return false;
+    var a = Number(m[1]);
+    var b = Number(m[2]);
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    return false;
+  }
+
   function parseSupportedVideoUrl(raw) {
     var trimmed = String(raw || "").trim();
     if (!trimmed || /\s/.test(trimmed)) return null;
@@ -72,6 +91,7 @@
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
     var host = (parsed.hostname || "").toLowerCase();
     if (!host) return null;
+    if (isPrivateOrLoopbackHost(host)) return null;
     for (var i = 0; i < VIDEO_HOST_SUFFIXES.length; i++) {
       if (hostMatches(host, VIDEO_HOST_SUFFIXES[i])) return parsed.href;
     }
@@ -178,6 +198,7 @@
     bind: bind,
     isEditableContext: isEditableContext,
     parseSupportedVideoUrl: parseSupportedVideoUrl,
+    isPrivateOrLoopbackHost: isPrivateOrLoopbackHost,
     extractVideoUrls: extractVideoUrls,
   };
 })();

@@ -186,6 +186,124 @@
       };
     }
 
+    // ===== H1: source-image <-> screen mapping via the photo's CSS transform =====
+    // Blur strokes/rects are stored in SOURCE-image normalized coordinates and the
+    // server applies blur BEFORE rotate/flip/tilt/crop. The overlay canvas is laid
+    // out exactly over the untransformed <img> box and given the same CSS
+    // transform, so the preview shows precisely what the server will save.
+    function solveLinear8(a, b) {
+      var n = 8;
+      var mat = a.map(function (row, i) { return row.concat([b[i]]); });
+      for (var col = 0; col < n; col++) {
+        var piv = col;
+        for (var r = col + 1; r < n; r++) {
+          if (Math.abs(mat[r][col]) > Math.abs(mat[piv][col])) piv = r;
+        }
+        var tmp = mat[col]; mat[col] = mat[piv]; mat[piv] = tmp;
+        var div = mat[col][col];
+        if (Math.abs(div) < 1e-12) return null;
+        for (var j = col; j <= n; j++) mat[col][j] /= div;
+        for (var r2 = 0; r2 < n; r2++) {
+          if (r2 === col) continue;
+          var f = mat[r2][col];
+          if (f !== 0) {
+            for (var j2 = col; j2 <= n; j2++) mat[r2][j2] -= f * mat[col][j2];
+          }
+        }
+      }
+      return mat.map(function (row) { return row[n]; });
+    }
+
+    // Homography mapping dstPts -> srcPts (4 point pairs).
+    function homographyFrom(dstPts, srcPts) {
+      var a = [], b = [];
+      for (var i = 0; i < 4; i++) {
+        var x = dstPts[i][0], y = dstPts[i][1], u = srcPts[i][0], v = srcPts[i][1];
+        a.push([x, y, 1, 0, 0, 0, -u * x, -u * y]); b.push(u);
+        a.push([0, 0, 0, x, y, 1, -v * x, -v * y]); b.push(v);
+      }
+      var hm = solveLinear8(a, b);
+      if (!hm) return null;
+      return function (x, y) {
+        var d = hm[6] * x + hm[7] * y + 1;
+        if (Math.abs(d) < 1e-12) d = 1e-12;
+        return [(hm[0] * x + hm[1] * y + hm[2]) / d, (hm[3] * x + hm[4] * y + hm[5]) / d];
+      };
+    }
+
+    function layoutOffsetWithin(node, ancestor) {
+      var left = 0, top = 0, cur = node;
+      while (cur && cur !== ancestor) {
+        left += cur.offsetLeft;
+        top += cur.offsetTop;
+        var parent = cur.offsetParent;
+        if (parent && parent !== ancestor && ancestor.contains(parent)) {
+          left += parent.clientLeft;
+          top += parent.clientTop;
+        }
+        cur = parent;
+      }
+      return { left: left, top: top };
+    }
+
+    function getPhotoGeometry() {
+      var img = el.photoImg;
+      var vp = el.photoViewport;
+      var vpRect = vp.getBoundingClientRect();
+      var lw = Math.max(1, img.offsetWidth || img.clientWidth || 1);
+      var lh = Math.max(1, img.offsetHeight || img.clientHeight || 1);
+      var off = layoutOffsetWithin(img, vp);
+      var tf = window.getComputedStyle(img).transform;
+      var m = (!tf || tf === "none" || typeof DOMMatrix !== "function") ? null : new DOMMatrix(tf);
+      var ox = lw / 2, oy = lh / 2;
+      function forward(nx, ny) {
+        var lx = nx * lw, ly = ny * lh;
+        var px = lx, py = ly;
+        if (m) {
+          var pt = m.transformPoint(new DOMPoint(lx - ox, ly - oy, 0, 1));
+          var pw = pt.w || 1;
+          px = pt.x / pw + ox;
+          py = pt.y / pw + oy;
+        }
+        return [px + off.left, py + off.top];
+      }
+      var srcCorners = [[0, 0], [1, 0], [1, 1], [0, 1]];
+      var dstCorners = srcCorners.map(function (c) { return forward(c[0], c[1]); });
+      // Perspective inverse: invert the planar homography (matrix inverse at z=0 is wrong).
+      var inverse = homographyFrom(dstCorners, srcCorners);
+      function toSource(clientX, clientY) {
+        var vx = clientX - vpRect.left - vp.clientLeft;
+        var vy = clientY - vpRect.top - vp.clientTop;
+        if (!inverse) return { x: (vx - off.left) / lw, y: (vy - off.top) / lh };
+        var s = inverse(vx, vy);
+        return { x: s[0], y: s[1] };
+      }
+      function toViewport(nx, ny) {
+        return forward(nx, ny);
+      }
+      return {
+        lw: lw, lh: lh, left: off.left, top: off.top,
+        transform: img.style.transform || "",
+        toSource: toSource, toViewport: toViewport,
+      };
+    }
+
+    function placeOverlayOnSourceBox(node, g) {
+      node.style.left = g.left + "px";
+      node.style.top = g.top + "px";
+      node.style.width = g.lw + "px";
+      node.style.height = g.lh + "px";
+      node.style.transformOrigin = "center center";
+      node.style.transform = g.transform;
+    }
+
+    function rectQuad(r) {
+      if (r && Array.isArray(r.quad) && r.quad.length === 4) return r.quad;
+      var x = Number(r.x) || 0, y = Number(r.y) || 0;
+      var w = Number(r.w) || 0, h = Number(r.h) || 0;
+      return [[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
+    }
+
     function schedulePhotoCropRender(cachedBounds) {
       var st = ctx.getPhotoEditState();
       if (!ctx.isPhotoCropActive() || !st.crop) return;
@@ -218,13 +336,11 @@
       if (rectsLayer) rectsLayer.hidden = !(isEdit && blurActive && blurMode === "rect" && st.blur.rects.length > 0);
       if (!showCanvas) return;
 
-      var b = getPhotoRenderBounds();
-      var w = Math.max(1, Math.round(b.width));
-      var h = Math.max(1, Math.round(b.height));
-      canvas.style.left = Math.round(b.offsetX) + "px";
-      canvas.style.top = Math.round(b.offsetY) + "px";
-      canvas.style.width = w + "px";
-      canvas.style.height = h + "px";
+      // Canvas lives in SOURCE space: same layout box + same CSS transform as <img>.
+      var g = getPhotoGeometry();
+      var w = Math.max(1, Math.round(g.lw));
+      var h = Math.max(1, Math.round(g.lh));
+      placeOverlayOnSourceBox(canvas, g);
       if (canvas.width !== w || canvas.height !== h) {
         canvas.width = w;
         canvas.height = h;
@@ -234,27 +350,30 @@
       canvas.style.pointerEvents = blurActive ? "auto" : "none";
 
       if (rectsLayer) {
-        rectsLayer.style.left = Math.round(b.offsetX) + "px";
-        rectsLayer.style.top = Math.round(b.offsetY) + "px";
-        rectsLayer.style.width = w + "px";
-        rectsLayer.style.height = h + "px";
+        // Handles layer covers the whole viewport in screen space (quads may be rotated).
+        rectsLayer.style.left = "0px";
+        rectsLayer.style.top = "0px";
+        rectsLayer.style.width = "100%";
+        rectsLayer.style.height = "100%";
+        rectsLayer.style.transform = "";
       }
 
       var c2d = canvas.getContext("2d");
       if (!c2d) return;
+      c2d.setTransform(1, 0, 0, 1, 0, 0);
       c2d.clearRect(0, 0, w, h);
 
       var strokes = st.blur.strokes;
       var rects = st.blur.rects;
       if ((!strokes.length && !rects.length) || !el.photoImg.complete || !el.photoImg.naturalWidth) {
-        renderBlurRectHandles(b);
+        renderBlurRectHandles(g);
         return;
       }
 
       var minDim = Math.min(w, h);
       var sigmaScale = minDim / 720.0;
 
-      // Helper: produce a blurred offscreen snapshot of the photo at a given strength
+      // Blurred snapshot of the UNTRANSFORMED source; CSS transform warps it with the photo.
       var blurCache = {};
       function getBlurredOffscreen(strength) {
         var key = String(Math.round(strength));
@@ -270,23 +389,19 @@
         return off;
       }
 
-      // 1. Draw blurred rectangles
       for (var rIdx = 0; rIdx < rects.length; rIdx++) {
-        var r = rects[rIdx];
-        var rx = Math.round(r.x * w);
-        var ry = Math.round(r.y * h);
-        var rw = Math.max(2, Math.round(r.w * w));
-        var rh = Math.max(2, Math.round(r.h * h));
-        var blurredR = getBlurredOffscreen(r.strength || blurStrength);
+        var quad = rectQuad(rects[rIdx]);
+        var blurredR = getBlurredOffscreen(rects[rIdx].strength || blurStrength);
         c2d.save();
         c2d.beginPath();
-        c2d.rect(rx, ry, rw, rh);
+        c2d.moveTo(quad[0][0] * w, quad[0][1] * h);
+        for (var qi = 1; qi < 4; qi++) c2d.lineTo(quad[qi][0] * w, quad[qi][1] * h);
+        c2d.closePath();
         c2d.clip();
         c2d.drawImage(blurredR, 0, 0);
         c2d.restore();
       }
 
-      // 2. Draw blurred brush strokes via soft mask composite
       if (strokes.length) {
         var maskCanvas = document.createElement("canvas");
         maskCanvas.width = w;
@@ -333,10 +448,10 @@
         }
       }
 
-      renderBlurRectHandles(b);
+      renderBlurRectHandles(g);
     }
 
-    function renderBlurRectHandles(b) {
+    function renderBlurRectHandles(g) {
       var layer = el.photoBlurRectsLayer;
       if (!layer) return;
       var st = ensureStateShapes(ctx.getPhotoEditState());
@@ -348,22 +463,51 @@
       var rects = st.blur.rects;
       layer.hidden = rects.length === 0;
       if (!rects.length) return;
-      var w = b.width;
-      var h = b.height;
 
       rects.forEach(function (r, idx) {
+        var quad = rectQuad(r);
+        var pts = quad.map(function (q) { return g.toViewport(q[0], q[1]); });
         var box = document.createElement("div");
         box.className = "photo-blur-rect" + (idx === selectedBlurRectIdx ? " selected" : "");
         box.setAttribute("data-blur-rect-idx", String(idx));
-        box.style.left = Math.round(r.x * w) + "px";
-        box.style.top = Math.round(r.y * h) + "px";
-        box.style.width = Math.max(12, Math.round(r.w * w)) + "px";
-        box.style.height = Math.max(12, Math.round(r.h * h)) + "px";
+        box.style.left = "0px";
+        box.style.top = "0px";
+        box.style.width = "100%";
+        box.style.height = "100%";
+        box.style.border = "0";
+        box.style.boxShadow = "none";
+        box.style.background = "transparent";
+        box.style.pointerEvents = "none";
 
-        ["nw", "ne", "sw", "se"].forEach(function (corner) {
+        var svgNs = "http://www.w3.org/2000/svg";
+        var svg = document.createElementNS(svgNs, "svg");
+        svg.setAttribute("width", "100%");
+        svg.setAttribute("height", "100%");
+        svg.style.position = "absolute";
+        svg.style.left = "0";
+        svg.style.top = "0";
+        svg.style.overflow = "visible";
+        svg.style.pointerEvents = "none";
+        var poly = document.createElementNS(svgNs, "polygon");
+        poly.setAttribute("points", pts.map(function (p) { return p[0].toFixed(1) + "," + p[1].toFixed(1); }).join(" "));
+        poly.setAttribute("fill", "rgba(255,255,255,0.02)");
+        poly.setAttribute("stroke", idx === selectedBlurRectIdx ? "#3b82f6" : "rgba(255,255,255,0.85)");
+        poly.setAttribute("stroke-width", "1.5");
+        poly.setAttribute("stroke-dasharray", "5 4");
+        poly.style.pointerEvents = "auto";
+        svg.appendChild(poly);
+        box.appendChild(svg);
+
+        var corners = ["nw", "ne", "se", "sw"];
+        corners.forEach(function (corner, ci) {
           var handle = document.createElement("span");
           handle.className = "photo-blur-rect-h " + corner;
           handle.setAttribute("data-rect-handle", corner);
+          handle.setAttribute("data-corner-idx", String(ci));
+          handle.style.left = pts[ci][0] + "px";
+          handle.style.top = pts[ci][1] + "px";
+          handle.style.transform = "translate(-50%, -50%)";
+          handle.style.pointerEvents = "auto";
           box.appendChild(handle);
         });
 
@@ -374,6 +518,9 @@
           delBtn.setAttribute("aria-label", "블러 사각형 삭제");
           delBtn.title = "삭제";
           delBtn.textContent = "×";
+          delBtn.style.left = pts[1][0] + "px";
+          delBtn.style.top = pts[1][1] + "px";
+          delBtn.style.pointerEvents = "auto";
           delBtn.addEventListener("pointerdown", function (ev) { ev.stopPropagation(); });
           delBtn.addEventListener("click", function (ev) {
             ev.stopPropagation();
@@ -402,17 +549,18 @@
         if (!r) return;
         selectedBlurRectIdx = idx;
         ctx.pushPhotoUndo();
-        var b = getPhotoRenderBounds();
         var hEl = e.target && e.target.closest ? e.target.closest(".photo-blur-rect-h") : null;
+        var g = getPhotoGeometry();
+        var quad = rectQuad(r).map(function (q) { return [q[0], q[1]]; });
         drag = {
-          handle: hEl ? hEl.getAttribute("data-rect-handle") : "move",
+          corner: hEl ? Number(hEl.getAttribute("data-corner-idx")) : -1,
           startX: e.clientX,
           startY: e.clientY,
-          bounds: b,
-          orig: { x: r.x, y: r.y, w: r.w, h: r.h },
+          geom: g,
+          screen: quad.map(function (q) { return g.toViewport(q[0], q[1]); }),
+          orig: quad,
         };
         box.setPointerCapture(e.pointerId);
-        // Update selection highlight without rebuilding the DOM mid-drag
         el.photoBlurRectsLayer.querySelectorAll(".photo-blur-rect").forEach(function (node) {
           node.classList.toggle("selected", Number(node.getAttribute("data-blur-rect-idx")) === idx);
         });
@@ -422,29 +570,24 @@
         var st = ensureStateShapes(ctx.getPhotoEditState());
         var r = st.blur.rects[idx];
         if (!r) return;
-        var b = drag.bounds;
-        var dx = (e.clientX - drag.startX) / b.width;
-        var dy = (e.clientY - drag.startY) / b.height;
-        var minFrac = 0.03;
-        if (drag.handle === "move") {
-          r.x = ctx.clamp(drag.orig.x + dx, 0, 1 - drag.orig.w);
-          r.y = ctx.clamp(drag.orig.y + dy, 0, 1 - drag.orig.h);
+        var g = drag.geom;
+        var nextScreen;
+        if (drag.corner < 0) {
+          // Move: translate the quad in screen space so it follows the pointer.
+          var dx = e.clientX - drag.startX;
+          var dy = e.clientY - drag.startY;
+          nextScreen = drag.screen.map(function (p) { return [p[0] + dx, p[1] + dy]; });
         } else {
-          var left = drag.orig.x;
-          var top = drag.orig.y;
-          var right = drag.orig.x + drag.orig.w;
-          var bottom = drag.orig.y + drag.orig.h;
-          if (drag.handle.indexOf("w") !== -1) left = ctx.clamp(left + dx, 0, right - minFrac);
-          if (drag.handle.indexOf("e") !== -1) right = ctx.clamp(right + dx, left + minFrac, 1);
-          if (drag.handle.indexOf("n") !== -1) top = ctx.clamp(top + dy, 0, bottom - minFrac);
-          if (drag.handle.indexOf("s") !== -1) bottom = ctx.clamp(bottom + dy, top + minFrac, 1);
-          r.x = left; r.y = top; r.w = right - left; r.h = bottom - top;
+          nextScreen = drag.screen.map(function (p) { return [p[0], p[1]]; });
+          var vp = el.photoViewport.getBoundingClientRect();
+          nextScreen[drag.corner] = [e.clientX - vp.left, e.clientY - vp.top];
         }
-        box.style.left = Math.round(r.x * b.width) + "px";
-        box.style.top = Math.round(r.y * b.height) + "px";
-        box.style.width = Math.max(12, Math.round(r.w * b.width)) + "px";
-        box.style.height = Math.max(12, Math.round(r.h * b.height)) + "px";
-        renderBlurCanvasOnly(b);
+        r.quad = nextScreen.map(function (p) {
+          var s = g.toSource(p[0] + el.photoViewport.getBoundingClientRect().left, p[1] + el.photoViewport.getBoundingClientRect().top);
+          return [Number(ctx.clamp(s.x, -0.05, 1.05).toFixed(4)), Number(ctx.clamp(s.y, -0.05, 1.05).toFixed(4))];
+        });
+        delete r.x; delete r.y; delete r.w; delete r.h;
+        renderBlurCanvas();
       });
       function finish() {
         if (!drag) return;
@@ -456,13 +599,8 @@
     }
 
     function renderBlurCanvasOnly(b) {
-      // Lightweight redraw of canvas pixels while dragging a rect without rebuilding DOM handles
-      var savedLayer = el.photoBlurRectsLayer;
-      el.photoBlurRectsLayer = null;
       renderBlurCanvas();
-      el.photoBlurRectsLayer = savedLayer;
     }
-
     // ===== LIVE iOS 3x3 TILT FRAMING OVERLAY =====
     function renderTiltOverlay() {
       var overlay = el.photoTiltOverlay;
@@ -718,23 +856,49 @@
         if (el.photoBlurCursor) el.photoBlurCursor.hidden = true;
       });
 
+      function sourcePointFromEvent(ev, g) {
+        var s = g.toSource(ev.clientX, ev.clientY);
+        return [Number(ctx.clamp(s.x, -0.05, 1.05).toFixed(4)), Number(ctx.clamp(s.y, -0.05, 1.05).toFixed(4))];
+      }
+
+      // Brush radius: screen px -> source fraction of min(layout w, h), via local scale.
+      function brushRadiusNorm(ev, g) {
+        var s0 = g.toSource(ev.clientX, ev.clientY);
+        var sx = g.toSource(ev.clientX + blurBrushSize * 0.5, ev.clientY);
+        var sy = g.toSource(ev.clientX, ev.clientY + blurBrushSize * 0.5);
+        var dx = Math.hypot((sx.x - s0.x) * g.lw, (sx.y - s0.y) * g.lh);
+        var dy = Math.hypot((sy.x - s0.x) * g.lw, (sy.y - s0.y) * g.lh);
+        var rPx = (dx + dy) * 0.5;
+        if (!isFinite(rPx) || rPx <= 0) rPx = blurBrushSize * 0.5;
+        return ctx.clamp(rPx / Math.max(1, Math.min(g.lw, g.lh)), 0.004, 0.24);
+      }
+
+      function screenRectQuad(drag, clientX, clientY, g) {
+        var vp = el.photoViewport.getBoundingClientRect();
+        var x0 = Math.min(drag.startClientX, clientX) - vp.left;
+        var x1 = Math.max(drag.startClientX, clientX) - vp.left;
+        var y0 = Math.min(drag.startClientY, clientY) - vp.top;
+        var y1 = Math.max(drag.startClientY, clientY) - vp.top;
+        var corners = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+        var quad = corners.map(function (c) {
+          var s = g.toSource(c[0] + vp.left, c[1] + vp.top);
+          return [Number(ctx.clamp(s.x, -0.05, 1.05).toFixed(4)), Number(ctx.clamp(s.y, -0.05, 1.05).toFixed(4))];
+        });
+        return { quad: quad, sw: x1 - x0, sh: y1 - y0 };
+      }
+
       el.photoBlurCanvas.addEventListener("pointerdown", function (ev) {
         if (!blurActive || ctx.getMode() !== "photo-edit") return;
         ev.stopPropagation();
         ev.preventDefault();
-        var rect = el.photoBlurCanvas.getBoundingClientRect();
-        if (rect.width <= 0 || rect.height <= 0) return;
-        var nx = ctx.clamp((ev.clientX - rect.left) / rect.width, 0, 1);
-        var ny = ctx.clamp((ev.clientY - rect.top) / rect.height, 0, 1);
+        var g = getPhotoGeometry();
         var st = ensureStateShapes(ctx.getPhotoEditState());
 
         if (blurMode === "brush") {
           ctx.pushPhotoUndo();
-          var minDim = Math.min(rect.width, rect.height);
-          var radiusNorm = ctx.clamp((blurBrushSize * 0.5) / Math.max(1, minDim), 0.004, 0.24);
           activeStroke = {
-            points: [[Number(nx.toFixed(4)), Number(ny.toFixed(4))]],
-            radius: Number(radiusNorm.toFixed(4)),
+            points: [sourcePointFromEvent(ev, g)],
+            radius: Number(brushRadiusNorm(ev, g).toFixed(4)),
             strength: blurStrength,
           };
           st.blur.strokes.push(activeStroke);
@@ -742,12 +906,14 @@
           updateCircleCursor(ev);
           renderBlurCanvas();
         } else {
-          // Rectangle draw mode
+          // Rectangle draw mode: rectangle is axis-aligned on SCREEN; stored as source quad.
           ctx.pushPhotoUndo();
-          var newRect = { x: nx, y: ny, w: 0.01, h: 0.01, strength: blurStrength };
+          var newRect = { quad: null, strength: blurStrength };
+          var made = screenRectQuad({ startClientX: ev.clientX, startClientY: ev.clientY }, ev.clientX + 1, ev.clientY + 1, g);
+          newRect.quad = made.quad;
           st.blur.rects.push(newRect);
           selectedBlurRectIdx = st.blur.rects.length - 1;
-          newRectDrag = { startX: nx, startY: ny, rect: newRect, bounds: rect };
+          newRectDrag = { startClientX: ev.clientX, startClientY: ev.clientY, rect: newRect, sw: 0, sh: 0 };
           el.photoBlurCanvas.setPointerCapture(ev.pointerId);
           renderBlurCanvas();
         }
@@ -756,27 +922,19 @@
       el.photoBlurCanvas.addEventListener("pointermove", function (ev) {
         updateCircleCursor(ev);
         if (activeStroke) {
-          var rect = el.photoBlurCanvas.getBoundingClientRect();
-          var nx = ctx.clamp((ev.clientX - rect.left) / Math.max(1, rect.width), 0, 1);
-          var ny = ctx.clamp((ev.clientY - rect.top) / Math.max(1, rect.height), 0, 1);
+          var g = getPhotoGeometry();
+          var np = sourcePointFromEvent(ev, g);
           var pts = activeStroke.points;
           var last = pts[pts.length - 1];
-          if (!last || Math.hypot(nx - last[0], ny - last[1]) >= 0.004) {
-            if (pts.length < 950) pts.push([Number(nx.toFixed(4)), Number(ny.toFixed(4))]);
+          if (!last || Math.hypot(np[0] - last[0], np[1] - last[1]) >= 0.004) {
+            if (pts.length < 950) pts.push(np);
             renderBlurCanvas();
           }
         } else if (newRectDrag) {
-          var b = newRectDrag.bounds;
-          var cx = ctx.clamp((ev.clientX - b.left) / Math.max(1, b.width), 0, 1);
-          var cy = ctx.clamp((ev.clientY - b.top) / Math.max(1, b.height), 0, 1);
-          var x0 = Math.min(newRectDrag.startX, cx);
-          var y0 = Math.min(newRectDrag.startY, cy);
-          var x1 = Math.max(newRectDrag.startX, cx);
-          var y1 = Math.max(newRectDrag.startY, cy);
-          newRectDrag.rect.x = Number(x0.toFixed(4));
-          newRectDrag.rect.y = Number(y0.toFixed(4));
-          newRectDrag.rect.w = Number(Math.max(0.02, x1 - x0).toFixed(4));
-          newRectDrag.rect.h = Number(Math.max(0.02, y1 - y0).toFixed(4));
+          var madeMove = screenRectQuad(newRectDrag, ev.clientX, ev.clientY, getPhotoGeometry());
+          newRectDrag.rect.quad = madeMove.quad;
+          newRectDrag.sw = madeMove.sw;
+          newRectDrag.sh = madeMove.sh;
           renderBlurCanvas();
         }
       });
@@ -788,8 +946,8 @@
         }
         if (newRectDrag) {
           var st = ensureStateShapes(ctx.getPhotoEditState());
-          // Discard accidental tiny click-without-drag
-          if (newRectDrag.rect.w < 0.025 && newRectDrag.rect.h < 0.025) {
+          // Discard accidental tiny click-without-drag (screen pixels)
+          if (newRectDrag.sw < 12 && newRectDrag.sh < 12) {
             st.blur.rects.pop();
             selectedBlurRectIdx = -1;
           }
@@ -797,7 +955,6 @@
           syncUi();
         }
       }
-      el.photoBlurCanvas.addEventListener("pointerup", endBlurDraw);
       el.photoBlurCanvas.addEventListener("pointercancel", endBlurDraw);
     }
 
@@ -1067,11 +1224,11 @@
           blur: hasBlurEdits(st) ? {
             strokes: st.blur.strokes,
             rects: st.blur.rects.map(function (r) {
+              var q = rectQuad(r);
               return {
-                x: Number(r.x.toFixed(4)),
-                y: Number(r.y.toFixed(4)),
-                w: Number(r.w.toFixed(4)),
-                h: Number(r.h.toFixed(4)),
+                quad: q.map(function (pt) {
+                  return [Number(Number(pt[0]).toFixed(4)), Number(Number(pt[1]).toFixed(4))];
+                }),
                 strength: Number((r.strength || blurStrength).toFixed(1)),
               };
             }),

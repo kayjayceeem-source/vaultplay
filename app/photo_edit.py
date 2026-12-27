@@ -256,7 +256,18 @@ def _edit_photo_locked(
                 img = ImageOps.exif_transpose(raw)
                 img.load()
 
-            # 2. Match video editor transform order: rotate CW -> flip_h -> flip_v -> crop
+            # 2. Blur FIRST, in source-image normalized coordinates (v1.2.2 H1).
+            #    The editor stores blur strokes/rects relative to the untransformed
+            #    source pixels, so rotate/flip/tilt/crop carry the blurred pixels
+            #    with them and the masked content can never shift out of the blur.
+            if blur is not None:
+                img = apply_gaussian_blur(
+                    img,
+                    strokes=blur.get("strokes") or [],
+                    rects=blur.get("rects") or [],
+                )
+
+            # 3. Match video editor transform order: rotate CW -> flip_h -> flip_v -> tilt -> crop
             if rotate == 90:
                 img = img.transpose(Image.Transpose.ROTATE_270)
             elif rotate == 180:
@@ -275,13 +286,6 @@ def _edit_photo_locked(
                     straighten=float(tilt.get("straighten", 0.0)),
                     horizontal=float(tilt.get("horizontal", 0.0)),
                     vertical=float(tilt.get("vertical", 0.0)),
-                )
-
-            if blur is not None:
-                img = apply_gaussian_blur(
-                    img,
-                    strokes=blur.get("strokes") or [],
-                    rects=blur.get("rects") or [],
                 )
 
             if crop is not None:

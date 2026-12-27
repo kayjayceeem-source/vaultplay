@@ -312,6 +312,9 @@
       return card;
     }
 
+    var rendered = 0;
+    var sentinel = null;
+
     if (isPartial) {
       var savedScrollY = window.scrollY;
       var existingMap = new Map();
@@ -345,11 +348,11 @@
       }
       if (window.VP_GALLERY_ZOOM) window.VP_GALLERY_ZOOM.layoutGrid(gridEl);
       if (Math.abs(window.scrollY - savedScrollY) > 1) window.scrollTo(window.scrollX, savedScrollY);
+      // Continue infinite scroll from the partial batch instead of stopping here.
+      rendered = renderCount;
+      if (rendered < list.length) attachSentinel();
       return;
     }
-
-    var rendered = 0;
-    var sentinel = null;
 
     function appendBatch(count) {
       var end = Math.min(list.length, rendered + count);
@@ -370,6 +373,11 @@
         var ob = gridObservers.get(gridEl);
         if (ob) { ob.disconnect(); gridObservers.delete(gridEl); }
       }
+      // IntersectionObserver only fires on intersection CHANGES; if the sentinel
+      // stays inside the root margin after a batch, keep loading while it is near.
+      if (sentinel && rendered < list.length) {
+        requestAnimationFrame(fillWhileSentinelNear);
+      }
       if (window.VP_GALLERY_ZOOM) {
         requestAnimationFrame(function () { window.VP_GALLERY_ZOOM.layoutGrid(gridEl); });
       }
@@ -377,7 +385,20 @@
 
     appendBatch(GRID_INITIAL_BATCH);
 
-    if (rendered < list.length) {
+    if (rendered < list.length) attachSentinel();
+
+    function fillWhileSentinelNear() {
+      if (!sentinel || rendered >= list.length) return;
+      var rect = sentinel.getBoundingClientRect();
+      var vh = window.innerHeight || document.documentElement.clientHeight || 0;
+      if (rect.top <= vh + 900 && rect.bottom >= -900) {
+        var before = rendered;
+        appendBatch(GRID_NEXT_BATCH);
+        if (rendered === before) return;
+      }
+    }
+
+    function attachSentinel() {
       sentinel = document.createElement("div");
       sentinel.className = "media-grid-sentinel";
       sentinel.setAttribute("aria-hidden", "true");

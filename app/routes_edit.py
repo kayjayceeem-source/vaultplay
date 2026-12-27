@@ -9,7 +9,7 @@ from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from starlette.background import BackgroundTask
 
 from .audio_extract import (
@@ -29,6 +29,13 @@ from .routes_media import NO_STORE_HEADERS
 router = APIRouter(tags=["edit"])
 
 
+def _reject_bool(value: Any) -> Any:
+    """Booleans are ints in Python, so pydantic would coerce true -> 1.0."""
+    if isinstance(value, bool):
+        raise ValueError("불리언 값은 숫자 편집 값으로 사용할 수 없습니다.")
+    return value
+
+
 class CropPayload(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
 
@@ -36,6 +43,11 @@ class CropPayload(BaseModel):
     y: float = Field(ge=0.0, lt=1.0, allow_inf_nan=False)
     w: float = Field(ge=0.05, le=1.0, allow_inf_nan=False)
     h: float = Field(ge=0.05, le=1.0, allow_inf_nan=False)
+
+    @field_validator("x", "y", "w", "h", mode="before")
+    @classmethod
+    def _no_bool(cls, v: Any) -> Any:
+        return _reject_bool(v)
 
 
 class EditJobRequest(BaseModel):
@@ -230,6 +242,11 @@ class PhotoTiltPayload(BaseModel):
     horizontal: float = Field(default=0.0, ge=-30.0, le=30.0, allow_inf_nan=False)
     vertical: float = Field(default=0.0, ge=-30.0, le=30.0, allow_inf_nan=False)
 
+    @field_validator("straighten", "horizontal", "vertical", mode="before")
+    @classmethod
+    def _no_bool(cls, v: Any) -> Any:
+        return _reject_bool(v)
+
 
 class BlurStrokePayload(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
@@ -238,15 +255,56 @@ class BlurStrokePayload(BaseModel):
     radius: float = Field(default=0.04, ge=0.002, le=0.25, allow_inf_nan=False)
     strength: float = Field(default=16.0, ge=1.0, le=60.0, allow_inf_nan=False)
 
+    @field_validator("radius", "strength", mode="before")
+    @classmethod
+    def _no_bool(cls, v: Any) -> Any:
+        return _reject_bool(v)
+
+    @field_validator("points", mode="before")
+    @classmethod
+    def _no_bool_points(cls, v: Any) -> Any:
+        if isinstance(v, list):
+            for pt in v:
+                if isinstance(pt, (list, tuple)) and any(isinstance(c, bool) for c in pt):
+                    raise ValueError("블러 좌표에는 불리언을 사용할 수 없습니다.")
+        return v
+
 
 class BlurRectPayload(BaseModel):
+    """Axis-aligned source rect (x, y, w, h) or a 4-corner source quad."""
+
     model_config = ConfigDict(allow_inf_nan=False)
 
-    x: float = Field(ge=0.0, lt=1.0, allow_inf_nan=False)
-    y: float = Field(ge=0.0, lt=1.0, allow_inf_nan=False)
-    w: float = Field(ge=0.005, le=1.0, allow_inf_nan=False)
-    h: float = Field(ge=0.005, le=1.0, allow_inf_nan=False)
+    x: Optional[float] = Field(default=None, ge=0.0, lt=1.0, allow_inf_nan=False)
+    y: Optional[float] = Field(default=None, ge=0.0, lt=1.0, allow_inf_nan=False)
+    w: Optional[float] = Field(default=None, ge=0.005, le=1.0, allow_inf_nan=False)
+    h: Optional[float] = Field(default=None, ge=0.005, le=1.0, allow_inf_nan=False)
+    quad: Optional[list[tuple[float, float]]] = Field(default=None, min_length=4, max_length=4)
     strength: float = Field(default=16.0, ge=1.0, le=60.0, allow_inf_nan=False)
+
+    @field_validator("x", "y", "w", "h", "strength", mode="before")
+    @classmethod
+    def _no_bool(cls, v: Any) -> Any:
+        return _reject_bool(v)
+
+    @field_validator("quad", mode="before")
+    @classmethod
+    def _quad_ok(cls, v: Any) -> Any:
+        if isinstance(v, list):
+            for pt in v:
+                if isinstance(pt, (list, tuple)):
+                    if any(isinstance(c, bool) for c in pt):
+                        raise ValueError("블러 좌표에는 불리언을 사용할 수 없습니다.")
+                    for c in pt:
+                        if isinstance(c, (int, float)) and not (-0.1 <= float(c) <= 1.1):
+                            raise ValueError("블러 사각형 꼭짓점이 범위를 벗어났습니다.")
+        return v
+
+    @model_validator(mode="after")
+    def _rect_or_quad(self) -> "BlurRectPayload":
+        if self.quad is None and None in (self.x, self.y, self.w, self.h):
+            raise ValueError("블러 사각형은 x, y, w, h 또는 quad가 필요합니다.")
+        return self
 
 
 class PhotoBlurPayload(BaseModel):
@@ -267,6 +325,11 @@ class PhotoEditRequest(BaseModel):
     blur: Optional[PhotoBlurPayload] = None
     save_mode: Literal["copy", "overwrite"] = "copy"
     title: Optional[str] = Field(default=None, max_length=240)
+
+    @field_validator("rotate", mode="before")
+    @classmethod
+    def _no_bool_rotate(cls, v: Any) -> Any:
+        return _reject_bool(v)
 
 
 @router.post("/api/v1/media/{media_id}/edit-photo")
