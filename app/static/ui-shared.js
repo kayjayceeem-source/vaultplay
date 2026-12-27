@@ -141,7 +141,63 @@
     return Promise.resolve();
   }
 
+  
+  // ===== KeepPlay v1.3.0 Shared UI Component Factories (macOS / iOS Surface Grammar) =====
+  function createButton(opts) {
+    opts = opts || {};
+    var btn = document.createElement("button");
+    btn.type = opts.type || "button";
+    var cls = ["kp-btn"];
+    if (opts.variant) cls.push("kp-btn-" + opts.variant);
+    if (opts.size) cls.push("kp-btn-" + opts.size);
+    if (opts.className) cls.push(opts.className);
+    btn.className = cls.join(" ");
+    if (opts.icon) {
+      btn.innerHTML = '<svg aria-hidden="true"><use href="#' + opts.icon + '"/></svg>';
+    }
+    if (opts.label) {
+      var sp = document.createElement("span");
+      sp.textContent = opts.label;
+      btn.appendChild(sp);
+    }
+    if (opts.title) btn.title = opts.title;
+    if (opts.disabled) btn.disabled = true;
+    if (typeof opts.onClick === "function") btn.addEventListener("click", opts.onClick);
+    return btn;
+  }
+
+  function createSegmented(options, initialValue, onChange) {
+    var wrap = document.createElement("div");
+    wrap.className = "kp-segmented";
+    wrap.setAttribute("role", "tablist");
+    var current = initialValue;
+    var btns = [];
+    (options || []).forEach(function (opt) {
+      var b = document.createElement("button");
+      b.type = "button";
+      b.className = "kp-seg-btn" + (opt.value === current ? " active" : "");
+      b.setAttribute("role", "tab");
+      b.setAttribute("aria-selected", opt.value === current ? "true" : "false");
+      b.textContent = opt.label;
+      b.addEventListener("click", function () {
+        if (current === opt.value) return;
+        current = opt.value;
+        btns.forEach(function (item) {
+          var on = item.value === current;
+          item.el.classList.toggle("active", on);
+          item.el.setAttribute("aria-selected", on ? "true" : "false");
+        });
+        if (typeof onChange === "function") onChange(current);
+      });
+      btns.push({ value: opt.value, el: b });
+      wrap.appendChild(b);
+    });
+    return wrap;
+  }
+
   window.VP_UI = {
+    createButton: createButton,
+    createSegmented: createSegmented,
     exitFullscreenSafe: exitFullscreenSafe,
     formatBytes: formatBytes,
     isSupportedMediaFile: isSupportedMediaFile,

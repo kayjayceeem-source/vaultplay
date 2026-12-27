@@ -557,9 +557,22 @@
       return gen === uploadSessionGen && userId !== null && userId === activeUploadUserId;
     }
 
+    // v1.3.0: bounded parallel upload scheduler (up to 6 concurrent XHRs)
+    // so large folder/multi-file drops saturate NVMe+LAN without starving sockets.
+    var MAX_PARALLEL_UPLOADS = 6;
+    var pendingUploadQueue = [];
+
+    function pumpUploadQueue() {
+      while (activeUploadXhrs.size < MAX_PARALLEL_UPLOADS && pendingUploadQueue.length > 0) {
+        var nextTask = pendingUploadQueue.shift();
+        if (nextTask) nextTask();
+      }
+    }
+
     // Abort every in-flight upload and invalidate its callbacks.
     function resetUploadSession() {
       uploadSessionGen++;
+      pendingUploadQueue.length = 0;
       activeUploadXhrs.forEach(function (xhr) {
         try { xhr.abort(); } catch (_e) {}
       });
@@ -631,46 +644,58 @@
       };
       uploads.set(id, entry);
       notifyUploadItem({ id: id, name: file.name, status: "uploading", progress: 0, error: "" });
+      if (typeof hooks.onUploadStart === "function") hooks.onUploadStart({ id: id, file: file, target: target || null });
       renderTray();
       renderView();
 
-      var startMs = Date.now();
-      // api.js uploadMedia() resolves (loaded, total) bytes, not a percentage.
-      var handle = window.VP_API.uploadMedia(file, function (loaded, total) {
-        if (!isUploadSessionCurrent(gen, owner)) return;
-        var pct = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 0;
-        entry.progress = pct;
-        if (pct >= 100) entry.status = "encrypting";
-        notifyUploadItem({ id: id, name: file.name, status: entry.status, progress: pct, error: "" });
-        renderTray();
-        renderView();
-      }, target);
-      var xhr = handle.xhr;
-      activeUploadXhrs.add(xhr);
+      return new Promise(function (resolve) {
+        function startOne() {
+          if (!isUploadSessionCurrent(gen, owner)) { resolve(); return; }
+          var startMs = Date.now();
+          // api.js uploadMedia() resolves (loaded, total) bytes, not a percentage.
+          var handle = window.VP_API.uploadMedia(file, function (loaded, total) {
+            if (!isUploadSessionCurrent(gen, owner)) return;
+            var pct = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 0;
+            entry.progress = pct;
+            if (pct >= 100) entry.status = "encrypting";
+            notifyUploadItem({ id: id, name: file.name, status: entry.status, progress: pct, error: "" });
+            if (typeof hooks.onUploadProgress === "function") hooks.onUploadProgress({ id: id, pct: pct, target: target || null });
+            renderTray();
+            renderView();
+          }, target);
+          var xhr = handle.xhr;
+          activeUploadXhrs.add(xhr);
 
-      // uploadMedia() returns { xhr, promise }; chain on the promise itself.
-      return handle.promise.then(function (res) {
-        if (!isUploadSessionCurrent(gen, owner)) return;
-        entry.status = res.duplicate ? "duplicate" : "done";
-        entry.progress = 100;
-        entry.mediaId = res.media ? res.media.id : (res.id || (res.item && res.item.id) || null);
-        entry.updatedAt = new Date().toISOString();
-        entry.durationMs = Date.now() - startMs;
-        notifyUploadItem({ id: id, name: file.name, status: entry.status, progress: 100, error: "" });
-        renderTray();
-        renderView();
-        if (typeof hooks.onUploadDone === "function") hooks.onUploadDone(res);
-      }).catch(function (err) {
-        if (!isUploadSessionCurrent(gen, owner)) return;
-        entry.status = "failed";
-        entry.error = err.message || "업로드 실패";
-        entry.updatedAt = new Date().toISOString();
-        entry.durationMs = Date.now() - startMs;
-        notifyUploadItem({ id: id, name: file.name, status: "failed", progress: 100, error: entry.error });
-        renderTray();
-        renderView();
-      }).finally(function () {
-        activeUploadXhrs.delete(xhr);
+          // uploadMedia() returns { xhr, promise }; chain on the promise itself.
+          handle.promise.then(function (res) {
+            if (!isUploadSessionCurrent(gen, owner)) return;
+            entry.status = res.duplicate ? "duplicate" : "done";
+            entry.progress = 100;
+            entry.mediaId = res.media ? res.media.id : (res.id || (res.item && res.item.id) || null);
+            entry.updatedAt = new Date().toISOString();
+            entry.durationMs = Date.now() - startMs;
+            notifyUploadItem({ id: id, name: file.name, status: entry.status, progress: 100, error: "" });
+            renderTray();
+            renderView();
+            if (typeof hooks.onUploadDone === "function") hooks.onUploadDone(res, { id: id, target: target || null });
+          }).catch(function (err) {
+            if (!isUploadSessionCurrent(gen, owner)) return;
+            entry.status = "failed";
+            entry.error = err.message || "업로드 실패";
+            entry.updatedAt = new Date().toISOString();
+            entry.durationMs = Date.now() - startMs;
+            notifyUploadItem({ id: id, name: file.name, status: "failed", progress: 100, error: entry.error });
+            if (typeof hooks.onUploadFail === "function") hooks.onUploadFail({ id: id, target: target || null });
+            renderTray();
+            renderView();
+          }).finally(function () {
+            activeUploadXhrs.delete(xhr);
+            pumpUploadQueue();
+            resolve();
+          });
+        }
+        pendingUploadQueue.push(startOne);
+        pumpUploadQueue();
       });
     }
 

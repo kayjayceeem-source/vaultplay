@@ -1,0 +1,707 @@
+/* ==========================================================================
+   KeepPlay v1.3.0 — Shared macOS / iOS Surface Component System
+   Unified glass surfaces, tactile buttons, segmented controls, sliders,
+   chips, modals & popovers across Library, QuickLook, and Video Studio.
+   ========================================================================== */
+
+:root,
+html[data-theme="light"] {
+  --kp-ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --kp-ease-fast: cubic-bezier(0.2, 0.8, 0.2, 1);
+
+  --kp-glass-bg: color-mix(in srgb, var(--theme) 4%, rgba(255, 255, 255, 0.78));
+  --kp-glass-elevated: color-mix(in srgb, var(--theme) 3%, rgba(255, 255, 255, 0.88));
+  --kp-glass-border: rgba(15, 23, 42, 0.10);
+  --kp-glass-specular: inset 0 1px 0 rgba(255, 255, 255, 0.72);
+  --kp-glass-shadow: 0 20px 52px rgba(15, 23, 42, 0.16), 0 2px 8px rgba(15, 23, 42, 0.06);
+  --kp-pop-shadow: 0 16px 40px rgba(15, 23, 42, 0.18), 0 1px 4px rgba(15, 23, 42, 0.08);
+
+  --kp-btn-sec-bg: rgba(15, 23, 42, 0.055);
+  --kp-btn-sec-hover: rgba(15, 23, 42, 0.095);
+  --kp-btn-sec-border: rgba(15, 23, 42, 0.09);
+
+  --kp-seg-track: rgba(15, 23, 42, 0.07);
+  --kp-seg-pill: #ffffff;
+  --kp-seg-pill-shadow: 0 2px 8px rgba(15, 23, 42, 0.12), 0 0.5px 1px rgba(15, 23, 42, 0.08);
+
+  --kp-slider-track: rgba(15, 23, 42, 0.14);
+  --kp-slider-thumb: #ffffff;
+  --kp-slider-thumb-border: rgba(15, 23, 42, 0.14);
+
+  --kp-field-bg: rgba(15, 23, 42, 0.045);
+  --kp-field-border: rgba(15, 23, 42, 0.12);
+}
+
+html[data-theme="dark"],
+.kp-surface-dark,
+.studio-view,
+.ql-overlay {
+  --kp-glass-bg: rgba(24, 27, 34, 0.78);
+  --kp-glass-elevated: rgba(28, 32, 41, 0.88);
+  --kp-glass-border: rgba(255, 255, 255, 0.14);
+  --kp-glass-specular: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  --kp-glass-shadow: 0 24px 64px rgba(0, 0, 0, 0.58), 0 2px 10px rgba(0, 0, 0, 0.32);
+  --kp-pop-shadow: 0 18px 46px rgba(0, 0, 0, 0.56), 0 1px 4px rgba(0, 0, 0, 0.35);
+
+  --kp-btn-sec-bg: rgba(255, 255, 255, 0.09);
+  --kp-btn-sec-hover: rgba(255, 255, 255, 0.16);
+  --kp-btn-sec-border: rgba(255, 255, 255, 0.14);
+
+  --kp-seg-track: rgba(255, 255, 255, 0.08);
+  --kp-seg-pill: rgba(255, 255, 255, 0.94);
+  --kp-seg-pill-shadow: 0 2px 10px rgba(0, 0, 0, 0.34);
+
+  --kp-slider-track: rgba(255, 255, 255, 0.20);
+  --kp-slider-thumb: #ffffff;
+  --kp-slider-thumb-border: rgba(255, 255, 255, 0.35);
+
+  --kp-field-bg: rgba(255, 255, 255, 0.07);
+  --kp-field-border: rgba(255, 255, 255, 0.15);
+}
+
+@keyframes kpPopIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+/* ===== 1. Shared Buttons (.kp-btn) ===== */
+.kp-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 36px;
+  padding: 0 15px;
+  border-radius: 999px;
+  border: 1px solid var(--kp-btn-sec-border);
+  background: var(--kp-btn-sec-bg);
+  color: var(--fg);
+  font-family: var(--font);
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  text-decoration: none;
+  box-shadow: var(--kp-glass-specular);
+  transition:
+    background 150ms var(--kp-ease-fast),
+    border-color 150ms var(--kp-ease-fast),
+    color 150ms var(--kp-ease-fast),
+    box-shadow 180ms var(--kp-ease-fast),
+    transform 120ms var(--kp-ease-spring);
+}
+
+.kp-btn svg {
+  width: 15px;
+  height: 15px;
+  flex: 0 0 auto;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.kp-btn:hover:not(:disabled) {
+  background: var(--kp-btn-sec-hover);
+}
+
+.kp-btn:active:not(:disabled) {
+  transform: scale(0.968);
+}
+
+.kp-btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--theme) 36%, transparent);
+}
+
+.kp-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  transform: none;
+}
+
+.kp-btn-sm {
+  height: 30px;
+  padding: 0 12px;
+  font-size: 12.5px;
+  gap: 5px;
+}
+
+.kp-btn-lg {
+  height: 42px;
+  padding: 0 20px;
+  font-size: 14.5px;
+}
+
+.kp-btn-primary {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--theme) 92%, #ffffff), var(--theme));
+  border-color: color-mix(in srgb, var(--theme-deep) 60%, transparent);
+  color: var(--theme-fg, #ffffff);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    0 4px 14px color-mix(in srgb, var(--theme) 34%, transparent);
+}
+
+.kp-btn-primary:hover:not(:disabled) {
+  filter: brightness(1.06);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--theme) 86%, #ffffff), var(--theme));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.32),
+    0 6px 18px color-mix(in srgb, var(--theme) 42%, transparent);
+}
+
+.kp-btn-tinted {
+  background: color-mix(in srgb, var(--theme) 15%, transparent);
+  border-color: color-mix(in srgb, var(--theme) 30%, transparent);
+  color: var(--theme-soft-fg, var(--theme));
+  box-shadow: none;
+}
+
+.kp-btn-tinted:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--theme) 22%, transparent);
+}
+
+.kp-btn-glass {
+  background: var(--kp-glass-bg);
+  backdrop-filter: blur(20px) saturate(1.7);
+  -webkit-backdrop-filter: blur(20px) saturate(1.7);
+  border-color: var(--kp-glass-border);
+  box-shadow: var(--kp-glass-specular), 0 4px 16px rgba(0, 0, 0, 0.14);
+}
+
+.kp-btn-ghost {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.kp-btn-ghost:hover:not(:disabled) {
+  background: var(--kp-btn-sec-bg);
+}
+
+.kp-btn-danger {
+  background: var(--danger-soft, rgba(225, 29, 72, 0.14));
+  border-color: color-mix(in srgb, var(--danger, #e11d48) 32%, transparent);
+  color: var(--danger, #e11d48);
+  box-shadow: none;
+}
+
+.kp-btn-danger:hover:not(:disabled) {
+  background: var(--danger, #e11d48);
+  border-color: var(--danger, #e11d48);
+  color: #ffffff;
+}
+
+/* ===== 2. Icon Buttons (.kp-icon-btn) ===== */
+.kp-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid var(--kp-btn-sec-border);
+  background: var(--kp-btn-sec-bg);
+  color: var(--fg);
+  cursor: pointer;
+  flex: 0 0 auto;
+  box-shadow: var(--kp-glass-specular);
+  transition: background 150ms var(--kp-ease-fast), transform 120ms var(--kp-ease-spring), color 150ms ease;
+}
+
+.kp-icon-btn svg {
+  width: 17px;
+  height: 17px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.kp-icon-btn:hover:not(:disabled) {
+  background: var(--kp-btn-sec-hover);
+}
+
+.kp-icon-btn:active:not(:disabled) {
+  transform: scale(0.93);
+}
+
+.kp-icon-btn.kp-icon-sm { width: 30px; height: 30px; }
+.kp-icon-btn.kp-icon-sm svg { width: 15px; height: 15px; }
+.kp-icon-btn.kp-icon-squircle { border-radius: 11px; }
+.kp-icon-btn.kp-icon-glass {
+  background: var(--kp-glass-bg);
+  backdrop-filter: blur(20px) saturate(1.7);
+  -webkit-backdrop-filter: blur(20px) saturate(1.7);
+  border-color: var(--kp-glass-border);
+}
+.kp-icon-btn.active {
+  background: var(--theme);
+  border-color: var(--theme);
+  color: var(--theme-fg, #ffffff);
+}
+
+/* ===== 3. Segmented Control (.kp-segmented) ===== */
+.kp-segmented {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--kp-seg-track);
+  border: 1px solid var(--kp-glass-border);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+.kp-seg-btn {
+  border: 0;
+  background: transparent;
+  color: var(--fg-muted);
+  font-family: var(--font);
+  font-size: 12.5px;
+  font-weight: 600;
+  padding: 6px 13px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 160ms var(--kp-ease-spring), color 140ms ease, box-shadow 160ms ease;
+}
+
+.kp-seg-btn:hover:not(.active) {
+  color: var(--fg);
+}
+
+.kp-seg-btn.active {
+  background: var(--kp-seg-pill);
+  color: #111318;
+  box-shadow: var(--kp-seg-pill-shadow);
+}
+
+/* ===== 4. Precision Slider (.kp-slider) ===== */
+.kp-slider,
+input[type="range"].st-pop-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--kp-slider-track);
+  outline: none;
+  cursor: pointer;
+  margin: 10px 0 12px;
+}
+
+.kp-slider::-webkit-slider-thumb,
+input[type="range"].st-pop-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  background: var(--kp-slider-thumb);
+  border: 1px solid var(--kp-slider-thumb-border);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.30), 0 0 0 1px rgba(0, 0, 0, 0.06);
+  transition: transform 140ms var(--kp-ease-spring), box-shadow 140ms ease;
+}
+
+.kp-slider::-webkit-slider-thumb:hover,
+input[type="range"].st-pop-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.14);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.38), 0 0 0 4px color-mix(in srgb, var(--theme) 24%, transparent);
+}
+
+.kp-slider::-moz-range-thumb,
+input[type="range"].st-pop-slider::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  background: var(--kp-slider-thumb);
+  border: 1px solid var(--kp-slider-thumb-border);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.30);
+}
+
+/* ===== 5. Chips, Pills & Badges ===== */
+.kp-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--kp-btn-sec-border);
+  background: var(--kp-btn-sec-bg);
+  color: var(--fg);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 140ms ease, border-color 140ms ease, color 140ms ease, transform 120ms var(--kp-ease-spring);
+}
+
+.kp-chip:hover { background: var(--kp-btn-sec-hover); }
+.kp-chip:active { transform: scale(0.96); }
+.kp-chip.active {
+  background: var(--theme);
+  border-color: var(--theme);
+  color: var(--theme-fg, #ffffff);
+}
+
+.kp-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  background: var(--kp-btn-sec-bg);
+  color: var(--fg-muted);
+  border: 1px solid var(--kp-glass-border);
+}
+
+.kp-pill.accent {
+  background: color-mix(in srgb, var(--theme) 16%, transparent);
+  border-color: color-mix(in srgb, var(--theme) 30%, transparent);
+  color: var(--theme-soft-fg, var(--theme));
+}
+
+.kp-pill.ok {
+  background: var(--ok-soft);
+  border-color: color-mix(in srgb, var(--ok) 32%, transparent);
+  color: var(--ok);
+}
+
+.kp-pill.danger {
+  background: var(--danger-soft);
+  border-color: color-mix(in srgb, var(--danger) 32%, transparent);
+  color: var(--danger);
+}
+
+/* ===== 6. Inputs (.kp-input) ===== */
+.kp-input {
+  width: 100%;
+  height: 38px;
+  padding: 0 13px;
+  border-radius: 12px;
+  border: 1px solid var(--kp-field-border);
+  background: var(--kp-field-bg);
+  color: var(--fg);
+  font-family: var(--font);
+  font-size: 13.5px;
+  outline: none;
+  transition: border-color 140ms ease, box-shadow 160ms ease, background 140ms ease;
+}
+
+.kp-input:focus {
+  border-color: var(--theme);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--theme) 24%, transparent);
+}
+
+/* ===== 7. Frosted Glass Popovers, Sheets & Modals ===== */
+.kp-popover {
+  background: var(--kp-glass-elevated);
+  backdrop-filter: blur(28px) saturate(1.85);
+  -webkit-backdrop-filter: blur(28px) saturate(1.85);
+  border: 1px solid var(--kp-glass-border);
+  border-radius: 18px;
+  box-shadow: var(--kp-glass-specular), var(--kp-pop-shadow);
+  padding: 14px 16px;
+  animation: kpPopIn 180ms var(--kp-ease-spring);
+}
+
+.kp-modal {
+  background: var(--kp-glass-elevated);
+  backdrop-filter: blur(32px) saturate(1.9);
+  -webkit-backdrop-filter: blur(32px) saturate(1.9);
+  border: 1px solid var(--kp-glass-border);
+  border-radius: 24px;
+  box-shadow: var(--kp-glass-specular), var(--kp-glass-shadow);
+  overflow: hidden;
+  animation: kpPopIn 200ms var(--kp-ease-spring);
+}
+
+.kp-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 18px 22px 14px;
+  border-bottom: 1px solid var(--kp-glass-border);
+}
+
+.kp-modal-title {
+  margin: 0;
+  font-size: 16.5px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--fg);
+}
+
+.kp-modal-body {
+  padding: 18px 22px;
+}
+
+.kp-modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 14px 22px 18px;
+  border-top: 1px solid var(--kp-glass-border);
+}
+
+/* ==========================================================================
+   8. App-Wide & Video Editor Surface Refinement (v1.3.0)
+   Applies the macOS/iOS glass grammar cleanly to Video Studio popups/modals,
+   QuickLook video/photo popups, app modals, and Finder-style upload cards.
+   ========================================================================== */
+
+/* Finder-style immediate uploading preview card */
+.kp-uploading-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.kp-uploading-card .card-thumb {
+  position: relative;
+  overflow: hidden;
+}
+
+.kp-uploading-placeholder {
+  width: 100%;
+  height: 100%;
+  display: grid;
+  place-items: center;
+  background: var(--bg-soft);
+  color: var(--fg-muted);
+}
+
+.kp-uploading-placeholder svg {
+  width: 28px;
+  height: 28px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.6;
+}
+
+.kp-uploading-overlay {
+  position: absolute;
+  inset: auto 8px 8px 8px;
+  padding: 7px 10px;
+  border-radius: 12px;
+  background: rgba(16, 19, 25, 0.72);
+  backdrop-filter: blur(14px) saturate(1.6);
+  -webkit-backdrop-filter: blur(14px) saturate(1.6);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  color: #ffffff;
+}
+
+.kp-uploading-badge {
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+}
+
+.kp-uploading-bar {
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.22);
+  overflow: hidden;
+}
+
+.kp-uploading-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--theme);
+  transition: width 120ms ease-out;
+}
+
+/* App-wide modal cards & collection picker */
+.modal-card {
+  background: var(--kp-glass-elevated);
+  backdrop-filter: blur(30px) saturate(1.85);
+  -webkit-backdrop-filter: blur(30px) saturate(1.85);
+  border: 1px solid var(--kp-glass-border);
+  border-radius: 24px;
+  box-shadow: var(--kp-glass-specular), var(--kp-glass-shadow);
+  animation: kpPopIn 190ms var(--kp-ease-spring);
+}
+
+.col-pick-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  border-radius: 13px;
+  transition: background 140ms ease, transform 120ms var(--kp-ease-spring);
+}
+
+.col-pick-row:active {
+  transform: scale(0.985);
+}
+
+.col-pick-count {
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--fg-muted);
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--kp-btn-sec-bg);
+}
+
+/* Refined app-wide primary & ghost buttons */
+.btn-accent {
+  border-radius: 999px;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.26),
+    0 4px 12px color-mix(in srgb, var(--theme) 30%, transparent);
+  transition: filter 150ms ease, transform 120ms var(--kp-ease-spring), box-shadow 150ms ease;
+}
+
+.btn-accent:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.btn-accent:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.btn-ghost {
+  border-radius: 999px;
+  transition: background 140ms ease, border-color 140ms ease, transform 120ms var(--kp-ease-spring);
+}
+
+.btn-ghost:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+/* ===== Video Studio Floating Popovers & Modals (macOS / iOS Dark Cinema Glass) ===== */
+.studio-view .st-float-popover,
+.st-float-popover {
+  min-width: 268px;
+  max-width: 344px;
+  padding: 15px 16px;
+  border-radius: 20px;
+  background: rgba(24, 27, 35, 0.84);
+  backdrop-filter: blur(28px) saturate(1.9);
+  -webkit-backdrop-filter: blur(28px) saturate(1.9);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    0 22px 54px rgba(0, 0, 0, 0.58),
+    0 2px 8px rgba(0, 0, 0, 0.34);
+  color: #f3f4f6;
+  animation: kpPopIn 170ms var(--kp-ease-spring);
+}
+
+.st-pop-head {
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: rgba(255, 255, 255, 0.88);
+  margin-bottom: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.st-pop-val-btn {
+  background: color-mix(in srgb, var(--theme, #3b82f6) 22%, transparent);
+  color: #bfdbfe;
+  border: 1px solid color-mix(in srgb, var(--theme, #3b82f6) 40%, transparent);
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 12px;
+  font-weight: 700;
+  transition: background 140ms ease, transform 120ms var(--kp-ease-spring);
+}
+
+.st-pop-val-btn:active { transform: scale(0.95); }
+
+.st-pop-chip {
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: rgba(255, 255, 255, 0.88);
+  font-size: 12px;
+  font-weight: 600;
+  transition: background 140ms ease, border-color 140ms ease, color 140ms ease, transform 120ms var(--kp-ease-spring);
+}
+
+.st-pop-chip:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.st-pop-chip:active {
+  transform: scale(0.95);
+}
+
+.st-pop-chip.active {
+  background: var(--theme, #3b82f6);
+  border-color: transparent;
+  color: var(--theme-fg, #ffffff);
+  box-shadow: 0 2px 10px color-mix(in srgb, var(--theme, #3b82f6) 42%, transparent);
+}
+
+.st-pop-text {
+  padding: 9px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  background: rgba(255, 255, 255, 0.07);
+  color: #ffffff;
+  font-size: 13.5px;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.st-pop-text:focus {
+  border-color: var(--theme, #3b82f6);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--theme, #3b82f6) 28%, transparent);
+}
+
+.st-pop-menu-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 11px;
+  font-size: 13px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.92);
+  transition: background 130ms ease;
+}
+
+.st-pop-menu-item:hover {
+  background: rgba(255, 255, 255, 0.11);
+}
+
+/* Video Studio Transition Popover (always dark frosted glass inside cinema Studio) */
+.st-trans-popover {
+  background: rgba(24, 27, 35, 0.88);
+  backdrop-filter: blur(28px) saturate(1.9);
+  -webkit-backdrop-filter: blur(28px) saturate(1.9);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 20px;
+  padding: 12px;

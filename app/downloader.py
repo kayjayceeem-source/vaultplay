@@ -33,7 +33,7 @@ from typing import Any, Callable, Optional
 from fastapi import HTTPException
 
 from .auth import utc_now_iso
-from .config import Settings, make_private_tempdir
+from .config import Settings, auto_worker_defaults, make_private_tempdir
 from .ram_staging import cleanup_stale_ram_roots, make_download_staging_dir
 from .db import db_conn
 from .downloader_options import (
@@ -83,7 +83,8 @@ SETTING_DL_MAX_GLOBAL = "download_max_concurrent_global"
 SETTING_DL_MAX_PER_USER = "download_max_concurrent_per_user"
 SETTING_INGEST_MAX = "ingest_max_concurrent"
 
-DEFAULT_DL_MAX_GLOBAL = 4
+_AUTO_WORKERS = auto_worker_defaults()
+DEFAULT_DL_MAX_GLOBAL = _AUTO_WORKERS["download_workers"]
 
 
 def _env_floats(name: str, default: tuple[float, ...]) -> tuple[float, ...]:
@@ -112,8 +113,8 @@ SLEEP_TIME_SCALE = _env_float("KEEPPLAY_DL_SLEEP_SCALE", 1.0)  # tests shrink th
 WAKE_POLL_SEC = _env_float("KEEPPLAY_DL_WAKE_POLL", 2.0)
 # Small randomized gap between consecutive bulk dispatches from the same user.
 BULK_DISPATCH_JITTER_SEC = (_env_float("KEEPPLAY_DL_JITTER_MIN", 1.0), _env_float("KEEPPLAY_DL_JITTER_MAX", 3.0))
-DEFAULT_DL_MAX_PER_USER = 1
-DEFAULT_INGEST_MAX = 2
+DEFAULT_DL_MAX_PER_USER = _AUTO_WORKERS["max_user_download_jobs"]
+DEFAULT_INGEST_MAX = _AUTO_WORKERS["ingest_workers"]
 
 _PROGRESS_RE = re.compile(
     r"\[download\]\s+(\d+(?:\.\d+)?)%"
@@ -931,9 +932,9 @@ class DownloadWorker:
         self._yt_cooldown_until: float = 0.0
         self._yt_backoff_step: int = 0
         self._max_global, self._max_per_user = self._load_concurrency_settings()
-        # Keep ThreadPoolExecutor wide enough (8) so runtime concurrency tuning applies immediately.
+        # Keep ThreadPoolExecutor wide enough (12) so runtime concurrency tuning applies immediately.
         self._pool = concurrent.futures.ThreadPoolExecutor(
-            max_workers=8,
+            max_workers=12,
             thread_name_prefix="kp-dl",
         )
         self._stop_event = threading.Event()
@@ -945,8 +946,8 @@ class DownloadWorker:
             with db_conn(self.settings.db_path) as con:
                 g_raw = get_app_setting(con, SETTING_DL_MAX_GLOBAL, "")
                 u_raw = get_app_setting(con, SETTING_DL_MAX_PER_USER, "")
-            g = max(1, min(8, int(g_raw))) if g_raw else max(1, min(8, DEFAULT_DL_MAX_GLOBAL))
-            u = max(1, min(4, int(u_raw))) if u_raw else max(1, min(4, DEFAULT_DL_MAX_PER_USER))
+            g = max(1, min(12, int(g_raw))) if g_raw else max(1, min(12, DEFAULT_DL_MAX_GLOBAL))
+            u = max(1, min(6, int(u_raw))) if u_raw else max(1, min(6, DEFAULT_DL_MAX_PER_USER))
             return g, u
         except Exception:
             return DEFAULT_DL_MAX_GLOBAL, DEFAULT_DL_MAX_PER_USER

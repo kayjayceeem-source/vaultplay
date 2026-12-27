@@ -1026,10 +1026,10 @@ class IngestWorker:
         self.master_key = master_key
 
     def set_max_concurrent(self, n: int) -> None:
-        self._max_concurrent = max(1, min(6, int(n)))
+        self._max_concurrent = max(1, min(12, int(n)))
 
     def get_max_concurrent(self) -> int:
-        return getattr(self, "_max_concurrent", max(1, min(6, int(self.settings.ingest_workers))))
+        return getattr(self, "_max_concurrent", max(1, min(12, int(self.settings.ingest_workers))))
 
     def start(self) -> None:
         if self._thread is not None and self._thread.is_alive():

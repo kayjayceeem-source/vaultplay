@@ -820,14 +820,66 @@
       renderPhoto();
     }
 
+    // v1.3.0: bounded LRU image preloader for adjacent (±1, ±2) QuickLook items
+    var preloadCache = new Map();
+    var MAX_PRELOAD_CACHE = 12;
+    function preloadImageUrl(url) {
+      if (!url || preloadCache.has(url)) return;
+      var img = new Image();
+      img.decoding = "async";
+      img.src = url;
+      preloadCache.set(url, img);
+      if (preloadCache.size > MAX_PRELOAD_CACHE) {
+        var oldestKey = preloadCache.keys().next().value;
+        if (oldestKey) preloadCache.delete(oldestKey);
+      }
+    }
+    function preloadAdjacentPhotos() {
+      if (!photoItems || photoItems.length <= 1) return;
+      var offsets = [1, -1, 2, -2];
+      for (var i = 0; i < offsets.length; i++) {
+        var idx = (photoIdx + offsets[i] + photoItems.length) % photoItems.length;
+        if (idx === photoIdx) continue;
+        var adj = photoItems[idx];
+        var u = adj && (adj.url || adj.image_url);
+        if (u) preloadImageUrl(u);
+      }
+    }
+    function preloadAdjacentGridMedia(media) {
+      if (!media || !hooks || typeof hooks.getNavItems !== "function") return;
+      var list = hooks.getNavItems() || [];
+      if (list.length <= 1) return;
+      var idx = list.findIndex(function (m) { return m && m.id === media.id; });
+      if (idx < 0) return;
+      var offsets = [1, -1, 2, -2];
+      for (var i = 0; i < offsets.length; i++) {
+        var ni = (idx + offsets[i] + list.length) % list.length;
+        if (ni === idx) continue;
+        var adj = list[ni];
+        if (!adj) continue;
+        var isP = adj.media_kind === "photo" || String(adj.mime_type || "").indexOf("image/") === 0;
+        var rev = adj.thumb_rev ? ("?v=" + encodeURIComponent(adj.thumb_rev)) : "";
+        if (isP && adj.stream_url) preloadImageUrl(adj.stream_url + rev);
+        else if (adj.thumb_url) preloadImageUrl(adj.thumb_url + rev);
+      }
+    }
+
     function renderPhoto() {
       var item = photoItems[photoIdx];
       if (!item) return;
+      if (item.isVaultPhoto && item.media) {
+        currentPhotoMedia = item.media;
+        currentMedia = item.media;
+      }
       photoRot = 0;
       resetZoom();
       photoImg.src = item.url || item.image_url;
       photoTitle.textContent = item.title || item.media_title || "추출한 프레임";
-      photoMeta.textContent = item.at_sec !== undefined ? ("@ " + fmtSec(item.at_sec)) : "";
+      if (item.isVaultPhoto && item.media) {
+        photoMeta.textContent = (item.media.width && item.media.height) ? (item.media.width + "×" + item.media.height) : "사진";
+      } else {
+        photoMeta.textContent = item.at_sec !== undefined ? ("@ " + fmtSec(item.at_sec)) : "";
+      }
       photoCounter.textContent = (photoIdx + 1) + " / " + photoItems.length;
       if (photoDownload) {
         var photoUrl = item.url || item.image_url || "";
@@ -836,6 +888,7 @@
       photoPrev.disabled = photoItems.length <= 1;
       photoNext.disabled = photoItems.length <= 1;
       if (qlPhotoEditBtn) qlPhotoEditBtn.hidden = !currentPhotoMedia;
+      preloadAdjacentPhotos();
     }
 
     function setPhotoUiMode(isEditing) {
@@ -922,14 +975,25 @@
       if (mode === "floating") closeCompletely();
       currentPhotoMedia = media;
       currentMedia = media;
-      var rev = media.thumb_rev ? ("?v=" + encodeURIComponent(media.thumb_rev)) : "";
-      photoItems = [{
-        url: media.stream_url + rev,
-        title: media.title || "사진",
-        id: media.id,
-        isVaultPhoto: true,
-      }];
-      photoIdx = 0;
+      var navList = (hooks && typeof hooks.getNavItems === "function") ? (hooks.getNavItems() || []) : [];
+      var vaultPhotos = navList.filter(function (m) {
+        return m && (m.media_kind === "photo" || String(m.mime_type || "").indexOf("image/") === 0);
+      });
+      if (!vaultPhotos.some(function (m) { return m.id === media.id; })) {
+        vaultPhotos = [media];
+      }
+      photoItems = vaultPhotos.map(function (m) {
+        var r = m.thumb_rev ? ("?v=" + encodeURIComponent(m.thumb_rev)) : "";
+        return {
+          url: m.stream_url + r,
+          download_url: m.download_url || ("/api/media/" + encodeURIComponent(m.id) + "/download"),
+          title: m.title || "사진",
+          id: m.id,
+          media: m,
+          isVaultPhoto: true,
+        };
+      });
+      photoIdx = Math.max(0, photoItems.findIndex(function (p) { return p.id === media.id; }));
       photoRot = 0;
       photoUndoStack = [];
       photoEditState = opts.editState
@@ -986,6 +1050,7 @@
       var isAudio = media.media_kind === "audio" || String(media.mime_type || "").indexOf("audio/") === 0;
       overlay.classList.toggle("audio-mode", isAudio);
       if (enterEditBtn) { var tip = isAudio ? "오디오 편집" : "영상 편집"; enterEditBtn.setAttribute("data-tip", tip); enterEditBtn.setAttribute("aria-label", tip); }
+      preloadAdjacentGridMedia(media);
       if (isAudio && hooks && hooks.onAudioOpen) {
         hooks.onAudioOpen(videoEl);
       }

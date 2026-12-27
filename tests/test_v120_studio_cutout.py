@@ -326,11 +326,11 @@ def test_v120_version_and_patch_notes(vp_env) -> None:
     login_client(client)
     r = client.get("/api/system/info")
     assert r.status_code == 200
-    assert r.json()["version"] == "1.2.2"
+    assert r.json()["version"] == "1.3.0"
     rp = client.get("/api/system/patch-notes")
     assert rp.status_code == 200
     notes = rp.json().get("notes") or rp.json().get("patch_notes") or []
-    assert notes and notes[0]["version"] == "1.2.2"
+    assert notes and notes[0]["version"] == "1.3.0"
 
 
 def test_v120_downloader_korean_and_dot_leading_filenames(tmp_path: Path) -> None:
@@ -844,7 +844,8 @@ def test_i1_warmup_uses_bounded_executor(vp_env):
 
     warmup = vp_env["client"].app.state.studio_warmup
     assert isinstance(warmup._warmup_pool, concurrent.futures.ThreadPoolExecutor)
-    assert warmup._warmup_pool._max_workers == 2
+    from app.studio_warmup import MAX_CONCURRENT_WARMUPS
+    assert warmup._warmup_pool._max_workers == MAX_CONCURRENT_WARMUPS
 
 
 def test_ram_backed_shm_selection_and_cleanup(vp_env, monkeypatch, tmp_path):

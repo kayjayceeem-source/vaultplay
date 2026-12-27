@@ -19,7 +19,7 @@ from typing import Any, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .auth import utc_now_iso
-from .config import Settings
+from .config import Settings, auto_worker_defaults
 from .crypto import VaultCryptoError, decrypt_range, encrypt_file, read_header
 from .db import db_conn
 from .ingest import asset_path, generate_thumb
@@ -289,8 +289,9 @@ class StudioWorker:
         self.settings = settings
         self.master_key = master_key
         self.warmup_cache = warmup_cache
+        self._max_workers = auto_worker_defaults()["studio_workers"]
         self._pool = concurrent.futures.ThreadPoolExecutor(
-            max_workers=2,
+            max_workers=self._max_workers,
             thread_name_prefix="vp-studio",
         )
         self._lock = threading.Lock()
@@ -309,7 +310,7 @@ class StudioWorker:
             if self._shutdown:
                 self._shutdown = False
                 self._pool = concurrent.futures.ThreadPoolExecutor(
-                    max_workers=2,
+                    max_workers=self._max_workers,
                     thread_name_prefix="vp-studio",
                 )
 

@@ -162,8 +162,10 @@ def test_i3_global_extract_slot_timeout_returns_429(client, tmp_path, monkeypatc
 
     # Exhaust both global extract slots and shrink wait timeout
     monkeypatch.setattr(audio_extract, "AUDIO_EXTRACT_SLOT_TIMEOUT_SEC", 0.05)
-    assert audio_extract.AUDIO_EXTRACT_SLOTS.acquire(blocking=False)
-    assert audio_extract.AUDIO_EXTRACT_SLOTS.acquire(blocking=False)
+    acquired = 0
+    while audio_extract.AUDIO_EXTRACT_SLOTS.acquire(blocking=False):
+        acquired += 1
+    assert acquired >= 2
     try:
         r = client.post(
             f"/api/v1/media/{mid}/extract-audio",
@@ -172,8 +174,8 @@ def test_i3_global_extract_slot_timeout_returns_429(client, tmp_path, monkeypatc
         )
         assert r.status_code == 429, r.text
     finally:
-        audio_extract.AUDIO_EXTRACT_SLOTS.release()
-        audio_extract.AUDIO_EXTRACT_SLOTS.release()
+        for _ in range(acquired):
+            audio_extract.AUDIO_EXTRACT_SLOTS.release()
 
 
 def test_i4_session_gen_guard_present_in_static_js():
@@ -194,7 +196,7 @@ def test_i4_session_gen_guard_present_in_static_js():
 def test_v110_version_and_zero_initial_studio_assets(client):
     h = client.get("/healthz")
     assert h.status_code == 200
-    assert h.json()["version"] == "1.2.2"
+    assert h.json()["version"] == "1.3.0"
 
     html = client.get("/").text
     assert "studio.js" not in html

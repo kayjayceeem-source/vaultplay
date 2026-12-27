@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from .auth import utc_now_iso
-from .config import Settings, make_private_tempdir
+from .config import Settings, auto_worker_defaults, make_private_tempdir
 from .crypto import decrypt_range, encrypt_file, read_header
 from .db import db_conn
 from .quotas import serialized_quota_write
@@ -40,7 +40,7 @@ logger = logging.getLogger("vaultplay.editor")
 
 # L1: at most 2 concurrent frame / contact-sheet / poster extractions process-wide,
 # so repeated clicks cannot pile up full-video plaintext decodes.
-FRAME_EXTRACT_SLOTS = threading.BoundedSemaphore(2)
+FRAME_EXTRACT_SLOTS = threading.BoundedSemaphore(auto_worker_defaults()["frame_extract_slots"])
 
 
 class EditQueueFull(Exception):

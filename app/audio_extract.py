@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Literal, Optional
 
 from .auth import utc_now_iso
-from .config import Settings
+from .config import Settings, auto_worker_defaults
 from .crypto import VaultCryptoError, decrypt_all, decrypt_range, encrypt_file, read_header
 from .ingest import asset_path
 from .db import db_conn
@@ -23,7 +23,7 @@ from .naming import sanitize_export_filename, validate_display_name
 from .quotas import serialized_quota_write
 from .routes_media import _load_collections_map, _load_tags_map, _serialize_media
 
-AUDIO_EXTRACT_SLOTS = threading.BoundedSemaphore(2)
+AUDIO_EXTRACT_SLOTS = threading.BoundedSemaphore(auto_worker_defaults()["audio_extract_slots"])
 AUDIO_EXTRACT_TIMEOUT_SEC = 180
 AUDIO_EXTRACT_SLOT_TIMEOUT_SEC = float(os.environ.get("VAULTPLAY_AUDIO_EXTRACT_WAIT_SEC", "5.0"))
 MAX_PER_USER_EXTRACTS = 2

@@ -17,7 +17,7 @@ from typing import Any
 from PIL import Image, ImageOps
 
 from .auth import utc_now_iso
-from .config import Settings, ensure_tmp_dir
+from .config import Settings, auto_worker_defaults, ensure_tmp_dir
 from .crypto import decrypt_all, encrypt_file
 from .db import db_conn
 from .photo_transforms import apply_gaussian_blur, apply_perspective_tilt
@@ -26,7 +26,7 @@ from .quotas import enforce_user_quota, serialized_quota_write
 logger = logging.getLogger("vaultplay.photo_edit")
 
 # Bound concurrent Pillow decode/encode work to keep memory predictable.
-PHOTO_EDIT_SLOTS = threading.Semaphore(2)
+PHOTO_EDIT_SLOTS = threading.Semaphore(auto_worker_defaults()["photo_edit_slots"])
 
 # Cap decoded image size (~80MP) to guard against decompression bombs.
 # Pillow only raises DecompressionBombError above 2x this value, so every

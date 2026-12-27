@@ -28,7 +28,7 @@ import time
 import threading
 from pathlib import Path
 
-from .config import Settings, make_private_tempdir
+from .config import Settings, auto_worker_defaults, make_private_tempdir
 from .crypto import encrypt_file
 from .db import db_conn
 from .ingest import asset_path
@@ -40,7 +40,7 @@ logger = logging.getLogger("vaultplay.preview_hd")
 HD_SHORT_EDGE = SHORT_EDGE["hd"]
 _CACHE_PREFIX = {"sm": "smv3_", "hd": "hdprv_"}
 _SAFE_ASSET_ID = re.compile(r"^[A-Za-z0-9_-]{1,120}$")
-_MAX_CONCURRENT_ENCODES = 2
+_MAX_CONCURRENT_ENCODES = auto_worker_defaults()["preview_hd_workers"]
 _ENCODE_TIMEOUT_SEC = 600
 
 _state_lock = threading.Lock()

@@ -24,7 +24,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Optional
 
-from .config import Settings
+from .config import Settings, auto_worker_defaults
 from .ram_staging import select_studio_root, studio_ram_cap_bytes, cleanup_own_ram_root, cleanup_stale_ram_roots
 from .crypto import VaultCryptoError, decrypt_range, read_header
 from .ingest import asset_path, generate_thumb
@@ -35,7 +35,7 @@ logger = logging.getLogger("vaultplay.studio_warmup")
 MAX_ITEMS_PER_USER = 8
 MAX_BYTES_PER_USER = 2 * 1024 * 1024 * 1024  # 2 GiB
 IDLE_TTL_SEC = 20 * 60  # 20 minutes
-MAX_CONCURRENT_WARMUPS = 2
+MAX_CONCURRENT_WARMUPS = auto_worker_defaults()["studio_warmup_workers"]
 STUDIO_PRERENDER_WORKERS = 3
 MIN_FREE_DISK_BYTES = 256 * 1024 * 1024  # refuse new plaintext writes below this free space
 SHM_MIN_FREE_BYTES = 512 * 1024 * 1024  # only prefer /dev/shm when it has room for the cache

@@ -857,7 +857,7 @@
       clearTimeout(pollTimer);
       pollTimer = 0;
       if (counts.active > 0) {
-        pollTimer = window.setTimeout(pollActiveOnly, 1400);
+        pollTimer = window.setTimeout(pollActiveOnly, 500);
       }
     }
 

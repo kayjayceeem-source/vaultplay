@@ -58,6 +58,29 @@ def _clamp(value: int, lo: int, hi: int) -> int:
     return max(lo, min(hi, value))
 
 
+def auto_worker_defaults(cpu_count: int | None = None) -> dict[str, int]:
+    """Cross-platform CPU-aware worker concurrency defaults (Linux, macOS, Windows).
+
+    Scales up on workstation/server hosts (e.g. 24-thread Ryzen 9) while keeping
+    strict upper caps so memory stays predictable and idle overhead stays zero.
+    """
+    cpus = max(1, int(cpu_count if cpu_count is not None else (os.cpu_count() or 4)))
+    return {
+        "ingest_workers": _clamp(max(4, cpus // 2), 2, 12),
+        "edit_workers": _clamp(max(4, cpus // 3), 2, 12),
+        "ffmpeg_threads": _clamp(max(2, cpus // 6), 2, 6),
+        "proxy_workers": _clamp(max(2, cpus // 4), 2, 8),
+        "download_workers": _clamp(max(4, cpus // 3), 2, 12),
+        "max_user_download_jobs": _clamp(max(2, cpus // 6), 2, 6),
+        "photo_edit_slots": _clamp(max(2, cpus // 4), 2, 8),
+        "frame_extract_slots": _clamp(max(2, cpus // 4), 2, 8),
+        "audio_extract_slots": _clamp(max(2, cpus // 4), 2, 8),
+        "preview_hd_workers": _clamp(max(2, cpus // 6), 2, 4),
+        "studio_workers": _clamp(max(2, cpus // 6), 2, 6),
+        "studio_warmup_workers": _clamp(max(2, cpus // 6), 2, 4),
+    }
+
+
 @dataclass(frozen=True)
 class Settings:
     """Immutable application settings loaded from environment variables."""
@@ -147,6 +170,7 @@ class Settings:
                 if candidate.exists():
                     key_file = candidate
 
+        auto = auto_worker_defaults()
         return cls(
             db_path=db_path,
             inbox_dir=inbox_dir,
@@ -165,18 +189,18 @@ class Settings:
             enable_worker=_env_bool("VAULTPLAY_ENABLE_WORKER", True),
             trust_cf_connecting_ip=_env_bool("VAULTPLAY_TRUST_CF_IP", False),
             argon2_max_concurrency=max(1, _env_int("VAULTPLAY_ARGON2_CONCURRENCY", 2)),
-            ingest_workers=_clamp(_env_int("VAULTPLAY_INGEST_WORKERS", 4), 1, 16),
-            edit_workers=_clamp(_env_int("VAULTPLAY_EDIT_WORKERS", 4), 1, 16),
-            ffmpeg_threads=_clamp(_env_int("VAULTPLAY_FFMPEG_THREADS", 3), 1, 16),
+            ingest_workers=_clamp(_env_int("VAULTPLAY_INGEST_WORKERS", auto["ingest_workers"]), 1, 16),
+            edit_workers=_clamp(_env_int("VAULTPLAY_EDIT_WORKERS", auto["edit_workers"]), 1, 16),
+            ffmpeg_threads=_clamp(_env_int("VAULTPLAY_FFMPEG_THREADS", auto["ffmpeg_threads"]), 1, 16),
             ffmpeg_encoder=os.environ.get("VAULTPLAY_FFMPEG_ENCODER", "auto").strip().lower() or "auto",
             max_upload_bytes=max(1, _env_int("VAULTPLAY_MAX_UPLOAD_BYTES", 5 * 1024**3)),
             tmp_dir=Path(tmp_env) if (tmp_env := os.environ.get("VAULTPLAY_TMP_DIR", "").strip()) else None,
             max_user_edit_jobs=max(1, _env_int("VAULTPLAY_MAX_USER_EDIT_JOBS", 16)),
             ffmpeg_timeout_sec=max(1, _env_int("VAULTPLAY_FFMPEG_TIMEOUT_SEC", 1800)),
-            proxy_workers=_clamp(_env_int("VAULTPLAY_PROXY_WORKERS", 2), 1, 4),
+            proxy_workers=_clamp(_env_int("VAULTPLAY_PROXY_WORKERS", auto["proxy_workers"]), 1, 8),
             ytdlp_python=Path(yp) if (yp := os.environ.get("VAULTPLAY_YTDLP_PYTHON", "").strip()) else None,
-            download_workers=_clamp(_env_int("VAULTPLAY_DOWNLOAD_WORKERS", 4), 1, 8),
-            max_user_download_jobs=_clamp(_env_int("VAULTPLAY_MAX_USER_DOWNLOAD_JOBS", 2), 1, 8),
+            download_workers=_clamp(_env_int("VAULTPLAY_DOWNLOAD_WORKERS", auto["download_workers"]), 1, 12),
+            max_user_download_jobs=_clamp(_env_int("VAULTPLAY_MAX_USER_DOWNLOAD_JOBS", auto["max_user_download_jobs"]), 1, 8),
             download_timeout_sec=max(30, _env_int("VAULTPLAY_DOWNLOAD_TIMEOUT_SEC", 3600)),
             ytdlp_auto_update_interval_sec=max(0, _env_int("VAULTPLAY_YTDLP_AUTO_UPDATE_INTERVAL_SEC", 86400)),
             key_mode=(os.environ.get("VAULTPLAY_KEY_MODE", "auto").strip().lower() or "auto"),

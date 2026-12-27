@@ -328,9 +328,9 @@ async def admin_ytdlp_update(
 
 
 class ConcurrencySettingsPayload(BaseModel):
-    download_max_concurrent_global: int = Field(ge=1, le=8)
-    download_max_concurrent_per_user: int = Field(ge=1, le=4)
-    ingest_max_concurrent: int = Field(ge=1, le=6)
+    download_max_concurrent_global: int = Field(ge=1, le=12)
+    download_max_concurrent_per_user: int = Field(ge=1, le=6)
+    ingest_max_concurrent: int = Field(ge=1, le=12)
 
 
 def _read_concurrency_settings(request: Request) -> dict[str, int]:
@@ -350,9 +350,9 @@ def _read_concurrency_settings(request: Request) -> dict[str, int]:
         u_raw = get_app_setting(con, SETTING_DL_MAX_PER_USER, "")
         i_raw = get_app_setting(con, SETTING_INGEST_MAX, "")
     return {
-        "download_max_concurrent_global": max(1, min(8, int(g_raw))) if g_raw else DEFAULT_DL_MAX_GLOBAL,
-        "download_max_concurrent_per_user": max(1, min(4, int(u_raw))) if u_raw else DEFAULT_DL_MAX_PER_USER,
-        "ingest_max_concurrent": max(1, min(6, int(i_raw))) if i_raw else DEFAULT_INGEST_MAX,
+        "download_max_concurrent_global": max(1, min(12, int(g_raw))) if g_raw else DEFAULT_DL_MAX_GLOBAL,
+        "download_max_concurrent_per_user": max(1, min(6, int(u_raw))) if u_raw else DEFAULT_DL_MAX_PER_USER,
+        "ingest_max_concurrent": max(1, min(12, int(i_raw))) if i_raw else DEFAULT_INGEST_MAX,
     }
 
 

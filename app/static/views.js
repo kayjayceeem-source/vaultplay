@@ -330,7 +330,11 @@
       var oldSent = gridEl.querySelector(".media-grid-sentinel");
       if (oldSent && oldSent.parentNode === gridEl) gridEl.removeChild(oldSent);
 
+      // Keep any live uploading placeholder cards pinned at the very top of the grid.
       var cursor = gridEl.firstChild;
+      while (cursor && cursor.classList && cursor.classList.contains("kp-uploading-card")) {
+        cursor = cursor.nextSibling;
+      }
       for (var q = 0; q < renderCount; q++) {
         var it = list[q];
         var cardNode = existingMap.get(it.id);
@@ -562,11 +566,135 @@
     });
   }
 
+  // ===== v1.3.0 SURGICAL DOM HELPERS (zero full-grid rebuilds on common actions) =====
+  var uploadingBlobUrls = new Map();
+
+  function patchCardFavorite(gridEl, mediaId, isFav) {
+    if (!gridEl || !mediaId) return false;
+    var card = gridEl.querySelector('.media-card[data-media-id="' + CSS.escape(String(mediaId)) + '"]');
+    if (!card) return false;
+    var btn = card.querySelector('.card-act-btn[title*="즐겨찾기"]');
+    if (!btn) return false;
+    btn.classList.toggle("fav-on", !!isFav);
+    btn.title = isFav ? "즐겨찾기 해제" : "즐겨찾기";
+    return true;
+  }
+
+  function patchCardTitle(gridEl, mediaId, title) {
+    if (!gridEl || !mediaId) return false;
+    var card = gridEl.querySelector('.media-card[data-media-id="' + CSS.escape(String(mediaId)) + '"]');
+    if (!card) return false;
+    var el = card.querySelector(".card-title");
+    if (!el) return false;
+    el.textContent = title || "";
+    el.title = title || "";
+    return true;
+  }
+
+  function removeCardsFromGrid(gridEl, mediaIds) {
+    if (!gridEl || !mediaIds || !mediaIds.length) return 0;
+    var idSet = new Set(mediaIds.map(String));
+    var removed = 0;
+    gridEl.querySelectorAll(".media-card[data-media-id]").forEach(function (card) {
+      if (idSet.has(card.getAttribute("data-media-id"))) {
+        if (card.parentNode === gridEl) gridEl.removeChild(card);
+        removed++;
+      }
+    });
+    if (removed > 0) {
+      var idx = 0;
+      gridEl.querySelectorAll(".media-card[data-media-id]").forEach(function (card) {
+        card.setAttribute("data-index", String(idx++));
+      });
+      if (window.VP_GALLERY_ZOOM) window.VP_GALLERY_ZOOM.layoutGrid(gridEl);
+    }
+    return removed;
+  }
+
+  function insertUploadingCard(gridEl, uploadId, file) {
+    if (!gridEl || !uploadId || !file) return null;
+    if (gridEl.querySelector('.kp-uploading-card[data-upload-id="' + CSS.escape(String(uploadId)) + '"]')) return null;
+    var card = document.createElement("article");
+    card.className = "kp-uploading-card";
+    card.setAttribute("data-upload-id", String(uploadId));
+    var wrap = document.createElement("div");
+    wrap.className = "card-thumb";
+    wrap.style.aspectRatio = "4 / 3";
+    var isImg = String(file.type || "").indexOf("image/") === 0;
+    if (isImg && typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
+      try {
+        var blobUrl = URL.createObjectURL(file);
+        uploadingBlobUrls.set(String(uploadId), blobUrl);
+        var img = document.createElement("img");
+        img.className = "card-img";
+        img.alt = "";
+        img.src = blobUrl;
+        wrap.appendChild(img);
+      } catch (_e) {}
+    } else {
+      var ph = document.createElement("div");
+      ph.className = "kp-uploading-placeholder";
+      ph.innerHTML = '<svg><use href="#i-upload"/></svg>';
+      wrap.appendChild(ph);
+    }
+    var overlay = document.createElement("div");
+    overlay.className = "kp-uploading-overlay";
+    overlay.innerHTML = '<span class="kp-uploading-badge">업로드 중</span><div class="kp-uploading-bar"><div class="kp-uploading-fill" style="width:6%"></div></div>';
+    wrap.appendChild(overlay);
+    card.appendChild(wrap);
+    var titleEl = document.createElement("p");
+    titleEl.className = "card-title";
+    titleEl.textContent = String(file.name || "업로드 중").replace(/\.[^.]+$/, "");
+    card.appendChild(titleEl);
+    gridEl.insertBefore(card, gridEl.firstChild);
+    if (window.VP_GALLERY_ZOOM) window.VP_GALLERY_ZOOM.layoutGrid(gridEl);
+    return card;
+  }
+
+  function updateUploadingCardProgress(gridEl, uploadId, pct) {
+    if (!gridEl || !uploadId) return;
+    var card = gridEl.querySelector('.kp-uploading-card[data-upload-id="' + CSS.escape(String(uploadId)) + '"]');
+    if (!card) return;
+    var fill = card.querySelector(".kp-uploading-fill");
+    if (fill) fill.style.width = Math.max(6, Math.min(100, Math.round(pct || 0))) + "%";
+    var badge = card.querySelector(".kp-uploading-badge");
+    if (badge) badge.textContent = pct >= 99 ? "암호화 중" : (Math.round(pct || 0) + "%");
+  }
+
+  function removeUploadingCard(gridEl, uploadId) {
+    var key = String(uploadId || "");
+    var blob = uploadingBlobUrls.get(key);
+    if (blob) {
+      try { URL.revokeObjectURL(blob); } catch (_e) {}
+      uploadingBlobUrls.delete(key);
+    }
+    if (!gridEl || !key) return;
+    var card = gridEl.querySelector('.kp-uploading-card[data-upload-id="' + CSS.escape(key) + '"]');
+    if (card && card.parentNode === gridEl) gridEl.removeChild(card);
+  }
+
+  function clearUploadingCards(gridEl) {
+    uploadingBlobUrls.forEach(function (blob) {
+      try { URL.revokeObjectURL(blob); } catch (_e) {}
+    });
+    uploadingBlobUrls.clear();
+    if (!gridEl) return;
+    gridEl.querySelectorAll(".kp-uploading-card").forEach(function (c) {
+      if (c.parentNode === gridEl) gridEl.removeChild(c);
+    });
+  }
+
   window.VP_VIEWS = {
     renderMediaGrid: renderMediaGrid,
     clearHoverPreviews: clearHoverPreviews,
     renderCollectionsGrid: renderCollectionsGrid,
     renderFramesGallery: renderFramesGallery,
+    patchCardFavorite: patchCardFavorite,
+    patchCardTitle: patchCardTitle,
+    removeCardsFromGrid: removeCardsFromGrid,
+    insertUploadingCard: insertUploadingCard,
+    updateUploadingCardProgress: updateUploadingCardProgress,
+    removeUploadingCard: removeUploadingCard,
+    clearUploadingCards: clearUploadingCards,
   };
 })();
-

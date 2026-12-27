@@ -316,7 +316,7 @@ class ProxyWorker:
     def __init__(self, settings: Settings, master_key: bytes) -> None:
         self.settings = settings
         self.master_key = master_key
-        self.workers = max(1, min(4, settings.proxy_workers))
+        self.workers = max(1, min(8, settings.proxy_workers))
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._threads: list[threading.Thread] = []

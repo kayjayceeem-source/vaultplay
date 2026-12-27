@@ -388,14 +388,64 @@
     },
     onJobDone: function () {
       showToast("편집 작업이 완료되었습니다");
-      if (state.view === "library" || state.view === "edited") loadMediaView();
-      else if (openedCollection()) loadMediaView();
+      markMediaCacheDirty();
+      if (state.view === "library" || state.view === "edited" || openedCollection()) {
+        refreshGridPartial();
+      }
     },
-    onUploadDone: function (res) {
+    onUploadStart: function (info) {
+      if (!info || !info.file || !window.VP_VIEWS || !window.VP_VIEWS.insertUploadingCard) return;
+      if (!canInsertUploadIntoCurrentGrid(info.target)) return;
+      var grid = activeMediaGrid();
+      if (grid) {
+        window.VP_VIEWS.insertUploadingCard(grid, info.id, info.file);
+        if (libraryEmpty && grid === mediaGrid) libraryEmpty.hidden = true;
+      }
+    },
+    onUploadProgress: function (info) {
+      if (!info || !window.VP_VIEWS || !window.VP_VIEWS.updateUploadingCardProgress) return;
+      var grid = activeMediaGrid();
+      if (grid) window.VP_VIEWS.updateUploadingCardProgress(grid, info.id, info.pct);
+    },
+    onUploadFail: function (info) {
+      if (!info || !window.VP_VIEWS || !window.VP_VIEWS.removeUploadingCard) return;
+      window.VP_VIEWS.removeUploadingCard(activeMediaGrid(), info.id);
+    },
+    onUploadDone: function (res, meta) {
+      if (meta && meta.id && window.VP_VIEWS && window.VP_VIEWS.removeUploadingCard) {
+        window.VP_VIEWS.removeUploadingCard(activeMediaGrid(), meta.id);
+      }
       if (res && res.duplicate) {
         showToast(res.detail || "이미 보관함에 있는 동일한 원본입니다");
       } else {
         showToast("업로드가 완료되었습니다");
+      }
+      // Instant Finder-like in-place insertion directly from upload response (0ms, no extra GET round-trip!)
+      if (res && res.item && res.item.id && !res.in_trash) {
+        if (Array.isArray(res.added_to_collections) && res.added_to_collections.length) {
+          res.added_to_collections.forEach(function (c) {
+            if (!c || !c.id) return;
+            var existing = state.collections.find(function (x) { return x.id === c.id; });
+            if (existing) {
+              existing.item_count = Math.max(0, (existing.item_count || 0) + 1);
+            } else {
+              state.collections.unshift(Object.assign({ item_count: 1 }, c));
+            }
+          });
+          renderSidebarCollections();
+          refreshCollectionsOverviewIfVisible();
+        }
+        if (canInsertUploadIntoCurrentGrid(meta && meta.target)) {
+          var already = state.items.some(function (m) { return m && m.id === res.item.id; });
+          if (!already) {
+            state.items.unshift(res.item);
+            renderCurrentMediaGrid({ partial: true });
+            syncActiveMediaCache();
+          }
+          refreshUserQuota();
+          loadKeywords();
+          return;
+        }
       }
       loadKeywords();
       scheduleUploadRefresh();
@@ -840,38 +890,94 @@
   if (bulkTrashBtn) bulkTrashBtn.addEventListener("click", function () {
     var ids = Array.from(state.selectedIds);
     clearSelection();
-    ids.forEach(function (id) {
-      var found = state.items.find(function (m) { return m.id === id; });
-      if (found) optimisticTrashMedia(found);
-    });
+    var targets = state.items.filter(function (m) { return ids.indexOf(m.id) !== -1; });
+    if (targets.length) optimisticBulkTrash(targets);
   });
 
-  // ===== OPTIMISTIC UI MUTATIONS (instant UI update + clean rollback on server error!) =====
+  var userSessionGen = 0;
+  var collectionsLoadedOnce = false;
+
+  function activeMediaGrid() {
+    if (state.view === "collections" && openedCollection()) return collectionMediaGrid;
+    return mediaGrid;
+  }
+
+  function canInsertUploadIntoCurrentGrid(target) {
+    var opened = openedCollection();
+    var inLib = state.view === "library" && !state.similarSource;
+    var inCol = state.view === "collections" && Boolean(opened);
+    if (!inLib && !inCol) return false;
+    if (inCol && target && target.collectionId && target.collectionId !== opened.id) return false;
+    if (inCol && (!target || !target.collectionId)) return false;
+    if (state.search || state.keywordQuery) return false;
+    var sort = state.sort || (state.filters && state.filters.sort) || "newest";
+    return sort === "newest";
+  }
+
+  function syncActiveMediaCache() {
+    if (!isMediaListView()) return;
+    var params = buildMediaQueryParams();
+    var cacheKey = state.view + "::" + JSON.stringify(params);
+    var sig = computeItemsSignature(state.items);
+    mediaViewCache[cacheKey] = { items: state.items.slice(), sig: sig, fetchedAt: Date.now() };
+    lastRenderedCacheKey = cacheKey;
+    lastRenderedSignature = sig;
+    viewCount.textContent = state.items.length + "개";
+    if (libraryEmpty && state.view !== "collections") libraryEmpty.hidden = state.items.length > 0;
+  }
+
+  // ===== OPTIMISTIC UI MUTATIONS (instant surgical DOM update + session-safe rollback!) =====
   function optimisticToggleFavorite(item) {
+    var gen = userSessionGen;
     var prev = !!item.favorite;
     item.favorite = !prev;
-    renderCurrentMediaGrid();
+    var patched = window.VP_VIEWS && window.VP_VIEWS.patchCardFavorite
+      ? window.VP_VIEWS.patchCardFavorite(activeMediaGrid(), item.id, item.favorite)
+      : false;
+    if (!patched) renderCurrentMediaGrid({ partial: true });
+    syncActiveMediaCache();
     window.VP_API.patchMedia(item.id, { favorite: item.favorite }).catch(function (err) {
+      if (gen !== userSessionGen) return;
       item.favorite = prev;
-      renderCurrentMediaGrid();
+      var rolled = window.VP_VIEWS && window.VP_VIEWS.patchCardFavorite
+        ? window.VP_VIEWS.patchCardFavorite(activeMediaGrid(), item.id, prev)
+        : false;
+      if (!rolled) renderCurrentMediaGrid({ partial: true });
+      syncActiveMediaCache();
       showToast(err.message || "즐겨찾기 변경 실패", true);
     });
   }
 
-  function optimisticTrashMedia(item) {
+  function optimisticBulkTrash(items) {
+    if (!items || !items.length) return;
+    var gen = userSessionGen;
     var prevItems = state.items.slice();
-    state.items = state.items.filter(function (m) { return m.id !== item.id; });
-    renderCurrentMediaGrid();
-    showToast("휴지통으로 이동했습니다");
-    window.VP_API.deleteMedia(item.id, false).then(function () {
-      // Trashed items leave every collection: refresh sidebar/overview counts right away.
+    var ids = items.map(function (m) { return m.id; });
+    var idSet = new Set(ids);
+    state.items = state.items.filter(function (m) { return !idSet.has(m.id); });
+    if (window.VP_VIEWS && window.VP_VIEWS.removeCardsFromGrid) {
+      window.VP_VIEWS.removeCardsFromGrid(activeMediaGrid(), ids);
+    } else {
+      renderCurrentMediaGrid({ partial: true });
+    }
+    syncActiveMediaCache();
+    showToast(ids.length === 1 ? "휴지통으로 이동했습니다" : (ids.length + "개를 휴지통으로 이동했습니다"));
+    Promise.all(ids.map(function (id) { return window.VP_API.deleteMedia(id, false); })).then(function () {
+      if (gen !== userSessionGen) return;
       refreshSidebarCollections().then(refreshCollectionsOverviewIfVisible);
     }).catch(function (err) {
+      if (gen !== userSessionGen) return;
       state.items = prevItems;
-      renderCurrentMediaGrid();
+      renderCurrentMediaGrid({ partial: true });
+      syncActiveMediaCache();
       refreshSidebarCollections().then(refreshCollectionsOverviewIfVisible);
       showToast(err.message || "휴지통 이동 실패", true);
     });
+  }
+
+  function optimisticTrashMedia(item) {
+    if (!item) return;
+    optimisticBulkTrash([item]);
   }
 
   function refreshCollectionsOverviewIfVisible() {
@@ -951,8 +1057,7 @@
 
   function openCollectionPickerModal(mediaIds) {
     if (!mediaIds || !mediaIds.length) return;
-    window.VP_API.listCollections().then(function (res) {
-      var cols = res.items || [];
+    function renderPicker(cols) {
       modalCard.textContent = "";
       var h = document.createElement("h2");
       h.className = "modal-title";
@@ -971,19 +1076,38 @@
         var row = document.createElement("button");
         row.type = "button";
         row.className = "col-pick-row";
-        row.textContent = col.name;
+        var nameSpan = document.createElement("span");
+        nameSpan.textContent = col.name;
+        var countSpan = document.createElement("span");
+        countSpan.className = "col-pick-count";
+        countSpan.textContent = String(col.item_count || 0) + "개";
+        row.appendChild(nameSpan);
+        row.appendChild(countSpan);
         row.addEventListener("click", function () {
+          var gen = userSessionGen;
+          var prevCount = col.item_count || 0;
           closeModal();
+          clearSelection();
+          // Optimistic instant count + toast update (0ms)
+          adjustCollectionCount(col.id, mediaIds.length);
+          refreshCollectionsOverviewIfVisible();
+          showToast("'" + col.name + "'에 추가했습니다");
           Promise.all(mediaIds.map(function (mid) {
             return window.VP_API.addToCollection(col.id, mid);
           })).then(function () {
-            showToast("'" + col.name + "'에 추가했습니다");
+            if (gen !== userSessionGen) return;
+            markMediaCacheDirty();
             refreshSidebarCollections().then(function () {
+              if (gen !== userSessionGen) return;
               refreshCollectionsOverviewIfVisible();
               var opened = openedCollection();
-              if (opened && opened.id === col.id) openCollectionDetail(state.activeCollection);
+              if (opened && opened.id === col.id) refreshGridPartial();
             });
           }).catch(function (err) {
+            if (gen !== userSessionGen) return;
+            col.item_count = prevCount;
+            renderSidebarCollections();
+            refreshCollectionsOverviewIfVisible();
             showToast(err.message || "컬렉션 추가 실패", true);
           });
         });
@@ -991,7 +1115,20 @@
       });
       modalCard.appendChild(list);
       modalLayer.hidden = false;
-    }).catch(function () {});
+    }
+
+    // Open instantly from cached state.collections (0ms!); silently refresh in background
+    if (collectionsLoadedOnce || (state.collections && state.collections.length)) {
+      renderPicker(state.collections || []);
+      refreshSidebarCollections();
+    } else {
+      window.VP_API.listCollections().then(function (res) {
+        state.collections = (res && res.items) || [];
+        collectionsLoadedOnce = true;
+        renderSidebarCollections();
+        renderPicker(state.collections);
+      }).catch(function () {});
+    }
   }
 
   function openNewCollectionModal() {
@@ -1013,12 +1150,37 @@
       e.preventDefault();
       var name = nameIn.value.trim();
       if (!name) return;
+      var gen = userSessionGen;
       closeModal();
-      window.VP_API.createCollection(name).then(function () {
-        showToast("컬렉션을 만들었습니다");
-        if (state.view === "collections" && !openedCollection()) loadCollectionsView();
-        else refreshSidebarCollections();
+      // Optimistic instant collection creation (0ms in both sidebar & Collections grid)
+      var tempId = "tmp-col-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6);
+      var tempCol = { id: tempId, name: name, item_count: 0, cover_thumb_urls: [], _optimistic: true };
+      var prevCols = state.collections.slice();
+      state.collections = [tempCol].concat(state.collections);
+      collectionsLoadedOnce = true;
+      renderSidebarCollections();
+      refreshCollectionsOverviewIfVisible();
+      if (state.view === "collections" && !openedCollection()) {
+        viewCount.textContent = (state.collections.length + 1) + "개";
+      }
+      showToast("컬렉션을 만들었습니다");
+      window.VP_API.createCollection(name).then(function (created) {
+        if (gen !== userSessionGen) return;
+        var idx = state.collections.findIndex(function (c) { return c.id === tempId; });
+        if (created && created.id) {
+          if (idx >= 0) state.collections[idx] = Object.assign({ item_count: 0, cover_thumb_urls: [] }, created);
+          else state.collections.unshift(created);
+        }
+        renderSidebarCollections();
+        refreshCollectionsOverviewIfVisible();
       }).catch(function (err) {
+        if (gen !== userSessionGen) return;
+        state.collections = prevCols;
+        renderSidebarCollections();
+        refreshCollectionsOverviewIfVisible();
+        if (state.view === "collections" && !openedCollection()) {
+          viewCount.textContent = (state.collections.length + 1) + "개";
+        }
         showToast(err.message || "컬렉션 생성 실패", true);
       });
     });
@@ -1156,16 +1318,25 @@
   }
 
   function optimisticRemoveFromCollection(col, item) {
+    var gen = userSessionGen;
     var prevItems = state.items.slice();
     state.items = state.items.filter(function (m) { return m.id !== item.id; });
-    renderCurrentMediaGrid();
+    if (window.VP_VIEWS && window.VP_VIEWS.removeCardsFromGrid) {
+      window.VP_VIEWS.removeCardsFromGrid(activeMediaGrid(), [item.id]);
+    } else {
+      renderCurrentMediaGrid({ partial: true });
+    }
+    syncActiveMediaCache();
     adjustCollectionCount(col.id, -1);
     showToast("'" + col.name + "'에서 뺐습니다");
     window.VP_API.removeFromCollection(col.id, item.id).then(function () {
+      if (gen !== userSessionGen) return;
       refreshSidebarCollections();
     }).catch(function (err) {
+      if (gen !== userSessionGen) return;
       state.items = prevItems;
-      renderCurrentMediaGrid();
+      renderCurrentMediaGrid({ partial: true });
+      syncActiveMediaCache();
       refreshSidebarCollections();
       showToast(err.message || "컬렉션에서 빼기 실패", true);
     });
@@ -1337,12 +1508,19 @@
       onOpenFramesCollection: openFramesCollection,
       onOpenCollection: openCollectionDetail,
       onDeleteCollection: function (col) {
+        var gen = userSessionGen;
         var prev = state.collections.slice();
         state.collections = state.collections.filter(function (c) { return c.id !== col.id; });
         renderCollectionsGridNow();
-        window.VP_API.deleteCollection(col.id).then(loadCollectionsView).catch(function (err) {
+        renderSidebarCollections();
+        viewCount.textContent = (state.collections.length + 1) + "개";
+        showToast("컬렉션을 삭제했습니다");
+        window.VP_API.deleteCollection(col.id).catch(function (err) {
+          if (gen !== userSessionGen) return;
           state.collections = prev;
-          loadCollectionsView();
+          renderCollectionsGridNow();
+          renderSidebarCollections();
+          viewCount.textContent = (state.collections.length + 1) + "개";
           showToast(err.message || "컬렉션 삭제 실패", true);
         });
       },
@@ -1593,14 +1771,25 @@
     framesGalleryGrid.hidden = true;
     collectionsEmpty.hidden = true;
 
+    // Instant 0ms stale-while-revalidate paint when collections are already in memory
+    if (collectionsLoadedOnce || (state.collections && state.collections.length)) {
+      viewCount.textContent = (state.collections.length + 1) + "개";
+      renderCollectionsGridNow();
+    }
+
+    var gen = userSessionGen;
     Promise.all([
       window.VP_API.listCollections(),
       window.VP_API.listAllFrames().catch(function () { return { items: [] }; }),
     ]).then(function (results) {
+      if (gen !== userSessionGen) return;
       state.collections = results[0].items || [];
       state.frames = results[1].items || [];
-      viewCount.textContent = (state.collections.length + 1) + "개";
-      renderCollectionsGridNow();
+      collectionsLoadedOnce = true;
+      if (state.view === "collections" && !state.activeCollection) {
+        viewCount.textContent = (state.collections.length + 1) + "개";
+        renderCollectionsGridNow();
+      }
       renderSidebarCollections();
     }).catch(function () {});
   }
@@ -1808,11 +1997,12 @@
       }).catch(function () { switchView("library"); });
     },
     onMediaAdded: function () {
+      markMediaCacheDirty();
       refreshUserQuota();
-      refreshSidebarCollections();
-      if (state.view === "library") loadMediaView();
-      else if (openedCollection()) openCollectionDetail(state.activeCollection);
-      else refreshCollectionsOverviewIfVisible();
+      refreshSidebarCollections().then(refreshCollectionsOverviewIfVisible);
+      if (state.view === "library" || openedCollection()) {
+        refreshGridPartial();
+      }
     },
     onTaskbarSync: function (jobs, counts) {
       taskbar.setDownloadJobs(jobs, counts);
@@ -2272,6 +2462,12 @@
   // ===== AUTH & BOOT =====
   // Wipe every trace of the signed-in user's edit sessions from this browser tab.
   function clearUserScopedState() {
+    userSessionGen++;
+    collectionsLoadedOnce = false;
+    if (window.VP_VIEWS && window.VP_VIEWS.clearUploadingCards) {
+      window.VP_VIEWS.clearUploadingCards(mediaGrid);
+      window.VP_VIEWS.clearUploadingCards(collectionMediaGrid);
+    }
     if (window.VP_API && window.VP_API.bumpSessionGen) window.VP_API.bumpSessionGen();
     if (window.VP_STUDIO && window.VP_STUDIO.clearSession) window.VP_STUDIO.clearSession();
     clearLocalStudioDrafts(); // v1.1.0 review I1: server DB keeps the draft per user
@@ -2320,6 +2516,7 @@
   }
 
   function enterApp(user) {
+    userSessionGen++;
     state.user = user || null;
     var uid = user && user.id !== undefined ? user.id : null;
     hydrateStudioDraftFromServer();
