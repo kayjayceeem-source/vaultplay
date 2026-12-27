@@ -254,6 +254,21 @@ CREATE INDEX IF NOT EXISTS idx_download_jobs_owner_created
     ON download_jobs(owner_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_download_jobs_owner_status
     ON download_jobs(owner_id, status, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS download_presets (
+    id TEXT PRIMARY KEY,
+    owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    preset TEXT NOT NULL DEFAULT 'best',
+    audio_only INTEGER NOT NULL DEFAULT 0,
+    collection_id TEXT REFERENCES collections(id) ON DELETE SET NULL,
+    options_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(owner_id, name)
+);
+CREATE INDEX IF NOT EXISTS idx_download_presets_owner
+    ON download_presets(owner_id, created_at DESC);
 -- idx_download_jobs_owner_dedup is created in _ensure_download_dedup_key(),
 -- after the dedup_key column is added to pre-v1.1.0 databases.
 
@@ -532,6 +547,12 @@ def _migrate_schema(con: sqlite3.Connection) -> None:
     if "preview_summary" not in cols:
         # v0.2.3: 1 when the sm preview is the summary-style clip; 0 = legacy, upgraded lazily.
         con.execute("ALTER TABLE media_items ADD COLUMN preview_summary INTEGER NOT NULL DEFAULT 0")
+    if "taken_at" not in cols:
+        con.execute("ALTER TABLE media_items ADD COLUMN taken_at TEXT")
+    if "exif_json" not in cols:
+        con.execute("ALTER TABLE media_items ADD COLUMN exif_json TEXT NOT NULL DEFAULT '{}'")
+    if "camera_model" not in cols:
+        con.execute("ALTER TABLE media_items ADD COLUMN camera_model TEXT NOT NULL DEFAULT ''")
     con.execute(
         "CREATE INDEX IF NOT EXISTS idx_media_owner_source_sha "
         "ON media_items(owner_id, source_sha256)"
@@ -720,6 +741,15 @@ def init_db(db_path: Path) -> None:
         con.execute(
             "CREATE INDEX IF NOT EXISTS idx_media_tags_media_id "
             "ON media_tags(media_id)"
+        )
+        # v1.3.0 M2A: indexes on migrated metadata columns (always created AFTER _migrate_schema)
+        con.execute(
+            "CREATE INDEX IF NOT EXISTS idx_media_owner_taken "
+            "ON media_items(owner_id, deleted_at, taken_at DESC)"
+        )
+        con.execute(
+            "CREATE INDEX IF NOT EXISTS idx_media_owner_camera "
+            "ON media_items(owner_id, deleted_at, camera_model)"
         )
         # v0.2.6: one-time backfill of existing direct uploads into "업로드".
         from .upload_collections import backfill_uploads_collection_once

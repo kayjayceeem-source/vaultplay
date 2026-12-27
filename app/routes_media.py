@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 import secrets
 import sqlite3
@@ -16,6 +17,7 @@ from pydantic import BaseModel, Field
 from .auth import AuthenticatedUser, require_user, utc_now_iso
 from .crypto import VaultCryptoError, decrypt_all, decrypt_range, read_header
 from .db import db_conn
+from .media_metadata import ensure_media_exif
 from .ingest import asset_path
 from .preview_hd import preview_cache_paths, resolve_preview_variant
 from .proxy import proxy_asset_id
@@ -207,6 +209,8 @@ def _serialize_media(
         "is_edited": bool(row["parent_media_id"] or row["edited_at"]),
         "created_at": str(row["created_at"]),
         "ingested_at": str(row["ingested_at"]),
+        "taken_at": (row["taken_at"] if "taken_at" in row.keys() else None),
+        "camera_model": (str(row["camera_model"] or "") if "camera_model" in row.keys() else ""),
         "position_sec": float(row["position_sec"] or 0.0),
         "progress_updated_at": row["progress_updated_at"],
         "tags": tags,
@@ -274,6 +278,13 @@ def list_media(
     orientations: Optional[str] = Query(default=None, max_length=60),
     qualities: Optional[str] = Query(default=None, max_length=80),
     states: Optional[str] = Query(default=None, max_length=80),
+    date_from: Optional[str] = Query(default=None, max_length=20),
+    date_to: Optional[str] = Query(default=None, max_length=20),
+    min_duration: Optional[float] = Query(default=None, ge=0, allow_inf_nan=False),
+    max_duration: Optional[float] = Query(default=None, ge=0, allow_inf_nan=False),
+    min_size_mb: Optional[float] = Query(default=None, ge=0, allow_inf_nan=False),
+    max_size_mb: Optional[float] = Query(default=None, ge=0, allow_inf_nan=False),
+    camera: Optional[str] = Query(default=None, max_length=100),
     filter: str = Query(default="all"),
     trashed: bool = Query(default=False),
     sort: str = Query(default="newest"),
@@ -384,6 +395,44 @@ def list_media(
         "states",
     )
 
+    _iso_date_re = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+    _date_expr = "COALESCE(NULLIF(m.taken_at, ''), NULLIF(m.created_at, ''), m.ingested_at)"
+    if date_from and date_from.strip():
+        df = date_from.strip()
+        if not _iso_date_re.match(df):
+            raise HTTPException(status_code=422, detail="date_from must be YYYY-MM-DD")
+        where.append(f"{_date_expr} >= ?")
+        params.append(df)
+    if date_to and date_to.strip():
+        dt = date_to.strip()
+        if not _iso_date_re.match(dt):
+            raise HTTPException(status_code=422, detail="date_to must be YYYY-MM-DD")
+        where.append(f"{_date_expr} <= ?")
+        params.append(dt + "T23:59:59Z")
+    if min_duration is not None:
+        if not math.isfinite(min_duration):
+            raise HTTPException(status_code=422, detail="Invalid min_duration")
+        where.append("m.duration_sec >= ?")
+        params.append(float(min_duration))
+    if max_duration is not None:
+        if not math.isfinite(max_duration):
+            raise HTTPException(status_code=422, detail="Invalid max_duration")
+        where.append("m.duration_sec <= ?")
+        params.append(float(max_duration))
+    if min_size_mb is not None:
+        if not math.isfinite(min_size_mb):
+            raise HTTPException(status_code=422, detail="Invalid min_size_mb")
+        where.append("m.plain_size >= ?")
+        params.append(int(round(min_size_mb * 1024 * 1024)))
+    if max_size_mb is not None:
+        if not math.isfinite(max_size_mb):
+            raise HTTPException(status_code=422, detail="Invalid max_size_mb")
+        where.append("m.plain_size <= ?")
+        params.append(int(round(max_size_mb * 1024 * 1024)))
+    if camera and camera.strip():
+        where.append("m.camera_model LIKE ?")
+        params.append(f"%{camera.strip()}%")
+
     sem_scores: dict[str, float] = {}
     if q and q.strip():
         clean_q = q.strip()
@@ -424,8 +473,8 @@ def list_media(
             params.extend(tok_params)
 
     order_map = {
-        "newest": "m.ingested_at DESC, m.id DESC",
-        "oldest": "m.ingested_at ASC, m.id ASC",
+        "newest": "COALESCE(NULLIF(m.taken_at, ''), m.ingested_at) DESC, m.ingested_at DESC, m.id DESC",
+        "oldest": "COALESCE(NULLIF(m.taken_at, ''), m.ingested_at) ASC, m.ingested_at ASC, m.id ASC",
         "title": "LOWER(m.title) ASC, m.ingested_at DESC",
         "duration": "m.duration_sec DESC, m.ingested_at DESC",
         "duration_asc": "m.duration_sec ASC, m.ingested_at DESC",
@@ -789,6 +838,121 @@ def list_similar_media(
 
     response.headers.update(NO_STORE_HEADERS)
     return {"items": items, "total": len(items)}
+
+
+@router.get("/media/cameras")
+@router.get("/v1/media/cameras")
+def list_media_cameras(
+    request: Request,
+    response: Response,
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict:
+    db_path: Path = request.app.state.settings.db_path
+    with db_conn(db_path) as con:
+        rows = con.execute(
+            "SELECT DISTINCT camera_model FROM media_items "
+            "WHERE owner_id = ? AND deleted_at IS NULL AND camera_model != '' "
+            "ORDER BY camera_model ASC LIMIT 100",
+            (user.id,),
+        ).fetchall()
+    cameras = [str(r["camera_model"]) for r in rows]
+    response.headers.update(NO_STORE_HEADERS)
+    return {"cameras": cameras}
+
+
+@router.get("/media/{media_id}/info")
+@router.get("/v1/media/{media_id}/info")
+def get_media_info(
+    media_id: str,
+    request: Request,
+    response: Response,
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict:
+    """Return full sanitized metadata, EXIF (plain GPS text only), related items, and 2B faces slot."""
+    settings = request.app.state.settings
+    master_key = getattr(request.app.state, "master_key", None)
+    with db_conn(settings.db_path) as con:
+        row = con.execute(
+            "SELECT m.*, wp.position_sec, wp.updated_at AS progress_updated_at "
+            "FROM media_items m "
+            "LEFT JOIN watch_progress wp ON wp.media_id = m.id AND wp.user_id = ? "
+            "WHERE m.id = ? AND m.owner_id = ? AND m.deleted_at IS NULL",
+            (user.id, media_id, user.id),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="미디어를 찾을 수 없습니다.")
+        tags = _load_tags_map(con, [media_id]).get(media_id, [])
+        cols = _load_collections_map(con, [media_id]).get(media_id, [])
+
+    exif, taken_at, camera_model = ensure_media_exif(settings, master_key, row)
+    media_obj = _serialize_media(row, tags, cols)
+    if taken_at:
+        media_obj["taken_at"] = taken_at
+    if camera_model:
+        media_obj["camera_model"] = camera_model
+
+    # Related items (visually/tag-similar, owner-isolated, excluding trash)
+    related: list[dict] = []
+    try:
+        with db_conn(settings.db_path) as con:
+            cand_rows = con.execute(
+                "SELECT m.*, wp.position_sec, wp.updated_at AS progress_updated_at "
+                "FROM media_items m "
+                "LEFT JOIN watch_progress wp ON wp.media_id = m.id AND wp.user_id = ? "
+                "WHERE m.owner_id = ? AND m.deleted_at IS NULL AND m.id != ? "
+                "ORDER BY m.ingested_at DESC LIMIT 200",
+                (user.id, user.id, media_id),
+            ).fetchall()
+            if cand_rows:
+                cand_ids = [str(r["id"]) for r in cand_rows]
+                cand_tags = _load_tags_map(con, cand_ids)
+                cand_cols = _load_collections_map(con, cand_ids)
+                clip_vecs = _load_clip_vectors(con, user.id)
+                ref_vec = clip_vecs.get(media_id)
+                ref_tokens = _title_tokens(str(row["title"]))
+                ref_tags_set = set(tags)
+                ref_cols_set = set(cols)
+                scored = []
+                for cr in cand_rows:
+                    cid = str(cr["id"])
+                    sc = _similar_score(
+                        row,
+                        ref_tags_set,
+                        ref_cols_set,
+                        ref_tokens,
+                        ref_vec,
+                        cr,
+                        set(cand_tags.get(cid, [])),
+                        set(cand_cols.get(cid, [])),
+                        clip_vecs.get(cid),
+                    )
+                    scored.append((sc, cr, cid))
+                scored.sort(key=lambda t: t[0], reverse=True)
+                for _sc, cr, cid in scored[:8]:
+                    related.append(_serialize_media(cr, cand_tags.get(cid, []), cand_cols.get(cid, [])))
+    except Exception:
+        related = []
+
+    response.headers.update(NO_STORE_HEADERS)
+    return {
+        "media": media_obj,
+        "exif": {
+            "camera_make": exif.get("camera_make", ""),
+            "camera_model": exif.get("camera_model", ""),
+            "lens": exif.get("lens", ""),
+            "focal_length": exif.get("focal_length", ""),
+            "aperture": exif.get("aperture", ""),
+            "shutter_speed": exif.get("shutter_speed", ""),
+            "iso": exif.get("iso"),
+            "gps_lat": exif.get("gps_lat"),
+            "gps_lon": exif.get("gps_lon"),
+            "gps_text": exif.get("gps_text", ""),
+            "bitrate": exif.get("bitrate"),
+            "audio_codec": exif.get("audio_codec", ""),
+        },
+        "related": related,
+        "faces": [],
+    }
 
 
 @router.get("/media/{media_id}")

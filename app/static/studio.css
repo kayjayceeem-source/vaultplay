@@ -3017,3 +3017,75 @@
   from { opacity: 0; transform: scale(0.97); }
   to { opacity: 1; transform: none; }
 }
+
+/* ===== v1.3.0 M2A: dark-glass polish inside Studio popovers (light-mode host safe) ===== */
+.st-modal-card {
+  color: #f3f4f6;
+}
+.st-modal-card .st-modal-head h3 {
+  color: #f9fafb;
+}
+.st-modal-card .st-lib-row {
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #f3f4f6;
+}
+.st-modal-card .st-lib-row:hover {
+  background: rgba(99, 102, 241, 0.22);
+  border-color: rgba(129, 140, 248, 0.65);
+}
+.st-modal-card .st-lib-row-title {
+  color: #f9fafb;
+}
+.st-modal-card .st-lib-row-meta,
+.st-modal-card .st-lib-row-sub,
+.st-modal-card .st-modal-sub {
+  color: #cbd5e1;
+}
+.st-modal-card .st-pill-btn {
+  background: rgba(255, 255, 255, 0.10);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #f3f4f6;
+}
+.st-modal-card .st-pill-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.18);
+  border-color: rgba(255, 255, 255, 0.28);
+  color: #ffffff;
+}
+.st-modal-card .st-pill-btn.primary {
+  background: #4f46e5;
+  border-color: rgba(129, 140, 248, 0.55);
+  color: #ffffff;
+}
+.st-modal-card .st-pill-btn.primary:hover:not(:disabled) {
+  background: #6366f1;
+}
+.st-modal-card .st-pill-btn.icon-only {
+  background: rgba(255, 255, 255, 0.10);
+  border-color: rgba(255, 255, 255, 0.16);
+  color: #e5e7eb;
+}
+.st-modal-card .st-pill-btn.icon-only:hover {
+  background: rgba(255, 255, 255, 0.20);
+  color: #ffffff;
+}
+.st-modal-card .st-picker-upload-btn {
+  background: rgba(255, 255, 255, 0.11);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  color: #f3f4f6;
+}
+.st-modal-card .st-picker-upload-btn:hover:not(:disabled) {
+  background: rgba(99, 102, 241, 0.28);
+  border-color: rgba(129, 140, 248, 0.6);
+  color: #ffffff;
+}
+.st-modal-card .st-export-status,
+.st-modal-card .st-export-msg,
+.st-modal-card .st-export-note,
+.st-modal-card .st-modal-status,
+.st-modal-card p {
+  color: #e5e7eb;
+}
+.st-modal-card .st-progress-bar {
+  background: rgba(255, 255, 255, 0.12);
+}

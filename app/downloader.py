@@ -923,6 +923,7 @@ class DownloadWorker:
         self._waiting_by_user: dict[int, list[str]] = {}
         self._rr_last_user: int | None = None
         self._paused_jobs: set[str] = set()
+        self._cookie_paths: dict[str, Path] = {}
         self._queued_by_user: dict[int, set[str]] = {}
         self._enqueue_lock = threading.Lock()
         self._running_by_user: dict[int, set[str]] = {}
@@ -1260,6 +1261,15 @@ class DownloadWorker:
         with self._lock:
             return job_id in self._paused_jobs
 
+    def _unlink_job_cookies(self, job_id: str) -> None:
+        with self._lock:
+            cpath = self._cookie_paths.pop(job_id, None)
+        if cpath is not None:
+            try:
+                cpath.unlink(missing_ok=True)
+            except OSError:
+                pass
+
     def _sleep_delay_for(self, attempts: int, retry_after: float | None = None) -> float:
         """Backoff for sleeping jobs: Retry-After if given, else jittered 60/180/420/900s (cap 15 min)."""
         if retry_after is not None and retry_after > 0:
@@ -1487,6 +1497,8 @@ class DownloadWorker:
                     procs_to_stop.append(proc)
             self._slot_cond.notify_all()
 
+        for jid in job_ids:
+            self._unlink_job_cookies(jid)
         for proc in procs_to_stop:
             self._terminate_proc(proc)
         return {"ok": True, "all_paused": True, "paused_count": len(job_ids)}
@@ -1540,6 +1552,93 @@ class DownloadWorker:
         for jid, url, preset, opts, col_id, url_info in to_submit:
             self._schedule_job( jid, owner_id, url, preset, opts, col_id, url_info)
         return {"ok": True, "all_paused": False, "resumed_count": len(to_submit)}
+
+    def pause_job(self, owner_id: int, job_id: str) -> dict[str, Any]:
+        """Atomically pause a single download job, kill its process group, and delete temp cookies."""
+        now = utc_now_iso()
+        with db_conn(self.settings.db_path) as con:
+            con.execute("BEGIN IMMEDIATE")
+            row = con.execute(
+                "SELECT * FROM download_jobs WHERE id = ? AND owner_id = ?",
+                (job_id, owner_id),
+            ).fetchone()
+            if row is None:
+                raise HTTPException(status_code=404, detail="다운로드 작업을 찾을 수 없습니다.")
+            status = str(row["status"])
+            if status == "paused":
+                return _serialize_job(row)
+            if status not in ("queued", "downloading", "sleeping"):
+                raise HTTPException(status_code=409, detail="현재 상태에서는 일시정지할 수 없습니다.")
+            con.execute(
+                "UPDATE download_jobs SET status = 'paused', speed_text = '', eta_text = '', "
+                "error_message = '', pause_reason = 'manual', updated_at = ? WHERE id = ?",
+                (now, job_id),
+            )
+            updated = con.execute("SELECT * FROM download_jobs WHERE id = ?", (job_id,)).fetchone()
+
+        with self._slot_cond:
+            self._auto_paused_jobs.discard(job_id)
+            self._sleeping_jobs.discard(job_id)
+            self._paused_jobs.add(job_id)
+            self._drop_waiting_locked(owner_id, job_id)
+            if owner_id in self._queued_by_user:
+                self._queued_by_user[owner_id].discard(job_id)
+            proc = self._procs.get(job_id)
+            self._slot_cond.notify_all()
+
+        # P0 security: immediately delete decrypted temporary cookies.txt on pause.
+        self._unlink_job_cookies(job_id)
+        if proc is not None:
+            self._terminate_proc(proc)
+        return _serialize_job(updated)
+
+    def resume_job(self, owner_id: int, job_id: str) -> dict[str, Any]:
+        """Atomically resume a single paused/sleeping download job and re-dispatch it."""
+        now = utc_now_iso()
+        with db_conn(self.settings.db_path) as con:
+            con.execute("BEGIN IMMEDIATE")
+            row = con.execute(
+                "SELECT * FROM download_jobs WHERE id = ? AND owner_id = ?",
+                (job_id, owner_id),
+            ).fetchone()
+            if row is None:
+                raise HTTPException(status_code=404, detail="다운로드 작업을 찾을 수 없습니다.")
+            status = str(row["status"])
+            if status not in ("paused", "sleeping"):
+                raise HTTPException(status_code=409, detail="일시정지된 작업만 재개할 수 있습니다.")
+            con.execute(
+                "UPDATE download_jobs SET status = 'queued', error_message = '', pause_reason = NULL, "
+                "updated_at = ? WHERE id = ?",
+                (now, job_id),
+            )
+            updated = con.execute("SELECT * FROM download_jobs WHERE id = ?", (job_id,)).fetchone()
+
+        url = str(row["url"])
+        preset = str(row["preset"])
+        try:
+            raw_opts = json.loads(row["options_json"] or "{}")
+        except json.JSONDecodeError:
+            raw_opts = {}
+        try:
+            opts = normalize_options(preset, raw_opts)
+        except ValueError:
+            opts = normalize_options(preset, {})
+        url_info = detect_url_kind(url)
+        col_id = row["collection_id"]
+
+        with self._slot_cond:
+            self._paused_jobs.discard(job_id)
+            self._auto_paused_jobs.discard(job_id)
+            self._sleeping_jobs.discard(job_id)
+            self._paused_users.discard(owner_id)
+            self._queued_by_user.setdefault(owner_id, set()).add(job_id)
+            if url_info.get("is_youtube"):
+                self._active_yt_jobs.add(job_id)
+            self._slot_cond.notify_all()
+
+        self._schedule_job(job_id, owner_id, url, preset, opts, col_id, url_info)
+        return _serialize_job(updated)
+
 
     def cancel_active(self, owner_id: int) -> int:
         with db_conn(self.settings.db_path) as con:
@@ -2031,6 +2130,9 @@ self, owner_id: int, job_id: str) -> bool:
                 cookies_path = materialize_user_cookies(
                     self.settings, self.master_key, owner_id, job_tmpdir
                 )
+                if cookies_path is not None:
+                    with self._lock:
+                        self._cookie_paths[job_id] = cookies_path
 
             try:
                 if self._custom_runner is not None:
@@ -2071,6 +2173,7 @@ self, owner_id: int, job_id: str) -> bool:
                     )
             finally:
                 # ALWAYS delete decrypted cookies immediately after yt-dlp finishes.
+                self._unlink_job_cookies(job_id)
                 if cookies_path is not None:
                     cookies_path.unlink(missing_ok=True)
                     cookies_path = None

@@ -288,6 +288,12 @@
     // Drawers & overflow menu & dock
     var drawerBackdrop = document.getElementById("qlDrawerBackdrop");
     var notesDrawer = document.getElementById("qlNotesDrawer");
+    var infoDrawer = document.getElementById("qlInfoDrawer");
+    var infoBody = document.getElementById("qlInfoBody");
+    var infoCloseBtn = document.getElementById("qlInfoCloseBtn");
+    var photoInfoBtn = document.getElementById("qlPhotoInfoBtn");
+    var videoInfoBtn = document.getElementById("qlVideoInfoBtn");
+    var infoReqSeq = 0;
     var notesCount = document.getElementById("qlNotesCount");
     var noteForm = document.getElementById("qlNoteForm");
     var noteInput = document.getElementById("qlNoteInput");
@@ -641,18 +647,21 @@
       if (drawerBackdrop) drawerBackdrop.hidden = true;
       if (notesDrawer) notesDrawer.hidden = true;
       if (framesDrawer) framesDrawer.hidden = true;
+      if (infoDrawer) infoDrawer.hidden = true;
       if (notesBtn) notesBtn.classList.remove("active");
       if (framesBtn) framesBtn.classList.remove("active");
+      if (photoInfoBtn) photoInfoBtn.classList.remove("active");
+      if (videoInfoBtn) videoInfoBtn.classList.remove("active");
     }
 
     function setIdleAutoFade() {
       clearTimeout(idleTimer);
       if (videoStage) videoStage.classList.remove("ql-idle-hide");
-      if (mode !== "video" || videoEl.paused || !notesDrawer.hidden || !framesDrawer.hidden || !overflowMenu.hidden) {
+      if (mode !== "video" || videoEl.paused || !notesDrawer.hidden || !framesDrawer.hidden || (infoDrawer && !infoDrawer.hidden) || !overflowMenu.hidden) {
         return;
       }
       idleTimer = setTimeout(function () {
-        if (mode === "video" && !videoEl.paused && notesDrawer.hidden && framesDrawer.hidden && overflowMenu.hidden) {
+        if (mode === "video" && !videoEl.paused && notesDrawer.hidden && framesDrawer.hidden && (!infoDrawer || infoDrawer.hidden) && overflowMenu.hidden) {
           videoStage.classList.add("ql-idle-hide");
         }
       }, 2500);
@@ -1493,6 +1502,167 @@
     var currentNotes = [];
     var currentFrames = [];
 
+
+    function fmtInfoBytes(bytes) {
+      var n = Number(bytes) || 0;
+      if (window.VP_UI && typeof window.VP_UI.formatBytes === "function") return window.VP_UI.formatBytes(n);
+      if (n >= 1073741824) return (n / 1073741824).toFixed(2) + " GB";
+      if (n >= 1048576) return (n / 1048576).toFixed(1) + " MB";
+      if (n >= 1024) return (n / 1024).toFixed(1) + " KB";
+      return n + " B";
+    }
+
+    function fmtInfoDate(iso) {
+      if (!iso) return "";
+      var s = String(iso).trim();
+      var m = s.match(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})/);
+      return m ? (m[1] + " " + m[2]) : s.slice(0, 19);
+    }
+
+    function addInfoSection(container, heading) {
+      var sec = document.createElement("section");
+      sec.className = "ql-info-section";
+      var h = document.createElement("h3");
+      h.className = "ql-info-sec-title";
+      h.textContent = heading;
+      sec.appendChild(h);
+      container.appendChild(sec);
+      return sec;
+    }
+
+    function addInfoRow(sec, label, value) {
+      if (value === null || value === undefined || value === "") return;
+      var row = document.createElement("div");
+      row.className = "ql-info-row";
+      var k = document.createElement("span");
+      k.className = "ql-info-key";
+      k.textContent = label;
+      var v = document.createElement("span");
+      v.className = "ql-info-val";
+      v.textContent = String(value);
+      row.appendChild(k);
+      row.appendChild(v);
+      sec.appendChild(row);
+    }
+
+    function renderInfoDrawer(data) {
+      if (!infoBody) return;
+      infoBody.textContent = "";
+      var m = (data && data.media) || currentMedia || currentPhotoMedia || {};
+      var ex = (data && data.exif) || {};
+
+      // 1. Basic Metadata (textContent ONLY — zero innerHTML)
+      var basicSec = addInfoSection(infoBody, "기본 정보");
+      addInfoRow(basicSec, "제목", m.title || "");
+      if (m.source_name) addInfoRow(basicSec, "파일명", m.source_name);
+      if (m.width && m.height) addInfoRow(basicSec, "해상도", m.width + " × " + m.height);
+      if (m.duration_sec > 0) addInfoRow(basicSec, "길이", fmtSec(m.duration_sec));
+      if (m.fps > 0) addInfoRow(basicSec, "프레임레이트", Number(m.fps).toFixed(2).replace(/\.00$/, "") + " fps");
+      if (m.codec) addInfoRow(basicSec, "코덱", m.codec.toUpperCase() + (ex.audio_codec ? (" · " + String(ex.audio_codec).toUpperCase()) : ""));
+      if (ex.bitrate) addInfoRow(basicSec, "비트레이트", (Number(ex.bitrate) / 1000000).toFixed(2) + " Mbps");
+      if (m.plain_size) addInfoRow(basicSec, "용량", fmtInfoBytes(m.plain_size));
+      if (m.taken_at) addInfoRow(basicSec, "촬영 일시", fmtInfoDate(m.taken_at));
+      if (m.ingested_at || m.created_at) addInfoRow(basicSec, "등록 일시", fmtInfoDate(m.ingested_at || m.created_at));
+      if (m.tags && m.tags.length) addInfoRow(basicSec, "태그", m.tags.map(function (t) { return "#" + t; }).join(" "));
+
+      // 2. Camera / EXIF (GPS strictly plain text — NEVER auto-calls external map tiles/APIs)
+      var camLabel = [ex.camera_make, ex.camera_model].filter(Boolean).join(" ").trim();
+      var hasExif = !!(camLabel || ex.lens || ex.focal_length || ex.aperture || ex.shutter_speed || ex.iso || ex.gps_text);
+      if (hasExif) {
+        var exifSec = addInfoSection(infoBody, "카메라 · EXIF");
+        if (camLabel) addInfoRow(exifSec, "카메라", camLabel);
+        if (ex.lens) addInfoRow(exifSec, "렌즈", ex.lens);
+        if (ex.focal_length) addInfoRow(exifSec, "초점거리", ex.focal_length);
+        if (ex.aperture) addInfoRow(exifSec, "조리개", ex.aperture);
+        if (ex.shutter_speed) addInfoRow(exifSec, "셔터 속도", ex.shutter_speed);
+        if (ex.iso) addInfoRow(exifSec, "ISO", "ISO " + ex.iso);
+        if (ex.gps_text) addInfoRow(exifSec, "GPS 좌표", ex.gps_text);
+      }
+
+      // 3. Faces slot (ready for Milestone 2B People / Face recognition)
+      var facesSec = addInfoSection(infoBody, "인물");
+      var faces = (data && Array.isArray(data.faces)) ? data.faces : [];
+      if (faces.length) {
+        var faceWrap = document.createElement("div");
+        faceWrap.className = "ql-info-faces";
+        faces.forEach(function (f) {
+          var chip = document.createElement("span");
+          chip.className = "ql-info-face-chip";
+          chip.textContent = (f && f.name) ? String(f.name) : "이름 없음";
+          faceWrap.appendChild(chip);
+        });
+        facesSec.appendChild(faceWrap);
+      } else {
+        var emptyFace = document.createElement("p");
+        emptyFace.className = "ql-info-muted";
+        emptyFace.textContent = "인식된 인물 없음 · 인물 인식(v1.3.0 2B) 연결 준비 완료";
+        facesSec.appendChild(emptyFace);
+      }
+
+      // 4. Related media
+      var related = (data && Array.isArray(data.related)) ? data.related : [];
+      if (related.length) {
+        var relSec = addInfoSection(infoBody, "관련 미디어");
+        var relGrid = document.createElement("div");
+        relGrid.className = "ql-info-related-grid";
+        related.forEach(function (rel) {
+          var btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "ql-info-rel-card";
+          btn.title = rel.title || "";
+          if (rel.thumb_url) {
+            var img = document.createElement("img");
+            img.src = rel.thumb_url + (rel.thumb_rev ? ("?v=" + encodeURIComponent(rel.thumb_rev)) : "");
+            img.alt = rel.title || "";
+            img.loading = "lazy";
+            btn.appendChild(img);
+          }
+          var cap = document.createElement("span");
+          cap.className = "ql-info-rel-title";
+          cap.textContent = rel.title || "";
+          btn.appendChild(cap);
+          btn.addEventListener("click", function () {
+            closePopovers();
+            if (rel.media_kind === "photo" || String(rel.mime_type || "").indexOf("image/") === 0) {
+              openVaultPhoto(rel);
+            } else {
+              openVideo(rel);
+            }
+          });
+          relGrid.appendChild(btn);
+        });
+        relSec.appendChild(relGrid);
+      }
+    }
+
+    function openInfoDrawer() {
+      var target = currentMedia || currentPhotoMedia;
+      if (!target || !target.id || !infoDrawer) return;
+      exitFullscreenSafe();
+      var wasOpen = !infoDrawer.hidden;
+      closePopovers();
+      if (wasOpen) return;
+      if (drawerBackdrop) drawerBackdrop.hidden = false;
+      infoDrawer.hidden = false;
+      if (photoInfoBtn) photoInfoBtn.classList.add("active");
+      if (videoInfoBtn) videoInfoBtn.classList.add("active");
+      if (infoBody) {
+        infoBody.textContent = "";
+        var loading = document.createElement("p");
+        loading.className = "ql-info-muted";
+        loading.textContent = "정보 불러오는 중...";
+        infoBody.appendChild(loading);
+      }
+      var seq = ++infoReqSeq;
+      window.VP_API.getMediaInfo(target.id).then(function (res) {
+        if (seq !== infoReqSeq || infoDrawer.hidden) return;
+        renderInfoDrawer(res);
+      }).catch(function () {
+        if (seq !== infoReqSeq || infoDrawer.hidden) return;
+        renderInfoDrawer({ media: target, exif: {}, related: [], faces: [] });
+      });
+    }
+
     function openNotesDrawer() {
       if (!currentMedia) return;
       exitFullscreenSafe();
@@ -1808,6 +1978,9 @@
     }
 
     if (notesBtn) notesBtn.addEventListener("click", openNotesDrawer);
+    if (photoInfoBtn) photoInfoBtn.addEventListener("click", openInfoDrawer);
+    if (videoInfoBtn) videoInfoBtn.addEventListener("click", openInfoDrawer);
+    if (infoCloseBtn) infoCloseBtn.addEventListener("click", closePopovers);
     if (framesBtn) framesBtn.addEventListener("click", openFramesDrawer);
     if (drawerBackdrop) drawerBackdrop.addEventListener("click", closePopovers);
 
@@ -2393,9 +2566,14 @@
         if (e.key === "Escape") e.target.blur();
         return;
       }
+      if ((e.key === "i" || e.key === "I") && !e.ctrlKey && !e.metaKey && !e.altKey && (mode === "photo" || mode === "video")) {
+        e.preventDefault();
+        openInfoDrawer();
+        return;
+      }
       if (e.key === "Escape") {
         e.preventDefault();
-        if (!overflowMenu.hidden || !notesDrawer.hidden || !framesDrawer.hidden) {
+        if (!overflowMenu.hidden || !notesDrawer.hidden || !framesDrawer.hidden || (infoDrawer && !infoDrawer.hidden)) {
           closePopovers();
           return;
         }

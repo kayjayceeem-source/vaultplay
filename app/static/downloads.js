@@ -85,6 +85,19 @@
     var popPasteBtn = document.getElementById("quickDlPasteBtn");
     var popCol = document.getElementById("quickDlCollection");
     var popStartBtn = document.getElementById("quickDlStartBtn");
+    var popProbeBtn = document.getElementById("quickDlProbeBtn");
+    var popProbePanel = document.getElementById("quickDlProbePanel");
+    var popProbeTitle = document.getElementById("quickDlProbeTitle");
+    var popProbeList = document.getElementById("quickDlProbeList");
+    var popProbeSelectAll = document.getElementById("quickDlProbeSelectAll");
+    var popProbeSelectNone = document.getElementById("quickDlProbeSelectNone");
+    var popPresetsBar = document.getElementById("quickDlPresetsBar");
+    var popSavePresetToggle = document.getElementById("quickDlSavePresetToggle");
+    var popSavePresetRow = document.getElementById("quickDlSavePresetRow");
+    var popPresetNameInput = document.getElementById("quickDlPresetNameInput");
+    var popPresetSaveBtn = document.getElementById("quickDlPresetSaveBtn");
+    var probeItems = [];
+    var savedPresets = [];
     var popRecentWrap = document.getElementById("quickDlRecentWrap");
     var popRecentList = document.getElementById("quickDlRecentList");
     var navBadge = document.getElementById("downloadsNavBadge");
@@ -241,6 +254,186 @@
       });
     }
 
+
+    function fmtProbeDur(sec) {
+      var s = Math.max(0, Math.floor(Number(sec) || 0));
+      if (!s) return "";
+      var m = Math.floor(s / 60);
+      var r = s % 60;
+      return m + ":" + String(r).padStart(2, "0");
+    }
+
+    function clearProbePanel() {
+      probeItems = [];
+      if (popProbePanel) popProbePanel.hidden = true;
+      if (popProbeList) popProbeList.textContent = "";
+      if (popProbeTitle) popProbeTitle.textContent = "";
+    }
+
+    function syncProbeStartLabel() {
+      if (!popStartBtn) return;
+      if (popProbePanel && !popProbePanel.hidden && probeItems.length) {
+        var checked = popProbeList ? popProbeList.querySelectorAll('input[type="checkbox"]:checked').length : 0;
+        popStartBtn.textContent = checked > 0 ? ("선택한 " + checked + "개 받기") : "항목을 선택하세요";
+        popStartBtn.disabled = checked === 0;
+      } else {
+        popStartBtn.textContent = "다운로드 시작";
+        popStartBtn.disabled = false;
+      }
+    }
+
+    function renderProbeResult(data) {
+      if (!popProbePanel || !popProbeList || !popProbeTitle) return;
+      probeItems = (data && Array.isArray(data.items)) ? data.items : [];
+      if (!probeItems.length) {
+        clearProbePanel();
+        showToast("선택할 항목을 찾지 못했습니다.", true);
+        return;
+      }
+      popProbeTitle.textContent = (data.title || "미리보기") + " (" + probeItems.length + "개" + (data.truncated ? "+" : "") + ")";
+      popProbeList.textContent = "";
+      probeItems.forEach(function (it, idx) {
+        var row = document.createElement("label");
+        row.className = "quick-dl-probe-item";
+        var cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.checked = true;
+        cb.setAttribute("data-probe-idx", String(idx));
+        cb.addEventListener("change", syncProbeStartLabel);
+        var titleSpan = document.createElement("span");
+        titleSpan.className = "quick-dl-probe-item-title";
+        titleSpan.textContent = (idx + 1) + ". " + (it.title || it.url || "");
+        var durSpan = document.createElement("span");
+        durSpan.className = "quick-dl-probe-item-dur";
+        durSpan.textContent = fmtProbeDur(it.duration_sec);
+        row.appendChild(cb);
+        row.appendChild(titleSpan);
+        if (durSpan.textContent) row.appendChild(durSpan);
+        popProbeList.appendChild(row);
+      });
+      popProbePanel.hidden = false;
+      syncProbeStartLabel();
+      if (popEl && openPopBtn && window.VP_UI && window.VP_UI.positionPopover) {
+        window.VP_UI.positionPopover(popEl, openPopBtn.getBoundingClientRect(), { side: "bottom", align: "right", width: 420, maxHeight: 580 });
+      }
+    }
+
+    function runProbeFromPopover() {
+      var rawUrl = popUrl ? popUrl.value.trim() : "";
+      if (!rawUrl) {
+        showToast("미리보기할 링크를 입력해 주세요.", true);
+        if (popUrl) popUrl.focus();
+        return;
+      }
+      if (!window.VP_API || typeof window.VP_API.probeDownload !== "function") return;
+      if (popProbeBtn) {
+        popProbeBtn.disabled = true;
+        popProbeBtn.textContent = "확인 중...";
+      }
+      window.VP_API.probeDownload(rawUrl, 200)
+        .then(function (res) { renderProbeResult(res); })
+        .catch(function (err) { showToast((err && err.message) || "미리보기 실패", true); })
+        .finally(function () {
+          if (popProbeBtn) {
+            popProbeBtn.disabled = false;
+            popProbeBtn.textContent = "미리보기";
+          }
+        });
+    }
+
+    function renderSavedPresets() {
+      if (!popPresetsBar) return;
+      popPresetsBar.textContent = "";
+      if (!savedPresets.length) {
+        var empty = document.createElement("span");
+        empty.className = "quick-dl-saved-empty";
+        empty.textContent = "저장된 프리셋 없음";
+        popPresetsBar.appendChild(empty);
+        return;
+      }
+      savedPresets.forEach(function (pr) {
+        var chip = document.createElement("div");
+        chip.className = "quick-dl-saved-chip";
+        var applyBtn = document.createElement("button");
+        applyBtn.type = "button";
+        applyBtn.className = "quick-dl-saved-apply";
+        applyBtn.textContent = pr.name;
+        applyBtn.title = pr.preset + (pr.audio_only ? " (오디오)" : "");
+        applyBtn.addEventListener("click", function () {
+          popPreset = pr.preset || "best";
+          if (popEl) {
+            popEl.querySelectorAll(".quick-dl-preset").forEach(function (b) {
+              b.classList.toggle("active", b.getAttribute("data-dl-preset") === popPreset);
+            });
+          }
+          if (popCol && pr.collection_id) popCol.value = pr.collection_id;
+          showToast("프리셋 '" + pr.name + "' 적용됨");
+        });
+        var delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "quick-dl-saved-del";
+        delBtn.setAttribute("aria-label", pr.name + " 프리셋 삭제");
+        delBtn.textContent = "×";
+        delBtn.addEventListener("click", function (ev) {
+          ev.stopPropagation();
+          window.VP_API.deleteDownloadPreset(pr.id).then(function () {
+            savedPresets = savedPresets.filter(function (x) { return x.id !== pr.id; });
+            renderSavedPresets();
+            showToast("프리셋을 삭제했어요.");
+          }).catch(function (err) { showToast((err && err.message) || "삭제 실패", true); });
+        });
+        chip.appendChild(applyBtn);
+        chip.appendChild(delBtn);
+        popPresetsBar.appendChild(chip);
+      });
+    }
+
+    function loadSavedPresets() {
+      if (!window.VP_API || typeof window.VP_API.listDownloadPresets !== "function") return;
+      window.VP_API.listDownloadPresets().then(function (res) {
+        savedPresets = (res && res.presets) || [];
+        renderSavedPresets();
+      }).catch(function () {});
+    }
+
+    if (popProbeBtn) popProbeBtn.addEventListener("click", runProbeFromPopover);
+    if (popUrl) popUrl.addEventListener("input", function () { if (probeItems.length) { clearProbePanel(); syncProbeStartLabel(); } });
+    if (popProbeSelectAll) popProbeSelectAll.addEventListener("click", function () {
+      if (popProbeList) popProbeList.querySelectorAll('input[type="checkbox"]').forEach(function (cb) { cb.checked = true; });
+      syncProbeStartLabel();
+    });
+    if (popProbeSelectNone) popProbeSelectNone.addEventListener("click", function () {
+      if (popProbeList) popProbeList.querySelectorAll('input[type="checkbox"]').forEach(function (cb) { cb.checked = false; });
+      syncProbeStartLabel();
+    });
+    if (popSavePresetToggle && popSavePresetRow) {
+      popSavePresetToggle.addEventListener("click", function () {
+        popSavePresetRow.hidden = !popSavePresetRow.hidden;
+        if (!popSavePresetRow.hidden && popPresetNameInput) popPresetNameInput.focus();
+      });
+    }
+    if (popPresetSaveBtn) {
+      popPresetSaveBtn.addEventListener("click", function () {
+        var nm = popPresetNameInput ? popPresetNameInput.value.trim() : "";
+        if (!nm) { showToast("프리셋 이름을 입력해 주세요.", true); return; }
+        popPresetSaveBtn.disabled = true;
+        window.VP_API.createDownloadPreset({
+          name: nm,
+          preset: popPreset || "1080p",
+          audio_only: popPreset === "mp3" || popPreset === "audio_best",
+          collection_id: (popCol && popCol.value) ? popCol.value : null,
+        }).then(function (res) {
+          if (res && res.preset) savedPresets.unshift(res.preset);
+          if (popPresetNameInput) popPresetNameInput.value = "";
+          if (popSavePresetRow) popSavePresetRow.hidden = true;
+          renderSavedPresets();
+          showToast("프리셋 '" + nm + "' 저장됨");
+        }).catch(function (err) {
+          showToast((err && err.message) || "프리셋 저장 실패", true);
+        }).finally(function () { popPresetSaveBtn.disabled = false; });
+      });
+    }
+
     function closePopover() {
       popOpen = false;
       if (popEl) popEl.hidden = true;
@@ -252,8 +445,9 @@
       popEl.hidden = false;
       var rect = openPopBtn.getBoundingClientRect();
       if (window.VP_UI && window.VP_UI.positionPopover) {
-        window.VP_UI.positionPopover(popEl, rect, { side: "bottom", align: "right", width: 344, maxHeight: 520 });
+        window.VP_UI.positionPopover(popEl, rect, { side: "bottom", align: "right", width: 400, maxHeight: 560 });
       }
+      loadSavedPresets();
       renderQuickRecent();
       if (popUrl) setTimeout(function () { popUrl.focus(); }, 20);
     }
@@ -445,6 +639,39 @@
         if (popUrl) popUrl.focus();
         return;
       }
+      if (popProbePanel && !popProbePanel.hidden && probeItems.length && popProbeList) {
+        var selectedUrls = [];
+        popProbeList.querySelectorAll('input[type="checkbox"]:checked').forEach(function (cb) {
+          var idx = Number(cb.getAttribute("data-probe-idx"));
+          if (probeItems[idx] && probeItems[idx].url) selectedUrls.push(probeItems[idx].url);
+        });
+        if (!selectedUrls.length) {
+          showToast("다운로드할 항목을 1개 이상 선택해 주세요.", true);
+          return;
+        }
+        if (popStartBtn) popStartBtn.disabled = true;
+        window.VP_API.createDownloadBatch({
+          urls: selectedUrls,
+          preset: popPreset,
+          collection_id: (popCol && popCol.value) ? popCol.value : null,
+          audio_bitrate: "192k",
+          container: "auto",
+          allow_playlist: false,
+          smart_pacing: true,
+        }).then(function () {
+          if (popUrl) popUrl.value = "";
+          clearProbePanel();
+          syncProbeStartLabel();
+          showToast("선택한 " + selectedUrls.length + "개 다운로드를 시작했어요.");
+          closePopover();
+          refresh();
+        }).catch(function (err) {
+          showToast((err && err.message) || "다운로드 시작 실패", true);
+        }).finally(function () {
+          if (popStartBtn) popStartBtn.disabled = false;
+        });
+        return;
+      }
       var payload = {
         url: rawUrl,
         preset: popPreset,
@@ -521,6 +748,18 @@
       });
     }
     if (tabStartBtn) tabStartBtn.addEventListener("click", submitFromTab);
+
+    function pauseJob(id) {
+      return window.VP_API.pauseDownload(id)
+        .then(function () { showToast("다운로드를 일시정지했어요."); refresh(); })
+        .catch(function (err) { showToast((err && err.message) || "일시정지 실패", true); });
+    }
+
+    function resumeJob(id) {
+      return window.VP_API.resumeDownload(id)
+        .then(function () { showToast("다운로드를 재개했어요."); refresh(); })
+        .catch(function (err) { showToast((err && err.message) || "재개 실패", true); });
+    }
 
     function cancelJob(id) {
       return window.VP_API.cancelDownload(id)
@@ -606,7 +845,7 @@
           job.eta_text ? ("ETA " + job.eta_text) : "",
         ].filter(Boolean).join(" · ");
 
-        if (existing) {
+        if (existing && existing.getAttribute("data-job-status") === job.status) {
           var tEl = existing.querySelector(".dl-job-title");
           if (tEl) tEl.textContent = job.title || job.url;
           var mEl = existing.querySelector(".dl-job-meta");
@@ -617,7 +856,12 @@
         }
         var row = buildJobRow(job);
         row.setAttribute("data-active-job-id", job.id);
-        activeListEl.appendChild(row);
+        row.setAttribute("data-job-status", job.status || "");
+        if (existing && existing.parentNode === activeListEl) {
+          activeListEl.replaceChild(row, existing);
+        } else {
+          activeListEl.appendChild(row);
+        }
       });
 
       Array.prototype.slice.call(activeListEl.children).forEach(function (child) {
@@ -676,7 +920,23 @@
 
       var acts = document.createElement("div");
       acts.className = "dl-job-acts";
-      if (isActive(job.status)) {
+      if (job.status === "queued" || job.status === "downloading" || job.status === "sleeping") {
+        var pBtn = document.createElement("button");
+        pBtn.type = "button";
+        pBtn.className = "btn-ghost tiny dl-pause-btn";
+        pBtn.textContent = "일시정지";
+        pBtn.addEventListener("click", function () { pauseJob(job.id); });
+        acts.appendChild(pBtn);
+      }
+      if (job.status === "paused" || job.status === "sleeping") {
+        var resBtn = document.createElement("button");
+        resBtn.type = "button";
+        resBtn.className = "btn-accent tiny dl-resume-btn";
+        resBtn.textContent = "재개";
+        resBtn.addEventListener("click", function () { resumeJob(job.id); });
+        acts.appendChild(resBtn);
+      }
+      if (isActive(job.status) || job.status === "paused" || job.status === "sleeping") {
         var cBtn = document.createElement("button");
         cBtn.type = "button";
         cBtn.className = "btn-ghost tiny";

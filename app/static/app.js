@@ -92,6 +92,7 @@
     items: [],
     trashItems: [],
     collections: [],
+    cameras: [],
     activeCollection: null, // null | { id, name } | "__frames__"
     frames: [],
     user: null,
@@ -406,6 +407,8 @@
   }) : null;
 
   var filterDropdown = window.VP_FILTERS.create({
+    getCameras: function () { return state.cameras || []; },
+    getCollections: function () { return state.collections || []; },
     onApply: function (f) {
       state.filters = f;
       state.sort = f.sort || "newest";
@@ -1328,8 +1331,11 @@
     var empty = state.view === "collections" ? collectionsEmpty : libraryEmpty;
     viewCount.textContent = state.items.length + "개";
     if (empty) empty.hidden = state.items.length > 0;
+    var curSort = state.sort || (state.filters && state.filters.sort) || "newest";
+    var useDateGroup = state.view === "library" && (curSort === "newest" || curSort === "oldest");
     window.VP_VIEWS.renderMediaGrid(grid, state.items, {
       partial: !!opts.partial,
+      groupByDate: useDateGroup,
       selectedIds: state.selectedIds,
       onAnchorSelect: function (idx) { state.lastSelectedIdx = idx; },
       onToggleSelect: toggleSelect,
@@ -1469,6 +1475,15 @@
     if (f.orientations && f.orientations.length) params.orientations = f.orientations.join(",");
     if (f.qualities && f.qualities.length) params.qualities = f.qualities.join(",");
     if (f.states && f.states.length) params.states = f.states.join(",");
+    if (f.date_from) params.date_from = f.date_from;
+    if (f.date_to) params.date_to = f.date_to;
+    if (f.min_duration !== "" && f.min_duration !== undefined) params.min_duration = f.min_duration;
+    if (f.max_duration !== "" && f.max_duration !== undefined) params.max_duration = f.max_duration;
+    if (f.min_size_mb !== "" && f.min_size_mb !== undefined) params.min_size_mb = f.min_size_mb;
+    if (f.max_size_mb !== "" && f.max_size_mb !== undefined) params.max_size_mb = f.max_size_mb;
+    if (f.camera) params.camera = f.camera;
+    if (f.tag) params.tag = f.tag;
+    if (!opened && f.collection_id) params.collection_id = f.collection_id;
     var q = [state.search, state.keywordQuery].filter(Boolean).join(" ").trim();
     if (q) params.q = q;
     return params;
@@ -1751,7 +1766,15 @@
   }
 
   // ===== v0.2.6 SIDEBAR COLLECTIONS (folder-like list + file/folder drop targets) =====
+  function refreshMediaCameras() {
+    if (!window.VP_API || typeof window.VP_API.listMediaCameras !== "function") return;
+    window.VP_API.listMediaCameras().then(function (res) {
+      state.cameras = (res && res.cameras) || [];
+    }).catch(function () {});
+  }
+
   function refreshSidebarCollections() {
+    refreshMediaCameras();
     return window.VP_API.listCollections().then(function (res) {
       state.collections = res.items || [];
       renderSidebarCollections();

@@ -24,6 +24,7 @@ from .auth import utc_now_iso
 from .config import Settings
 from .crypto import VaultCryptoError, encrypt_file, encrypt_file_with_sha256, open_regular_nofollow
 from .db import db_conn
+from .media_metadata import extract_photo_exif, extract_video_metadata, format_camera_model
 from .quotas import serialized_quota_write
 
 logger = logging.getLogger("vaultplay.ingest")
@@ -672,6 +673,10 @@ def encrypt_and_register_video(
                 p.unlink(missing_ok=True)
             return dup_existing
 
+        v_meta = extract_video_metadata(src_path)
+        v_taken = v_meta.get("taken_at")
+        v_cam = format_camera_model(v_meta.get("camera_make", ""), v_meta.get("camera_model", ""))
+        v_exif_json = json.dumps(v_meta if v_meta else {"_probed": True}, ensure_ascii=False, separators=(",", ":"))
         raced_dup: str | None = None
         with serialized_quota_write(settings.db_path, owner_id, file_size) as con:
             # Re-check inside the per-user BEGIN IMMEDIATE section so concurrent identical
@@ -689,15 +694,15 @@ def encrypt_and_register_video(
                   "(id, owner_id, title, channel, description, duration_sec, width, height, "
                   " fps, codec, mime_type, plain_size, video_asset_id, thumb_asset_id, "
                   " preview_asset_id, source_name, source_sha256, parent_media_id, deleted_at, "
-                  " favorite, created_at, ingested_at, preview_summary) "
-                  "VALUES (?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, 0, ?, ?, ?)",
+                  " favorite, created_at, ingested_at, preview_summary, taken_at, exif_json, camera_model) "
+                  "VALUES (?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, 0, ?, ?, ?, ?, ?, ?)",
                   (
                       media_id, owner_id, title, channel,
                       probe.duration_sec, probe.width, probe.height,
                       probe.fps, probe.codec, mime_type, file_size,
                       video_asset_id, thumb_asset_id, preview_asset_id,
                       source_name, sha256_hex, done_at, done_at,
-                      1 if has_preview else 0,
+                      1 if has_preview else 0, v_taken, v_exif_json, v_cam,
                   ),
                 )
                 if job_id is not None:
@@ -788,19 +793,24 @@ def _encrypt_and_register_image(
                 if row is not None:
                     raced_dup = str(row["id"])
             if raced_dup is None:
+                p_meta = extract_photo_exif(src_path)
+                p_taken = p_meta.get("taken_at")
+                p_cam = format_camera_model(p_meta.get("camera_make", ""), p_meta.get("camera_model", ""))
+                p_exif_json = json.dumps(p_meta if p_meta else {"_probed": True}, ensure_ascii=False, separators=(",", ":"))
                 con.execute(
                   "INSERT INTO media_items "
                   "(id, owner_id, title, channel, description, duration_sec, width, height, "
                   " fps, codec, mime_type, plain_size, video_asset_id, thumb_asset_id, "
                   " preview_asset_id, source_name, source_sha256, parent_media_id, deleted_at, "
-                  " favorite, created_at, ingested_at, preview_summary) "
-                  "VALUES (?, ?, ?, ?, '', 0.0, ?, ?, 0.0, ?, ?, ?, ?, ?, '', ?, ?, NULL, NULL, 0, ?, ?, 0)",
+                  " favorite, created_at, ingested_at, preview_summary, taken_at, exif_json, camera_model) "
+                  "VALUES (?, ?, ?, ?, '', 0.0, ?, ?, 0.0, ?, ?, ?, ?, ?, '', ?, ?, NULL, NULL, 0, ?, ?, 0, ?, ?, ?)",
                   (
                       media_id, owner_id, title, channel,
                       probe.width, probe.height,
                       probe.codec, mime_type, file_size,
                       video_asset_id, thumb_asset_id,
                       source_name, sha256_hex, done_at, done_at,
+                      p_taken, p_exif_json, p_cam,
                   ),
                 )
                 if job_id is not None:

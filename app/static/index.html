@@ -300,6 +300,7 @@
         <section id="libraryView" class="tab-view">
           <div class="similar-result-banner" id="similarResultBanner" hidden><span class="similar-result-label" id="similarResultLabel">유사 영상 결과</span><button type="button" class="similar-result-clear" id="similarResultClearBtn" title="유사 영상 필터 해제">×</button></div>
           <div id="mediaGrid" class="media-grid"></div>
+          <aside id="timelineScrubber" class="timeline-scrubber" aria-label="날짜 타임라인 이동" hidden><div class="timeline-scrubber-track"></div><div class="timeline-scrubber-pill" hidden></div></aside>
           <div id="libraryEmpty" class="empty-state" hidden>
             <p class="empty-title">표시할 영상이 없습니다</p>
             <p class="empty-sub">영상을 업로드하거나 필터를 초기화해 보세요.</p>
@@ -702,6 +703,28 @@
         <div class="quick-dl-url-row">
           <input id="quickDlUrl" type="url" placeholder="https://..." autocomplete="off" />
           <button id="quickDlPasteBtn" type="button" class="btn-ghost tiny">붙여넣기</button>
+          <button id="quickDlProbeBtn" type="button" class="btn-ghost tiny" title="재생목록·항목 미리보기">미리보기</button>
+        </div>
+        <div id="quickDlProbePanel" class="quick-dl-probe-panel" hidden>
+          <div class="quick-dl-probe-head">
+            <span id="quickDlProbeTitle" class="quick-dl-probe-title"></span>
+            <div class="quick-dl-probe-acts">
+              <button id="quickDlProbeSelectAll" type="button" class="btn-ghost tiny">전체 선택</button>
+              <button id="quickDlProbeSelectNone" type="button" class="btn-ghost tiny">해제</button>
+            </div>
+          </div>
+          <div id="quickDlProbeList" class="quick-dl-probe-list"></div>
+        </div>
+        <div id="quickDlPresetsWrap" class="quick-dl-saved-wrap">
+          <div class="quick-dl-saved-head">
+            <span class="quick-dl-label">저장된 프리셋</span>
+            <button id="quickDlSavePresetToggle" type="button" class="btn-ghost tiny">+ 프리셋 저장</button>
+          </div>
+          <div id="quickDlPresetsBar" class="quick-dl-saved-bar"></div>
+          <div id="quickDlSavePresetRow" class="quick-dl-save-preset-row" hidden>
+            <input id="quickDlPresetNameInput" type="text" maxlength="60" placeholder="프리셋 이름 (예: 음악 MP3)" autocomplete="off" />
+            <button id="quickDlPresetSaveBtn" type="button" class="btn-accent tiny">저장</button>
+          </div>
         </div>
         <div class="quick-dl-label">형식</div>
         <div class="quick-dl-presets">
@@ -838,6 +861,9 @@
         </div>
 
         <div class="ql-top-right">
+          <button id="qlPhotoInfoBtn" type="button" class="glass-circle photo-view-only" title="파일 정보 (i)" aria-label="파일 정보">
+            <span class="ql-info-glyph" aria-hidden="true">i</span>
+          </button>
           <button id="qlPhotoEditBtn" type="button" class="glass-circle photo-view-only" hidden title="사진 편집" aria-label="사진 편집">
             <svg><use href="#i-edited"/></svg>
           </button>
@@ -1021,6 +1047,9 @@
             <button id="qlSimilarBtn" type="button" class="ql-ico" data-tip="유사 영상" aria-label="유사 영상">
               <svg><use href="#i-search"/></svg>
             </button>
+            <button id="qlVideoInfoBtn" type="button" class="ql-ico" data-tip="파일 정보 (i)" aria-label="파일 정보">
+              <span class="ql-info-glyph" aria-hidden="true">i</span>
+            </button>
             <button id="qlNotesBtn" type="button" class="ql-ico" data-tip="메모" aria-label="메모">
               <svg><use href="#i-note"/></svg>
             </button>
@@ -1165,6 +1194,15 @@
           </div>
         </form>
         <div id="qlNotesList" class="ql-notes-list"></div>
+      </aside>
+
+      <!-- Separate Slide-Over Drawer: MEDIA INFO (EXIF · Metadata · Faces slot · Related) -->
+      <aside id="qlInfoDrawer" class="ql-drawer ql-info-drawer" hidden aria-label="파일 정보">
+        <div class="ql-drawer-head">
+          <h2>파일 정보</h2>
+          <button id="qlInfoCloseBtn" type="button" class="icon-btn tiny" aria-label="닫기"><svg><use href="#i-x"/></svg></button>
+        </div>
+        <div id="qlInfoBody" class="ql-info-body"></div>
       </aside>
 
       <!-- Separate Slide-Over Drawer: FRAMES ONLY -->

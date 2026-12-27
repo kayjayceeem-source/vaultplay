@@ -39,6 +39,119 @@
     if (activePreviewVid === vid) activePreviewVid = null;
   }
 
+
+  function itemDateKey(item) {
+    var raw = (item && (item.taken_at || item.created_at || item.ingested_at)) || "";
+    var s = String(raw).trim();
+    var m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (m) return m[1] + "-" + m[2] + "-" + m[3];
+    return "0000-00-00";
+  }
+
+  function formatDateGroupLabel(dateKey) {
+    if (!dateKey || dateKey === "0000-00-00") return "날짜 없음";
+    var parts = dateKey.split("-");
+    var y = Number(parts[0]), mo = Number(parts[1]), d = Number(parts[2]);
+    if (!y || !mo || !d) return dateKey;
+    var now = new Date();
+    var todayKey = now.getFullYear() + "-" + String(now.getMonth() + 1).padStart(2, "0") + "-" + String(now.getDate()).padStart(2, "0");
+    var yest = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+    var yestKey = yest.getFullYear() + "-" + String(yest.getMonth() + 1).padStart(2, "0") + "-" + String(yest.getDate()).padStart(2, "0");
+    if (dateKey === todayKey) return "오늘 · " + mo + "월 " + d + "일";
+    if (dateKey === yestKey) return "어제 · " + mo + "월 " + d + "일";
+    return y + "년 " + mo + "월 " + d + "일";
+  }
+
+  function formatScrubberMonth(dateKey) {
+    if (!dateKey || dateKey === "0000-00-00") return "날짜 없음";
+    var parts = dateKey.split("-");
+    return parts[0] + "년 " + Number(parts[1]) + "월";
+  }
+
+  function syncTimelineScrubber(gridEl) {
+    var scrubber = document.getElementById("timelineScrubber");
+    if (!scrubber) return;
+    if (!gridEl || gridEl.id !== "mediaGrid") {
+      scrubber.hidden = true;
+      return;
+    }
+    var headers = Array.prototype.slice.call(gridEl.querySelectorAll(".media-date-header[data-date-key]"));
+    if (headers.length < 1) {
+      scrubber.hidden = true;
+      return;
+    }
+    scrubber.hidden = false;
+    var track = scrubber.querySelector(".timeline-scrubber-track");
+    var pill = scrubber.querySelector(".timeline-scrubber-pill");
+    if (!track || !pill) return;
+    track.textContent = "";
+
+    var stops = headers;
+    if (stops.length > 24) {
+      var sampled = [];
+      for (var s = 0; s < 24; s++) {
+        var idx = Math.min(stops.length - 1, Math.round((s / 23) * (stops.length - 1)));
+        sampled.push(stops[idx]);
+      }
+      stops = sampled;
+    }
+
+    stops.forEach(function (hdr, i) {
+      var key = hdr.getAttribute("data-date-key") || "";
+      var tick = document.createElement("button");
+      tick.type = "button";
+      tick.className = "timeline-scrubber-tick";
+      tick.setAttribute("data-date-key", key);
+      tick.setAttribute("aria-label", formatDateGroupLabel(key));
+      var pct = stops.length === 1 ? 50 : (i / (stops.length - 1)) * 100;
+      tick.style.top = pct.toFixed(2) + "%";
+      tick.addEventListener("pointerenter", function () {
+        pill.textContent = formatDateGroupLabel(key);
+        pill.style.top = pct.toFixed(2) + "%";
+        pill.hidden = false;
+      });
+      tick.addEventListener("click", function () {
+        hdr.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+      track.appendChild(tick);
+    });
+
+    if (!scrubber._bound) {
+      scrubber._bound = true;
+      var dragging = false;
+      function jumpAtClientY(clientY) {
+        var rect = track.getBoundingClientRect();
+        if (rect.height <= 0) return;
+        var ratio = Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
+        var curHeaders = Array.prototype.slice.call(document.querySelectorAll("#mediaGrid .media-date-header[data-date-key]"));
+        if (!curHeaders.length) return;
+        var idx = Math.min(curHeaders.length - 1, Math.round(ratio * (curHeaders.length - 1)));
+        var target = curHeaders[idx];
+        var k = target.getAttribute("data-date-key") || "";
+        pill.textContent = formatDateGroupLabel(k);
+        pill.style.top = (ratio * 100).toFixed(2) + "%";
+        pill.hidden = false;
+        target.scrollIntoView({ behavior: "auto", block: "start" });
+      }
+      track.addEventListener("pointerdown", function (ev) {
+        dragging = true;
+        try { track.setPointerCapture(ev.pointerId); } catch (_e) {}
+        jumpAtClientY(ev.clientY);
+      });
+      track.addEventListener("pointermove", function (ev) {
+        if (!dragging) return;
+        jumpAtClientY(ev.clientY);
+      });
+      track.addEventListener("pointerup", function () {
+        dragging = false;
+        setTimeout(function () { if (!dragging) pill.hidden = true; }, 450);
+      });
+      scrubber.addEventListener("pointerleave", function () {
+        if (!dragging) pill.hidden = true;
+      });
+    }
+  }
+
   var gridObservers = new WeakMap();
   var GRID_INITIAL_BATCH = 60;
   var GRID_NEXT_BATCH = 60;
@@ -47,6 +160,7 @@
     opts = opts || {};
     var selectedIds = opts.selectedIds || new Set();
     var isTrash = !!opts.isTrash;
+    var groupByDate = opts.groupByDate !== undefined ? !!opts.groupByDate : (!isTrash && gridEl && gridEl.id === "mediaGrid");
     var prevObs = gridObservers.get(gridEl);
     if (prevObs) {
       prevObs.disconnect();
@@ -312,6 +426,29 @@
       return card;
     }
 
+    var dateCounts = {};
+    if (groupByDate) {
+      for (var dc = 0; dc < list.length; dc++) {
+        var dk = itemDateKey(list[dc]);
+        dateCounts[dk] = (dateCounts[dk] || 0) + 1;
+      }
+    }
+    var lastDateKey = "";
+    function buildDateHeader(dk) {
+      var h = document.createElement("div");
+      h.className = "media-date-header";
+      h.setAttribute("data-date-key", dk);
+      var lbl = document.createElement("span");
+      lbl.className = "media-date-label";
+      lbl.textContent = formatDateGroupLabel(dk);
+      var cnt = document.createElement("span");
+      cnt.className = "media-date-count";
+      cnt.textContent = (dateCounts[dk] || 0) + "개";
+      h.appendChild(lbl);
+      h.appendChild(cnt);
+      return h;
+    }
+
     var rendered = 0;
     var sentinel = null;
 
@@ -329,14 +466,23 @@
       });
       var oldSent = gridEl.querySelector(".media-grid-sentinel");
       if (oldSent && oldSent.parentNode === gridEl) gridEl.removeChild(oldSent);
+      gridEl.querySelectorAll(".media-date-header").forEach(function (h) { if (h.parentNode === gridEl) gridEl.removeChild(h); });
 
       // Keep any live uploading placeholder cards pinned at the very top of the grid.
       var cursor = gridEl.firstChild;
       while (cursor && cursor.classList && cursor.classList.contains("kp-uploading-card")) {
         cursor = cursor.nextSibling;
       }
+      var partialLastDk = "";
       for (var q = 0; q < renderCount; q++) {
         var it = list[q];
+        if (groupByDate) {
+          var pdk = itemDateKey(it);
+          if (pdk !== partialLastDk) {
+            partialLastDk = pdk;
+            gridEl.insertBefore(buildDateHeader(pdk), cursor || null);
+          }
+        }
         var cardNode = existingMap.get(it.id);
         if (cardNode) {
           cardNode.setAttribute("data-index", String(q));
@@ -350,6 +496,7 @@
           cursor = cursor.nextSibling;
         }
       }
+      if (groupByDate) syncTimelineScrubber(gridEl);
       if (window.VP_GALLERY_ZOOM) window.VP_GALLERY_ZOOM.layoutGrid(gridEl);
       if (Math.abs(window.scrollY - savedScrollY) > 1) window.scrollTo(window.scrollX, savedScrollY);
       // Continue infinite scroll from the partial batch instead of stopping here.
@@ -363,6 +510,13 @@
       if (end <= rendered) return;
       var frag = document.createDocumentFragment();
       for (var i = rendered; i < end; i++) {
+        if (groupByDate) {
+          var dk = itemDateKey(list[i]);
+          if (dk !== lastDateKey) {
+            lastDateKey = dk;
+            frag.appendChild(buildDateHeader(dk));
+          }
+        }
         frag.appendChild(buildCard(list[i], i));
       }
       rendered = end;
@@ -382,6 +536,8 @@
       if (sentinel && rendered < list.length) {
         requestAnimationFrame(fillWhileSentinelNear);
       }
+      if (groupByDate) syncTimelineScrubber(gridEl);
+      else if (gridEl && gridEl.id === "mediaGrid") syncTimelineScrubber(null);
       if (window.VP_GALLERY_ZOOM) {
         requestAnimationFrame(function () { window.VP_GALLERY_ZOOM.layoutGrid(gridEl); });
       }

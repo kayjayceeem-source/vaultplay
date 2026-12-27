@@ -69,6 +69,7 @@
     var cols = clampCols(currentCols);
     grid.style.setProperty("--grid-cols", String(cols));
     grid.setAttribute("data-grid-cols", String(cols));
+    grid.classList.toggle("compact-clean", cols >= 6);
   }
 
   function layoutGrid(grid) {

@@ -61,25 +61,57 @@
   ];
 
   function emptyState() {
-    return { kinds: [], orientations: [], qualities: [], states: [], sort: "newest" };
+    return {
+      kinds: [],
+      orientations: [],
+      qualities: [],
+      states: [],
+      sort: "newest",
+      date_from: "",
+      date_to: "",
+      min_duration: "",
+      max_duration: "",
+      min_size_mb: "",
+      max_size_mb: "",
+      camera: "",
+      collection_id: "",
+      tag: "",
+    };
   }
 
   function cloneState(s) {
+    s = s || {};
     return {
       kinds: (s.kinds || []).slice(),
       orientations: (s.orientations || []).slice(),
       qualities: (s.qualities || []).slice(),
       states: (s.states || []).slice(),
       sort: s.sort || "newest",
+      date_from: s.date_from || "",
+      date_to: s.date_to || "",
+      min_duration: s.min_duration || "",
+      max_duration: s.max_duration || "",
+      min_size_mb: s.min_size_mb || "",
+      max_size_mb: s.max_size_mb || "",
+      camera: s.camera || "",
+      collection_id: s.collection_id || "",
+      tag: s.tag || "",
     };
   }
 
   function countActive(s) {
+    s = s || {};
     var n = (s.kinds ? s.kinds.length : 0)
       + (s.orientations ? s.orientations.length : 0)
       + (s.qualities ? s.qualities.length : 0)
       + (s.states ? s.states.length : 0);
     if (s.sort && s.sort !== "newest") n += 1;
+    if (s.date_from || s.date_to) n += 1;
+    if (s.min_duration || s.max_duration) n += 1;
+    if (s.min_size_mb || s.max_size_mb) n += 1;
+    if (s.camera) n += 1;
+    if (s.collection_id) n += 1;
+    if (s.tag) n += 1;
     return n;
   }
 
@@ -151,12 +183,117 @@
         sec.appendChild(row);
         bodyEl.appendChild(sec);
       });
+
+      // v1.3.0 M2A: Advanced Search Filters (date range, camera, collection, tag, duration/size)
+      var advSec = document.createElement("div");
+      advSec.className = "flt-group flt-adv-group";
+      var advTitle = document.createElement("div");
+      advTitle.className = "flt-group-label";
+      advTitle.textContent = "날짜 · 카메라 · 세부 조건";
+      advSec.appendChild(advTitle);
+
+      var dateRow = document.createElement("div");
+      dateRow.className = "flt-range-row";
+      var dfIn = document.createElement("input");
+      dfIn.type = "date";
+      dfIn.className = "flt-input";
+      dfIn.id = "fltDateFrom";
+      dfIn.setAttribute("aria-label", "시작 날짜");
+      dfIn.value = draft.date_from || "";
+      dfIn.addEventListener("change", function () { draft.date_from = dfIn.value; });
+      var dash = document.createElement("span");
+      dash.className = "flt-range-sep";
+      dash.textContent = "~";
+      var dtIn = document.createElement("input");
+      dtIn.type = "date";
+      dtIn.className = "flt-input";
+      dtIn.id = "fltDateTo";
+      dtIn.setAttribute("aria-label", "종료 날짜");
+      dtIn.value = draft.date_to || "";
+      dtIn.addEventListener("change", function () { draft.date_to = dtIn.value; });
+      dateRow.appendChild(dfIn);
+      dateRow.appendChild(dash);
+      dateRow.appendChild(dtIn);
+      advSec.appendChild(dateRow);
+
+      var metaRow = document.createElement("div");
+      metaRow.className = "flt-range-row";
+      var camSel = document.createElement("select");
+      camSel.className = "flt-input";
+      camSel.id = "fltCameraSelect";
+      camSel.setAttribute("aria-label", "카메라 필터");
+      var camDef = document.createElement("option");
+      camDef.value = "";
+      camDef.textContent = "모든 카메라";
+      camSel.appendChild(camDef);
+      var cams = (typeof opts.getCameras === "function" ? opts.getCameras() : []) || [];
+      cams.forEach(function (c) {
+        var o = document.createElement("option");
+        o.value = c;
+        o.textContent = c;
+        if (draft.camera === c) o.selected = true;
+        camSel.appendChild(o);
+      });
+      if (draft.camera && cams.indexOf(draft.camera) === -1) {
+        var extraCam = document.createElement("option");
+        extraCam.value = draft.camera;
+        extraCam.textContent = draft.camera;
+        extraCam.selected = true;
+        camSel.appendChild(extraCam);
+      }
+      camSel.addEventListener("change", function () { draft.camera = camSel.value; });
+      metaRow.appendChild(camSel);
+
+      var colSel = document.createElement("select");
+      colSel.className = "flt-input";
+      colSel.id = "fltCollectionSelect";
+      colSel.setAttribute("aria-label", "컬렉션 필터");
+      var colDef = document.createElement("option");
+      colDef.value = "";
+      colDef.textContent = "모든 컬렉션";
+      colSel.appendChild(colDef);
+      var cols = (typeof opts.getCollections === "function" ? opts.getCollections() : []) || [];
+      cols.forEach(function (col) {
+        var o = document.createElement("option");
+        o.value = col.id;
+        o.textContent = col.name || "";
+        if (draft.collection_id === col.id) o.selected = true;
+        colSel.appendChild(o);
+      });
+      colSel.addEventListener("change", function () { draft.collection_id = colSel.value; });
+      metaRow.appendChild(colSel);
+      advSec.appendChild(metaRow);
+
+      var tagRow = document.createElement("div");
+      tagRow.className = "flt-range-row";
+      var tagIn = document.createElement("input");
+      tagIn.type = "text";
+      tagIn.className = "flt-input";
+      tagIn.id = "fltTagInput";
+      tagIn.placeholder = "태그 (예: travel)";
+      tagIn.maxLength = 40;
+      tagIn.value = draft.tag || "";
+      tagIn.addEventListener("input", function () { draft.tag = tagIn.value.trim(); });
+      var minSizeIn = document.createElement("input");
+      minSizeIn.type = "number";
+      minSizeIn.min = "0";
+      minSizeIn.step = "1";
+      minSizeIn.className = "flt-input";
+      minSizeIn.id = "fltMinSizeMb";
+      minSizeIn.placeholder = "최소 용량(MB)";
+      minSizeIn.value = draft.min_size_mb || "";
+      minSizeIn.addEventListener("input", function () { draft.min_size_mb = minSizeIn.value; });
+      tagRow.appendChild(tagIn);
+      tagRow.appendChild(minSizeIn);
+      advSec.appendChild(tagRow);
+
+      bodyEl.appendChild(advSec);
     }
 
     function positionPopover() {
       if (!popoverEl || !triggerBtn) return;
       if (window.VP_UI && window.VP_UI.positionPopover) {
-        window.VP_UI.positionPopover(popoverEl, triggerBtn.getBoundingClientRect(), { width: 340, maxHeight: 460 });
+        window.VP_UI.positionPopover(popoverEl, triggerBtn.getBoundingClientRect(), { width: 380, maxHeight: 540 });
       }
     }
 

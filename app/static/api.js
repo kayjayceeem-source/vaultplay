@@ -201,6 +201,12 @@
     listSimilarMedia: function (id, limit) {
       return request("/api/media/" + encodeURIComponent(id) + "/similar" + qs({ limit: limit || 12 }));
     },
+    getMediaInfo: function (id) {
+      return request("/api/media/" + encodeURIComponent(id) + "/info");
+    },
+    listMediaCameras: function () {
+      return request("/api/media/cameras");
+    },
     getMedia: function (id) {
       return request("/api/media/" + encodeURIComponent(id));
     },
@@ -424,6 +430,27 @@
     },
     deleteDownloadCookies: function () {
       return request("/api/downloads/cookies", { method: "DELETE" });
+    },
+    probeDownload: function (url, maxItems) {
+      return request("/api/downloads/probe", {
+        method: "POST",
+        body: { url: url, max_items: maxItems || 200 },
+      });
+    },
+    listDownloadPresets: function () {
+      return request("/api/downloads/presets");
+    },
+    createDownloadPreset: function (payload) {
+      return request("/api/downloads/presets", { method: "POST", body: payload });
+    },
+    deleteDownloadPreset: function (id) {
+      return request("/api/downloads/presets/" + encodeURIComponent(id), { method: "DELETE" });
+    },
+    pauseDownload: function (id) {
+      return request("/api/downloads/" + encodeURIComponent(id) + "/pause", { method: "POST" });
+    },
+    resumeDownload: function (id) {
+      return request("/api/downloads/" + encodeURIComponent(id) + "/resume", { method: "POST" });
     },
     cancelDownload: function (id) {
       return request("/api/downloads/" + encodeURIComponent(id) + "/cancel", { method: "POST" });

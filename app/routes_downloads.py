@@ -11,7 +11,12 @@ from typing import Any, Optional
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
 from pydantic import BaseModel, Field, ValidationError
 
+import uuid
 from .auth import AuthenticatedUser, require_user
+from .db import db_conn
+from .auth import utc_now_iso
+from .download_probe import PROBE_MAX_ITEMS_HARD_CAP, probe_download_url
+from .downloader_options import normalize_options
 from .config import make_private_tempdir
 from .downloader_options import (
     MAX_COOKIE_BYTES,
@@ -306,6 +311,213 @@ def remove_cookies(
     deleted = delete_user_cookies(request.app.state.settings, user.id)
     response.headers.update(NO_STORE_HEADERS)
     return {"ok": True, "deleted": deleted, "has_cookies": False}
+
+
+
+
+MAX_PRESETS_PER_USER = 30
+MAX_PRESET_OPTIONS_BYTES = 4096
+
+
+class DownloadProbeRequest(BaseModel):
+    url: str = Field(min_length=4, max_length=2048)
+    max_items: int = Field(default=200, ge=1, le=PROBE_MAX_ITEMS_HARD_CAP)
+
+
+class DownloadPresetCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+    preset: str = Field(default="best", pattern=_PRESET_PATTERN)
+    audio_only: bool = False
+    collection_id: Optional[str] = Field(default=None, max_length=128)
+    audio_bitrate: str = Field(default="192k", pattern="^(320k|256k|192k|128k)$")
+    container: str = Field(default="auto", pattern="^(auto|mp4|mkv|webm)$")
+    video_codec: str = Field(default="auto", pattern="^(auto|h264|vp9|av1)$")
+    filename_prefix: str = Field(default="", max_length=255)
+    embed_subs: bool = False
+    sub_langs: str = Field(default="ko,en", max_length=64)
+    embed_metadata: bool = True
+    sponsorblock: str = Field(default="none", pattern="^(none|sponsor|all)$")
+    use_cookies: bool = False
+    smart_pacing: bool = True
+    extra_flags: str = Field(default="", max_length=512)
+
+
+@router.post("/probe")
+async def probe_download(
+    payload: DownloadProbeRequest,
+    request: Request,
+    response: Response,
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict:
+    worker = request.app.state.download_worker
+    resolver = getattr(worker, "_url_resolver", None)
+    cmd_builder = getattr(request.app.state, "download_probe_cmd_builder", None)
+    result = await asyncio.to_thread(
+        probe_download_url,
+        request.app.state.settings,
+        user.id,
+        payload.url,
+        max_items=payload.max_items,
+        url_resolver=resolver,
+        cmd_builder=cmd_builder,
+    )
+    response.headers.update(NO_STORE_HEADERS)
+    return result
+
+
+@router.get("/presets")
+def list_download_presets(
+    request: Request,
+    response: Response,
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict:
+    with db_conn(request.app.state.settings.db_path) as con:
+        rows = con.execute(
+            "SELECT id, name, preset, audio_only, collection_id, options_json, created_at, updated_at "
+            "FROM download_presets WHERE owner_id = ? ORDER BY created_at DESC, id DESC",
+            (user.id,),
+        ).fetchall()
+    items = []
+    for r in rows:
+        try:
+            opts = json.loads(r["options_json"] or "{}")
+        except (ValueError, TypeError):
+            opts = {}
+        items.append({
+            "id": str(r["id"]),
+            "name": str(r["name"]),
+            "preset": str(r["preset"]),
+            "audio_only": bool(r["audio_only"]),
+            "collection_id": r["collection_id"],
+            "options": opts,
+            "created_at": str(r["created_at"]),
+            "updated_at": str(r["updated_at"]),
+        })
+    response.headers.update(NO_STORE_HEADERS)
+    return {"presets": items, "total": len(items)}
+
+
+@router.post("/presets", status_code=201)
+def create_download_preset(
+    payload: DownloadPresetCreateRequest,
+    request: Request,
+    response: Response,
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict:
+    clean_name = payload.name.strip()
+    if not clean_name:
+        raise HTTPException(status_code=422, detail="프리셋 이름을 입력해 주세요.")
+    eff_preset = "mp3" if (payload.audio_only and payload.preset not in ("mp3", "audio_best")) else payload.preset
+    raw_opts = {
+        "audio_bitrate": payload.audio_bitrate,
+        "container": payload.container,
+        "video_codec": payload.video_codec,
+        "filename_prefix": payload.filename_prefix,
+        "embed_subs": payload.embed_subs,
+        "sub_langs": payload.sub_langs,
+        "embed_metadata": payload.embed_metadata,
+        "sponsorblock": payload.sponsorblock,
+        "use_cookies": payload.use_cookies,
+        "smart_pacing": payload.smart_pacing,
+        "extra_flags": payload.extra_flags,
+    }
+    try:
+        normalized = normalize_options(eff_preset, raw_opts)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    opts_json = json.dumps(normalized, ensure_ascii=False, separators=(",", ":"))
+    if len(opts_json.encode("utf-8")) > MAX_PRESET_OPTIONS_BYTES:
+        raise HTTPException(status_code=422, detail="프리셋 옵션 크기가 너무 큽니다.")
+
+    now = utc_now_iso()
+    pid = uuid.uuid4().hex
+    with db_conn(request.app.state.settings.db_path) as con:
+        con.execute("BEGIN IMMEDIATE")
+        cnt = int(
+            con.execute(
+                "SELECT COUNT(*) FROM download_presets WHERE owner_id = ?",
+                (user.id,),
+            ).fetchone()[0]
+        )
+        if cnt >= MAX_PRESETS_PER_USER:
+            raise HTTPException(
+                status_code=409,
+                detail=f"프리셋은 최대 {MAX_PRESETS_PER_USER}개까지 저장할 수 있습니다.",
+            )
+        dup = con.execute(
+            "SELECT 1 FROM download_presets WHERE owner_id = ? AND LOWER(name) = LOWER(?)",
+            (user.id, clean_name),
+        ).fetchone()
+        if dup is not None:
+            raise HTTPException(status_code=409, detail="같은 이름의 프리셋이 이미 있습니다.")
+        col_id = payload.collection_id or None
+        if col_id is not None:
+            col_ok = con.execute(
+                "SELECT 1 FROM collections WHERE id = ? AND owner_id = ?",
+                (col_id, user.id),
+            ).fetchone()
+            if col_ok is None:
+                raise HTTPException(status_code=404, detail="대상 컬렉션을 찾을 수 없습니다.")
+        con.execute(
+            "INSERT INTO download_presets (id, owner_id, name, preset, audio_only, collection_id, options_json, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (pid, user.id, clean_name, eff_preset, 1 if payload.audio_only else 0, col_id, opts_json, now, now),
+        )
+
+    response.headers.update(NO_STORE_HEADERS)
+    return {
+        "preset": {
+            "id": pid,
+            "name": clean_name,
+            "preset": eff_preset,
+            "audio_only": bool(payload.audio_only),
+            "collection_id": col_id,
+            "options": normalized,
+            "created_at": now,
+            "updated_at": now,
+        }
+    }
+
+
+@router.delete("/presets/{preset_id}", status_code=204)
+def delete_download_preset(
+    preset_id: str,
+    request: Request,
+    user: AuthenticatedUser = Depends(require_user),
+) -> Response:
+    with db_conn(request.app.state.settings.db_path) as con:
+        cur = con.execute(
+            "DELETE FROM download_presets WHERE id = ? AND owner_id = ?",
+            (preset_id, user.id),
+        )
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="프리셋을 찾을 수 없습니다.")
+    return Response(status_code=204, headers=NO_STORE_HEADERS)
+
+
+@router.post("/{job_id}/pause")
+def pause_download_job(
+    job_id: str,
+    request: Request,
+    response: Response,
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict:
+    job = request.app.state.download_worker.pause_job(user.id, job_id)
+    response.headers.update(NO_STORE_HEADERS)
+    return {"job": job}
+
+
+@router.post("/{job_id}/resume")
+def resume_download_job(
+    job_id: str,
+    request: Request,
+    response: Response,
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict:
+    job = request.app.state.download_worker.resume_job(user.id, job_id)
+    response.headers.update(NO_STORE_HEADERS)
+    return {"job": job}
 
 
 @router.post("/{job_id}/cancel")
