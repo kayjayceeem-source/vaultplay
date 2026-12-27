@@ -659,7 +659,8 @@ def promote_frame_to_library(
             "(lm.id IS NOT NULL AND lm.deleted_at IS NULL) AS library_alive "
             "FROM video_frames vf JOIN media_items m ON m.id = vf.media_id "
             "LEFT JOIN media_items lm ON lm.id = vf.library_media_id AND lm.owner_id = vf.owner_id "
-            "WHERE vf.id = ? AND vf.owner_id = ? AND m.owner_id = ?",
+            "WHERE vf.id = ? AND vf.owner_id = ? AND m.owner_id = ? "
+            "AND vf.kind = 'frame' AND m.deleted_at IS NULL",
             (frame_id, user.id, user.id),
         ).fetchone()
         linked = _linked_library_id(row) if row is not None else None

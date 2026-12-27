@@ -619,3 +619,166 @@ def test_promote_legacy_frame_owner_scoped_and_quota(vp_env, tmp_path: Path) -> 
     assert client.get(f"/api/media/{new_lib}/stream").status_code == 200
     frames = client.get("/api/frames").json()["items"]
     assert [f for f in frames if f["id"] == fid][0]["library_media_id"] == new_lib
+
+
+# ---------------------------------------------------------------- review fixes: L1 / I2 / I3
+
+def _mk_project(client, h, title: str, mid: str) -> str:
+    st = _state(mid)
+    st["title"] = title
+    r = client.post("/api/v1/studio/projects/from-state", json={"state": st}, headers=h)
+    assert r.status_code == 201, r.text
+    return r.json()["id"]
+
+
+def _projects(client) -> dict:
+    return {it["id"]: it for it in client.get("/api/v1/studio/projects").json()["items"]}
+
+
+def test_l1_late_save_with_deleted_project_id_does_not_resurrect(vp_env) -> None:
+    client = vp_env["client"]
+    h = {"X-CSRF-Token": login_client(client)}
+    pid = _mk_project(client, h, "삭제될 프로젝트", "m1")
+    assert client.delete(f"/api/v1/studio/projects/{pid}", headers=h).status_code == 200
+    assert _projects(client) == {}
+    late = {"title": "삭제될 프로젝트", "clips": [{"media_id": "m1", "in_sec": 0, "out_sec": 2}]}
+    r = client.put("/api/v1/studio/draft", json={"draft": late, "project_id": pid}, headers=h)
+    assert r.status_code == 404, r.text
+    assert _projects(client) == {}
+    # Same via query param.
+    r = client.put(f"/api/v1/studio/draft?project_id={pid}", json={"draft": late}, headers=h)
+    assert r.status_code == 404, r.text
+    assert _projects(client) == {}
+    client.get("/api/v1/studio/draft")
+    assert _projects(client) == {}
+
+
+def test_l1_late_save_does_not_overwrite_remaining_project(vp_env) -> None:
+    client = vp_env["client"]
+    h = {"X-CSRF-Token": login_client(client)}
+    a = _mk_project(client, h, "프로젝트 A", "mA")
+    b = _mk_project(client, h, "프로젝트 B", "mB")  # B becomes active
+    assert client.delete(f"/api/v1/studio/projects/{b}", headers=h).status_code == 200
+    before = client.get(f"/api/v1/studio/projects/{a}").json()
+    late = {"title": "프로젝트 B", "clips": [{"media_id": "mB", "in_sec": 0, "out_sec": 2}]}
+    r = client.put("/api/v1/studio/draft", json={"draft": late, "project_id": b}, headers=h)
+    assert r.status_code == 404, r.text
+    items = _projects(client)
+    assert set(items) == {a}
+    after = client.get(f"/api/v1/studio/projects/{a}").json()
+    assert after["state"] == before["state"]
+    assert after["title"] == before["title"]
+
+
+def test_l1_named_save_targets_its_own_project_and_legacy_still_works(vp_env) -> None:
+    client = vp_env["client"]
+    h = {"X-CSRF-Token": login_client(client)}
+    a = _mk_project(client, h, "프로젝트 A", "mA")
+    b = _mk_project(client, h, "프로젝트 B", "mB")  # active
+    # A save naming the non-active project A updates A, not the active B.
+    r = client.put("/api/v1/studio/draft", json={"draft": {"title": "A 수정", "clips": []}, "project_id": a}, headers=h)
+    assert r.status_code == 200 and r.json()["project_id"] == a, r.text
+    assert client.get(f"/api/v1/studio/projects/{a}").json()["title"] == "A 수정"
+    assert client.get(f"/api/v1/studio/projects/{b}").json()["title"] == "프로젝트 B"
+    # Backward compatible: no project_id -> active project.
+    r = client.put("/api/v1/studio/draft", json={"draft": {"title": "B 수정", "clips": []}}, headers=h)
+    assert r.status_code == 200 and r.json()["project_id"] == b, r.text
+    assert client.get(f"/api/v1/studio/projects/{b}").json()["title"] == "B 수정"
+    # Another user's project id is treated as gone.
+    create_user(vp_env["settings"].db_path, "carol", "CarolPass123!", is_admin=False)
+    ch = {"X-CSRF-Token": login_client(client, "carol", "CarolPass123!")}
+    assert client.put("/api/v1/studio/draft", json={"draft": {"clips": []}, "project_id": a}, headers=ch).status_code == 404
+
+
+def test_l1_studio_js_settles_saves_before_delete_and_sends_project_id() -> None:
+    js = (ROOT / "app/static/studio.js").read_text()
+    assert js.count("settleSavesBeforeDelete().then(") == 2
+    assert "saveStudioDraft(snapshot, sendId)" in js
+    api = (ROOT / "app/static/api.js").read_text()
+    assert "body.project_id = String(projectId)" in api
+
+
+def _seed_video(vp_env, tmp_path: Path) -> str:
+    import hashlib
+    from app.ingest import encrypt_and_register_video
+    from tests.conftest import make_synthetic_video
+
+    src = make_synthetic_video(tmp_path / "clip.mp4", duration_sec=4)
+    return encrypt_and_register_video(
+        settings=vp_env["settings"], master_key=vp_env["master_key"], owner_id=vp_env["user_id"],
+        src_path=src, source_name=src.name, file_size=src.stat().st_size,
+        sha256_hex=hashlib.sha256(src.read_bytes()).hexdigest(),
+    )
+
+
+def test_i2_promote_rejects_contact_sheet_and_trashed_parent(vp_env, tmp_path: Path) -> None:
+    from app.db import db_conn
+
+    client = vp_env["client"]
+    h = {"X-CSRF-Token": login_client(client)}
+    mid = _seed_video(vp_env, tmp_path)
+    db_path = vp_env["settings"].db_path
+
+    sheet = client.post(f"/api/videos/{mid}/frames/contact-sheet", json={}, headers=h)
+    assert sheet.status_code == 201, sheet.text
+    sid = sheet.json()["id"]
+    assert client.post(f"/api/videos/frames/{sid}/promote", json={}, headers=h).status_code == 404
+
+    made = client.post(f"/api/videos/{mid}/frames/extract", json={"at_sec": 1.0}, headers=h).json()
+    fid, lib = made["id"], made["library_media_id"]
+    with db_conn(db_path) as con:
+        con.execute("UPDATE video_frames SET library_media_id = NULL WHERE id = ?", (fid,))
+        con.execute("DELETE FROM media_items WHERE id = ?", (lib,))
+        con.execute("UPDATE media_items SET deleted_at = '2026-12-27T00:00:00Z' WHERE id = ?", (mid,))
+    assert client.post(f"/api/videos/frames/{fid}/promote", json={}, headers=h).status_code == 404
+    with db_conn(db_path) as con:
+        assert con.execute("SELECT library_media_id FROM video_frames WHERE id = ?", (fid,)).fetchone()[0] is None
+        con.execute("UPDATE media_items SET deleted_at = NULL WHERE id = ?", (mid,))
+    # Restored parent: the legacy frame promotes normally again.
+    ok = client.post(f"/api/videos/frames/{fid}/promote", json={}, headers=h)
+    assert ok.status_code == 200 and ok.json()["promoted"] is True, ok.text
+
+
+def test_i3_subtitle_migration_clamps_to_30_overlays(tmp_path: Path) -> None:
+    import json
+    import shutil
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not installed")
+    js = (ROOT / "app/static/studio.js").read_text()
+
+    def grab(name: str) -> str:
+        start = js.index(f"function {name}(")
+        depth = 0
+        for i in range(js.index("{", start), len(js)):
+            depth += {"{": 1, "}": -1}.get(js[i], 0)
+            if depth == 0:
+                return js[start:i + 1]
+        raise AssertionError(name)
+
+    harness = (
+        "function clipDuration(c) { return Math.max(0.1, (c.out_sec || 1) - (c.in_sec || 0)); }\n"
+        + "var MAX_STUDIO_OVERLAYS = 30;\n"
+        + grab("computeTimelineLayoutFor") + "\n" + grab("migrateClipSubtitlesToOverlays") + "\n"
+        + """
+function mk(nClips, nExisting) {
+  var p = { clips: [], overlays: [] };
+  for (var i = 0; i < nExisting; i++) p.overlays.push({ uid: "e" + i, kind: "text", text: "x" });
+  for (var j = 0; j < nClips; j++) p.clips.push({ media_id: "m", in_sec: 0, out_sec: 2, subtitle: { text: "s" + j } });
+  return p;
+}
+var a = mk(40, 0); migrateClipSubtitlesToOverlays(a);
+var b = mk(28, 5); migrateClipSubtitlesToOverlays(b);
+var c = mk(10, 0); migrateClipSubtitlesToOverlays(c);
+function left(p) { return p.clips.filter(function (x) { return x.subtitle; }).length; }
+console.log(JSON.stringify({ a: [a.overlays.length, left(a)], b: [b.overlays.length, left(b)], c: [c.overlays.length, left(c)] }));
+"""
+    )
+    f = tmp_path / "mig.js"
+    f.write_text(harness)
+    out = json.loads(subprocess.check_output([node, str(f)], text=True))
+    assert out["a"] == [30, 10]
+    assert out["b"] == [30, 3]
+    assert out["c"] == [10, 0]
+

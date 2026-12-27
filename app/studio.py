@@ -1052,12 +1052,18 @@ def get_user_draft(db_path: Path, owner_id: int) -> Optional[dict[str, Any]]:
     return get_active_draft(db_path, owner_id)
 
 
-def save_user_draft(db_path: Path, owner_id: int, draft: dict[str, Any]) -> dict[str, Any]:
-    """Legacy draft write: auto-saves into the user's active Studio project."""
+def save_user_draft(
+    db_path: Path, owner_id: int, draft: dict[str, Any], project_id: Optional[str] = None
+) -> dict[str, Any]:
+    """Legacy draft write: auto-saves into the user's active Studio project.
+
+    When ``project_id`` is given, saves into that project and raises ProjectGone
+    if it was deleted (see studio_projects.save_active_draft).
+    """
     from .studio_projects import save_active_draft
 
     try:
-        return save_active_draft(db_path, owner_id, draft)
+        return save_active_draft(db_path, owner_id, draft, project_id)
     except ProjectPayloadTooLarge as exc:
         raise ValueError(str(exc)) from exc
     except InvalidProjectState as exc:

@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Any, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -13,6 +13,7 @@ from .db import db_conn
 from .naming import build_content_disposition
 from .quotas import enforce_user_quota
 from .routes_media import NO_STORE_HEADERS
+from .studio_projects import ProjectGone
 from .studio import (
     ClipCrop,
     CutRange,
@@ -57,6 +58,8 @@ class StudioDraftPayload(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
 
     draft: dict[str, Any]
+    # v1.2.1.3 L1: which project this auto-save belongs to (optional for old clients).
+    project_id: Optional[str] = Field(default=None, min_length=1, max_length=64)
 
 
 @router.post("/api/v1/studio/render", status_code=202)
@@ -165,9 +168,13 @@ def write_studio_draft(
     request: Request,
     response: Response,
     user: AuthenticatedUser = Depends(require_user),
+    project_id: Optional[str] = Query(default=None, min_length=1, max_length=64),
 ) -> dict[str, Any]:
+    target = payload.project_id or project_id
     try:
-        res = save_user_draft(request.app.state.settings.db_path, user.id, payload.draft)
+        res = save_user_draft(request.app.state.settings.db_path, user.id, payload.draft, target)
+    except ProjectGone as exc:
+        raise HTTPException(status_code=404, detail="편집 프로젝트를 찾을 수 없습니다.") from exc
     except InvalidProjectState as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except ValueError as exc:

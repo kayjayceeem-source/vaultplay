@@ -193,10 +193,23 @@ def get_active_draft(db_path: Path, user_id: int) -> Optional[dict[str, Any]]:
         }
 
 
-def save_active_draft(db_path: Path, user_id: int, state: dict[str, Any]) -> dict[str, Any]:
+class ProjectGone(LookupError):
+    """A save named a project_id that no longer exists for this user (e.g. deleted)."""
+
+
+def save_active_draft(
+    db_path: Path, user_id: int, state: dict[str, Any], project_id: Optional[str] = None
+) -> dict[str, Any]:
+    """Auto-save into the active project, or into ``project_id`` when the client names one.
+
+    v1.2.1.3 L1: a late auto-save that names a deleted project raises ProjectGone
+    instead of re-creating it or overwriting whichever project is active now.
+    """
     raw = _encode_state(state)  # size check before opening a write transaction
     with db_conn(db_path) as con:
         con.execute("BEGIN IMMEDIATE")
+        if project_id is not None:
+            return _save_named_project(con, user_id, state, raw, project_id)
         row = _ensure_active(con, user_id)
         now = utc_now_iso()
         if row is None:
@@ -208,6 +221,27 @@ def save_active_draft(db_path: Path, user_id: int, state: dict[str, Any]) -> dic
                 "WHERE id = ? AND user_id = ?",
                 (_title_of(state), raw, _clip_count(state), now, project_id, user_id),
             )
+        _mirror_legacy(con, user_id, raw, now)
+    return {"ok": True, "updated_at": now, "project_id": project_id}
+
+
+def _save_named_project(
+    con: sqlite3.Connection, user_id: int, state: dict[str, Any], raw: str, project_id: str
+) -> dict[str, Any]:
+    row = con.execute(
+        "SELECT id, is_active FROM studio_projects WHERE id = ? AND user_id = ?",
+        (project_id, user_id),
+    ).fetchone()
+    if row is None:
+        raise ProjectGone(project_id)
+    now = utc_now_iso()
+    con.execute(
+        "UPDATE studio_projects SET title = ?, state_json = ?, clip_count = ?, updated_at = ? "
+        "WHERE id = ? AND user_id = ?",
+        (_title_of(state), raw, _clip_count(state), now, project_id, user_id),
+    )
+    # Only the active project is mirrored to the legacy draft table.
+    if bool(row["is_active"]):
         _mirror_legacy(con, user_id, raw, now)
     return {"ok": True, "updated_at": now, "project_id": project_id}
 

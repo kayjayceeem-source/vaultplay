@@ -31,6 +31,7 @@
   var keyHandlerBound = false;
   var activeProjectId = null; // server studio_projects.id this editor is auto-saving into
   var saveSeq = 0; // invalidates debounced saves scheduled before a project switch
+  var saveChain = Promise.resolve(null); // serializes server saves so deletes can wait for them
   var projectsOpen = false;
   var pendingSnapshot = null; // export snapshot requested from the 작업 tab before mount
   var pxPerSec = 36; // NLE timeline zoom scale (14..120 px/sec)
@@ -652,10 +653,15 @@
   // v1.2.1.3: older projects stored "T 텍스트" as a fixed per-clip subtitle that could not
   // be moved or shown on the overlay track. Convert each one into a normal text overlay
   // spanning that clip, so every text item lives on the overlay layer.
+  var MAX_STUDIO_OVERLAYS = 30; // backend limit: app/studio.py StudioRenderRequest.overlays
+
   function migrateClipSubtitlesToOverlays(proj) {
     var lay = computeTimelineLayoutFor(proj.clips);
     proj.clips.forEach(function (c, i) {
       if (!c || !c.subtitle || !String(c.subtitle.text || "").trim()) return;
+      // v1.2.1.3 I3: never exceed the 30-overlay limit; extra subtitles stay as clip subtitles,
+      // which the renderer still draws, so export keeps working.
+      if (proj.overlays.length >= MAX_STUDIO_OVERLAYS) return;
       var it = lay[i];
       var pos = c.subtitle.position || "bottom";
       var size = c.subtitle.size || "medium";
@@ -752,13 +758,33 @@
 
   function serverSave() {
     if (currentUserId === null || !window.VP_API.saveStudioDraft) return Promise.resolve(null);
-    return window.VP_API.saveStudioDraft(cloneProject(project)).then(function (res) {
-      if (res && res.project_id && res.project_id !== activeProjectId) {
-        activeProjectId = res.project_id;
-        writeLocalDraft();
-      }
-      return res;
+    // Snapshot now: the project or its id may change while an earlier save is still queued.
+    var snapshot = cloneProject(project);
+    var targetId = activeProjectId;
+    var seq = saveSeq;
+    var run = saveChain.catch(function () { return null; }).then(function () {
+      // A first save has no id yet; if an earlier save created the project and nothing
+      // switched/deleted since, reuse the id it returned.
+      var sendId = targetId || (seq === saveSeq ? activeProjectId : null);
+      return window.VP_API.saveStudioDraft(snapshot, sendId).then(function (res) {
+        if (seq !== saveSeq) return res;
+        if (res && res.project_id && res.project_id !== activeProjectId) {
+          activeProjectId = res.project_id;
+          writeLocalDraft();
+        }
+        return res;
+      });
     });
+    saveChain = run.catch(function () { return null; });
+    return run;
+  }
+
+  // v1.2.1.3 L1: before deleting a project, drop queued saves and wait until every
+  // save already sent has finished, so no PUT can land after the DELETE.
+  function settleSavesBeforeDelete() {
+    saveSeq += 1;
+    if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+    return saveChain.catch(function () { return null; });
   }
 
   // Save the current project to the server right now (before switching projects).
@@ -3186,8 +3212,9 @@
       delB.addEventListener("click", function (ev) {
         ev.stopPropagation();
         if (!window.VP_API || !window.VP_API.deleteStudioProject) return;
-        if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
-        window.VP_API.deleteStudioProject(p.id).then(function () {
+        settleSavesBeforeDelete().then(function () {
+          return window.VP_API.deleteStudioProject(p.id);
+        }).then(function () {
           if (p.id === activeProjectId) {
             activeProjectId = null;
             project = defaultProject();
@@ -3264,8 +3291,9 @@
     delProjBtn.addEventListener("click", function () {
       if (!activeProjectId || !window.VP_API || !window.VP_API.deleteStudioProject) return;
       var pid = activeProjectId;
-      if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
-      window.VP_API.deleteStudioProject(pid).then(function () {
+      settleSavesBeforeDelete().then(function () {
+        return window.VP_API.deleteStudioProject(pid);
+      }).then(function () {
         if (activeProjectId === pid) {
           activeProjectId = null;
           project = defaultProject();

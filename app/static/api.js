@@ -545,10 +545,13 @@
     getStudioDraft: function () {
       return request("/api/v1/studio/draft");
     },
-    saveStudioDraft: function (draft) {
+    saveStudioDraft: function (draft, projectId) {
+      // v1.2.1.3 L1: name the target project so a late save cannot revive a deleted one.
+      var body = { draft: draft };
+      if (projectId) body.project_id = String(projectId);
       return request("/api/v1/studio/draft", {
         method: "PUT",
-        body: { draft: draft },
+        body: body,
       });
     },
     deleteStudioDraft: function () {
