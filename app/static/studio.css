@@ -3089,3 +3089,181 @@
 .st-modal-card .st-progress-bar {
   background: rgba(255, 255, 255, 0.12);
 }
+
+/* ===== v1.3.0 M2C: Continuous Filmstrip, Audio Waveform, Magnetic Snap, Floating Popovers ===== */
+.st-circle-icon-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 999px !important;
+  padding: 0 !important;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+}
+.st-nle-filmstrip.continuous {
+  background-repeat: repeat-x;
+  background-size: auto 100%;
+  background-position: left center;
+  opacity: 0.78;
+}
+.st-wave-canvas.video-subwave {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  width: 100%;
+  height: 14px;
+  pointer-events: none;
+  z-index: 2;
+}
+.st-nle-audio-clip {
+  position: absolute;
+  top: 4px;
+  height: 28px;
+  border-radius: 8px;
+  padding: 0 8px;
+  background: rgba(14, 165, 233, 0.16);
+  border: 1px solid rgba(14, 165, 233, 0.45);
+  color: #0f172a;
+  font-size: 11px;
+  font-weight: 600;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+}
+.st-nle-audio-clip.selected {
+  border-color: #2563eb;
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.25);
+}
+.st-wave-canvas.audio-wave {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  opacity: 0.85;
+}
+.st-audio-clip-label {
+  position: relative;
+  z-index: 2;
+  padding: 0 8px;
+  font-size: 11px;
+  font-weight: 600;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.75);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.st-snap-guide {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: #ffd60a;
+  box-shadow: 0 0 8px rgba(255, 214, 10, 0.85);
+  pointer-events: none;
+  z-index: 18;
+}
+.st-shortcuts-popover {
+  width: 290px;
+}
+.st-sc-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.st-sc-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+}
+.st-sc-key {
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  color: #fff;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.st-sc-desc {
+  color: rgba(255, 255, 255, 0.82);
+  text-align: right;
+}
+.st-export-opts-popover {
+  width: 310px;
+}
+.st-pop-sublabel {
+  font-size: 11px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.68);
+  margin: 8px 0 4px;
+}
+.st-est-size-badge {
+  margin-top: 10px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: rgba(10, 132, 255, 0.18);
+  border: 1px solid rgba(10, 132, 255, 0.42);
+  color: #d6ecff;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.st-pop-slider-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  font-size: 12px;
+}
+.st-pop-sl-lbl {
+  width: 44px;
+  color: rgba(255, 255, 255, 0.78);
+}
+.st-pop-slider-row input[type="range"] {
+  flex: 1;
+}
+.st-pop-sl-val {
+  width: 38px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: rgba(255, 255, 255, 0.9);
+}
+.st-tb-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+.st-tb-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.08);
+  font-size: 11.5px;
+  color: rgba(255, 255, 255, 0.9);
+}
+.st-timed-blur-preview-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 6;
+}
+.st-timed-blur-box {
+  position: absolute;
+  border: 1.5px dashed rgba(255, 255, 255, 0.78);
+  border-radius: 6px;
+  background: rgba(20, 24, 34, 0.25);
+}
+.st-timed-blur-box.mosaic {
+  background: repeating-conic-gradient(rgba(255, 255, 255, 0.12) 0% 25%, rgba(0, 0, 0, 0.18) 0% 50%) 50% / 10px 10px;
+}

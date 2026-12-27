@@ -250,6 +250,7 @@
     var clip = hit.clip;
     d.currentClipUid = clip.uid;
     applySubtitleLive(clip);
+    applyLiveColorAndBlurPreview(clip, hit && hit.localSec ? hit.localSec : 0);
 
     if (clip.is_photo) {
       if (!d.slotA.paused) d.slotA.pause();
@@ -437,12 +438,167 @@
     else startPlayback();
   }
 
+  var waveformCache = {};
+  var ST_COLOR_PRESETS = {
+    original: { brightness: 0, contrast: 0, saturation: 1, temperature: 0 },
+    vivid: { brightness: 0.05, contrast: 0.18, saturation: 1.35, temperature: 0.05 },
+    warm: { brightness: 0.04, contrast: 0.06, saturation: 1.12, temperature: 0.38 },
+    cinematic: { brightness: -0.04, contrast: 0.24, saturation: 0.85, temperature: -0.18 },
+    bw: { brightness: 0, contrast: 0.18, saturation: 0, temperature: 0 },
+  };
+
+  function stHasColor(c) {
+    if (!c) return false;
+    return (
+      Math.abs(Number(c.brightness) || 0) > 1e-3 ||
+      Math.abs(Number(c.contrast) || 0) > 1e-3 ||
+      Math.abs((c.saturation !== undefined ? Number(c.saturation) : 1) - 1) > 1e-3 ||
+      Math.abs(Number(c.temperature) || 0) > 1e-3
+    );
+  }
+
+  function stColorCssFilter(c) {
+    if (!stHasColor(c)) return "";
+    var b = 1 + (Number(c.brightness) || 0) * 0.55;
+    var co = 1 + (Number(c.contrast) || 0) * 0.65;
+    var s = c.saturation !== undefined ? Number(c.saturation) : 1;
+    var t = Number(c.temperature) || 0;
+    var parts = [];
+    if (Math.abs(b - 1) > 0.005) parts.push("brightness(" + b.toFixed(3) + ")");
+    if (Math.abs(co - 1) > 0.005) parts.push("contrast(" + co.toFixed(3) + ")");
+    if (Math.abs(s - 1) > 0.005) parts.push("saturate(" + s.toFixed(3) + ")");
+    if (t > 0.02) parts.push("sepia(" + (t * 0.35).toFixed(3) + ")");
+    else if (t < -0.02) parts.push("hue-rotate(" + (t * 18).toFixed(1) + "deg)");
+    return parts.join(" ");
+  }
+
+  function drawWaveformCanvas(canvasEl, peaks, colorStr) {
+    if (!canvasEl || !Array.isArray(peaks) || !peaks.length) return;
+    var w = canvasEl.width || 240;
+    var h = canvasEl.height || 26;
+    var g = canvasEl.getContext("2d");
+    if (!g) return;
+    g.clearRect(0, 0, w, h);
+    g.fillStyle = colorStr || "rgba(120, 210, 255, 0.72)";
+    var n = peaks.length;
+    var step = w / n;
+    var bw = Math.max(1, step * 0.68);
+    var mid = h / 2;
+    for (var i = 0; i < n; i++) {
+      var amp = Math.max(0.06, Math.min(1, Number(peaks[i]) || 0));
+      var bh = Math.max(2, amp * (h - 4));
+      g.fillRect(i * step, mid - bh / 2, bw, bh);
+    }
+  }
+
+  function fetchAndDrawWaveform(mediaId, canvasEl, colorStr) {
+    if (!mediaId || !canvasEl || !window.VP_API || !window.VP_API.getMediaWaveform) return;
+    var cached = waveformCache[mediaId];
+    if (cached && Array.isArray(cached.peaks)) {
+      drawWaveformCanvas(canvasEl, cached.peaks, colorStr);
+      return;
+    }
+    if (cached === "pending") return;
+    waveformCache[mediaId] = "pending";
+    window.VP_API.getMediaWaveform(mediaId, 120).then(function (res) {
+      if (res && Array.isArray(res.peaks)) {
+        waveformCache[mediaId] = res;
+        drawWaveformCanvas(canvasEl, res.peaks, colorStr);
+      } else {
+        delete waveformCache[mediaId];
+      }
+    }).catch(function () {
+      delete waveformCache[mediaId];
+    });
+  }
+
+  function collectSnapTargets(excludeSec) {
+    var pts = [0];
+    var lay = computeTimelineLayout();
+    (lay.items || []).forEach(function (it) {
+      pts.push(it.start);
+      pts.push(it.end);
+    });
+    var aCur = 0;
+    (project.audioClips || []).forEach(function (a) {
+      pts.push(aCur);
+      aCur += audioClipDuration(a);
+      pts.push(aCur);
+    });
+    if (excludeSec !== undefined) {
+      pts = pts.filter(function (p) { return Math.abs(p - excludeSec) > 0.001; });
+    }
+    return pts;
+  }
+
+  function applyMagneticSnap(sec, thresholdSec) {
+    if (project.magneticSnap === false) return { sec: sec, snapped: false, target: null };
+    var thr = thresholdSec || 0.25;
+    var pts = collectSnapTargets();
+    var best = null;
+    var bestD = thr;
+    for (var i = 0; i < pts.length; i++) {
+      var d = Math.abs(sec - pts[i]);
+      if (d <= bestD) { bestD = d; best = pts[i]; }
+    }
+    if (best !== null) return { sec: best, snapped: true, target: best };
+    return { sec: sec, snapped: false, target: null };
+  }
+
+  function showSnapGuide(targetSec, pxPerSec) {
+    var guide = document.getElementById("stSnapGuide");
+    if (!guide) return;
+    if (targetSec === null || targetSec === undefined) {
+      guide.hidden = true;
+      return;
+    }
+    guide.hidden = false;
+    guide.style.left = (targetSec * pxPerSec).toFixed(1) + "px";
+  }
+
+  function applyLiveColorAndBlurPreview(clip, clipLocalSec) {
+    var vEl = activeVideoEl();
+    var flt = clip ? stColorCssFilter(clip.color) : "";
+    if (vEl) vEl.style.filter = flt;
+    var pImg = nleRefs.stageFrame && nleRefs.stageFrame.querySelector("img.st-photo-preview");
+    if (pImg) pImg.style.filter = flt;
+    var frame = nleRefs.stageFrame;
+    if (!frame) return;
+    var layer = frame.querySelector(".st-timed-blur-preview-layer");
+    if (!layer) {
+      layer = document.createElement("div");
+      layer.className = "st-timed-blur-preview-layer";
+      frame.appendChild(layer);
+    }
+    layer.textContent = "";
+    var blurs = (clip && Array.isArray(clip.timed_blurs)) ? clip.timed_blurs : [];
+    var t = Number(clipLocalSec || 0);
+    blurs.forEach(function (tb) {
+      if (t >= Number(tb.start || 0) && t <= Number(tb.end || 0)) {
+        var box = document.createElement("div");
+        box.className = "st-timed-blur-box " + (tb.mode === "mosaic" ? "mosaic" : "blur");
+        box.style.left = (Number(tb.x || 0) * 100).toFixed(2) + "%";
+        box.style.top = (Number(tb.y || 0) * 100).toFixed(2) + "%";
+        box.style.width = (Number(tb.w || 0.2) * 100).toFixed(2) + "%";
+        box.style.height = (Number(tb.h || 0.2) * 100).toFixed(2) + "%";
+        var px = Math.max(4, Math.min(28, Number(tb.strength || 16)));
+        box.style.backdropFilter = "blur(" + px + "px)";
+        box.style.webkitBackdropFilter = "blur(" + px + "px)";
+        layer.appendChild(box);
+      }
+    });
+  }
+
   function defaultProject() {
     return {
       title: "새 편집 프로젝트",
       aspectRatio: "16:9",
       fillMode: "blur",
       resolution: "original",
+      fps: "original",
+      codec: "h264",
+      quality: "standard",
+      magneticSnap: true,
       bgmDucking: false,
       originalVolume: 1.0,
       bgmVolume: 0.8,
@@ -2822,6 +2978,29 @@
                 h: Number((c.crop.h || 1).toFixed(4)),
               }
             : null,
+          color: stHasColor(c.color)
+            ? {
+                brightness: Number((Number(c.color.brightness) || 0).toFixed(3)),
+                contrast: Number((Number(c.color.contrast) || 0).toFixed(3)),
+                saturation: Number((c.color.saturation !== undefined ? Number(c.color.saturation) : 1).toFixed(3)),
+                temperature: Number((Number(c.color.temperature) || 0).toFixed(3)),
+                preset: c.color.preset || "original",
+              }
+            : null,
+          timed_blurs: Array.isArray(c.timed_blurs)
+            ? c.timed_blurs.slice(0, 20).map(function (tb) {
+                return {
+                  start: Number(Math.max(0, Number(tb.start) || 0).toFixed(3)),
+                  end: Number(Math.max((Number(tb.start) || 0) + 0.1, Number(tb.end) || 1).toFixed(3)),
+                  x: Number(Math.max(0, Math.min(0.98, Number(tb.x) || 0)).toFixed(4)),
+                  y: Number(Math.max(0, Math.min(0.98, Number(tb.y) || 0)).toFixed(4)),
+                  w: Number(Math.max(0.02, Math.min(1, Number(tb.w) || 0.25)).toFixed(4)),
+                  h: Number(Math.max(0.02, Math.min(1, Number(tb.h) || 0.25)).toFixed(4)),
+                  strength: Math.max(4, Math.min(40, Math.round(Number(tb.strength) || 16))),
+                  mode: tb.mode === "mosaic" ? "mosaic" : "blur",
+                };
+              })
+            : [],
         };
       }),
       overlays: (project.overlays || []).filter(function (o) {
@@ -2858,8 +3037,10 @@
       bgm_ducking: !!project.bgmDucking,
       original_volume: Number((project.originalVolume !== undefined ? project.originalVolume : 1).toFixed(2)),
       bgm_volume: Number((project.bgmVolume !== undefined ? project.bgmVolume : 0.8).toFixed(2)),
-      quality: "standard",
+      quality: project.quality || "standard",
       resolution: project.resolution || "original",
+      fps: project.fps || "original",
+      codec: project.codec || "h264",
       mode: mode === "download" ? "download" : (mode === "preview" ? "preview" : "save"),
       project_id: activeProjectId || null,
       // Exact editor state at export time, kept with the job for 작업 > 다시 편집.
@@ -3105,7 +3286,7 @@
     var pw = pop.offsetWidth || 260;
     var ph = pop.offsetHeight || 120;
     var left = Math.max(12, Math.min(window.innerWidth - pw - 12, r.left + r.width / 2 - pw / 2));
-    var top = Math.max(12, r.top - ph - 10);
+    var top = (r.top - ph - 10 >= 12) ? (r.top - ph - 10) : Math.min(window.innerHeight - ph - 12, r.bottom + 10);
     pop.style.left = left + "px";
     pop.style.top = top + "px";
     activePopover = pop;
@@ -3514,8 +3695,169 @@
     tRight.appendChild(moreWrap);
     tRight.appendChild(recentWrap);
     tRight.appendChild(newBtn);
+    var shortcutsBtn = document.createElement("button");
+    shortcutsBtn.type = "button";
+    shortcutsBtn.id = "stShortcutsBtn";
+    shortcutsBtn.className = "st-ghost-btn icon st-circle-icon-btn";
+    shortcutsBtn.textContent = "?";
+    shortcutsBtn.title = "단축키 안내 (?)";
+    shortcutsBtn.setAttribute("aria-label", "단축키 안내");
+    function openShortcutsPopover(anchor) {
+      openAbovePopover(anchor || shortcutsBtn, "shortcuts", function (pop) {
+        pop.id = "stShortcutsPopover";
+        pop.classList.add("st-shortcuts-popover");
+        var hdr = document.createElement("div");
+        hdr.className = "st-pop-head";
+        hdr.textContent = "편집실 단축키";
+        pop.appendChild(hdr);
+        var list = [
+          ["Space", "재생 / 일시정지"],
+          ["J / K / L", "되감기 · 정지 · 빠른재생"],
+          ["S / X", "재생 헤드에서 클립 분할"],
+          ["← / →", "1초 이동 (Shift: 5초)"],
+          ["M", "자석 스냅 켜기 / 끄기"],
+          ["⌘/Ctrl + Z", "실행 취소"],
+          ["⌘/Ctrl + ⇧ + Z", "다시 실행"],
+          ["Delete", "선택한 클립 삭제"],
+          ["?", "단축키 안내 열기 / 닫기"],
+        ];
+        var grid = document.createElement("div");
+        grid.className = "st-sc-grid";
+        list.forEach(function (pair) {
+          var row = document.createElement("div");
+          row.className = "st-sc-row";
+          var k = document.createElement("kbd");
+          k.className = "st-sc-key";
+          k.textContent = pair[0];
+          var d = document.createElement("span");
+          d.className = "st-sc-desc";
+          d.textContent = pair[1];
+          row.appendChild(k);
+          row.appendChild(d);
+          grid.appendChild(row);
+        });
+        pop.appendChild(grid);
+      });
+    }
+    shortcutsBtn.addEventListener("click", function (ev) {
+      ev.stopPropagation();
+      openShortcutsPopover(shortcutsBtn);
+    });
+
+    var expOptsBtn = document.createElement("button");
+    expOptsBtn.type = "button";
+    expOptsBtn.id = "stExportOptsBtn";
+    expOptsBtn.className = "st-ghost-btn";
+    expOptsBtn.textContent = "내보내기 설정";
+    expOptsBtn.title = "FPS · 코덱(HEVC) · 화질 · 예상 용량";
+    expOptsBtn.disabled = project.clips.length === 0;
+    expOptsBtn.addEventListener("click", function (ev) {
+      ev.stopPropagation();
+      openAbovePopover(expOptsBtn, "export-opts", function (pop) {
+        pop.id = "stExportPopover";
+        pop.classList.add("st-export-opts-popover");
+        var hdr = document.createElement("div");
+        hdr.className = "st-pop-head";
+        hdr.textContent = "내보내기 설정";
+        pop.appendChild(hdr);
+
+        var estBadge = document.createElement("div");
+        estBadge.id = "stEstSizeVal";
+        estBadge.className = "st-est-size-badge";
+        estBadge.textContent = "예상 용량 계산 중...";
+
+        function refreshEstimate() {
+          if (!window.VP_API || !window.VP_API.estimateStudioSize) return;
+          var dur = Math.max(1, totalTimelineDuration());
+          var resMap = { "720p": [1280, 720], "1080p": [1920, 1080], "4k": [3840, 2160] };
+          var wh = resMap[project.resolution] || [1920, 1080];
+          var fpsNum = project.fps === "original" ? 30 : Number(project.fps || 30);
+          window.VP_API.estimateStudioSize({
+            duration_sec: Number(dur.toFixed(2)),
+            width: wh[0],
+            height: wh[1],
+            fps: fpsNum,
+            codec: project.codec || "h264",
+            quality: project.quality || "standard",
+            has_audio: true,
+          }).then(function (r) {
+            if (r && r.estimated_mb !== undefined) {
+              estBadge.textContent = "예상 용량: 약 " + r.estimated_mb + " MB (" + (r.codec === "hevc" ? "HEVC" : "H.264") + " · " + r.fps + "fps)";
+            }
+          }).catch(function () {
+            estBadge.textContent = "예상 용량 계산 불가";
+          });
+        }
+
+        function addSegRow(label, options, curVal, onPick) {
+          var lbl = document.createElement("div");
+          lbl.className = "st-pop-sublabel";
+          lbl.textContent = label;
+          pop.appendChild(lbl);
+          var row = document.createElement("div");
+          row.className = "st-pop-presets";
+          options.forEach(function (opt) {
+            var b = document.createElement("button");
+            b.type = "button";
+            b.className = "st-pop-chip" + (String(curVal) === String(opt.id) ? " active" : "");
+            b.textContent = opt.label;
+            b.setAttribute("data-opt-id", String(opt.id));
+            b.addEventListener("click", function () {
+              row.querySelectorAll(".st-pop-chip").forEach(function (x) { x.classList.remove("active"); });
+              b.classList.add("active");
+              onPick(opt.id);
+              persistDraft();
+              refreshEstimate();
+            });
+            row.appendChild(b);
+          });
+          pop.appendChild(row);
+        }
+
+        addSegRow("프레임 레이트 (FPS)", [
+          { id: "original", label: "원본" },
+          { id: "24", label: "24fps" },
+          { id: "30", label: "30fps" },
+          { id: "60", label: "60fps" },
+        ], project.fps || "original", function (v) { project.fps = v; });
+
+        addSegRow("비디오 코덱", [
+          { id: "h264", label: "H.264 (호환)" },
+          { id: "hevc", label: "HEVC (H.265)" },
+        ], project.codec || "h264", function (v) { project.codec = v; });
+
+        addSegRow("화질 프리셋", [
+          { id: "high", label: "높음" },
+          { id: "standard", label: "표준" },
+          { id: "compact", label: "용량 절약" },
+        ], project.quality || "standard", function (v) { project.quality = v; });
+
+        pop.appendChild(estBadge);
+        refreshEstimate();
+
+        var actRow = document.createElement("div");
+        actRow.className = "st-pop-presets";
+        actRow.style.marginTop = "8px";
+        var pSave = document.createElement("button");
+        pSave.type = "button";
+        pSave.className = "st-primary-btn";
+        pSave.textContent = "보관함에 저장";
+        pSave.addEventListener("click", function () { closePopover(); startExport("save", saveBtn); });
+        var pDl = document.createElement("button");
+        pDl.type = "button";
+        pDl.className = "st-ghost-btn";
+        pDl.textContent = "MP4 다운로드";
+        pDl.addEventListener("click", function () { closePopover(); startExport("download", dlBtn); });
+        actRow.appendChild(pSave);
+        actRow.appendChild(pDl);
+        pop.appendChild(actRow);
+      });
+    });
+
+    tRight.appendChild(shortcutsBtn);
     tRight.appendChild(undoBtn);
     tRight.appendChild(redoBtn);
+    tRight.appendChild(expOptsBtn);
     tRight.appendChild(dlBtn);
     tRight.appendChild(saveBtn);
     topbar.appendChild(tLeft);
@@ -3717,6 +4059,12 @@
     nleRefs.playheadEl = playhead;
     canvas.appendChild(playhead);
 
+    var snapGuide = document.createElement("div");
+    snapGuide.className = "st-snap-guide";
+    snapGuide.id = "stSnapGuide";
+    snapGuide.hidden = true;
+    canvas.appendChild(snapGuide);
+
     // Video Track: Flush, duration-proportional filmstrip blocks (ZERO gaps!)
     var vLane = document.createElement("div");
     vLane.className = "st-nle-lane video";
@@ -3732,11 +4080,22 @@
       block.style.left = (it.start * pxPerSec).toFixed(1) + "px";
       block.style.width = Math.max(36, it.dur * pxPerSec).toFixed(1) + "px";
 
-      if (c.thumb_url) {
+      var fsUrl = (!c.is_photo && c.media_id && window.VP_API && window.VP_API.mediaFilmstripUrl)
+        ? window.VP_API.mediaFilmstripUrl(c.media_id)
+        : c.thumb_url;
+      if (fsUrl) {
         var strip = document.createElement("div");
-        strip.className = "st-nle-filmstrip";
-        strip.style.backgroundImage = 'url("' + c.thumb_url + '")';
+        strip.className = "st-nle-filmstrip" + (!c.is_photo ? " continuous" : "");
+        strip.style.backgroundImage = 'url("' + fsUrl + '")';
         block.appendChild(strip);
+      }
+      if (!c.is_photo && c.media_id) {
+        var vWave = document.createElement("canvas");
+        vWave.className = "st-wave-canvas video-subwave";
+        vWave.width = Math.max(80, Math.min(480, Math.round(it.dur * pxPerSec)));
+        vWave.height = 14;
+        block.appendChild(vWave);
+        fetchAndDrawWaveform(c.media_id, vWave, "rgba(255, 255, 255, 0.36)");
       }
 
       var meta = document.createElement("div");
@@ -3924,7 +4283,16 @@
       ab.setAttribute("data-audio-uid", a.uid);
       ab.style.left = (aCursor * pxPerSec).toFixed(1) + "px";
       ab.style.width = Math.max(36, ad * pxPerSec).toFixed(1) + "px";
-      ab.textContent = "♪ " + (a.title || "오디오") + " (" + ad.toFixed(1) + "s)";
+      var aWave = document.createElement("canvas");
+      aWave.className = "st-wave-canvas audio-wave";
+      aWave.width = Math.max(80, Math.min(600, Math.round(ad * pxPerSec)));
+      aWave.height = 24;
+      ab.appendChild(aWave);
+      var aLbl = document.createElement("span");
+      aLbl.className = "st-audio-clip-label";
+      aLbl.textContent = "♪ " + (a.title || "오디오") + " (" + ad.toFixed(1) + "s)";
+      ab.appendChild(aLbl);
+      if (a.media_id) fetchAndDrawWaveform(a.media_id, aWave, "rgba(96, 210, 255, 0.78)");
       ab.addEventListener("click", function (ev) {
         ev.stopPropagation();
         selectClipItem("audio", a.uid);
@@ -3975,6 +4343,203 @@
       schedulePrerenderSelected();
     });
     left.appendChild(splitBtn);
+
+    // Magnetic Snap toggle (M)
+    var snapBtn = document.createElement("button");
+    snapBtn.type = "button";
+    snapBtn.id = "stSnapToggleBtn";
+    snapBtn.className = "st-nle-tb-btn" + (project.magneticSnap !== false ? " active" : "");
+    snapBtn.setAttribute("aria-pressed", project.magneticSnap !== false ? "true" : "false");
+    snapBtn.title = "자석 스냅 켜기/끄기 (M)";
+    snapBtn.textContent = "🧲 스냅";
+    snapBtn.addEventListener("click", function () {
+      project.magneticSnap = project.magneticSnap === false;
+      persistDraft();
+      render();
+      toast(project.magneticSnap ? "자석 스냅 켜짐" : "자석 스냅 꺼짐");
+    });
+    left.appendChild(snapBtn);
+
+    // Color Grading anchored floating glass popover
+    var colorBtn = document.createElement("button");
+    colorBtn.type = "button";
+    colorBtn.id = "stColorBtn";
+    colorBtn.className = "st-nle-tb-btn" + (selClip && stHasColor(selClip.color) ? " active" : "");
+    colorBtn.title = "클립 색보정 (밝기 · 대비 · 채도 · 색온도)";
+    colorBtn.textContent = "◐ 색보정";
+    colorBtn.disabled = !selClip;
+    colorBtn.addEventListener("click", function (ev) {
+      ev.stopPropagation();
+      if (!selClip) return;
+      openAbovePopover(colorBtn, "color", function (pop) {
+        pop.id = "stColorPopover";
+        if (!selClip.color) selClip.color = { brightness: 0, contrast: 0, saturation: 1, temperature: 0, preset: "original" };
+        var hdr = document.createElement("div");
+        hdr.className = "st-pop-head";
+        hdr.textContent = "클립 색보정";
+        pop.appendChild(hdr);
+
+        var pRow = document.createElement("div");
+        pRow.className = "st-pop-presets";
+        [
+          ["original", "원본"],
+          ["vivid", "선명하게"],
+          ["warm", "따뜻하게"],
+          ["cinematic", "시네마틱"],
+          ["bw", "흑백"],
+        ].forEach(function (pair) {
+          var b = document.createElement("button");
+          b.type = "button";
+          b.className = "st-pop-chip" + ((selClip.color.preset || "original") === pair[0] ? " active" : "");
+          b.textContent = pair[1];
+          b.addEventListener("click", function () {
+            pushUndo();
+            var v = ST_COLOR_PRESETS[pair[0]] || ST_COLOR_PRESETS.original;
+            selClip.color = { brightness: v.brightness, contrast: v.contrast, saturation: v.saturation, temperature: v.temperature, preset: pair[0] };
+            persistDraft();
+            applyLiveColorAndBlurPreview(selClip, playheadSec);
+            closePopover();
+            render();
+          });
+          pRow.appendChild(b);
+        });
+        pop.appendChild(pRow);
+
+        [
+          ["밝기", "brightness", -1, 1, 0.02],
+          ["대비", "contrast", -1, 1, 0.02],
+          ["채도", "saturation", 0, 2, 0.02],
+          ["색온도", "temperature", -1, 1, 0.02],
+        ].forEach(function (cfg) {
+          var r = document.createElement("div");
+          r.className = "st-pop-slider-row";
+          var lb = document.createElement("span");
+          lb.className = "st-pop-sl-lbl";
+          lb.textContent = cfg[0];
+          var inp = document.createElement("input");
+          inp.type = "range";
+          inp.min = String(cfg[2]);
+          inp.max = String(cfg[3]);
+          inp.step = String(cfg[4]);
+          inp.value = String(selClip.color[cfg[1]] !== undefined ? selClip.color[cfg[1]] : (cfg[1] === "saturation" ? 1 : 0));
+          var val = document.createElement("span");
+          val.className = "st-pop-sl-val";
+          val.textContent = cfg[1] === "saturation" ? Math.round(Number(inp.value) * 100) + "%" : String(Math.round(Number(inp.value) * 100));
+          inp.addEventListener("input", function () {
+            selClip.color[cfg[1]] = Number(inp.value) || 0;
+            selClip.color.preset = "original";
+            val.textContent = cfg[1] === "saturation" ? Math.round(Number(inp.value) * 100) + "%" : String(Math.round(Number(inp.value) * 100));
+            applyLiveColorAndBlurPreview(selClip, playheadSec);
+          });
+          inp.addEventListener("change", function () { persistDraft(); });
+          r.appendChild(lb);
+          r.appendChild(inp);
+          r.appendChild(val);
+          pop.appendChild(r);
+        });
+      });
+    });
+    left.appendChild(colorBtn);
+
+    // Timed Video Blur / Mosaic anchored floating glass popover
+    var tbBtn = document.createElement("button");
+    tbBtn.type = "button";
+    tbBtn.id = "stTimedBlurBtn";
+    tbBtn.className = "st-nle-tb-btn" + (selClip && Array.isArray(selClip.timed_blurs) && selClip.timed_blurs.length ? " active" : "");
+    tbBtn.title = "영상 구간 사각형 블러 · 모자이크";
+    tbBtn.textContent = "▦ 구간 블러";
+    tbBtn.disabled = !selClip;
+    tbBtn.addEventListener("click", function (ev) {
+      ev.stopPropagation();
+      if (!selClip) return;
+      openAbovePopover(tbBtn, "timed-blur", function (pop) {
+        pop.id = "stTimedBlurPopover";
+        if (!Array.isArray(selClip.timed_blurs)) selClip.timed_blurs = [];
+        var hdr = document.createElement("div");
+        hdr.className = "st-pop-head";
+        hdr.textContent = "구간 블러 · 모자이크";
+        pop.appendChild(hdr);
+
+        var addRow = document.createElement("div");
+        addRow.className = "st-pop-presets";
+        var addBlurB = document.createElement("button");
+        addBlurB.type = "button";
+        addBlurB.id = "stAddTimedBlurBtn";
+        addBlurB.className = "st-pop-chip active";
+        addBlurB.textContent = "+ 블러 구간 추가";
+        addBlurB.addEventListener("click", function () {
+          if (selClip.timed_blurs.length >= 20) return;
+          pushUndo();
+          var dur = clipDuration(selClip);
+          selClip.timed_blurs.push({
+            start: 0,
+            end: Number(Math.min(dur, 3).toFixed(2)),
+            x: 0.25, y: 0.25, w: 0.4, h: 0.35,
+            strength: 18, mode: "blur",
+          });
+          persistDraft();
+          applyLiveColorAndBlurPreview(selClip, playheadSec);
+          closePopover();
+          render();
+        });
+        var addMosB = document.createElement("button");
+        addMosB.type = "button";
+        addMosB.id = "stAddTimedMosaicBtn";
+        addMosB.className = "st-pop-chip";
+        addMosB.textContent = "+ 모자이크 추가";
+        addMosB.addEventListener("click", function () {
+          if (selClip.timed_blurs.length >= 20) return;
+          pushUndo();
+          var dur = clipDuration(selClip);
+          selClip.timed_blurs.push({
+            start: 0,
+            end: Number(Math.min(dur, 3).toFixed(2)),
+            x: 0.3, y: 0.3, w: 0.35, h: 0.3,
+            strength: 16, mode: "mosaic",
+          });
+          persistDraft();
+          applyLiveColorAndBlurPreview(selClip, playheadSec);
+          closePopover();
+          render();
+        });
+        addRow.appendChild(addBlurB);
+        addRow.appendChild(addMosB);
+        pop.appendChild(addRow);
+
+        var listBox = document.createElement("div");
+        listBox.className = "st-tb-list";
+        if (!selClip.timed_blurs.length) {
+          var emp = document.createElement("div");
+          emp.className = "st-pop-note";
+          emp.textContent = "얼굴·번호판 등을 가릴 시간 구간과 영역을 추가하세요.";
+          listBox.appendChild(emp);
+        } else {
+          selClip.timed_blurs.forEach(function (tb, idx) {
+            var item = document.createElement("div");
+            item.className = "st-tb-item";
+            var info = document.createElement("span");
+            info.textContent = (tb.mode === "mosaic" ? "모자이크" : "블러") + " " + Number(tb.start).toFixed(1) + "s–" + Number(tb.end).toFixed(1) + "s (강도 " + tb.strength + ")";
+            var del = document.createElement("button");
+            del.type = "button";
+            del.className = "st-pop-clear-btn";
+            del.textContent = "삭제";
+            del.addEventListener("click", function () {
+              pushUndo();
+              selClip.timed_blurs.splice(idx, 1);
+              persistDraft();
+              applyLiveColorAndBlurPreview(selClip, playheadSec);
+              closePopover();
+              render();
+            });
+            item.appendChild(info);
+            item.appendChild(del);
+            listBox.appendChild(item);
+          });
+        }
+        pop.appendChild(listBox);
+      });
+    });
+    left.appendChild(tbBtn);
 
     // Speed popover button (0.2x .. 4.0x with slider + clickable number -> inline numeric input)
     var spBtn = document.createElement("button");
@@ -4606,6 +5171,35 @@
     if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "z") {
       ev.preventDefault();
       if (ev.shiftKey) doRedo(); else doUndo();
+      return;
+    }
+    if (ev.key === "?") {
+      ev.preventDefault();
+      var scBtn = document.getElementById("stShortcutsBtn");
+      if (scBtn) scBtn.click();
+      return;
+    }
+    if (ev.key.toLowerCase() === "m") {
+      ev.preventDefault();
+      project.magneticSnap = project.magneticSnap === false;
+      persistDraft();
+      render();
+      toast(project.magneticSnap ? "자석 스냅 켜짐" : "자석 스냅 꺼짐");
+      return;
+    }
+    if (ev.key.toLowerCase() === "j") {
+      ev.preventDefault();
+      seekTimeline(Math.max(0, playheadSec - 2), { play: false });
+      return;
+    }
+    if (ev.key.toLowerCase() === "k") {
+      ev.preventDefault();
+      stopPlayback();
+      return;
+    }
+    if (ev.key.toLowerCase() === "l") {
+      ev.preventDefault();
+      seekTimeline(Math.min(totalTimelineDuration(), playheadSec + 2), { play: true });
       return;
     }
     if (ev.code === "Space") {

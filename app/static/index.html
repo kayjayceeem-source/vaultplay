@@ -1072,16 +1072,52 @@
               </div>
             </div>
 
+            <!-- v1.3.0 M2C: Anchored Floating Glass Color Grading Popover (Photo) -->
+            <div id="photoColorPopup" class="photo-float-popup photo-color-popup" hidden role="dialog" aria-label="사진 색보정">
+              <div class="color-preset-row" role="group" aria-label="색보정 프리셋">
+                <button type="button" class="color-preset-btn active" data-photo-color-preset="original">원본</button>
+                <button type="button" class="color-preset-btn" data-photo-color-preset="vivid">선명하게</button>
+                <button type="button" class="color-preset-btn" data-photo-color-preset="warm">따뜻하게</button>
+                <button type="button" class="color-preset-btn" data-photo-color-preset="cinematic">시네마틱</button>
+                <button type="button" class="color-preset-btn" data-photo-color-preset="bw">흑백</button>
+              </div>
+              <div class="photo-blur-slider-row">
+                <label class="photo-blur-lbl" for="photoColorBright">밝기</label>
+                <input id="photoColorBright" class="photo-blur-range" type="range" min="-1" max="1" step="0.02" value="0" />
+                <span id="photoColorBrightVal" class="photo-blur-val">0</span>
+              </div>
+              <div class="photo-blur-slider-row">
+                <label class="photo-blur-lbl" for="photoColorContrast">대비</label>
+                <input id="photoColorContrast" class="photo-blur-range" type="range" min="-1" max="1" step="0.02" value="0" />
+                <span id="photoColorContrastVal" class="photo-blur-val">0</span>
+              </div>
+              <div class="photo-blur-slider-row">
+                <label class="photo-blur-lbl" for="photoColorSat">채도</label>
+                <input id="photoColorSat" class="photo-blur-range" type="range" min="0" max="2" step="0.02" value="1" />
+                <span id="photoColorSatVal" class="photo-blur-val">100%</span>
+              </div>
+              <div class="photo-blur-slider-row">
+                <label class="photo-blur-lbl" for="photoColorTemp">색온도</label>
+                <input id="photoColorTemp" class="photo-blur-range" type="range" min="-1" max="1" step="0.02" value="0" />
+                <span id="photoColorTempVal" class="photo-blur-val">0</span>
+              </div>
+              <div class="photo-blur-actions">
+                <button id="photoColorResetBtn" type="button" class="photo-blur-act-btn">색보정 초기화</button>
+              </div>
+            </div>
+
             <div class="glass-dock-shell">
               <div class="dock-row dock-tools-row" role="toolbar" aria-label="사진 편집 도구">
                 <button id="photoToolCrop" type="button" class="dock-btn" data-tip="크롭 영역 지정"><svg><use href="#i-crop"/></svg><span class="dock-lbl">크롭</span></button>
                 <button id="photoToolTilt" type="button" class="dock-btn" data-tip="기울기·원근 보정"><svg><use href="#i-tilt"/></svg><span class="dock-lbl">기울기·원근</span></button>
                 <button id="photoToolBlur" type="button" class="dock-btn" data-tip="가우시안 블러"><svg><use href="#i-blur"/></svg><span class="dock-lbl">블러</span></button>
+                <button id="photoToolColor" type="button" class="dock-btn" data-tip="색보정 (밝기·대비·채도·색온도)"><span class="dock-glyph" aria-hidden="true">◐</span><span class="dock-lbl">색보정</span></button>
                 <button id="photoToolRotate" type="button" class="dock-btn" data-tip="90° 회전"><svg><use href="#i-rotate"/></svg><span class="dock-lbl">90° 회전</span></button>
                 <button id="photoToolFlipH" type="button" class="dock-btn" data-tip="좌우 반전"><svg><use href="#i-fliph"/></svg><span class="dock-lbl">좌우반전</span></button>
                 <button id="photoToolFlipV" type="button" class="dock-btn" data-tip="상하 반전"><svg><use href="#i-flipv"/></svg><span class="dock-lbl">상하반전</span></button>
                 <span class="glass-sep"></span>
-                <button id="photoToolUndo" type="button" class="dock-btn" data-tip="실행 취소"><svg><use href="#i-undo"/></svg><span class="dock-lbl">실행취소</span></button>
+                <button id="photoToolUndo" type="button" class="dock-btn" data-tip="실행 취소 (Ctrl+Z)"><svg><use href="#i-undo"/></svg><span class="dock-lbl">실행취소</span></button>
+                <button id="photoToolRedo" type="button" class="dock-btn" data-tip="다시 실행 (Ctrl+Shift+Z)" disabled><span class="dock-glyph" aria-hidden="true">↷</span><span class="dock-lbl">다시실행</span></button>
                 <button id="photoToolReset" type="button" class="dock-btn" data-tip="초기화"><svg><use href="#i-reset"/></svg><span class="dock-lbl">초기화</span></button>
                 <span class="glass-sep"></span>
                 <div class="dock-save-seg" role="group" aria-label="저장 방식">
@@ -1254,10 +1290,45 @@
               <button type="button" class="crop-ar-btn" data-crop-aspect="4:5">4:5</button>
               <button type="button" class="crop-ar-btn" data-crop-aspect="4:3">4:3</button>
             </div>
+            <!-- v1.3.0 M2C: Anchored Floating Glass Color Grading Popover (Video QuickEdit) -->
+            <div id="edColorPopup" class="photo-float-popup ed-color-popup video-only-tool" hidden role="dialog" aria-label="영상 색보정">
+              <div class="color-preset-row" role="group" aria-label="색보정 프리셋">
+                <button type="button" class="color-preset-btn active" data-ed-color-preset="original">원본</button>
+                <button type="button" class="color-preset-btn" data-ed-color-preset="vivid">선명하게</button>
+                <button type="button" class="color-preset-btn" data-ed-color-preset="warm">따뜻하게</button>
+                <button type="button" class="color-preset-btn" data-ed-color-preset="cinematic">시네마틱</button>
+                <button type="button" class="color-preset-btn" data-ed-color-preset="bw">흑백</button>
+              </div>
+              <div class="photo-blur-slider-row">
+                <label class="photo-blur-lbl" for="edColorBright">밝기</label>
+                <input id="edColorBright" class="photo-blur-range" type="range" min="-1" max="1" step="0.02" value="0" />
+                <span id="edColorBrightVal" class="photo-blur-val">0</span>
+              </div>
+              <div class="photo-blur-slider-row">
+                <label class="photo-blur-lbl" for="edColorContrast">대비</label>
+                <input id="edColorContrast" class="photo-blur-range" type="range" min="-1" max="1" step="0.02" value="0" />
+                <span id="edColorContrastVal" class="photo-blur-val">0</span>
+              </div>
+              <div class="photo-blur-slider-row">
+                <label class="photo-blur-lbl" for="edColorSat">채도</label>
+                <input id="edColorSat" class="photo-blur-range" type="range" min="0" max="2" step="0.02" value="1" />
+                <span id="edColorSatVal" class="photo-blur-val">100%</span>
+              </div>
+              <div class="photo-blur-slider-row">
+                <label class="photo-blur-lbl" for="edColorTemp">색온도</label>
+                <input id="edColorTemp" class="photo-blur-range" type="range" min="-1" max="1" step="0.02" value="0" />
+                <span id="edColorTempVal" class="photo-blur-val">0</span>
+              </div>
+              <div class="photo-blur-actions">
+                <button id="edColorResetBtn" type="button" class="photo-blur-act-btn">색보정 초기화</button>
+              </div>
+            </div>
+
             <div class="glass-dock-shell">
               <div id="edToolsBar" class="dock-row dock-tools-row" role="toolbar" aria-label="편집 도구">
                 <button id="edToolTrim" type="button" class="dock-btn active" data-tip="구간 자르기 (I / O)"><svg><use href="#i-trim"/></svg><span class="dock-lbl">구간</span></button>
                 <button id="edToolCrop" type="button" class="dock-btn video-only-tool" data-tip="크롭 영역 지정"><svg><use href="#i-crop"/></svg><span class="dock-lbl">크롭</span></button>
+                <button id="edToolColor" type="button" class="dock-btn video-only-tool" data-tip="색보정"><span class="dock-glyph" aria-hidden="true">◐</span><span class="dock-lbl">색보정</span></button>
                 <button id="edToolRotate" type="button" class="dock-btn video-only-tool" data-tip="90° 회전"><svg><use href="#i-rotate"/></svg><span class="dock-lbl">90° 회전</span></button>
                 <button id="edToolFlipH" type="button" class="dock-btn video-only-tool" data-tip="좌우 반전"><svg><use href="#i-fliph"/></svg><span class="dock-lbl">좌우반전</span></button>
                 <button id="edToolFlipV" type="button" class="dock-btn video-only-tool" data-tip="상하 반전"><svg><use href="#i-flipv"/></svg><span class="dock-lbl">상하반전</span></button>
@@ -1281,6 +1352,12 @@
                   <button id="edAudioSaveBtn" type="button" class="ed-audio-action-btn primary">보관함에 저장</button>
                   <button id="edAudioDownloadBtn" type="button" class="ed-audio-action-btn">다운로드</button>
                 </div>
+              </div>
+              <div id="edSegmentsBar" class="dock-row ed-segments-bar video-only-tool float-hide">
+                <button id="edKeyframeSnapBtn" type="button" class="ed-seg-toggle-btn" aria-pressed="false" title="키프레임 위치에 자동 스냅">키프레임 스냅</button>
+                <button id="edLosslessModeBtn" type="button" class="ed-seg-toggle-btn active" aria-pressed="true" title="재인코딩 없는 초고속 무손실 컷">무손실 컷</button>
+                <button id="edAddSegmentBtn" type="button" class="ed-seg-add-btn" title="현재 트림 구간을 유지 목록에 추가">+ 구간 추가</button>
+                <div id="edSegmentsList" class="ed-segments-list" aria-label="유지 구간 목록"></div>
               </div>
               <div id="qlEditTimeline" class="dock-row dock-timeline-row">
                 <button id="edPlayBtn" type="button" class="ql-ico" aria-label="재생/일시정지"><svg><use href="#i-play"/></svg></button>

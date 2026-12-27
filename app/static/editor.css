@@ -475,3 +475,147 @@
 #qlEditDock:has(#edAudioExtractPanel:not([hidden])) #edToolExtractAudio::after {
   display: none;
 }
+
+
+/* ===== v1.3.0 M2C: Color Grading Popover, Photo Redo Glyph, Video Multi-Segment Lossless Bar ===== */
+.dock-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
+  line-height: 1;
+  width: 18px;
+  height: 18px;
+}
+.photo-color-popup,
+.ed-color-popup {
+  width: 310px;
+  padding: 12px 14px;
+  border-radius: 16px;
+  background: rgba(24, 26, 32, 0.88);
+  backdrop-filter: blur(22px) saturate(1.4);
+  -webkit-backdrop-filter: blur(22px) saturate(1.4);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 16px 42px rgba(0, 0, 0, 0.45);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.photo-color-popup[hidden],
+.ed-color-popup[hidden] {
+  display: none !important;
+}
+.color-preset-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 2px;
+}
+.color-preset-btn {
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.07);
+  color: rgba(255, 255, 255, 0.88);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+.color-preset-btn:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+.color-preset-btn.active {
+  background: var(--accent, #0a84ff);
+  border-color: transparent;
+  color: #fff;
+}
+.ed-segments-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px 2px;
+  flex-wrap: wrap;
+}
+.ed-seg-toggle-btn,
+.ed-seg-add-btn {
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.88);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.ed-seg-toggle-btn.active {
+  background: rgba(10, 132, 255, 0.28);
+  border-color: rgba(10, 132, 255, 0.65);
+  color: #fff;
+}
+.ed-seg-add-btn {
+  background: rgba(52, 199, 89, 0.2);
+  border-color: rgba(52, 199, 89, 0.5);
+  color: #d7ffe1;
+}
+.ed-segments-list {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  flex: 1;
+  min-width: 120px;
+}
+.ed-seg-empty {
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.58);
+}
+.ed-seg-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  color: #fff;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.ed-seg-rm {
+  background: none;
+  border: none;
+  color: rgba(255, 255, 255, 0.72);
+  cursor: pointer;
+  padding: 0 2px;
+  font-size: 13px;
+  line-height: 1;
+}
+.ed-seg-rm:hover {
+  color: #ff6961;
+}
+
+/* v1.3.0 M2C polish: keep Video QuickEdit dock pill comfortably fitted */
+.ql-ed-dock .ql-ed-toolbar,
+.ed-dock .ed-toolbar,
+#qlEditorDock .ql-dock-row {
+  flex-wrap: nowrap;
+  gap: 4px;
+}
+#qlEditorDock .dock-tool,
+#qlEditorDock .ed-tool {
+  padding: 5px 8px;
+  font-size: 12px;
+}
+
+/* v1.3.0 M2C: keep #edToolsBar compact so all buttons + save mode + export sit cleanly inside the glass pill */
+#edToolsBar {
+  gap: 2px;
+}
+#edToolsBar .dock-btn {
+  padding: 6px 7px;
+  gap: 4px;
+  font-size: 12px;
+}

@@ -175,6 +175,10 @@ def save_ai_settings(db_path: Path, owner_id: int, updates: dict[str, Any]) -> d
     return cur
 
 
+class OcrDisabledError(RuntimeError):
+    """Raised when manual OCR is requested while ocr_mode is 'off' (maps to HTTP 409)."""
+
+
 class AISearchEngine:
     """Coordinated hybrid search, Smart OCR, Face Engine, and idle-unloading lifecycle manager."""
 
@@ -338,6 +342,16 @@ class AISearchEngine:
             raise LookupError("미디어를 찾을 수 없습니다.")
 
         media_type = self._mime_to_kind(row["mime_type"])
+        if str(ai_cfg.get("ocr_mode") or "smart").lower() == "off":
+            if force:
+                raise OcrDisabledError("스마트 OCR이 꺼져 있습니다. 설정에서 활성화한 뒤 다시 시도해 주세요.")
+            return {
+                "media_id": media_id,
+                "status": "skipped",
+                "text": "",
+                "box_count": 0,
+                "recognition_skipped": True,
+            }
         if not force and not should_auto_ocr(media_type, ai_cfg["ocr_mode"]):
             upsert_ocr_result(
                 self.settings.db_path,

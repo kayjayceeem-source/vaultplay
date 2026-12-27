@@ -24,6 +24,7 @@ from .naming import build_content_disposition
 from .quotas import enforce_user_quota
 from .editor import FRAME_EXTRACT_SLOTS, EditQueueFull, extract_and_replace_poster
 from .photo_edit import PHOTO_EDIT_SLOTS, ImageTooLargeError, edit_photo
+from .color_blur import ColorGradePayload, TimedBlurRegion, MAX_TIMED_BLUR_REGIONS
 from .routes_media import NO_STORE_HEADERS
 
 router = APIRouter(tags=["edit"])
@@ -50,6 +51,24 @@ class CropPayload(BaseModel):
         return _reject_bool(v)
 
 
+class KeepSegmentPayload(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False, extra="forbid")
+
+    start: float = Field(ge=0.0, le=36000.0, allow_inf_nan=False)
+    end: float = Field(gt=0.0, le=36000.0, allow_inf_nan=False)
+
+    @field_validator("start", "end", mode="before")
+    @classmethod
+    def _no_bool(cls, v: Any) -> Any:
+        return _reject_bool(v)
+
+    @model_validator(mode="after")
+    def _check_order(self) -> "KeepSegmentPayload":
+        if self.end <= self.start:
+            raise ValueError("구간 끝 시간은 시작 시간보다 커야 합니다.")
+        return self
+
+
 class EditJobRequest(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
 
@@ -64,6 +83,10 @@ class EditJobRequest(BaseModel):
     save_mode: str = Field(default="copy")
     title: Optional[str] = Field(default=None, max_length=240)
     quality: Literal["original", "high", "balanced"] = "original"
+    segments: Optional[list[KeepSegmentPayload]] = Field(default=None, max_length=50)
+    keyframe_snap: bool = False
+    color: Optional[ColorGradePayload] = None
+    timed_blurs: list[TimedBlurRegion] = Field(default_factory=list, max_length=MAX_TIMED_BLUR_REGIONS)
 
 
 class PosterRequest(BaseModel):
@@ -326,6 +349,7 @@ class PhotoEditRequest(BaseModel):
     crop: Optional[CropPayload] = None
     tilt: Optional[PhotoTiltPayload] = None
     blur: Optional[PhotoBlurPayload] = None
+    color: Optional[ColorGradePayload] = None
     save_mode: Literal["copy", "overwrite"] = "copy"
     title: Optional[str] = Field(default=None, max_length=240)
 
@@ -361,9 +385,12 @@ def edit_photo_route(
                 crop=payload.crop.model_dump() if payload.crop is not None else None,
                 tilt=payload.tilt.model_dump() if payload.tilt is not None else None,
                 blur=payload.blur.model_dump() if payload.blur is not None else None,
+                color=payload.color.model_dump() if payload.color is not None else None,
                 save_mode=payload.save_mode,
                 title=payload.title,
                 thumb_cache=getattr(request.app.state, "thumb_cache", None),
+                ai_engine=getattr(request.app.state, "ai_engine", None),
+                semantic_service=getattr(request.app.state, "semantic_service", None),
             )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc

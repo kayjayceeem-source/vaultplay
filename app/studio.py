@@ -16,7 +16,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from .color_blur import ColorGradePayload, TimedBlurRegion, MAX_TIMED_BLUR_REGIONS, reject_bool
 
 from .auth import utc_now_iso
 from .config import Settings, auto_worker_defaults
@@ -139,6 +140,8 @@ class StudioVideoClip(BaseModel):
     flip_h: bool = False
     flip_v: bool = False
     crop: Optional[ClipCrop] = None
+    color: Optional[ColorGradePayload] = None
+    timed_blurs: list[TimedBlurRegion] = Field(default_factory=list, max_length=MAX_TIMED_BLUR_REGIONS)
 
     @model_validator(mode="after")
     def _check_range(self) -> "StudioVideoClip":
@@ -194,8 +197,24 @@ class StudioRenderRequest(BaseModel):
     bgm_ducking: bool = False
     original_volume: float = Field(default=1.0, ge=0.0, le=2.0, allow_inf_nan=False)
     bgm_volume: float = Field(default=0.8, ge=0.0, le=2.0, allow_inf_nan=False)
-    quality: Literal["standard", "high"] = "standard"
+    quality: Literal["high", "standard", "compact"] = "standard"
     resolution: Literal["auto", "original", "720p", "1080p", "4k"] = "auto"
+    fps: Literal["original", "24", "30", "60"] | int = "original"
+    codec: Literal["h264", "hevc"] = "h264"
+
+    @field_validator("fps", mode="before")
+    @classmethod
+    def _validate_fps(cls, v: Any) -> Any:
+        v = reject_bool(v)
+        if isinstance(v, float):
+            raise ValueError("fps는 정수 또는 'original'/'24'/'30'/'60'이어야 합니다.")
+        if isinstance(v, int):
+            if v < 1 or v > 120:
+                raise ValueError("fps는 1~120 범위여야 합니다.")
+            return v
+        if isinstance(v, str) and v in ("original", "24", "30", "60"):
+            return v
+        raise ValueError("fps는 'original', '24', '30', '60' 또는 1~120 정수여야 합니다.")
     mode: Literal["save", "download", "preview"] = "save"
     project_id: Optional[str] = Field(default=None, max_length=80)
     # Optional client-side project state (UI fields included) stored as the export snapshot.
@@ -841,6 +860,8 @@ class StudioWorker:
                     "flip_h": c.flip_h,
                     "flip_v": c.flip_v,
                     "crop": c.crop.model_dump() if c.crop else None,
+                    "color": c.color.model_dump() if c.color else None,
+                    "timed_blurs": [tb.model_dump() for tb in c.timed_blurs],
                 })
 
             audio_specs: list[dict[str, Any]] = []
@@ -889,6 +910,8 @@ class StudioWorker:
                 bgm_volume=req.bgm_volume,
                 quality=req.quality,
                 resolution=req.resolution,
+                fps=req.fps,
+                codec=req.codec,
                 work_dir=work_dir,
                 out_path=out_mp4,
                 threads=self.settings.ffmpeg_threads,

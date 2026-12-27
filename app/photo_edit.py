@@ -21,6 +21,10 @@ from .config import Settings, auto_worker_defaults, ensure_tmp_dir
 from .crypto import decrypt_all, encrypt_file
 from .db import db_conn
 from .photo_transforms import apply_gaussian_blur, apply_perspective_tilt
+from .color_blur import apply_photo_color_grade
+from .media_timeline_cache import invalidate_media_timeline_cache
+from .smart_ocr import purge_media_ocr
+from .face_engine import purge_media_faces
 from .quotas import enforce_user_quota, serialized_quota_write
 
 logger = logging.getLogger("vaultplay.photo_edit")
@@ -164,9 +168,12 @@ def edit_photo(
     crop: dict[str, float] | None = None,
     tilt: dict[str, float] | None = None,
     blur: dict[str, Any] | None = None,
+    color: dict[str, Any] | None = None,
     save_mode: str = "copy",
     title: str | None = None,
     thumb_cache: Any = None,
+    ai_engine: Any = None,
+    semantic_service: Any = None,
 ) -> dict[str, Any]:
     """Apply EXIF-safe rotate/flip/crop to an encrypted photo and persist copy or overwrite."""
     if rotate not in (0, 90, 180, 270):
@@ -189,9 +196,12 @@ def edit_photo(
             crop=crop,
             tilt=tilt,
             blur=blur,
+            color=color,
             save_mode=save_mode,
             title=title,
             thumb_cache=thumb_cache,
+            ai_engine=ai_engine,
+            semantic_service=semantic_service,
         )
 
 
@@ -207,9 +217,12 @@ def _edit_photo_locked(
     crop: dict[str, float] | None,
     tilt: dict[str, float] | None,
     blur: dict[str, Any] | None,
+    color: dict[str, Any] | None,
     save_mode: str,
     title: str | None,
     thumb_cache: Any = None,
+    ai_engine: Any = None,
+    semantic_service: Any = None,
 ) -> dict[str, Any]:
     """Do the photo edit; caller holds the per-item lock for overwrite saves."""
     from .ingest import asset_path
@@ -302,6 +315,9 @@ def _edit_photo_locked(
                 bottom = max(top + 1, min(ih, int(round((cy + ch) * ih))))
                 img = img.crop((left, top, right, bottom))
 
+            if color is not None:
+                img = apply_photo_color_grade(img, color)
+
             out_w, out_h = int(img.width), int(img.height)
             _save_edited_image(img, out_plain, mime_type)
             _make_jpeg_thumb(img, out_thumb)
@@ -356,6 +372,15 @@ def _edit_photo_locked(
                 if thumb_cache is not None:
                     thumb_cache.evict_asset(owner_id, old_thumb_id)
                 old_files.append(asset_path(settings.vault_dir, old_thumb_id))
+            # 2C: invalidate timeline cache + 2B M1: purge stale OCR/FTS5/faces/crops/vectors on overwrite
+            invalidate_media_timeline_cache(settings.vault_dir, owner_id, media_id)
+            if ai_engine is not None:
+                ai_engine.purge_media(owner_id, media_id)
+            else:
+                purge_media_ocr(settings.db_path, owner_id, media_id)
+                purge_media_faces(settings.db_path, settings.vault_dir, owner_id, media_id)
+            if semantic_service is not None:
+                semantic_service.remove_media(owner_id, media_id)
             for p in old_files:
                 try:
                     p.unlink(missing_ok=True)

@@ -8,7 +8,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from .ai_search import get_ai_settings, save_ai_settings
+from .ai_search import OcrDisabledError, get_ai_settings, save_ai_settings
 from .auth import AuthenticatedUser, require_user
 from .routes_media import NO_STORE_HEADERS
 from .face_engine import cluster_owner_faces
@@ -142,6 +142,8 @@ def trigger_media_ocr(
         res = engine.run_ocr_for_media(user.id, media_id, force=True)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except OcrDisabledError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     response.headers.update(NO_STORE_HEADERS)
     return res
 

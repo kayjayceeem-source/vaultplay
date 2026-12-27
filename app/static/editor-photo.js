@@ -128,13 +128,85 @@
 
     var tiltActive = false;
     var tiltAxis = "straighten"; // "straighten" | "vertical" | "horizontal"
+    var colorPopupOpen = false;
+    var COLOR_PRESETS = {
+      original: { brightness: 0, contrast: 0, saturation: 1, temperature: 0 },
+      vivid: { brightness: 0.05, contrast: 0.18, saturation: 1.35, temperature: 0.05 },
+      warm: { brightness: 0.04, contrast: 0.06, saturation: 1.12, temperature: 0.38 },
+      cinematic: { brightness: -0.04, contrast: 0.24, saturation: 0.85, temperature: -0.18 },
+      bw: { brightness: 0, contrast: 0.18, saturation: 0, temperature: 0 },
+    };
 
     function ensureStateShapes(st) {
       if (!st.tilt) st.tilt = { straighten: 0, horizontal: 0, vertical: 0 };
       if (!st.blur) st.blur = { strokes: [], rects: [] };
       if (!Array.isArray(st.blur.strokes)) st.blur.strokes = [];
       if (!Array.isArray(st.blur.rects)) st.blur.rects = [];
+      if (!st.color) st.color = { brightness: 0, contrast: 0, saturation: 1, temperature: 0, preset: "original" };
       return st;
+    }
+
+    function hasColorEdits(st) {
+      var c = st && st.color;
+      if (!c) return false;
+      return (
+        Math.abs(Number(c.brightness) || 0) > 1e-3 ||
+        Math.abs(Number(c.contrast) || 0) > 1e-3 ||
+        Math.abs((c.saturation !== undefined ? Number(c.saturation) : 1) - 1) > 1e-3 ||
+        Math.abs(Number(c.temperature) || 0) > 1e-3
+      );
+    }
+
+    function colorCssFilter(c) {
+      if (!c) return "";
+      var b = 1 + (Number(c.brightness) || 0) * 0.55;
+      var co = 1 + (Number(c.contrast) || 0) * 0.65;
+      var s = c.saturation !== undefined ? Number(c.saturation) : 1;
+      var t = Number(c.temperature) || 0;
+      var parts = [];
+      if (Math.abs(b - 1) > 0.005) parts.push("brightness(" + b.toFixed(3) + ")");
+      if (Math.abs(co - 1) > 0.005) parts.push("contrast(" + co.toFixed(3) + ")");
+      if (Math.abs(s - 1) > 0.005) parts.push("saturate(" + s.toFixed(3) + ")");
+      if (t > 0.02) parts.push("sepia(" + (t * 0.35).toFixed(3) + ")");
+      else if (t < -0.02) parts.push("hue-rotate(" + (t * 18).toFixed(1) + "deg)");
+      return parts.join(" ");
+    }
+
+    function applyPhotoColorPreview() {
+      var st = ensureStateShapes(ctx.getPhotoEditState());
+      var flt = ctx.getMode() === "photo-edit" ? colorCssFilter(st.color) : "";
+      if (el.photoImg) el.photoImg.style.filter = flt;
+    }
+
+    function syncColorControls() {
+      var st = ensureStateShapes(ctx.getPhotoEditState());
+      var c = st.color;
+      var bEl = document.getElementById("photoColorBright");
+      var cEl = document.getElementById("photoColorContrast");
+      var sEl = document.getElementById("photoColorSat");
+      var tEl = document.getElementById("photoColorTemp");
+      if (bEl) bEl.value = String(c.brightness || 0);
+      if (cEl) cEl.value = String(c.contrast || 0);
+      if (sEl) sEl.value = String(c.saturation !== undefined ? c.saturation : 1);
+      if (tEl) tEl.value = String(c.temperature || 0);
+      var bv = document.getElementById("photoColorBrightVal");
+      var cv = document.getElementById("photoColorContrastVal");
+      var sv = document.getElementById("photoColorSatVal");
+      var tv = document.getElementById("photoColorTempVal");
+      if (bv) bv.textContent = String(Math.round((Number(c.brightness) || 0) * 100));
+      if (cv) cv.textContent = String(Math.round((Number(c.contrast) || 0) * 100));
+      if (sv) sv.textContent = Math.round((c.saturation !== undefined ? Number(c.saturation) : 1) * 100) + "%";
+      if (tv) tv.textContent = String(Math.round((Number(c.temperature) || 0) * 100));
+      if (el.photoColorPopup) {
+        el.photoColorPopup.hidden = !(ctx.getMode() === "photo-edit" && colorPopupOpen);
+        el.photoColorPopup.querySelectorAll("[data-photo-color-preset]").forEach(function (btn) {
+          btn.classList.toggle("active", btn.getAttribute("data-photo-color-preset") === (c.preset || "original"));
+        });
+      }
+      if (el.photoToolColor) el.photoToolColor.classList.toggle("active", colorPopupOpen || hasColorEdits(st));
+      if (el.photoToolRedo) el.photoToolRedo.disabled = !(ctx.canPhotoRedo && ctx.canPhotoRedo());
+      if (el.photoToolUndo) el.photoToolUndo.disabled = !(ctx.canPhotoUndo && ctx.canPhotoUndo());
+      applyPhotoColorPreview();
     }
 
     function hasTiltValues(st) {
@@ -1081,15 +1153,105 @@
         syncUi();
       });
     }
+    function doPhotoUndo() {
+      if (!ctx.popPhotoUndo()) return;
+      photoLastCropKey = "";
+      selectedBlurRectIdx = -1;
+      ctx.applyPhotoEditTransform();
+      syncUi();
+      syncColorControls();
+    }
+    function doPhotoRedo() {
+      if (!ctx.popPhotoRedo || !ctx.popPhotoRedo()) return;
+      photoLastCropKey = "";
+      selectedBlurRectIdx = -1;
+      ctx.applyPhotoEditTransform();
+      syncUi();
+      syncColorControls();
+    }
     if (el.photoToolUndo) {
-      el.photoToolUndo.addEventListener("click", function () {
-        if (!ctx.popPhotoUndo()) return;
-        photoLastCropKey = "";
-        selectedBlurRectIdx = -1;
-        ctx.applyPhotoEditTransform();
+      el.photoToolUndo.addEventListener("click", doPhotoUndo);
+    }
+    if (el.photoToolRedo) {
+      el.photoToolRedo.addEventListener("click", doPhotoRedo);
+    }
+    window.addEventListener("keydown", function (ev) {
+      if (ctx.getMode() !== "photo-edit") return;
+      var tag = (ev.target && ev.target.tagName || "").toLowerCase();
+      if (tag === "input" || tag === "textarea" || tag === "select") return;
+      if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "z") {
+        ev.preventDefault();
+        if (ev.shiftKey) doPhotoRedo(); else doPhotoUndo();
+      } else if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "y") {
+        ev.preventDefault();
+        doPhotoRedo();
+      }
+    });
+
+    // v1.3.0 M2C: Photo Color Grading Popover Controls
+    if (el.photoToolColor) {
+      el.photoToolColor.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        colorPopupOpen = !colorPopupOpen;
+        if (colorPopupOpen) {
+          blurPopupOpen = false;
+          tiltActive = false;
+        }
         syncUi();
+        syncColorControls();
       });
     }
+    if (el.photoColorPopup) {
+      el.photoColorPopup.addEventListener("click", function (ev) { ev.stopPropagation(); });
+      el.photoColorPopup.querySelectorAll("[data-photo-color-preset]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          var preset = btn.getAttribute("data-photo-color-preset") || "original";
+          var vals = COLOR_PRESETS[preset] || COLOR_PRESETS.original;
+          ctx.pushPhotoUndo();
+          var st = ensureStateShapes(ctx.getPhotoEditState());
+          st.color = { brightness: vals.brightness, contrast: vals.contrast, saturation: vals.saturation, temperature: vals.temperature, preset: preset };
+          syncColorControls();
+        });
+      });
+      var pColorSliders = [
+        ["photoColorBright", "brightness"],
+        ["photoColorContrast", "contrast"],
+        ["photoColorSat", "saturation"],
+        ["photoColorTemp", "temperature"],
+      ];
+      pColorSliders.forEach(function (pair) {
+        var inp = document.getElementById(pair[0]);
+        if (!inp) return;
+        var pushed = false;
+        inp.addEventListener("pointerdown", function () { pushed = false; });
+        inp.addEventListener("input", function () {
+          if (!pushed) { ctx.pushPhotoUndo(); pushed = true; }
+          var st = ensureStateShapes(ctx.getPhotoEditState());
+          st.color[pair[1]] = Number(inp.value) || 0;
+          st.color.preset = "original";
+          syncColorControls();
+        });
+        inp.addEventListener("change", function () { pushed = false; });
+      });
+      var pColorReset = document.getElementById("photoColorResetBtn");
+      if (pColorReset) {
+        pColorReset.addEventListener("click", function () {
+          ctx.pushPhotoUndo();
+          var st = ensureStateShapes(ctx.getPhotoEditState());
+          st.color = { brightness: 0, contrast: 0, saturation: 1, temperature: 0, preset: "original" };
+          syncColorControls();
+        });
+      }
+    }
+    document.addEventListener("pointerdown", function (ev) {
+      if (!colorPopupOpen) return;
+      if (el.photoColorPopup && el.photoColorPopup.contains(ev.target)) return;
+      if (el.photoToolColor && el.photoToolColor.contains(ev.target)) return;
+      if (el.photoToolUndo && el.photoToolUndo.contains(ev.target)) return;
+      if (el.photoToolRedo && el.photoToolRedo.contains(ev.target)) return;
+      colorPopupOpen = false;
+      syncColorControls();
+    });
     if (el.photoToolReset) {
       el.photoToolReset.addEventListener("click", function () {
         ctx.pushPhotoUndo();
@@ -1234,6 +1396,13 @@
               };
             }),
           } : null,
+          color: hasColorEdits(st) ? {
+            brightness: Number((Number(st.color.brightness) || 0).toFixed(3)),
+            contrast: Number((Number(st.color.contrast) || 0).toFixed(3)),
+            saturation: Number((st.color.saturation !== undefined ? Number(st.color.saturation) : 1).toFixed(3)),
+            temperature: Number((Number(st.color.temperature) || 0).toFixed(3)),
+            preset: st.color.preset || "original",
+          } : null,
           save_mode: st.saveMode === "overwrite" ? "overwrite" : "copy",
         };
         window.VP_API.editPhoto(media.id, payload).then(function (updated) {
@@ -1264,7 +1433,7 @@
     });
 
     ctx.registerPhotoEditor({
-      syncUi: syncUi,
+      syncUi: function () { syncUi(); syncColorControls(); },
       scheduleCropRender: schedulePhotoCropRender,
     });
   }

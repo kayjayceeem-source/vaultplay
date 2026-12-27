@@ -55,6 +55,132 @@
     var videoLastCropKey = "";
     var audioExtractFmt = "mp3";
     var audioPanelOpen = false;
+    var edColorPopupOpen = false;
+    var cachedKeyframes = [];
+    var cachedKeyframesMediaId = "";
+    var ED_COLOR_PRESETS = {
+      original: { brightness: 0, contrast: 0, saturation: 1, temperature: 0 },
+      vivid: { brightness: 0.05, contrast: 0.18, saturation: 1.35, temperature: 0.05 },
+      warm: { brightness: 0.04, contrast: 0.06, saturation: 1.12, temperature: 0.38 },
+      cinematic: { brightness: -0.04, contrast: 0.24, saturation: 0.85, temperature: -0.18 },
+      bw: { brightness: 0, contrast: 0.18, saturation: 0, temperature: 0 },
+    };
+
+    function hasEdColor(c) {
+      if (!c) return false;
+      return (
+        Math.abs(Number(c.brightness) || 0) > 1e-3 ||
+        Math.abs(Number(c.contrast) || 0) > 1e-3 ||
+        Math.abs((c.saturation !== undefined ? Number(c.saturation) : 1) - 1) > 1e-3 ||
+        Math.abs(Number(c.temperature) || 0) > 1e-3
+      );
+    }
+
+    function applyEdColorPreview() {
+      var st = ctx.getEditState();
+      var c = st && st.color;
+      if (!el.videoEl) return;
+      if (!ctx.isVideoEditing() || !hasEdColor(c)) {
+        el.videoEl.style.filter = "";
+        return;
+      }
+      var b = 1 + (Number(c.brightness) || 0) * 0.55;
+      var co = 1 + (Number(c.contrast) || 0) * 0.65;
+      var s = c.saturation !== undefined ? Number(c.saturation) : 1;
+      var t = Number(c.temperature) || 0;
+      var parts = [];
+      if (Math.abs(b - 1) > 0.005) parts.push("brightness(" + b.toFixed(3) + ")");
+      if (Math.abs(co - 1) > 0.005) parts.push("contrast(" + co.toFixed(3) + ")");
+      if (Math.abs(s - 1) > 0.005) parts.push("saturate(" + s.toFixed(3) + ")");
+      if (t > 0.02) parts.push("sepia(" + (t * 0.35).toFixed(3) + ")");
+      else if (t < -0.02) parts.push("hue-rotate(" + (t * 18).toFixed(1) + "deg)");
+      el.videoEl.style.filter = parts.join(" ");
+    }
+
+    function snapToNearestKeyframe(sec) {
+      if (!cachedKeyframes.length) return sec;
+      var best = cachedKeyframes[0];
+      var bestDist = Math.abs(sec - best);
+      for (var i = 1; i < cachedKeyframes.length; i++) {
+        var d = Math.abs(sec - cachedKeyframes[i]);
+        if (d < bestDist) { bestDist = d; best = cachedKeyframes[i]; }
+      }
+      return best;
+    }
+
+    function renderSegmentsUi() {
+      var st = ctx.getEditState();
+      if (!Array.isArray(st.segments)) st.segments = [];
+      if (el.edKeyframeSnapBtn) {
+        el.edKeyframeSnapBtn.classList.toggle("active", !!st.keyframeSnap);
+        el.edKeyframeSnapBtn.setAttribute("aria-pressed", st.keyframeSnap ? "true" : "false");
+      }
+      if (el.edLosslessModeBtn) {
+        var isL = (st.trimMode || "lossless") === "lossless";
+        el.edLosslessModeBtn.classList.toggle("active", isL);
+        el.edLosslessModeBtn.setAttribute("aria-pressed", isL ? "true" : "false");
+      }
+      if (!el.edSegmentsList) return;
+      el.edSegmentsList.textContent = "";
+      if (!st.segments.length) {
+        var hint = document.createElement("span");
+        hint.className = "ed-seg-empty";
+        hint.textContent = "구간을 추가하면 여러 구간을 무손실로 이어 붙입니다";
+        el.edSegmentsList.appendChild(hint);
+        return;
+      }
+      st.segments.forEach(function (seg, idx) {
+        var chip = document.createElement("span");
+        chip.className = "ed-seg-chip";
+        var lbl = document.createElement("span");
+        lbl.textContent = "#" + (idx + 1) + " " + ctx.fmtSec(seg.start) + "–" + ctx.fmtSec(seg.end);
+        var rm = document.createElement("button");
+        rm.type = "button";
+        rm.className = "ed-seg-rm";
+        rm.setAttribute("aria-label", "구간 삭제");
+        rm.textContent = "×";
+        rm.addEventListener("click", function () {
+          ctx.pushUndo();
+          st.segments.splice(idx, 1);
+          renderSegmentsUi();
+          ctx.syncEditUi();
+        });
+        chip.appendChild(lbl);
+        chip.appendChild(rm);
+        el.edSegmentsList.appendChild(chip);
+      });
+    }
+
+    function syncEdColorUi() {
+      var st = ctx.getEditState();
+      if (!st.color) st.color = { brightness: 0, contrast: 0, saturation: 1, temperature: 0, preset: "original" };
+      var c = st.color;
+      var bEl = document.getElementById("edColorBright");
+      var cEl = document.getElementById("edColorContrast");
+      var sEl = document.getElementById("edColorSat");
+      var tEl = document.getElementById("edColorTemp");
+      if (bEl) bEl.value = String(c.brightness || 0);
+      if (cEl) cEl.value = String(c.contrast || 0);
+      if (sEl) sEl.value = String(c.saturation !== undefined ? c.saturation : 1);
+      if (tEl) tEl.value = String(c.temperature || 0);
+      var bv = document.getElementById("edColorBrightVal");
+      var cv = document.getElementById("edColorContrastVal");
+      var sv = document.getElementById("edColorSatVal");
+      var tv = document.getElementById("edColorTempVal");
+      if (bv) bv.textContent = String(Math.round((Number(c.brightness) || 0) * 100));
+      if (cv) cv.textContent = String(Math.round((Number(c.contrast) || 0) * 100));
+      if (sv) sv.textContent = Math.round((c.saturation !== undefined ? Number(c.saturation) : 1) * 100) + "%";
+      if (tv) tv.textContent = String(Math.round((Number(c.temperature) || 0) * 100));
+      if (el.edColorPopup) {
+        el.edColorPopup.hidden = !(ctx.isVideoEditing() && edColorPopupOpen);
+        el.edColorPopup.querySelectorAll("[data-ed-color-preset]").forEach(function (btn) {
+          btn.classList.toggle("active", btn.getAttribute("data-ed-color-preset") === (c.preset || "original"));
+        });
+      }
+      if (el.edToolColor) el.edToolColor.classList.toggle("active", edColorPopupOpen || hasEdColor(c));
+      applyEdColorPreview();
+      renderSegmentsUi();
+    }
 
     function getVideoRenderBounds() {
       var vpRect = el.videoViewport.getBoundingClientRect();
@@ -362,11 +488,25 @@
           mute: !!st.mute,
           quality: st.quality || "original",
           save_mode: st.saveMode || "copy",
-          trim_mode: "accurate",
+          trim_mode: (st.trimMode === "lossless" && !hasEdColor(st.color) && !st.crop && !st.flipH && !st.flipV) ? "lossless" : "accurate",
+          keyframe_snap: !!st.keyframeSnap,
         };
-        if (dur > 0 && (st.trimStart > 0.05 || (st.trimEnd > 0 && st.trimEnd < dur - 0.05))) {
+        if (Array.isArray(st.segments) && st.segments.length > 0) {
+          payload.segments = st.segments.map(function (seg) {
+            return { start: Number(seg.start.toFixed(3)), end: Number(seg.end.toFixed(3)) };
+          });
+        } else if (dur > 0 && (st.trimStart > 0.05 || (st.trimEnd > 0 && st.trimEnd < dur - 0.05))) {
           payload.trim_start = Number(st.trimStart.toFixed(3));
           payload.trim_end = Number(st.trimEnd.toFixed(3));
+        }
+        if (hasEdColor(st.color)) {
+          payload.color = {
+            brightness: Number((Number(st.color.brightness) || 0).toFixed(3)),
+            contrast: Number((Number(st.color.contrast) || 0).toFixed(3)),
+            saturation: Number((st.color.saturation !== undefined ? Number(st.color.saturation) : 1).toFixed(3)),
+            temperature: Number((Number(st.color.temperature) || 0).toFixed(3)),
+            preset: st.color.preset || "original",
+          };
         }
         if (st.crop) {
           payload.crop = {
@@ -388,6 +528,105 @@
         }).finally(function () {
           el.edExportBtn.disabled = false;
         });
+      });
+    }
+
+    // v1.3.0 M2C: Video QuickEdit Color Popover + Multi-Segment Lossless Cut + Keyframe Snap
+    if (el.edToolColor) {
+      el.edToolColor.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        edColorPopupOpen = !edColorPopupOpen;
+        syncEdColorUi();
+      });
+    }
+    if (el.edColorPopup) {
+      el.edColorPopup.addEventListener("click", function (ev) { ev.stopPropagation(); });
+      el.edColorPopup.querySelectorAll("[data-ed-color-preset]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          var preset = btn.getAttribute("data-ed-color-preset") || "original";
+          var vals = ED_COLOR_PRESETS[preset] || ED_COLOR_PRESETS.original;
+          ctx.pushUndo();
+          var st = ctx.getEditState();
+          st.color = { brightness: vals.brightness, contrast: vals.contrast, saturation: vals.saturation, temperature: vals.temperature, preset: preset };
+          syncEdColorUi();
+        });
+      });
+      [["edColorBright", "brightness"], ["edColorContrast", "contrast"], ["edColorSat", "saturation"], ["edColorTemp", "temperature"]].forEach(function (pair) {
+        var inp = document.getElementById(pair[0]);
+        if (!inp) return;
+        var pushed = false;
+        inp.addEventListener("pointerdown", function () { pushed = false; });
+        inp.addEventListener("input", function () {
+          if (!pushed) { ctx.pushUndo(); pushed = true; }
+          var st = ctx.getEditState();
+          if (!st.color) st.color = { brightness: 0, contrast: 0, saturation: 1, temperature: 0, preset: "original" };
+          st.color[pair[1]] = Number(inp.value) || 0;
+          st.color.preset = "original";
+          syncEdColorUi();
+        });
+        inp.addEventListener("change", function () { pushed = false; });
+      });
+      var edColReset = document.getElementById("edColorResetBtn");
+      if (edColReset) {
+        edColReset.addEventListener("click", function () {
+          ctx.pushUndo();
+          ctx.getEditState().color = { brightness: 0, contrast: 0, saturation: 1, temperature: 0, preset: "original" };
+          syncEdColorUi();
+        });
+      }
+    }
+    document.addEventListener("pointerdown", function (ev) {
+      if (!edColorPopupOpen) return;
+      if (el.edColorPopup && el.edColorPopup.contains(ev.target)) return;
+      if (el.edToolColor && el.edToolColor.contains(ev.target)) return;
+      edColorPopupOpen = false;
+      syncEdColorUi();
+    });
+    if (el.edKeyframeSnapBtn) {
+      el.edKeyframeSnapBtn.addEventListener("click", function () {
+        var st = ctx.getEditState();
+        st.keyframeSnap = !st.keyframeSnap;
+        var media = ctx.getCurrentMedia();
+        if (st.keyframeSnap && media && cachedKeyframesMediaId !== media.id && window.VP_API && window.VP_API.getMediaKeyframes) {
+          window.VP_API.getMediaKeyframes(media.id).then(function (res) {
+            cachedKeyframesMediaId = media.id;
+            cachedKeyframes = Array.isArray(res && res.keyframes) ? res.keyframes : [];
+            if (cachedKeyframes.length) {
+              st.trimStart = snapToNearestKeyframe(st.trimStart || 0);
+              if (st.trimEnd > st.trimStart + 0.1) st.trimEnd = Math.max(st.trimStart + 0.2, snapToNearestKeyframe(st.trimEnd));
+              ctx.syncEditUi();
+            }
+          }).catch(function () {});
+        }
+        renderSegmentsUi();
+      });
+    }
+    if (el.edLosslessModeBtn) {
+      el.edLosslessModeBtn.addEventListener("click", function () {
+        var st = ctx.getEditState();
+        st.trimMode = (st.trimMode || "lossless") === "lossless" ? "accurate" : "lossless";
+        renderSegmentsUi();
+      });
+    }
+    if (el.edAddSegmentBtn) {
+      el.edAddSegmentBtn.addEventListener("click", function () {
+        var media = ctx.getCurrentMedia();
+        var st = ctx.getEditState();
+        var dur = el.videoEl.duration || (media && media.duration_sec) || 0;
+        var s = Number(st.trimStart || 0);
+        var e = Number(st.trimEnd || dur);
+        if (st.keyframeSnap && cachedKeyframes.length) {
+          s = snapToNearestKeyframe(s);
+          e = Math.max(s + 0.2, snapToNearestKeyframe(e));
+        }
+        if (e - s < 0.1) return;
+        ctx.pushUndo();
+        if (!Array.isArray(st.segments)) st.segments = [];
+        if (st.segments.length >= 50) return;
+        st.segments.push({ start: Number(s.toFixed(3)), end: Number(e.toFixed(3)) });
+        st.segments.sort(function (a, b) { return a.start - b.start; });
+        renderSegmentsUi();
+        ctx.syncEditUi();
       });
     }
 

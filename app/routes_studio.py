@@ -6,7 +6,9 @@ from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from .color_blur import reject_bool
+from .studio_render import MAX_STUDIO_DIM, MAX_STUDIO_PIXELS, estimate_studio_export_bytes
 
 from .auth import AuthenticatedUser, require_user
 from .db import db_conn
@@ -491,3 +493,59 @@ def api_studio_prerender_segment(
         return {"ok": True, "key": "", "cached": False}
     res = warmup.schedule_prerender(user.id, dict(row), payload.model_dump())
     return {"ok": True, **res}
+
+
+class StudioEstimateSizeRequest(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False, extra="forbid")
+
+    duration_sec: float = Field(gt=0.0, le=3600.0, allow_inf_nan=False)
+    width: int = Field(default=1920, ge=64, le=MAX_STUDIO_DIM)
+    height: int = Field(default=1080, ge=64, le=MAX_STUDIO_DIM)
+    fps: Literal["original", "24", "30", "60"] | int = 30
+    codec: Literal["h264", "hevc"] = "h264"
+    quality: Literal["high", "standard", "compact"] = "standard"
+    has_audio: bool = True
+
+    @field_validator("duration_sec", "width", "height", "fps", mode="before")
+    @classmethod
+    def _no_bool(cls, v: Any) -> Any:
+        return reject_bool(v)
+
+    @field_validator("fps")
+    @classmethod
+    def _check_fps(cls, v: Any) -> int:
+        if isinstance(v, float):
+            raise ValueError("fps는 정수여야 합니다.")
+        if isinstance(v, str):
+            if v == "original":
+                return 30
+            if v in ("24", "30", "60"):
+                return int(v)
+            raise ValueError("유효하지 않은 FPS입니다.")
+        if isinstance(v, int) and 1 <= v <= 120:
+            return v
+        raise ValueError("fps는 1~120 범위여야 합니다.")
+
+    @model_validator(mode="after")
+    def _check_pixels(self) -> "StudioEstimateSizeRequest":
+        if self.width * self.height > MAX_STUDIO_PIXELS:
+            raise ValueError("해상도가 최대 허용 픽셀 수(4K)를 초과했습니다.")
+        return self
+
+
+@router.post("/api/studio/estimate-size")
+@router.post("/api/v1/studio/estimate-size")
+def api_studio_estimate_size(
+    payload: StudioEstimateSizeRequest,
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict[str, Any]:
+    _ = user
+    return estimate_studio_export_bytes(
+        duration_sec=payload.duration_sec,
+        width=payload.width,
+        height=payload.height,
+        fps=int(payload.fps),
+        codec=payload.codec,
+        quality=payload.quality,
+        has_audio=payload.has_audio,
+    )

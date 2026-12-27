@@ -11,6 +11,7 @@ import asyncio
 import concurrent.futures
 import json
 import math
+import os
 import logging
 import shutil
 import subprocess
@@ -23,6 +24,15 @@ from typing import Any
 
 from .auth import utc_now_iso
 from .config import Settings, auto_worker_defaults, make_private_tempdir
+from .color_blur import (
+    MAX_TIMED_BLUR_REGIONS,
+    build_ffmpeg_color_filters,
+    build_ffmpeg_timed_blur_chain,
+    is_neutral_color,
+)
+from .media_timeline_cache import invalidate_media_timeline_cache
+from .smart_ocr import purge_media_ocr
+from .face_engine import purge_media_faces
 from .crypto import decrypt_range, encrypt_file, read_header
 from .db import db_conn
 from .quotas import serialized_quota_write
@@ -92,6 +102,9 @@ class EditParams:
     title: str | None = None
     # Output fidelity: original (crf 16, default) | high (crf 20) | balanced (crf 24).
     quality: str = "original"
+    segments: tuple[tuple[float, float], ...] = ()
+    color: dict[str, Any] | None = None
+    timed_blurs: tuple[dict[str, Any], ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -106,6 +119,9 @@ class EditParams:
             "save_mode": self.save_mode,
             "title": self.title,
             "quality": self.quality,
+            "segments": [{"start": s, "end": e} for s, e in self.segments],
+            "color": self.color,
+            "timed_blurs": list(self.timed_blurs),
         }
 
 
@@ -178,19 +194,55 @@ def validate_edit_params(raw: dict[str, Any], duration_sec: float) -> EditParams
     title_raw = raw.get("title")
     title = str(title_raw).strip()[:240] if title_raw is not None and str(title_raw).strip() else None
 
-    if crop is not None or flip_h or flip_v:
+    segments_list: list[tuple[float, float]] = []
+    raw_segments = raw.get("segments")
+    if raw_segments is not None:
+        if not isinstance(raw_segments, list):
+            raise ValueError("구간 목록 형식이 올바르지 않습니다.")
+        if len(raw_segments) > 50:
+            raise ValueError("구간은 최대 50개까지 지원합니다.")
+        for seg in raw_segments:
+            if not isinstance(seg, dict):
+                raise ValueError("구간 형식이 올바르지 않습니다.")
+            ss = _finite(seg.get("start"), "구간 시작")
+            ee = _finite(seg.get("end"), "구간 끝")
+            if ss < 0.0:
+                raise ValueError("구간 시작 시간은 0 이상이어야 합니다.")
+            if duration_sec > 0 and ee > duration_sec + 0.15:
+                raise ValueError("구간 끝 시간은 영상 길이를 넘을 수 없습니다.")
+            if duration_sec > 0:
+                ee = min(ee, duration_sec)
+            if ee - ss < 0.1:
+                raise ValueError("각 구간은 최소 0.1초 이상이어야 합니다.")
+            segments_list.append((round(ss, 3), round(ee, 3)))
+        segments_list.sort(key=lambda x: (x[0], x[1]))
+
+    raw_color = raw.get("color")
+    color_dict: dict[str, Any] | None = None
+    if isinstance(raw_color, dict) and not is_neutral_color(raw_color):
+        color_dict = dict(raw_color)
+
+    raw_blurs = raw.get("timed_blurs")
+    blurs_tuple: tuple[dict[str, Any], ...] = ()
+    if isinstance(raw_blurs, list) and raw_blurs:
+        blurs_tuple = tuple(dict(b) for b in raw_blurs[:MAX_TIMED_BLUR_REGIONS] if isinstance(b, dict))
+
+    if crop is not None or flip_h or flip_v or color_dict is not None or blurs_tuple:
         trim_mode = "accurate"
 
     has_op = (
         rotate != 0
         or trim_start is not None
+        or bool(segments_list)
         or flip_h
         or flip_v
         or crop is not None
         or mute
+        or color_dict is not None
+        or bool(blurs_tuple)
     )
     if not has_op:
-        raise ValueError("최소 한 가지 편집 작업(회전, 자르기, 크롭, 반전, 음소거)을 선택해 주세요.")
+        raise ValueError("최소 한 가지 편집 작업(회전, 자르기, 크롭, 반전, 음소거, 색보정, 블러)을 선택해 주세요.")
 
     return EditParams(
         rotate=rotate,
@@ -204,6 +256,9 @@ def validate_edit_params(raw: dict[str, Any], duration_sec: float) -> EditParams
         save_mode=save_mode,
         title=title,
         quality=quality,
+        segments=tuple(segments_list),
+        color=color_dict,
+        timed_blurs=blurs_tuple,
     )
 
 
@@ -292,10 +347,14 @@ def _build_ffmpeg_command(
     """Construct the optimal 4K-safe ffmpeg command (returns (cmd, used_nvenc))."""
     has_trim = params.trim_start is not None and params.trim_end is not None
     # Non-original quality always re-encodes so the chosen CRF is actually applied.
+    has_color = params.color is not None and not is_neutral_color(params.color)
+    has_blurs = bool(params.timed_blurs)
     needs_reencode = (
         params.flip_h
         or params.flip_v
         or params.crop is not None
+        or has_color
+        or has_blurs
         or (has_trim and params.trim_mode != "lossless")
         or params.quality != "original"
         or (params.rotate != 0 and params.quality != "original")
@@ -355,7 +414,28 @@ def _build_ffmpeg_command(
         # Ensure even dimensions even on odd-sized source clips.
         vfilters.append("scale=trunc(iw/2)*2:trunc(ih/2)*2")
 
-    if vfilters:
+    color_filters = build_ffmpeg_color_filters(params.color)
+    if color_filters:
+        vfilters.extend(color_filters)
+
+    if params.timed_blurs:
+        p_probe = probe_video(src_file)
+        cw = p_probe.width if params.rotate not in (90, 270) else p_probe.height
+        ch = p_probe.height if params.rotate not in (90, 270) else p_probe.width
+        if params.crop is not None:
+            cw = max(16, int(cw * params.crop.w) - (int(cw * params.crop.w) % 2))
+            ch = max(16, int(ch * params.crop.h) - (int(ch * params.crop.h) % 2))
+        cw = max(16, cw - (cw % 2))
+        ch = max(16, ch - (ch % 2))
+        fc_lines: list[str] = []
+        base_chain = ",".join(vfilters) if vfilters else "scale=trunc(iw/2)*2:trunc(ih/2)*2"
+        fc_lines.append(f"[0:v]{base_chain},format=yuv420p[v_pre]")
+        tb_lines, tb_lbl = build_ffmpeg_timed_blur_chain("[v_pre]", "ed", list(params.timed_blurs), cw, ch)
+        fc_lines.extend(tb_lines)
+        cmd.extend(["-filter_complex", ";".join(fc_lines), "-map", tb_lbl])
+        if not params.mute:
+            cmd.extend(["-map", "0:a?"])
+    elif vfilters:
         cmd.extend(["-vf", ",".join(vfilters)])
 
     use_nvenc = encoder == "h264_nvenc"
@@ -540,6 +620,8 @@ class EditWorker:
         self.master_key = master_key
         self.thumb_cache = thumb_cache
         self.warmup_cache = warmup_cache
+        self.ai_engine: Any = None
+        self.semantic_service: Any = None
         self._pool = concurrent.futures.ThreadPoolExecutor(
             max_workers=max(1, settings.edit_workers),
             thread_name_prefix="vp-edit",
@@ -908,20 +990,149 @@ class EditWorker:
 
             src_probe = probe_video(plain_in)
             target_dur = src_probe.duration_sec
-            if params.trim_start is not None and params.trim_end is not None:
+            if params.segments:
+                target_dur = max(0.1, sum(e - s for s, e in params.segments))
+            elif params.trim_start is not None and params.trim_end is not None:
                 target_dur = max(0.1, params.trim_end - params.trim_start)
 
             self._update_job(job_id, owner_id, progress=8)
             chosen_enc = resolve_video_encoder(self.settings.ffmpeg_encoder)
-            cmd, used_nvenc = _build_ffmpeg_command(
-                plain_in,
-                plain_out,
-                params,
-                src_probe.rotation,
-                self.settings.ffmpeg_threads,
-                encoder=chosen_enc,
-                src_codec=src_probe.codec,
-            )
+
+            # v1.3.0 M2C: Multi-segment cut (LosslessCut-style -c copy + safe concat list.txt, or accurate re-encode)
+            multi_seg_done = False
+            if params.segments:
+                has_visual_fx = (
+                    params.flip_h
+                    or params.flip_v
+                    or params.crop is not None
+                    or params.rotate != 0
+                    or (params.color is not None and not is_neutral_color(params.color))
+                    or bool(params.timed_blurs)
+                    or params.quality != "original"
+                )
+                work_res = tmp_root.resolve()
+                seg_dir = (tmp_root / "segments").resolve()
+                if not seg_dir.is_relative_to(work_res):
+                    raise RuntimeError("안전하지 않은 작업 디렉터리입니다.")
+                seg_dir.mkdir(parents=True, exist_ok=True)
+                os.chmod(seg_dir, 0o700)
+
+                if params.trim_mode == "lossless" and not has_visual_fx:
+                    seg_names: list[str] = []
+                    for s_idx, (ss, ee) in enumerate(params.segments):
+                        if self._is_canceled(job_id):
+                            self._update_job(job_id, owner_id, status="canceled", error="사용자가 취소함")
+                            return
+                        safe_name = f"seg_{s_idx:03d}{out_ext}"
+                        seg_path = (seg_dir / safe_name).resolve()
+                        if not seg_path.is_relative_to(seg_dir):
+                            raise RuntimeError("안전하지 않은 임시 세그먼트 경로입니다.")
+                        seg_cmd = [
+                            "ffmpeg", "-y", "-v", "error",
+                            "-ss", f"{ss:.3f}", "-to", f"{ee:.3f}",
+                            "-i", str(plain_in),
+                            "-map", "0:v:0",
+                        ]
+                        if params.mute:
+                            seg_cmd.append("-an")
+                        else:
+                            seg_cmd.extend(["-map", "0:a?", "-c:a", "copy"])
+                        seg_cmd.extend(["-c:v", "copy", "-avoid_negative_ts", "make_zero", str(seg_path)])
+                        proc_s = subprocess.run(seg_cmd, capture_output=True, text=True, timeout=120, check=False)
+                        if proc_s.returncode != 0 or not seg_path.is_file() or seg_path.stat().st_size == 0:
+                            raise RuntimeError(f"무손실 구간 분할 실패: {(proc_s.stderr or '').strip()[:200]}")
+                        seg_names.append(safe_name)
+
+                    if len(seg_names) == 1:
+                        shutil.move(str(seg_dir / seg_names[0]), str(plain_out))
+                    else:
+                        list_file = (seg_dir / "list.txt").resolve()
+                        if not list_file.is_relative_to(seg_dir):
+                            raise RuntimeError("안전하지 않은 concat 목록 경로입니다.")
+                        list_file.write_text(
+                            "".join(f"file '{name}'\n" for name in seg_names),
+                            encoding="utf-8",
+                        )
+                        cat_cmd = [
+                            "ffmpeg", "-y", "-v", "error",
+                            "-f", "concat", "-safe", "0",
+                            "-i", str(list_file),
+                            "-c", "copy",
+                            "-movflags", "+faststart",
+                            str(plain_out),
+                        ]
+                        proc_c = subprocess.run(cat_cmd, cwd=str(seg_dir), capture_output=True, text=True, timeout=180, check=False)
+                        if proc_c.returncode != 0 or not plain_out.is_file() or plain_out.stat().st_size == 0:
+                            raise RuntimeError(f"무손실 구간 병합 실패: {(proc_c.stderr or '').strip()[:200]}")
+                    multi_seg_done = True
+                else:
+                    seg_names_acc: list[str] = []
+                    for s_idx, (ss, ee) in enumerate(params.segments):
+                        if self._is_canceled(job_id):
+                            self._update_job(job_id, owner_id, status="canceled", error="사용자가 취소함")
+                            return
+                        safe_name = f"seg_{s_idx:03d}{out_ext}"
+                        seg_path = (seg_dir / safe_name).resolve()
+                        if not seg_path.is_relative_to(seg_dir):
+                            raise RuntimeError("안전하지 않은 임시 세그먼트 경로입니다.")
+                        sub_params = EditParams(
+                            rotate=params.rotate,
+                            trim_start=ss,
+                            trim_end=ee,
+                            trim_mode="accurate",
+                            flip_h=params.flip_h,
+                            flip_v=params.flip_v,
+                            crop=params.crop,
+                            mute=params.mute,
+                            save_mode=params.save_mode,
+                            title=params.title,
+                            quality=params.quality,
+                            color=params.color,
+                            timed_blurs=params.timed_blurs,
+                        )
+                        s_cmd, _ = _build_ffmpeg_command(
+                            plain_in, seg_path, sub_params, src_probe.rotation,
+                            self.settings.ffmpeg_threads, encoder="libx264", src_codec=src_probe.codec,
+                        )
+                        proc_s = subprocess.run(s_cmd, capture_output=True, text=True, timeout=180, check=False)
+                        if proc_s.returncode != 0 or not seg_path.is_file() or seg_path.stat().st_size == 0:
+                            raise RuntimeError(f"구간 인코딩 실패: {(proc_s.stderr or '').strip()[:200]}")
+                        seg_names_acc.append(safe_name)
+                    if len(seg_names_acc) == 1:
+                        shutil.move(str(seg_dir / seg_names_acc[0]), str(plain_out))
+                    else:
+                        list_file = (seg_dir / "list.txt").resolve()
+                        if not list_file.is_relative_to(seg_dir):
+                            raise RuntimeError("안전하지 않은 concat 목록 경로입니다.")
+                        list_file.write_text(
+                            "".join(f"file '{name}'\n" for name in seg_names_acc),
+                            encoding="utf-8",
+                        )
+                        cat_cmd = [
+                            "ffmpeg", "-y", "-v", "error",
+                            "-f", "concat", "-safe", "0",
+                            "-i", str(list_file),
+                            "-c", "copy",
+                            "-movflags", "+faststart",
+                            str(plain_out),
+                        ]
+                        proc_c = subprocess.run(cat_cmd, cwd=str(seg_dir), capture_output=True, text=True, timeout=180, check=False)
+                        if proc_c.returncode != 0 or not plain_out.is_file() or plain_out.stat().st_size == 0:
+                            raise RuntimeError(f"구간 병합 실패: {(proc_c.stderr or '').strip()[:200]}")
+                    multi_seg_done = True
+
+            if not multi_seg_done:
+                cmd, used_nvenc = _build_ffmpeg_command(
+                    plain_in,
+                    plain_out,
+                    params,
+                    src_probe.rotation,
+                    self.settings.ffmpeg_threads,
+                    encoder=chosen_enc,
+                    src_codec=src_probe.codec,
+                )
+            else:
+                cmd, used_nvenc = [], False
 
             def _run_ffmpeg_once(command: list[str]) -> tuple[int, str]:
                 proc = subprocess.Popen(
@@ -987,7 +1198,10 @@ class EditWorker:
                     with self._lock:
                         self._procs.pop(job_id, None)
 
-            rc, stderr_text = _run_ffmpeg_once(cmd)
+            if multi_seg_done:
+                rc, stderr_text = 0, ""
+            else:
+                rc, stderr_text = _run_ffmpeg_once(cmd)
             if rc != 0 and used_nvenc and not self._is_canceled(job_id):
                 logger.warning("NVENC encode failed for job %s; falling back to libx264", job_id)
                 plain_out.unlink(missing_ok=True)
@@ -1136,6 +1350,19 @@ class EditWorker:
                 # L1: drop stale decrypted plaintext / pre-rendered segments of the replaced original.
                 if self.warmup_cache is not None:
                     self.warmup_cache.invalidate_media(source_media_id, owner_id)
+                invalidate_media_timeline_cache(self.settings.vault_dir, owner_id, source_media_id)
+                if self.ai_engine is not None:
+                    self.ai_engine.purge_media(owner_id, source_media_id)
+                else:
+                    purge_media_ocr(self.settings.db_path, owner_id, source_media_id)
+                    purge_media_faces(self.settings.db_path, self.settings.vault_dir, owner_id, source_media_id)
+                    with db_conn(self.settings.db_path) as con_kf:
+                        con_kf.execute(
+                            "DELETE FROM media_keyframes WHERE media_id = ? AND owner_id = ?",
+                            (source_media_id, int(owner_id)),
+                        )
+                if self.semantic_service is not None:
+                    self.semantic_service.remove_media(owner_id, source_media_id)
                 result_media_id = source_media_id
 
             # Commit succeeded; clear written_assets list so finally/except won't delete live files.

@@ -23,6 +23,7 @@ import shutil
 import signal
 import time
 import subprocess
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -93,11 +94,19 @@ def run_cancellable(
 
 from PIL import Image, ImageDraw, ImageFont
 
+from .color_blur import (
+    build_ffmpeg_color_filters,
+    build_ffmpeg_timed_blur_chain,
+    is_neutral_color,
+)
+
 from .editor import detect_nvenc_available
 
 logger = logging.getLogger("vaultplay.studio_render")
 
 STUDIO_FPS = 30
+MIN_STUDIO_FPS = 1
+MAX_STUDIO_FPS = 120
 STUDIO_AR = 48000
 STUDIO_FFMPEG_TIMEOUT_SEC = 600
 
@@ -117,6 +126,7 @@ class MediaProbe:
     is_image: bool
     video_codec: str = ""
     audio_codec: str = ""
+    fps: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -397,6 +407,24 @@ def probe_media(path: Path, *, is_image_hint: bool = False) -> MediaProbe:
     )
 
     dur = _safe_float((v or {}).get("duration")) or _safe_float((a or {}).get("duration")) or _safe_float(fmt.get("duration"))
+    src_fps = 0.0
+    if v and not is_image:
+        for rate_key in ("avg_frame_rate", "r_frame_rate"):
+            raw_r = str(v.get(rate_key) or "")
+            if "/" in raw_r:
+                n_s, d_s = raw_r.split("/", 1)
+                dn = _safe_float(d_s)
+                if dn > 0:
+                    cand = _safe_float(n_s) / dn
+                    if 1.0 <= cand <= 240.0:
+                        src_fps = cand
+                        break
+            else:
+                cand = _safe_float(raw_r)
+                if 1.0 <= cand <= 240.0:
+                    src_fps = cand
+                    break
+    acodec = str((a or {}).get("codec_name") or "").lower()
     return MediaProbe(
         path=path,
         has_video=v is not None,
@@ -405,6 +433,9 @@ def probe_media(path: Path, *, is_image_hint: bool = False) -> MediaProbe:
         height=height,
         duration=max(0.0, dur),
         is_image=is_image,
+        video_codec=vcodec,
+        audio_codec=acodec,
+        fps=src_fps,
     )
 
 
@@ -903,6 +934,93 @@ def _try_prerender_concat(
         return None
 
 
+_HEVC_NVENC_LOCK = threading.Lock()
+_HEVC_NVENC_CACHED: Optional[bool] = None
+
+
+def detect_hevc_nvenc_available() -> bool:
+    """Probe whether hevc_nvenc works on this host (cached once per process)."""
+    global _HEVC_NVENC_CACHED
+    with _HEVC_NVENC_LOCK:
+        if _HEVC_NVENC_CACHED is not None:
+            return _HEVC_NVENC_CACHED
+        try:
+            proc = subprocess.run(
+                [
+                    "ffmpeg", "-hide_banner", "-v", "error",
+                    "-f", "lavfi", "-i", "color=c=black:s=256x256:d=0.1",
+                    "-c:v", "hevc_nvenc", "-f", "null", "-",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=8,
+                check=False,
+            )
+            _HEVC_NVENC_CACHED = proc.returncode == 0
+        except Exception:
+            _HEVC_NVENC_CACHED = False
+        return _HEVC_NVENC_CACHED
+
+
+def resolve_export_fps(fps_opt: str | int | float | None, probes: list[MediaProbe]) -> int:
+    """Resolve export FPS from user option ('original'|'24'|'30'|'60'|int 1..120) and source probes."""
+    if isinstance(fps_opt, bool):
+        raise ValueError("fps는 불리언일 수 없습니다.")
+    if isinstance(fps_opt, (int, float)):
+        v = int(round(float(fps_opt)))
+        return max(MIN_STUDIO_FPS, min(MAX_STUDIO_FPS, v))
+    raw = str(fps_opt or "original").strip().lower()
+    if raw in ("", "original", "auto", "source"):
+        vid_fps = [p.fps for p in probes if not p.is_image and p.fps >= 1.0]
+        if not vid_fps:
+            return STUDIO_FPS
+        best = int(round(max(vid_fps)))
+        return max(24, min(60, best))
+    if raw.isdigit():
+        return max(MIN_STUDIO_FPS, min(MAX_STUDIO_FPS, int(raw)))
+    return STUDIO_FPS
+
+
+def estimate_studio_export_bytes(
+    *,
+    duration_sec: float,
+    width: int,
+    height: int,
+    fps: int,
+    codec: str = "h264",
+    quality: str = "standard",
+    has_audio: bool = True,
+) -> dict[str, Any]:
+    """Estimate output MP4 size in bytes/MB from resolution, FPS, codec, and quality preset."""
+    dur = max(0.1, float(duration_sec))
+    w = max(64, min(MAX_STUDIO_DIM, int(width)))
+    h = max(64, min(MAX_STUDIO_DIM, int(height)))
+    f = max(MIN_STUDIO_FPS, min(MAX_STUDIO_FPS, int(fps)))
+    c = "hevc" if str(codec or "h264").lower() == "hevc" else "h264"
+    q = str(quality or "standard").lower()
+    if q not in ("high", "standard", "compact"):
+        q = "standard"
+
+    base_bpp = {"high": 0.14, "standard": 0.09, "compact": 0.05}[q]
+    codec_mult = 0.62 if c == "hevc" else 1.0
+    eff_fps = 30.0 * ((f / 30.0) ** 0.72)
+    video_bps = w * h * eff_fps * base_bpp * codec_mult
+    video_kbps = max(250.0, min(80000.0, video_bps / 1000.0))
+    audio_kbps = 192.0 if has_audio else 0.0
+    total_bytes = int(round(((video_kbps + audio_kbps) * 1000.0 / 8.0) * dur * 1.02))
+    return {
+        "estimated_bytes": total_bytes,
+        "estimated_mb": round(total_bytes / (1024.0 * 1024.0), 2),
+        "video_kbps": int(round(video_kbps)),
+        "audio_kbps": int(round(audio_kbps)),
+        "width": w,
+        "height": h,
+        "fps": f,
+        "codec": c,
+        "quality": q,
+    }
+
+
 def _can_fast_cut(
     clips: list[dict[str, Any]],
     probes: list[MediaProbe],
@@ -912,11 +1030,17 @@ def _can_fast_cut(
     original_volume: float,
     overlays: list[dict[str, Any]] | None = None,
     resolution: str = "original",
+    fps: str | int = "original",
+    codec: str = "h264",
 ) -> bool:
     """True when export is a pure cut/trim/split/middle-cut eligible for stream-copy."""
     if not clips or audio_clips or overlays or bgm_ducking:
         return False
     if (resolution or "").lower() not in ("", "auto", "original"):
+        return False
+    if str(codec or "h264").lower() != "h264":
+        return False
+    if str(fps or "original").lower() not in ("", "original", "auto", "source"):
         return False
     if abs(float(original_volume) - 1.0) > 0.01:
         return False
@@ -945,6 +1069,8 @@ def _can_fast_cut(
         if abs(float(c.get("volume") if c.get("volume") is not None else 1.0) - 1.0) > 0.01:
             return False
         if c.get("subtitle") or _has_clip_transform(c):
+            return False
+        if not is_neutral_color(c.get("color")) or (c.get("timed_blurs") or []):
             return False
         tr = str(c.get("transition") or "cut").lower()
         if tr not in ("", "cut", "none"):
@@ -1069,6 +1195,8 @@ def render_studio_project(
     bgm_volume: float,
     quality: str,
     resolution: str = "",
+    fps: str | int = "original",
+    codec: str = "h264",
     work_dir: Path,
     out_path: Path,
     threads: int = 2,
@@ -1088,8 +1216,16 @@ def render_studio_project(
         else:
             probes.append(probe_media(Path(c["path"]), is_image_hint=bool(c.get("is_image"))))
 
+    has_clip_fx = any(
+        (not is_neutral_color(c.get("color"))) or bool(c.get("timed_blurs"))
+        for c in clips
+    )
     # v1.2.0 Smart Render Cache: sub-second concat if all clips have valid pre-rendered segments
-    pre_ver = _try_prerender_concat(
+    pre_ver = None if (
+        str(codec or "h264").lower() != "h264"
+        or str(fps or "original").lower() not in ("", "original", "auto", "source")
+        or has_clip_fx
+    ) else _try_prerender_concat(
         clips=clips,
         audio_clips=audio_clips,
         overlays=overlays,
@@ -1105,7 +1241,7 @@ def render_studio_project(
         return pre_ver
 
     # v1.2.0 Fast-Cut path: lossless stream-copy for pure cut/trim/split/middle-cut with automatic fallback
-    if _can_fast_cut(clips, probes, audio_clips, aspect_ratio, bgm_ducking, original_volume, overlays=overlays, resolution=resolution):
+    if _can_fast_cut(clips, probes, audio_clips, aspect_ratio, bgm_ducking, original_volume, overlays=overlays, resolution=resolution, fps=fps, codec=codec):
         fast_ver = _try_fast_cut_render(
             clips=clips,
             probes=probes,
@@ -1119,7 +1255,8 @@ def render_studio_project(
             return fast_ver
 
     W, H = resolve_canvas(aspect_ratio, quality, probes[0].width, probes[0].height, resolution=resolution)
-    fps = STUDIO_FPS
+    eff_fps = resolve_export_fps(fps, probes)
+    fps = eff_fps
 
     inputs: list[str] = []
     graph: list[str] = []
@@ -1298,13 +1435,23 @@ def render_studio_project(
                 f"tpad=stop_mode=clone:stop_duration=1,trim=end_frame={frames},setpts=PTS-STARTPTS,settb=AVTB[vbase_{i}]"
             )
 
+        cur_clip_lbl = f"[vbase_{i}]"
+        color_filters = build_ffmpeg_color_filters(c.get("color"))
+        if color_filters:
+            graph.append(f"{cur_clip_lbl}{','.join(color_filters)},format=yuv420p[vcol_{i}]")
+            cur_clip_lbl = f"[vcol_{i}]"
+        tb_lines, tb_lbl = build_ffmpeg_timed_blur_chain(cur_clip_lbl, f"c{i}", c.get("timed_blurs"), W, H)
+        if tb_lines:
+            graph.extend(tb_lines)
+            cur_clip_lbl = tb_lbl
+
         if i in sub_input_indices:
             sidx = sub_input_indices[i]
             graph.append(
-                f"[vbase_{i}][{sidx}:v]overlay=0:0:format=auto:eof_action=repeat,fps={fps},format=yuv420p,settb=AVTB[v{i}]"
+                f"{cur_clip_lbl}[{sidx}:v]overlay=0:0:format=auto:eof_action=repeat,fps={fps},format=yuv420p,settb=AVTB[v{i}]"
             )
         else:
-            graph.append(f"[vbase_{i}]fps={fps},format=yuv420p,settb=AVTB[v{i}]")
+            graph.append(f"{cur_clip_lbl}fps={fps},format=yuv420p,settb=AVTB[v{i}]")
 
         # Audio stream matching exact clip duration
         vol = 0.0 if c.get("muted") else max(0.0, min(2.0, float(c.get("volume", 1.0))))
@@ -1471,9 +1618,15 @@ def render_studio_project(
     if on_progress:
         on_progress(30)
 
-    # 7. Run FFmpeg with NVENC if available, else automatic libx264 fallback
-    use_nvenc = detect_nvenc_available()
-    encoders_to_try = ["h264_nvenc", "libx264"] if use_nvenc else ["libx264"]
+    # 7. Run FFmpeg with H.264 or HEVC (NVENC if available, else CPU libx264/libx265 fallback)
+    want_hevc = str(codec or "h264").lower() == "hevc"
+    q_mode = str(quality or "standard").lower()
+    if want_hevc:
+        use_hevc_nvenc = detect_hevc_nvenc_available()
+        encoders_to_try = ["hevc_nvenc", "libx265"] if use_hevc_nvenc else ["libx265"]
+    else:
+        use_nvenc = detect_nvenc_available()
+        encoders_to_try = ["h264_nvenc", "libx264"] if use_nvenc else ["libx264"]
     last_err = ""
 
     for enc in encoders_to_try:
@@ -1489,9 +1642,17 @@ def render_studio_project(
             "-c:v", enc,
         ]
         if enc == "h264_nvenc":
-            cmd.extend(["-preset", "p4", "-cq", "22"])
-        else:
-            cmd.extend(["-preset", "veryfast", "-crf", "20", "-threads", str(max(1, threads))])
+            cq = {"high": "19", "standard": "22", "compact": "28"}.get(q_mode, "22")
+            cmd.extend(["-preset", "p4", "-cq", cq])
+        elif enc == "libx264":
+            crf = {"high": "18", "standard": "20", "compact": "26"}.get(q_mode, "20")
+            cmd.extend(["-preset", "veryfast", "-crf", crf, "-threads", str(max(1, threads))])
+        elif enc == "hevc_nvenc":
+            cq = {"high": "23", "standard": "26", "compact": "31"}.get(q_mode, "26")
+            cmd.extend(["-preset", "p4", "-cq", cq, "-tag:v", "hvc1"])
+        else:  # libx265
+            crf = {"high": "22", "standard": "25", "compact": "30"}.get(q_mode, "25")
+            cmd.extend(["-preset", "veryfast", "-crf", crf, "-tag:v", "hvc1", "-x265-params", "log-level=error"])
         cmd.extend([
             "-pix_fmt", "yuv420p",
             "-c:a", "aac",

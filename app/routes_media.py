@@ -8,7 +8,7 @@ import secrets
 import sqlite3
 import struct
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
@@ -18,6 +18,13 @@ from .auth import AuthenticatedUser, require_user, utc_now_iso
 from .crypto import VaultCryptoError, decrypt_all, decrypt_range, read_header
 from .db import db_conn
 from .media_metadata import ensure_media_exif
+from .media_timeline_cache import (
+    get_or_build_filmstrip,
+    get_or_build_keyframes,
+    get_or_build_waveform,
+    invalidate_media_timeline_cache,
+    validate_media_id_strict,
+)
 from .ingest import asset_path
 from .preview_hd import preview_cache_paths, resolve_preview_variant
 from .proxy import proxy_asset_id
@@ -1163,6 +1170,7 @@ def delete_media(
     tcache = getattr(request.app.state, "thumb_cache", None)
     if tcache is not None and row["thumb_asset_id"]:
         tcache.evict_asset(user.id, str(row["thumb_asset_id"]))
+    invalidate_media_timeline_cache(settings.vault_dir, user.id, media_id)
     sem = getattr(request.app.state, "semantic_service", None)
     if sem is not None:
         sem.remove_media(user.id, media_id)
@@ -1259,6 +1267,8 @@ def empty_trash(
     tcache = getattr(request.app.state, "thumb_cache", None)
     if tcache is not None and deleted_count:
         tcache.evict_owner(user.id)
+    for tid in trashed_ids:
+        invalidate_media_timeline_cache(settings.vault_dir, user.id, tid)
 
 
     sem = getattr(request.app.state, "semantic_service", None)
@@ -1589,3 +1599,124 @@ def clear_history(
         con.execute("DELETE FROM watch_history WHERE user_id = ?", (user.id,))
     response.headers.update(NO_STORE_HEADERS)
     return {"ok": True}
+
+
+# ===== v1.3.0 M2C: Timeline Filmstrip, Audio Waveform, and Keyframes Endpoints =====
+
+
+def _resolve_active_media_for_timeline(
+    request: Request,
+    user: AuthenticatedUser,
+    media_id: str,
+) -> tuple[Any, bytes, sqlite3.Row, Path]:
+    """Enforce vault unlocked (503), strict media_id hex/UUID (400), owner + non-deleted (404)."""
+    settings = request.app.state.settings
+    master_key = getattr(request.app.state, "master_key", None)
+    if master_key is None:
+        raise HTTPException(status_code=503, detail="보관함이 잠겨 있습니다. 먼저 잠금을 해제해 주세요.")
+    try:
+        clean_id = validate_media_id_strict(media_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    with db_conn(settings.db_path) as con:
+        row = con.execute(
+            "SELECT id, owner_id, mime_type, video_asset_id, duration_sec "
+            "FROM media_items WHERE id = ? AND owner_id = ? AND deleted_at IS NULL",
+            (clean_id, user.id),
+        ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="미디어를 찾을 수 없습니다.")
+    enc_path = asset_path(settings.vault_dir, str(row["video_asset_id"]))
+    if not enc_path.is_file():
+        raise HTTPException(status_code=404, detail="미디어 파일을 찾을 수 없습니다.")
+    return settings, master_key, row, enc_path
+
+
+@router.get("/media/{media_id}/filmstrip")
+@router.get("/v1/media/{media_id}/filmstrip")
+def get_media_filmstrip(
+    media_id: str,
+    request: Request,
+    user: AuthenticatedUser = Depends(require_user),
+) -> Response:
+    settings, master_key, row, enc_path = _resolve_active_media_for_timeline(request, user, media_id)
+    mime = str(row["mime_type"] or "")
+    if not mime.startswith("video/"):
+        raise HTTPException(status_code=400, detail="필름스트립은 영상 미디어만 지원합니다.")
+    try:
+        data, frames, tile_w, tile_h = get_or_build_filmstrip(
+            vault_dir=settings.vault_dir,
+            owner_id=user.id,
+            media_id=str(row["id"]),
+            enc_path=enc_path,
+            asset_id=str(row["video_asset_id"]),
+            master_key=master_key,
+            duration_sec=float(row["duration_sec"] or 0.0),
+            tmp_base=settings.tmp_dir,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail="필름스트립을 생성할 수 없습니다.") from exc
+    return Response(
+        content=data,
+        media_type="image/jpeg",
+        headers={
+            "Cache-Control": "private, max-age=300",
+            "X-Filmstrip-Frames": str(frames),
+            "X-Filmstrip-Width": str(tile_w),
+            "X-Filmstrip-Height": str(tile_h),
+        },
+    )
+
+
+@router.get("/media/{media_id}/waveform")
+@router.get("/v1/media/{media_id}/waveform")
+def get_media_waveform(
+    media_id: str,
+    request: Request,
+    buckets: int = Query(default=200, ge=32, le=400),
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict[str, Any]:
+    settings, master_key, row, enc_path = _resolve_active_media_for_timeline(request, user, media_id)
+    mime = str(row["mime_type"] or "")
+    if not (mime.startswith("audio/") or mime.startswith("video/")):
+        raise HTTPException(status_code=400, detail="파형은 오디오 또는 영상 미디어만 지원합니다.")
+    try:
+        return get_or_build_waveform(
+            vault_dir=settings.vault_dir,
+            owner_id=user.id,
+            media_id=str(row["id"]),
+            enc_path=enc_path,
+            asset_id=str(row["video_asset_id"]),
+            master_key=master_key,
+            duration_sec=float(row["duration_sec"] or 0.0),
+            buckets=buckets,
+            tmp_base=settings.tmp_dir,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail="오디오 파형을 생성할 수 없습니다.") from exc
+
+
+@router.get("/media/{media_id}/keyframes")
+@router.get("/v1/media/{media_id}/keyframes")
+def get_media_keyframes(
+    media_id: str,
+    request: Request,
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict[str, Any]:
+    settings, master_key, row, enc_path = _resolve_active_media_for_timeline(request, user, media_id)
+    mime = str(row["mime_type"] or "")
+    if not mime.startswith("video/"):
+        raise HTTPException(status_code=400, detail="키프레임 추출은 영상 미디어만 지원합니다.")
+    try:
+        return get_or_build_keyframes(
+            vault_dir=settings.vault_dir,
+            owner_id=user.id,
+            media_id=str(row["id"]),
+            enc_path=enc_path,
+            asset_id=str(row["video_asset_id"]),
+            master_key=master_key,
+            duration_sec=float(row["duration_sec"] or 0.0),
+            tmp_base=settings.tmp_dir,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail="키프레임 정보를 추출할 수 없습니다.") from exc

@@ -613,6 +613,20 @@
     saveStudioPreview: function (jobId) {
       return request("/api/v1/studio/jobs/" + encodeURIComponent(jobId) + "/save", { method: "POST", body: {} });
     },
+    // v1.3.0 M2C: Studio size estimation + Timeline filmstrip, waveform, keyframes
+    estimateStudioSize: function (payload) {
+      return request("/api/studio/estimate-size", { method: "POST", body: payload });
+    },
+    mediaFilmstripUrl: function (id) {
+      return "/api/media/" + encodeURIComponent(id) + "/filmstrip";
+    },
+    getMediaWaveform: function (id, buckets) {
+      var q = buckets ? ("?buckets=" + encodeURIComponent(String(buckets))) : "";
+      return request("/api/media/" + encodeURIComponent(id) + "/waveform" + q);
+    },
+    getMediaKeyframes: function (id) {
+      return request("/api/media/" + encodeURIComponent(id) + "/keyframes");
+    },
 
     // v1.3.0 M2B: Hybrid AI Search, Smart OCR, People & Faces, Immich-style AI Settings
     hybridSearch: function (params) {

@@ -1,0 +1,423 @@
+"""KeepPlay v1.3.0 M2C — Owner-scoped disk cache for Filmstrips, Audio Waveforms, and Keyframes.
+
+Security invariants (해커-도로 P0):
+- Strict UUID/hex validation on media_id (blocks all path traversal).
+- Cache directory layout: <cache_root>/<owner_id>/<media_id_hex>/ (0700 dirs, 0600 files).
+- Every path resolved & verified with Path.resolve().is_relative_to(cache_root.resolve()).
+- Atomic write via temp file -> chmod 0600 -> os.replace.
+- Invalidated synchronously on permanent delete, empty trash, and overwrite edits.
+"""
+
+from __future__ import annotations
+
+import array
+import json
+import logging
+import math
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import threading
+from pathlib import Path
+from typing import Any
+
+from .crypto import decrypt_range, read_header
+
+
+def _decrypt_asset_to_file(
+    enc_path: Path,
+    dst_path: Path,
+    master_key: bytes,
+    owner_id: int,
+    asset_id: str,
+) -> None:
+    hdr = read_header(enc_path)
+    with open(dst_path, "wb") as out:
+        if hdr.plain_size > 0:
+            for chunk in decrypt_range(enc_path, 0, hdr.plain_size - 1, master_key, owner_id, asset_id):
+                out.write(chunk)
+
+logger = logging.getLogger("vaultplay.timeline_cache")
+
+MEDIA_ID_RE = re.compile(
+    r"^(?:[0-9a-fA-F]{16,64}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+)
+
+FILMSTRIP_FRAMES = 12
+FILMSTRIP_TILE_W = 160
+FILMSTRIP_TILE_H = 90
+WAVEFORM_BUCKETS = 200
+MAX_KEYFRAMES = 5000
+
+_LOCKS_GUARD = threading.Lock()
+_ITEM_LOCKS: dict[tuple[int, str], threading.Lock] = {}
+
+
+def _item_lock(owner_id: int, media_id: str) -> threading.Lock:
+    key = (int(owner_id), str(media_id))
+    with _LOCKS_GUARD:
+        lk = _ITEM_LOCKS.get(key)
+        if lk is None:
+            lk = threading.Lock()
+            _ITEM_LOCKS[key] = lk
+        return lk
+
+
+def validate_media_id_strict(media_id: str) -> str:
+    """Validate media_id against strict UUID/hex pattern; raises ValueError on traversal/invalid input."""
+    s = str(media_id or "").strip()
+    if not s or not MEDIA_ID_RE.match(s):
+        raise ValueError("유효하지 않은 미디어 ID입니다.")
+    return s.lower()
+
+
+def timeline_cache_root(vault_dir: Path) -> Path:
+    """Return the persistent timeline cache directory alongside the vault."""
+    root = (vault_dir.parent / ".timeline_cache").resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(root, 0o700)
+    except OSError:
+        pass
+    return root
+
+
+def _media_cache_dir(cache_root: Path, owner_id: int, media_id: str) -> Path:
+    clean_id = validate_media_id_strict(media_id)
+    oid = int(owner_id)
+    if oid < 0:
+        raise ValueError("유효하지 않은 사용자 ID입니다.")
+    root_res = cache_root.resolve()
+    owner_dir = (root_res / str(oid)).resolve()
+    if not owner_dir.is_relative_to(root_res):
+        raise ValueError("잘못된 캐시 경로입니다.")
+    target = (owner_dir / clean_id).resolve()
+    if not target.is_relative_to(owner_dir):
+        raise ValueError("잘못된 캐시 경로입니다.")
+    return target
+
+
+def _atomic_write_bytes(target: Path, data: bytes, cache_root: Path) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(target.parent.parent, 0o700)
+        os.chmod(target.parent, 0o700)
+    except OSError:
+        pass
+    root_res = cache_root.resolve()
+    if not target.resolve().is_relative_to(root_res):
+        raise ValueError("잘못된 캐시 파일 경로입니다.")
+    fd, tmp_name = tempfile.mkstemp(prefix=".tmp_", dir=str(target.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        os.chmod(tmp_path, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, target)
+        try:
+            os.chmod(target, 0o600)
+        except OSError:
+            pass
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def invalidate_media_timeline_cache(vault_dir: Path, owner_id: int, media_id: str) -> None:
+    """Remove all cached filmstrip, waveform, and keyframe artifacts for one media item."""
+    try:
+        root = timeline_cache_root(vault_dir)
+        mdir = _media_cache_dir(root, owner_id, media_id)
+    except ValueError:
+        return
+    with _item_lock(owner_id, media_id):
+        if mdir.exists():
+            shutil.rmtree(mdir, ignore_errors=True)
+
+
+def invalidate_owner_timeline_cache(vault_dir: Path, owner_id: int) -> None:
+    """Remove all cached timeline artifacts for an entire user."""
+    try:
+        root = timeline_cache_root(vault_dir)
+        odir = (root / str(int(owner_id))).resolve()
+        if odir.is_relative_to(root) and odir.exists():
+            shutil.rmtree(odir, ignore_errors=True)
+    except Exception:
+        pass
+
+
+def _probe_duration_sec(src_path: Path) -> float:
+    try:
+        proc = subprocess.run(
+            [
+                "ffprobe",
+                "-v", "error",
+                "-show_entries", "format=duration",
+                "-of", "default=noprint_wrappers=1:nokey=1",
+                str(src_path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        val = float((proc.stdout or "").strip() or "0")
+        return val if math.isfinite(val) and val > 0 else 0.0
+    except Exception:
+        return 0.0
+
+
+def get_or_build_filmstrip(
+    *,
+    vault_dir: Path,
+    owner_id: int,
+    media_id: str,
+    enc_path: Path,
+    asset_id: str,
+    master_key: bytes,
+    duration_sec: float | None = None,
+    tmp_base: Path | None = None,
+) -> tuple[bytes, int, int, int]:
+    """Return (jpeg_bytes, frame_count, tile_w, tile_h) for a video's continuous filmstrip."""
+    clean_id = validate_media_id_strict(media_id)
+    root = timeline_cache_root(vault_dir)
+    mdir = _media_cache_dir(root, owner_id, clean_id)
+    jpg_path = mdir / "filmstrip.jpg"
+    meta_path = mdir / "filmstrip.json"
+
+    with _item_lock(owner_id, clean_id):
+        if jpg_path.is_file() and meta_path.is_file():
+            try:
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                data = jpg_path.read_bytes()
+                if data:
+                    return (
+                        data,
+                        int(meta.get("frames", FILMSTRIP_FRAMES)),
+                        int(meta.get("tile_w", FILMSTRIP_TILE_W)),
+                        int(meta.get("tile_h", FILMSTRIP_TILE_H)),
+                    )
+            except Exception:
+                pass
+
+        work = Path(tempfile.mkdtemp(prefix="kp_fs_", dir=str(tmp_base) if tmp_base and tmp_base.is_dir() else None))
+        try:
+            os.chmod(work, 0o700)
+            src = work / "src.mp4"
+            _decrypt_asset_to_file(enc_path, src, master_key, owner_id, asset_id)
+            dur = float(duration_sec or 0.0)
+            if dur <= 0.05:
+                dur = _probe_duration_sec(src)
+            frames = FILMSTRIP_FRAMES if dur >= 1.5 else max(1, min(6, int(round(max(1.0, dur * 2)))))
+            fps_rate = max(0.05, frames / max(0.5, dur)) if dur > 0 else 1.0
+            out_jpg = work / "strip.jpg"
+            vf = (
+                f"fps={fps_rate:.5f},"
+                f"scale={FILMSTRIP_TILE_W}:{FILMSTRIP_TILE_H}:force_original_aspect_ratio=increase,"
+                f"crop={FILMSTRIP_TILE_W}:{FILMSTRIP_TILE_H},"
+                f"tile={frames}x1"
+            )
+            cmd = [
+                "ffmpeg", "-hide_banner", "-v", "error", "-y",
+                "-i", str(src),
+                "-frames:v", "1",
+                "-vf", vf,
+                "-q:v", "5",
+                str(out_jpg),
+            ]
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30, check=False)
+            if proc.returncode != 0 or not out_jpg.is_file() or out_jpg.stat().st_size == 0:
+                # Fallback: single frame thumbnail
+                cmd_fb = [
+                    "ffmpeg", "-hide_banner", "-v", "error", "-y",
+                    "-i", str(src),
+                    "-frames:v", "1",
+                    "-vf", f"scale={FILMSTRIP_TILE_W}:{FILMSTRIP_TILE_H}:force_original_aspect_ratio=increase,crop={FILMSTRIP_TILE_W}:{FILMSTRIP_TILE_H}",
+                    "-q:v", "5",
+                    str(out_jpg),
+                ]
+                proc2 = subprocess.run(cmd_fb, capture_output=True, text=True, timeout=20, check=False)
+                if proc2.returncode != 0 or not out_jpg.is_file() or out_jpg.stat().st_size == 0:
+                    raise RuntimeError("필름스트립 생성에 실패했습니다.")
+                frames = 1
+
+            data = out_jpg.read_bytes()
+            meta = {"frames": frames, "tile_w": FILMSTRIP_TILE_W, "tile_h": FILMSTRIP_TILE_H}
+            _atomic_write_bytes(jpg_path, data, root)
+            _atomic_write_bytes(meta_path, json.dumps(meta).encode("utf-8"), root)
+            return data, frames, FILMSTRIP_TILE_W, FILMSTRIP_TILE_H
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
+
+def get_or_build_waveform(
+    *,
+    vault_dir: Path,
+    owner_id: int,
+    media_id: str,
+    enc_path: Path,
+    asset_id: str,
+    master_key: bytes,
+    duration_sec: float | None = None,
+    buckets: int = WAVEFORM_BUCKETS,
+    tmp_base: Path | None = None,
+) -> dict[str, Any]:
+    """Return downsampled peak-amplitude waveform JSON for an audio or video item."""
+    clean_id = validate_media_id_strict(media_id)
+    n_buckets = max(32, min(400, int(buckets)))
+    root = timeline_cache_root(vault_dir)
+    mdir = _media_cache_dir(root, owner_id, clean_id)
+    wf_path = mdir / "waveform.json"
+
+    with _item_lock(owner_id, clean_id):
+        if wf_path.is_file():
+            try:
+                cached = json.loads(wf_path.read_text(encoding="utf-8"))
+                if isinstance(cached, dict) and isinstance(cached.get("peaks"), list):
+                    return cached
+            except Exception:
+                pass
+
+        work = Path(tempfile.mkdtemp(prefix="kp_wf_", dir=str(tmp_base) if tmp_base and tmp_base.is_dir() else None))
+        try:
+            os.chmod(work, 0o700)
+            src = work / "src.bin"
+            _decrypt_asset_to_file(enc_path, src, master_key, owner_id, asset_id)
+            dur = float(duration_sec or 0.0)
+            if dur <= 0.05:
+                dur = _probe_duration_sec(src)
+
+            # Decode mono 4kHz 16-bit signed PCM directly to stdout (very fast & bounded)
+            cmd = [
+                "ffmpeg", "-hide_banner", "-v", "error",
+                "-i", str(src),
+                "-vn", "-ac", "1", "-ar", "4000",
+                "-f", "s16le",
+                "-t", "3600",
+                "pipe:1",
+            ]
+            proc = subprocess.run(cmd, capture_output=True, timeout=30, check=False)
+            raw = proc.stdout or b""
+            if proc.returncode != 0 or len(raw) < 4:
+                result = {
+                    "media_id": clean_id,
+                    "duration_sec": round(dur, 3),
+                    "has_audio": False,
+                    "peaks": [0.0] * n_buckets,
+                }
+            else:
+                usable = len(raw) - (len(raw) % 2)
+                samples = array.array("h")
+                samples.frombytes(raw[:usable])
+                total = len(samples)
+                peaks: list[float] = []
+                if total <= 0:
+                    peaks = [0.0] * n_buckets
+                else:
+                    step = total / float(n_buckets)
+                    max_peak = 1.0
+                    raw_peaks: list[float] = []
+                    for i in range(n_buckets):
+                        lo = int(i * step)
+                        hi = max(lo + 1, min(total, int((i + 1) * step)))
+                        # Stride for long clips to stay O(1) CPU
+                        stride = max(1, (hi - lo) // 64)
+                        pk = 0
+                        for idx in range(lo, hi, stride):
+                            v = abs(samples[idx])
+                            if v > pk:
+                                pk = v
+                        raw_peaks.append(float(pk))
+                        if pk > max_peak:
+                            max_peak = float(pk)
+                    norm = max(max_peak, 1024.0)
+                    peaks = [round(min(1.0, p / norm), 4) for p in raw_peaks]
+                result = {
+                    "media_id": clean_id,
+                    "duration_sec": round(dur, 3),
+                    "has_audio": True,
+                    "peaks": peaks,
+                }
+            _atomic_write_bytes(wf_path, json.dumps(result).encode("utf-8"), root)
+            return result
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
+
+def get_or_build_keyframes(
+    *,
+    vault_dir: Path,
+    owner_id: int,
+    media_id: str,
+    enc_path: Path,
+    asset_id: str,
+    master_key: bytes,
+    duration_sec: float | None = None,
+    tmp_base: Path | None = None,
+) -> dict[str, Any]:
+    """Return sorted video keyframe timestamps (seconds) for LosslessCut-style keyframe snapping."""
+    clean_id = validate_media_id_strict(media_id)
+    root = timeline_cache_root(vault_dir)
+    mdir = _media_cache_dir(root, owner_id, clean_id)
+    kf_path = mdir / "keyframes.json"
+
+    with _item_lock(owner_id, clean_id):
+        if kf_path.is_file():
+            try:
+                cached = json.loads(kf_path.read_text(encoding="utf-8"))
+                if isinstance(cached, dict) and isinstance(cached.get("keyframes"), list):
+                    return cached
+            except Exception:
+                pass
+
+        work = Path(tempfile.mkdtemp(prefix="kp_kf_", dir=str(tmp_base) if tmp_base and tmp_base.is_dir() else None))
+        try:
+            os.chmod(work, 0o700)
+            src = work / "src.mp4"
+            _decrypt_asset_to_file(enc_path, src, master_key, owner_id, asset_id)
+            dur = float(duration_sec or 0.0)
+            if dur <= 0.05:
+                dur = _probe_duration_sec(src)
+
+            cmd = [
+                "ffprobe",
+                "-v", "error",
+                "-select_streams", "v:0",
+                "-skip_frame", "nokey",
+                "-show_entries", "frame=best_effort_timestamp_time,pkt_pts_time",
+                "-of", "csv=p=0",
+                str(src),
+            ]
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30, check=False)
+            seen: set[float] = set()
+            if proc.returncode == 0:
+                for line in (proc.stdout or "").splitlines():
+                    for tok in line.strip().split(","):
+                        tok = tok.strip()
+                        if not tok:
+                            continue
+                        try:
+                            val = float(tok)
+                        except ValueError:
+                            continue
+                        if math.isfinite(val) and val >= 0.0:
+                            seen.add(round(val, 3))
+                            break
+                    if len(seen) >= MAX_KEYFRAMES:
+                        break
+            kfs = sorted(seen)
+            if not kfs:
+                kfs = [0.0]
+            result = {
+                "media_id": clean_id,
+                "duration_sec": round(dur, 3),
+                "keyframes": kfs,
+            }
+            _atomic_write_bytes(kf_path, json.dumps(result).encode("utf-8"), root)
+            return result
+        finally:
+            shutil.rmtree(work, ignore_errors=True)

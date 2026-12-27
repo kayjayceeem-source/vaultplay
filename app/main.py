@@ -81,6 +81,8 @@ def create_app(
     download_worker = DownloadWorker(cfg, key)
     semantic_service = SemanticSearchService(cfg, key)
     ai_engine = AISearchEngine(cfg, key)
+    edit_worker.ai_engine = ai_engine
+    edit_worker.semantic_service = semantic_service
     def _on_media_ingested(_mid, _uid):
         semantic_service.notify()
         if _uid is not None:

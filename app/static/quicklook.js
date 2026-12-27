@@ -68,6 +68,10 @@
       cropAspect: "free",
       quality: "original",
       saveMode: "copy",
+      trimMode: "lossless",
+      keyframeSnap: false,
+      segments: [],
+      color: { brightness: 0, contrast: 0, saturation: 1, temperature: 0, preset: "original" },
     };
   }
 
@@ -251,6 +255,15 @@
     var photoToolFlipH = document.getElementById("photoToolFlipH");
     var photoToolFlipV = document.getElementById("photoToolFlipV");
     var photoToolUndo = document.getElementById("photoToolUndo");
+    var photoToolRedo = document.getElementById("photoToolRedo");
+    var photoToolColor = document.getElementById("photoToolColor");
+    var photoColorPopup = document.getElementById("photoColorPopup");
+    var edToolColor = document.getElementById("edToolColor");
+    var edColorPopup = document.getElementById("edColorPopup");
+    var edKeyframeSnapBtn = document.getElementById("edKeyframeSnapBtn");
+    var edLosslessModeBtn = document.getElementById("edLosslessModeBtn");
+    var edAddSegmentBtn = document.getElementById("edAddSegmentBtn");
+    var edSegmentsList = document.getElementById("edSegmentsList");
     var photoToolReset = document.getElementById("photoToolReset");
     var photoSaveOverwrite = document.getElementById("photoSaveOverwrite");
     var photoSaveCopy = document.getElementById("photoSaveCopy");
@@ -554,6 +567,15 @@
           photoToolFlipH: photoToolFlipH,
           photoToolFlipV: photoToolFlipV,
           photoToolUndo: photoToolUndo,
+          photoToolRedo: photoToolRedo,
+          photoToolColor: photoToolColor,
+          photoColorPopup: photoColorPopup,
+          edToolColor: edToolColor,
+          edColorPopup: edColorPopup,
+          edKeyframeSnapBtn: edKeyframeSnapBtn,
+          edLosslessModeBtn: edLosslessModeBtn,
+          edAddSegmentBtn: edAddSegmentBtn,
+          edSegmentsList: edSegmentsList,
           photoToolReset: photoToolReset,
           photoSaveOverwrite: photoSaveOverwrite,
           photoSaveCopy: photoSaveCopy,
@@ -599,19 +621,31 @@
         applyVideoEditTransform: applyVideoEditTransform,
         getPhotoEditState: function () { return photoEditState; },
         resetPhotoEditState: function () {
-          photoEditState = { rotate: 0, flipH: false, flipV: false, crop: null, cropAspect: "free", tilt: { straighten: 0, horizontal: 0, vertical: 0 }, blur: { strokes: [], rects: [] }, saveMode: photoEditState.saveMode };
+          photoEditState = { rotate: 0, flipH: false, flipV: false, crop: null, cropAspect: "free", tilt: { straighten: 0, horizontal: 0, vertical: 0 }, blur: { strokes: [], rects: [] }, color: { brightness: 0, contrast: 0, saturation: 1, temperature: 0, preset: "original" }, saveMode: photoEditState.saveMode };
         },
         isPhotoCropActive: function () { return photoCropActive; },
         setPhotoCropActive: function (v) { photoCropActive = !!v; },
         pushPhotoUndo: function () {
           photoUndoStack.push(JSON.parse(JSON.stringify(photoEditState)));
           if (photoUndoStack.length > 30) photoUndoStack.shift();
+          photoRedoStack = [];
         },
         popPhotoUndo: function () {
           if (!photoUndoStack.length) return false;
+          photoRedoStack.push(JSON.parse(JSON.stringify(photoEditState)));
+          if (photoRedoStack.length > 30) photoRedoStack.shift();
           photoEditState = photoUndoStack.pop();
           return true;
         },
+        popPhotoRedo: function () {
+          if (!photoRedoStack.length) return false;
+          photoUndoStack.push(JSON.parse(JSON.stringify(photoEditState)));
+          if (photoUndoStack.length > 30) photoUndoStack.shift();
+          photoEditState = photoRedoStack.pop();
+          return true;
+        },
+        canPhotoUndo: function () { return photoUndoStack.length > 0; },
+        canPhotoRedo: function () { return photoRedoStack.length > 0; },
         applyPhotoEditTransform: applyPhotoEditTransform,
         removeMinimizedEdit: removeMinimizedEdit,
         closeCompletely: closeCompletely,
@@ -666,6 +700,7 @@
     var currentPhotoMedia = null;
     var photoEditState = { rotate: 0, flipH: false, flipV: false, crop: null, cropAspect: "free", tilt: { straighten: 0, horizontal: 0, vertical: 0 }, blur: { strokes: [], rects: [] }, saveMode: "copy" };
     var photoUndoStack = [];
+    var photoRedoStack = [];
     var photoCropActive = false;
     var currentMedia = null;
     var photoItems = [];
@@ -1150,6 +1185,7 @@
       photoIdx = Math.max(0, photoItems.findIndex(function (p) { return p.id === media.id; }));
       photoRot = 0;
       photoUndoStack = [];
+      photoRedoStack = [];
       photoEditState = opts.editState
         ? Object.assign({ rotate: 0, flipH: false, flipV: false, crop: null, cropAspect: "free", tilt: { straighten: 0, horizontal: 0, vertical: 0 }, blur: { strokes: [], rects: [] }, saveMode: "copy" }, JSON.parse(JSON.stringify(opts.editState)))
         : { rotate: 0, flipH: false, flipV: false, crop: null, cropAspect: "free", tilt: { straighten: 0, horizontal: 0, vertical: 0 }, blur: { strokes: [], rects: [] }, saveMode: "copy" };

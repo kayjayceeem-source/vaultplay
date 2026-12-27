@@ -599,6 +599,8 @@ input[type="range"].st-pop-slider::-moz-range-thumb {
 /* ===== Video Studio Floating Popovers & Modals (macOS / iOS Dark Cinema Glass) ===== */
 .studio-view .st-float-popover,
 .st-float-popover {
+  position: fixed;
+  z-index: 9500;
   min-width: 268px;
   max-width: 344px;
   padding: 15px 16px;
