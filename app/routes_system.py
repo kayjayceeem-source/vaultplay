@@ -38,6 +38,16 @@ def invalidate_system_info_cache() -> None:
 
 PATCH_NOTES: list[dict[str, Any]] = [
     {
+        "version": "1.2.1.1",
+        "date": "2026-12-26",
+        "title": "QuickView 기본 화면을 순수 영상 플레이어로 정리",
+        "items": [
+            "영상을 클릭해 여는 QuickView 하단 바에서 미니 플레이어 전용 '미니 편집'·'유사 영상' 버튼이 보이던 문제를 고쳤습니다.",
+            "편집 도구는 오른쪽 위 연필(편집) 버튼을 눌렀을 때만 열리고, 편집을 닫으면 다시 영상 컨트롤만 보입니다.",
+            "QuickView 하단 재생 바를 위쪽 바와 같은 좌우 20px 여백까지 넓혀 타임라인이 QuickView 너비만큼 길게 표시됩니다.",
+        ],
+    },
+    {
         "version": "1.2.1",
         "date": "2026-12-26",
         "title": "편집실 프로젝트 목록 · 오버레이 레이어 · FullQuickEdit · 필터/속도 대폭 개선",

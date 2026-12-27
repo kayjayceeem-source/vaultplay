@@ -3161,7 +3161,11 @@ body.sidebar-resizing .sidebar {
 }
 
 /* Floating Mini-Player Unified Bottom Controls + Compact Icon-Only Edit Dock */
-.float-only { display: none; }
+/* v1.2.1.1: `.ql-ico { display: inline-flex }` is declared again further down (icon
+   centering), which overrode the plain `.float-only` rule and leaked the mini-player
+   "미니 편집" / "유사 영상" buttons into the default QuickView player bar.
+   Scope by the QuickView overlay so these rules win on specificity, not order. */
+.ql-overlay .float-only { display: none; }
 .ql-overlay.floating-mode .float-only { display: inline-flex; }
 .ql-overlay.floating-mode .float-hide { display: none !important; }
 .ql-overlay.floating-mode .ql-top-left,
@@ -5293,4 +5297,28 @@ html[data-theme="dark"] .dl-fmt-badge.is-audio { color: #fbbf24; }
 .app-shell.studio-mode .sidebar-col-item:hover {
   background: rgba(255, 255, 255, 0.08) !important;
   color: #ffffff !important;
+}
+
+/* ===== KeepPlay v1.2.1.1: QuickView player bar spans the QuickView width =====
+   The player pill used a fixed 680px width, so the timeline stayed short on wide
+   screens. Stretch the video bottom container between the same 20px side insets as
+   the top bars and let the pill fill it; the scrubber (.ql-track, flex: 1) takes the
+   freed space. Scoped to the video stage, and excluded for the mini player
+   (floating-mode) and the edit toolbox (#qlEditDock keeps its own width, centered). */
+#qlVideoStage > .ql-bottom-center {
+  left: 20px;
+  right: 20px;
+  transform: none;
+  max-width: none;
+  display: flex;
+  justify-content: center;
+}
+.ql-overlay:not(.floating-mode) #qlVideoStage > .ql-bottom-center > #qlPlayControls.ql-video-controls {
+  width: 100%;
+  max-width: none;
+}
+.ql-overlay.floating-mode #qlVideoStage > .ql-bottom-center {
+  left: 8px;
+  right: 8px;
+  display: flex;
 }
