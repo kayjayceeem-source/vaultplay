@@ -33,6 +33,8 @@
       <symbol id="i-check" viewBox="0 0 24 24"><path d="m6 12.4 3.8 3.8 8.2-8.2"/></symbol>
       <symbol id="i-x" viewBox="0 0 24 24"><path d="m7 7 10 10M17 7 7 17"/></symbol>
       <symbol id="i-min" viewBox="0 0 24 24"><path d="M6 12h12"/></symbol>
+      <symbol id="i-blur" viewBox="0 0 24 24"><path d="M12 3.8s5.5 6.1 5.5 10.1a5.5 5.5 0 0 1-11 0C6.5 9.9 12 3.8 12 3.8z"/><path d="M9.6 15.2a2.6 2.6 0 0 0 3.2 1.8"/></symbol>
+      <symbol id="i-tilt" viewBox="0 0 24 24"><path d="M5.5 5.5h13l1.5 13H4l1.5-13z"/><path d="M9.8 5.5l-.6 13M14.2 5.5l.6 13M5 12h14"/></symbol>
       <symbol id="i-more" viewBox="0 0 24 24"><circle cx="6" cy="12" r="1.35" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.35" fill="currentColor" stroke="none"/><circle cx="18" cy="12" r="1.35" fill="currentColor" stroke="none"/></symbol>
       <symbol id="i-note" viewBox="0 0 24 24"><path d="M20.5 14.8a2 2 0 0 1-2 2H7.5l-4 3.7V5.5a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2z"/></symbol>
       <symbol id="i-frame" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2.6"/><circle cx="8.8" cy="9.4" r="1.3"/><path d="m20 15.8-4.8-4.6L5 19.2"/></symbol>
@@ -206,7 +208,7 @@
           <span class="nav-label">로그아웃</span>
         </button>
         <div class="sidebar-version-row">
-          <button id="sidebarVersionBtn" type="button" class="sidebar-version-pill" title="패치노트 보기">v1.2.1.3</button>
+          <button id="sidebarVersionBtn" type="button" class="sidebar-version-pill" title="패치노트 보기">v1.2.2</button>
         </div>
       </div>
       <div id="sidebarResizeHandle" class="sidebar-resize-handle" role="separator" aria-orientation="vertical" aria-label="사이드바 너비 조절" title="드래그하여 너비 조절 (더블클릭 초기화)"></div>
@@ -737,10 +739,10 @@
   <div id="bulkBar" class="bulk-bar" hidden>
     <span id="bulkCount" class="bulk-count">0개 선택</span>
     <span class="pill-sep"></span>
-    <button id="bulkStudioBtn" type="button" class="pill-btn accent">편집실에 추가</button>
-    <button id="bulkCollectionBtn" type="button" class="pill-btn">컬렉션</button>
-    <button id="bulkDownloadBtn" type="button" class="pill-btn">ZIP 다운로드</button>
-    <button id="bulkTrashBtn" type="button" class="pill-btn danger">휴지통</button>
+    <button id="bulkStudioBtn" type="button" class="pill-btn accent"><svg aria-hidden="true"><use href="#i-studio"/></svg><span>편집실에 추가</span></button>
+    <button id="bulkCollectionBtn" type="button" class="pill-btn"><svg aria-hidden="true"><use href="#i-collections"/></svg><span>컬렉션</span></button>
+    <button id="bulkDownloadBtn" type="button" class="pill-btn"><svg aria-hidden="true"><use href="#i-download"/></svg><span>ZIP 다운로드</span></button>
+    <button id="bulkTrashBtn" type="button" class="pill-btn danger"><svg aria-hidden="true"><use href="#i-trash"/></svg><span>휴지통</span></button>
     <button id="bulkClearBtn" type="button" class="icon-btn tiny" aria-label="선택 해제" title="선택 해제">
       <svg><use href="#i-x"/></svg>
     </button>
@@ -786,6 +788,25 @@
       <div id="qlPhotoStage" class="ql-stage ql-photo-stage" hidden>
         <div id="qlPhotoViewport" class="ql-viewport">
           <img id="qlPhotoImg" class="ql-photo-img" alt="" draggable="false" />
+          <canvas id="photoBlurCanvas" class="photo-blur-canvas" hidden></canvas>
+          <div id="photoBlurRectsLayer" class="photo-blur-rects-layer" hidden></div>
+          <div id="photoBlurCursor" class="photo-blur-cursor" hidden></div>
+          <div id="photoTiltOverlay" class="photo-tilt-overlay" hidden>
+            <div class="tilt-mask tilt-mask-t"></div>
+            <div class="tilt-mask tilt-mask-b"></div>
+            <div class="tilt-mask tilt-mask-l"></div>
+            <div class="tilt-mask tilt-mask-r"></div>
+            <div id="photoTiltFrame" class="photo-tilt-frame">
+              <span class="tilt-grid-v v1"></span>
+              <span class="tilt-grid-v v2"></span>
+              <span class="tilt-grid-h h1"></span>
+              <span class="tilt-grid-h h2"></span>
+              <span class="tilt-corner nw"></span>
+              <span class="tilt-corner ne"></span>
+              <span class="tilt-corner sw"></span>
+              <span class="tilt-corner se"></span>
+            </div>
+          </div>
           <div id="photoCropOverlay" class="ed-crop-overlay" hidden>
             <div class="crop-mask crop-mask-t"></div>
             <div class="crop-mask crop-mask-b"></div>
@@ -846,9 +867,60 @@
               <button type="button" class="crop-ar-btn" data-photo-aspect="4:5">4:5</button>
               <button type="button" class="crop-ar-btn" data-photo-aspect="4:3">4:3</button>
             </div>
+
+            <!-- v1.2.2 Compact Gaussian Blur Slider Popup (click outside dismisses) -->
+            <div id="photoBlurPopup" class="photo-float-popup photo-blur-popup" hidden role="dialog" aria-label="가우시안 블러 설정">
+              <div class="photo-blur-mode-seg" role="group" aria-label="블러 모드">
+                <button type="button" class="photo-blur-mode-btn active" data-blur-mode="brush">브러시</button>
+                <button type="button" class="photo-blur-mode-btn" data-blur-mode="rect">사각형</button>
+              </div>
+              <div class="photo-blur-slider-row" id="photoBlurSizeRow">
+                <label class="photo-blur-lbl" for="photoBlurSizeRange">브러시 크기</label>
+                <input id="photoBlurSizeRange" class="photo-blur-range" type="range" min="12" max="120" step="2" value="44" />
+                <span id="photoBlurSizeVal" class="photo-blur-val">44px</span>
+              </div>
+              <div class="photo-blur-slider-row">
+                <label class="photo-blur-lbl" for="photoBlurStrengthRange">블러 강도</label>
+                <input id="photoBlurStrengthRange" class="photo-blur-range" type="range" min="4" max="40" step="1" value="16" />
+                <span id="photoBlurStrengthVal" class="photo-blur-val">16px</span>
+              </div>
+              <div class="photo-blur-actions">
+                <button id="photoBlurUndoBtn" type="button" class="photo-blur-act-btn">↩ 실행 취소</button>
+                <button id="photoBlurClearBtn" type="button" class="photo-blur-act-btn danger">모두 지우기</button>
+              </div>
+            </div>
+
+            <!-- v1.2.2 iOS Photos-style Perspective & Tilt Dial Panel -->
+            <div id="photoTiltPanel" class="photo-float-popup photo-tilt-panel" hidden role="dialog" aria-label="기울기·원근 조정">
+              <div class="photo-tilt-axes" role="tablist" aria-label="원근 축 선택">
+                <button type="button" class="photo-tilt-axis active" data-tilt-axis="straighten" role="tab" aria-selected="true" title="더블클릭으로 수평 회전 초기화">
+                  <span class="tilt-dial-ring" id="photoTiltValStraighten">0°</span>
+                  <span class="tilt-axis-lbl">수평 회전</span>
+                </button>
+                <button type="button" class="photo-tilt-axis" data-tilt-axis="vertical" role="tab" aria-selected="false" title="더블클릭으로 상하 원근 초기화">
+                  <span class="tilt-dial-ring" id="photoTiltValVertical">0°</span>
+                  <span class="tilt-axis-lbl">상하 원근</span>
+                </button>
+                <button type="button" class="photo-tilt-axis" data-tilt-axis="horizontal" role="tab" aria-selected="false" title="더블클릭으로 좌우 원근 초기화">
+                  <span class="tilt-dial-ring" id="photoTiltValHorizontal">0°</span>
+                  <span class="tilt-axis-lbl">좌우 원근</span>
+                </button>
+              </div>
+              <div class="photo-tilt-ruler-wrap">
+                <div class="photo-tilt-ticks" aria-hidden="true"></div>
+                <input id="photoTiltRange" class="photo-tilt-range" type="range" min="-45" max="45" step="0.5" value="0" aria-label="기울기·원근 각도" />
+              </div>
+              <div class="photo-tilt-footer">
+                <button id="photoTiltAxisReset" type="button" class="photo-blur-act-btn">현재 축 초기화</button>
+                <button id="photoTiltResetAll" type="button" class="photo-blur-act-btn">전체 초기화</button>
+              </div>
+            </div>
+
             <div class="glass-dock-shell">
               <div class="dock-row dock-tools-row" role="toolbar" aria-label="사진 편집 도구">
                 <button id="photoToolCrop" type="button" class="dock-btn" data-tip="크롭 영역 지정"><svg><use href="#i-crop"/></svg><span class="dock-lbl">크롭</span></button>
+                <button id="photoToolTilt" type="button" class="dock-btn" data-tip="기울기·원근 보정"><svg><use href="#i-tilt"/></svg><span class="dock-lbl">기울기·원근</span></button>
+                <button id="photoToolBlur" type="button" class="dock-btn" data-tip="가우시안 블러"><svg><use href="#i-blur"/></svg><span class="dock-lbl">블러</span></button>
                 <button id="photoToolRotate" type="button" class="dock-btn" data-tip="90° 회전"><svg><use href="#i-rotate"/></svg><span class="dock-lbl">90° 회전</span></button>
                 <button id="photoToolFlipH" type="button" class="dock-btn" data-tip="좌우 반전"><svg><use href="#i-fliph"/></svg><span class="dock-lbl">좌우반전</span></button>
                 <button id="photoToolFlipV" type="button" class="dock-btn" data-tip="상하 반전"><svg><use href="#i-flipv"/></svg><span class="dock-lbl">상하반전</span></button>
@@ -1165,6 +1237,7 @@
   <script defer src="/static/views.js"></script>
   <script defer src="/static/downloads.js"></script>
   <script defer src="/static/admin.js"></script>
+  <script defer src="/static/smart-paste.js"></script>
   <script defer src="/static/app.js"></script>
 </body>
 </html>

@@ -1,3 +1,3 @@
-"""KeepPlay standalone encrypted media vault & downloader."""
+"""VaultPlay package."""
 
-__version__ = "1.2.1.3"
+__version__ = "1.2.2"

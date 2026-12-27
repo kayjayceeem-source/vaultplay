@@ -223,6 +223,39 @@ def retry_edit_job(
     return job
 
 
+class PhotoTiltPayload(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    straighten: float = Field(default=0.0, ge=-45.0, le=45.0, allow_inf_nan=False)
+    horizontal: float = Field(default=0.0, ge=-30.0, le=30.0, allow_inf_nan=False)
+    vertical: float = Field(default=0.0, ge=-30.0, le=30.0, allow_inf_nan=False)
+
+
+class BlurStrokePayload(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    points: list[tuple[float, float]] = Field(min_length=1, max_length=1000)
+    radius: float = Field(default=0.04, ge=0.002, le=0.25, allow_inf_nan=False)
+    strength: float = Field(default=16.0, ge=1.0, le=60.0, allow_inf_nan=False)
+
+
+class BlurRectPayload(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    x: float = Field(ge=0.0, lt=1.0, allow_inf_nan=False)
+    y: float = Field(ge=0.0, lt=1.0, allow_inf_nan=False)
+    w: float = Field(ge=0.005, le=1.0, allow_inf_nan=False)
+    h: float = Field(ge=0.005, le=1.0, allow_inf_nan=False)
+    strength: float = Field(default=16.0, ge=1.0, le=60.0, allow_inf_nan=False)
+
+
+class PhotoBlurPayload(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+
+    strokes: list[BlurStrokePayload] = Field(default_factory=list, max_length=200)
+    rects: list[BlurRectPayload] = Field(default_factory=list, max_length=100)
+
+
 class PhotoEditRequest(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False)
 
@@ -230,6 +263,8 @@ class PhotoEditRequest(BaseModel):
     flip_h: bool = False
     flip_v: bool = False
     crop: Optional[CropPayload] = None
+    tilt: Optional[PhotoTiltPayload] = None
+    blur: Optional[PhotoBlurPayload] = None
     save_mode: Literal["copy", "overwrite"] = "copy"
     title: Optional[str] = Field(default=None, max_length=240)
 
@@ -258,6 +293,8 @@ def edit_photo_route(
                 flip_h=payload.flip_h,
                 flip_v=payload.flip_v,
                 crop=payload.crop.model_dump() if payload.crop is not None else None,
+                tilt=payload.tilt.model_dump() if payload.tilt is not None else None,
+                blur=payload.blur.model_dump() if payload.blur is not None else None,
                 save_mode=payload.save_mode,
                 title=payload.title,
                 thumb_cache=getattr(request.app.state, "thumb_cache", None),

@@ -579,19 +579,19 @@ html.sidebar-collapsed-init .sidebar {
 }
 
 .media-grid {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  align-items: flex-start;
-  --row-h: 220px;
+  display: grid;
+  grid-template-columns: repeat(var(--grid-cols, 5), minmax(0, 1fr));
+  gap: 12px;
+  align-items: start;
+  transition: grid-template-columns 0.18s ease;
 }
 
 .media-card {
   position: relative;
   display: flex;
   flex-direction: column;
-  flex: 0 0 auto;
-  width: var(--card-w, 260px);
+  width: 100%;
+  min-width: 0;
   border-radius: 12px;
   transition: transform 0.16s ease;
   user-select: none;
@@ -600,7 +600,7 @@ html.sidebar-collapsed-init .sidebar {
 .media-thumb-wrap {
   position: relative;
   width: 100%;
-  height: var(--card-h, 190px);
+  aspect-ratio: 16 / 10;
   border-radius: 12px;
   overflow: hidden;
   background: var(--bg-soft);
@@ -969,8 +969,9 @@ html.sidebar-collapsed-init .sidebar {
   z-index: 45;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 6px 10px 6px 16px;
+  gap: 8px;
+  min-height: 48px;
+  padding: 8px 13px 8px 18px;
   border-radius: 999px;
   background: var(--surface-glass);
   backdrop-filter: blur(24px) saturate(165%);
@@ -980,26 +981,41 @@ html.sidebar-collapsed-init .sidebar {
 }
 
 .bulk-count {
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--theme-soft-fg);
+  white-space: nowrap;
 }
 
 .pill-sep {
   width: 1px;
-  height: 14px;
+  height: 16px;
   background: var(--line-strong);
   margin: 0 3px;
 }
 
 .pill-btn {
-  height: 28px;
-  padding: 0 11px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 13px;
   border-radius: 999px;
-  font-size: 12.5px;
-  font-weight: 520;
+  font-size: 13px;
+  font-weight: 540;
   color: var(--fg);
+  white-space: nowrap;
   transition: background 0.14s ease;
+}
+.pill-btn svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.65;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 .pill-btn:hover { background: var(--bg-hover); }
 .pill-btn.danger { color: var(--danger); }

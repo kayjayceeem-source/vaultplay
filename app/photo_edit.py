@@ -20,6 +20,7 @@ from .auth import utc_now_iso
 from .config import Settings, ensure_tmp_dir
 from .crypto import decrypt_all, encrypt_file
 from .db import db_conn
+from .photo_transforms import apply_gaussian_blur, apply_perspective_tilt
 from .quotas import enforce_user_quota, serialized_quota_write
 
 logger = logging.getLogger("vaultplay.photo_edit")
@@ -161,6 +162,8 @@ def edit_photo(
     flip_h: bool = False,
     flip_v: bool = False,
     crop: dict[str, float] | None = None,
+    tilt: dict[str, float] | None = None,
+    blur: dict[str, Any] | None = None,
     save_mode: str = "copy",
     title: str | None = None,
     thumb_cache: Any = None,
@@ -184,6 +187,8 @@ def edit_photo(
             flip_h=flip_h,
             flip_v=flip_v,
             crop=crop,
+            tilt=tilt,
+            blur=blur,
             save_mode=save_mode,
             title=title,
             thumb_cache=thumb_cache,
@@ -200,6 +205,8 @@ def _edit_photo_locked(
     flip_h: bool,
     flip_v: bool,
     crop: dict[str, float] | None,
+    tilt: dict[str, float] | None,
+    blur: dict[str, Any] | None,
     save_mode: str,
     title: str | None,
     thumb_cache: Any = None,
@@ -261,6 +268,21 @@ def _edit_photo_locked(
                 img = img.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
             if flip_v:
                 img = img.transpose(Image.Transpose.FLIP_TOP_BOTTOM)
+
+            if tilt is not None:
+                img = apply_perspective_tilt(
+                    img,
+                    straighten=float(tilt.get("straighten", 0.0)),
+                    horizontal=float(tilt.get("horizontal", 0.0)),
+                    vertical=float(tilt.get("vertical", 0.0)),
+                )
+
+            if blur is not None:
+                img = apply_gaussian_blur(
+                    img,
+                    strokes=blur.get("strokes") or [],
+                    rects=blur.get("rects") or [],
+                )
 
             if crop is not None:
                 cx = float(crop["x"])

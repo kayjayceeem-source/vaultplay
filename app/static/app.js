@@ -468,7 +468,8 @@
       window.VP_API.getMedia(mediaId).then(function (m) { openMediaItem(m); }).catch(function () {});
     },
     onMediaMutated: function () {
-      if (state.view === "library" || state.view === "edited") loadMediaView();
+      markMediaCacheDirty();
+      if (state.view === "library" || state.view === "edited") loadMediaView({ force: true });
       else if (openedCollection()) openCollectionDetail(state.activeCollection);
     },
     onFramesChanged: function () {
@@ -503,6 +504,9 @@
       for (var i = lo; i <= hi; i++) {
         if (state.items[i]) state.selectedIds.add(state.items[i].id);
       }
+    } else if (shiftKey) {
+      state.selectedIds.add(mediaId);
+      state.lastSelectedIdx = idx;
     } else {
       if (state.selectedIds.has(mediaId)) state.selectedIds.delete(mediaId);
       else state.selectedIds.add(mediaId);
@@ -1089,13 +1093,16 @@
     });
   }
 
-  function renderCurrentMediaGrid() {
+  function renderCurrentMediaGrid(opts) {
+    opts = opts || {};
     var grid = state.view === "collections" ? collectionMediaGrid : mediaGrid;
     var empty = state.view === "collections" ? collectionsEmpty : libraryEmpty;
     viewCount.textContent = state.items.length + "개";
     if (empty) empty.hidden = state.items.length > 0;
     window.VP_VIEWS.renderMediaGrid(grid, state.items, {
+      partial: !!opts.partial,
       selectedIds: state.selectedIds,
+      onAnchorSelect: function (idx) { state.lastSelectedIdx = idx; },
       onToggleSelect: toggleSelect,
       onOpenMedia: function (item) { openMediaItem(item); },
       onOpenEdit: function (item) { openMediaItem(item, { enterEdit: true }); },
@@ -2109,11 +2116,30 @@
     });
   }
 
-  // Coalesce refreshes when many uploads finish close together.
+  // Coalesce refreshes when many uploads finish close together (debounced partial grid refresh).
   var uploadRefreshTimer = 0;
   function scheduleUploadRefresh() {
     clearTimeout(uploadRefreshTimer);
-    uploadRefreshTimer = setTimeout(refreshAfterUploads, 80);
+    uploadRefreshTimer = setTimeout(refreshAfterUploads, 180);
+  }
+
+  function refreshGridPartial() {
+    var col = openedCollection();
+    if (state.view !== "library" && !(state.view === "collections" && col)) return Promise.resolve();
+    if (state.similarSource && state.view === "library") return Promise.resolve();
+    markMediaCacheDirty();
+    var params = buildMediaQueryParams();
+    var cacheKey = state.view + "::" + JSON.stringify(params);
+    return window.VP_API.listMedia(params).then(function (res) {
+      var items = (res && res.items) || [];
+      var sig = computeItemsSignature(items);
+      mediaCacheDirty = false;
+      mediaViewCache[cacheKey] = { items: items, sig: sig, fetchedAt: Date.now() };
+      state.items = items;
+      renderCurrentMediaGrid({ partial: true });
+      lastRenderedCacheKey = cacheKey;
+      lastRenderedSignature = sig;
+    }).catch(function () {});
   }
 
   function refreshAfterUploads() {
@@ -2123,14 +2149,47 @@
         loadCollectionsView();
       }
     });
-    if (state.view === "library") {
-      loadMediaView();
-    } else if (state.view === "collections" && openedCollection()) {
-      openCollectionDetail(state.activeCollection);
+    if (state.view === "library" || (state.view === "collections" && openedCollection())) {
+      refreshGridPartial();
     }
   }
 
-  if (uploadBtn && uploadFileInput) {
+  // ===== v1.2.2 SMART PASTE (clipboard images -> upload, supported video URLs -> Downloads) =====
+  if (window.VP_SMART_PASTE && typeof window.VP_SMART_PASTE.bind === "function") {
+    window.VP_SMART_PASTE.bind({
+      isEnabled: function () {
+        return !!state.user && !appShell.hidden;
+      },
+      onPasteImages: function (files) {
+        if (!files || !files.length) return;
+        var target = uploadTargetForOpenedCollection();
+        var col = openedCollection();
+        var msg = col
+          ? ("«" + col.name + "»에 클립보드 이미지 " + files.length + "장 업로드 시작")
+          : ("클립보드 이미지 " + files.length + "장 업로드 시작");
+        showToast(msg);
+        enqueueMediaFiles(files, target);
+      },
+      onPasteVideoUrls: function (urls) {
+        if (!urls || !urls.length) return;
+        var col = openedCollection();
+        var colId = col ? col.id : null;
+        var req = urls.length === 1
+          ? window.VP_API.createDownload({ url: urls[0], collection_id: colId })
+          : window.VP_API.createDownloadBatch({ urls: urls, collection_id: colId });
+        req.then(function () {
+          showToast(urls.length === 1
+            ? "영상 링크를 다운로드 대기열에 추가했습니다"
+            : ("영상 링크 " + urls.length + "건을 다운로드 대기열에 추가했습니다"));
+          if (downloader && typeof downloader.refresh === "function") downloader.refresh();
+        }).catch(function (err) {
+          showToast((err && err.message) || "다운로드 추가에 실패했습니다", true);
+        });
+      },
+    });
+  }
+
+    if (uploadBtn && uploadFileInput) {
     uploadBtn.addEventListener("click", function () { uploadFileInput.click(); });
     uploadFileInput.addEventListener("change", function () {
       enqueueMediaFiles(uploadFileInput.files, uploadTargetForOpenedCollection());
@@ -2236,6 +2295,9 @@
   }
 
   function showLogin() {
+    if (window.VP_GALLERY_ZOOM && typeof window.VP_GALLERY_ZOOM.setUserScope === "function") {
+      window.VP_GALLERY_ZOOM.setUserScope("");
+    }
     clearUserScopedState();
     appShell.hidden = true;
     loginView.hidden = false;
@@ -2247,6 +2309,9 @@
     hydrateStudioDraftFromServer();
     jobsMgr.bindUser(uid);
     quickLook.bindUser(uid);
+    if (window.VP_GALLERY_ZOOM && typeof window.VP_GALLERY_ZOOM.setUserScope === "function") {
+      window.VP_GALLERY_ZOOM.setUserScope(uid);
+    }
     updateStudioNavBadge();
     loginView.hidden = true;
     appShell.hidden = false;

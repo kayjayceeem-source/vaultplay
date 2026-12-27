@@ -52,9 +52,12 @@
       prevObs.disconnect();
       gridObservers.delete(gridEl);
     }
-    clearHoverPreviews();
-    gridEl.textContent = "";
     var list = Array.isArray(items) ? items : [];
+    var isPartial = !!opts.partial && gridEl.querySelectorAll(".media-card").length > 0;
+    if (!isPartial) {
+      clearHoverPreviews();
+      gridEl.textContent = "";
+    }
 
     function buildCard(item, idx) {
       var isAudio = item.media_kind === "audio" || String(item.mime_type || "").indexOf("audio/") === 0;
@@ -141,7 +144,9 @@
         selBtn.innerHTML = '<svg><use href="#i-check"/></svg>';
         selBtn.addEventListener("click", function (ev) {
           ev.stopPropagation();
-          if (typeof opts.onToggleSelect === "function") opts.onToggleSelect(item.id, idx, ev.shiftKey);
+          if (ev.shiftKey) ev.preventDefault();
+          var curIdx = Number(card.getAttribute("data-index"));
+          if (typeof opts.onToggleSelect === "function") opts.onToggleSelect(item.id, isFinite(curIdx) ? curIdx : idx, ev.shiftKey);
         });
         wrap.appendChild(selBtn);
       }
@@ -273,10 +278,14 @@
       wrap.appendChild(badges);
 
       wrap.addEventListener("click", function (ev) {
+        var curIdx = Number(card.getAttribute("data-index"));
+        var safeIdx = isFinite(curIdx) ? curIdx : idx;
         if (!isTrash && (ev.shiftKey || selectedIds.size > 0)) {
-          if (typeof opts.onToggleSelect === "function") opts.onToggleSelect(item.id, idx, ev.shiftKey);
+          if (ev.shiftKey) ev.preventDefault();
+          if (typeof opts.onToggleSelect === "function") opts.onToggleSelect(item.id, safeIdx, ev.shiftKey);
           return;
         }
+        if (!isTrash && typeof opts.onAnchorSelect === "function") opts.onAnchorSelect(safeIdx);
         if (!isTrash && typeof opts.onOpenMedia === "function") opts.onOpenMedia(item);
       });
 
@@ -287,12 +296,56 @@
       titleEl.className = "card-title";
       titleEl.textContent = item.title || "";
       titleEl.title = item.title || "";
-      titleEl.addEventListener("click", function () {
+      titleEl.addEventListener("click", function (ev) {
+        var curIdx = Number(card.getAttribute("data-index"));
+        var safeIdx = isFinite(curIdx) ? curIdx : idx;
+        if (!isTrash && (ev.shiftKey || selectedIds.size > 0)) {
+          if (ev.shiftKey) ev.preventDefault();
+          if (typeof opts.onToggleSelect === "function") opts.onToggleSelect(item.id, safeIdx, ev.shiftKey);
+          return;
+        }
+        if (!isTrash && typeof opts.onAnchorSelect === "function") opts.onAnchorSelect(safeIdx);
         if (!isTrash && typeof opts.onOpenMedia === "function") opts.onOpenMedia(item);
       });
       card.appendChild(titleEl);
 
       return card;
+    }
+
+    if (isPartial) {
+      var savedScrollY = window.scrollY;
+      var existingMap = new Map();
+      gridEl.querySelectorAll(".media-card[data-media-id]").forEach(function (node) {
+        existingMap.set(node.getAttribute("data-media-id"), node);
+      });
+      var wantIds = new Set();
+      var renderCount = Math.min(list.length, Math.max(GRID_INITIAL_BATCH, existingMap.size + 24));
+      for (var p = 0; p < renderCount; p++) wantIds.add(list[p].id);
+      existingMap.forEach(function (node, id) {
+        if (!wantIds.has(id) && node.parentNode === gridEl) gridEl.removeChild(node);
+      });
+      var oldSent = gridEl.querySelector(".media-grid-sentinel");
+      if (oldSent && oldSent.parentNode === gridEl) gridEl.removeChild(oldSent);
+
+      var cursor = gridEl.firstChild;
+      for (var q = 0; q < renderCount; q++) {
+        var it = list[q];
+        var cardNode = existingMap.get(it.id);
+        if (cardNode) {
+          cardNode.setAttribute("data-index", String(q));
+          cardNode.classList.toggle("selected", selectedIds.has(it.id));
+        } else {
+          cardNode = buildCard(it, q);
+        }
+        if (cardNode !== cursor) {
+          gridEl.insertBefore(cardNode, cursor || null);
+        } else {
+          cursor = cursor.nextSibling;
+        }
+      }
+      if (window.VP_GALLERY_ZOOM) window.VP_GALLERY_ZOOM.layoutGrid(gridEl);
+      if (Math.abs(window.scrollY - savedScrollY) > 1) window.scrollTo(window.scrollX, savedScrollY);
+      return;
     }
 
     var rendered = 0;

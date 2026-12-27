@@ -398,6 +398,8 @@
           photoCropBox: photoCropBox,
           photoCropAspectBar: photoCropAspectBar,
           photoToolCrop: photoToolCrop,
+          photoToolTilt: document.getElementById("photoToolTilt"),
+          photoToolBlur: document.getElementById("photoToolBlur"),
           photoToolRotate: photoToolRotate,
           photoToolFlipH: photoToolFlipH,
           photoToolFlipV: photoToolFlipV,
@@ -406,6 +408,26 @@
           photoSaveOverwrite: photoSaveOverwrite,
           photoSaveCopy: photoSaveCopy,
           photoSaveBtn: photoSaveBtn,
+          photoBlurCanvas: document.getElementById("photoBlurCanvas"),
+          photoBlurRectsLayer: document.getElementById("photoBlurRectsLayer"),
+          photoBlurCursor: document.getElementById("photoBlurCursor"),
+          photoBlurPopup: document.getElementById("photoBlurPopup"),
+          photoBlurSizeRow: document.getElementById("photoBlurSizeRow"),
+          photoBlurSizeRange: document.getElementById("photoBlurSizeRange"),
+          photoBlurSizeVal: document.getElementById("photoBlurSizeVal"),
+          photoBlurStrengthRange: document.getElementById("photoBlurStrengthRange"),
+          photoBlurStrengthVal: document.getElementById("photoBlurStrengthVal"),
+          photoBlurUndoBtn: document.getElementById("photoBlurUndoBtn"),
+          photoBlurClearBtn: document.getElementById("photoBlurClearBtn"),
+          photoTiltOverlay: document.getElementById("photoTiltOverlay"),
+          photoTiltFrame: document.getElementById("photoTiltFrame"),
+          photoTiltPanel: document.getElementById("photoTiltPanel"),
+          photoTiltRange: document.getElementById("photoTiltRange"),
+          photoTiltValStraighten: document.getElementById("photoTiltValStraighten"),
+          photoTiltValVertical: document.getElementById("photoTiltValVertical"),
+          photoTiltValHorizontal: document.getElementById("photoTiltValHorizontal"),
+          photoTiltAxisReset: document.getElementById("photoTiltAxisReset"),
+          photoTiltResetAll: document.getElementById("photoTiltResetAll"),
         },
         hooks: hooks,
         clamp: clamp,
@@ -427,7 +449,7 @@
         applyVideoEditTransform: applyVideoEditTransform,
         getPhotoEditState: function () { return photoEditState; },
         resetPhotoEditState: function () {
-          photoEditState = { rotate: 0, flipH: false, flipV: false, crop: null, cropAspect: "free", saveMode: photoEditState.saveMode };
+          photoEditState = { rotate: 0, flipH: false, flipV: false, crop: null, cropAspect: "free", tilt: { straighten: 0, horizontal: 0, vertical: 0 }, blur: { strokes: [], rects: [] }, saveMode: photoEditState.saveMode };
         },
         isPhotoCropActive: function () { return photoCropActive; },
         setPhotoCropActive: function (v) { photoCropActive = !!v; },
@@ -492,7 +514,7 @@
     var mode = null; // null | "photo" | "photo-edit" | "video" | "editor" | "floating"
     var floatingEditing = false;
     var currentPhotoMedia = null;
-    var photoEditState = { rotate: 0, flipH: false, flipV: false, crop: null, cropAspect: "free", saveMode: "copy" };
+    var photoEditState = { rotate: 0, flipH: false, flipV: false, crop: null, cropAspect: "free", tilt: { straighten: 0, horizontal: 0, vertical: 0 }, blur: { strokes: [], rects: [] }, saveMode: "copy" };
     var photoUndoStack = [];
     var photoCropActive = false;
     var currentMedia = null;
@@ -829,6 +851,14 @@
 
     function buildPhotoEditTransform() {
       var parts = [];
+      var t = photoEditState.tilt || {};
+      var hasTilt = Math.abs(Number(t.straighten) || 0) > 0.01 || Math.abs(Number(t.horizontal) || 0) > 0.01 || Math.abs(Number(t.vertical) || 0) > 0.01;
+      if (hasTilt) {
+        parts.push("perspective(1100px)");
+        if (Math.abs(Number(t.vertical) || 0) > 0.01) parts.push("rotateX(" + (-Number(t.vertical)).toFixed(2) + "deg)");
+        if (Math.abs(Number(t.horizontal) || 0) > 0.01) parts.push("rotateY(" + Number(t.horizontal).toFixed(2) + "deg)");
+        if (Math.abs(Number(t.straighten) || 0) > 0.01) parts.push("rotateZ(" + Number(t.straighten).toFixed(2) + "deg)");
+      }
       if (photoEditState.rotate % 360) parts.push("rotate(" + (photoEditState.rotate % 360) + "deg)");
       if (photoEditState.flipH || photoEditState.flipV) {
         parts.push("scale(" + (photoEditState.flipH ? -1 : 1) + ", " + (photoEditState.flipV ? -1 : 1) + ")");
@@ -896,8 +926,8 @@
       photoRot = 0;
       photoUndoStack = [];
       photoEditState = opts.editState
-        ? Object.assign({ rotate: 0, flipH: false, flipV: false, crop: null, cropAspect: "free", saveMode: "copy" }, JSON.parse(JSON.stringify(opts.editState)))
-        : { rotate: 0, flipH: false, flipV: false, crop: null, cropAspect: "free", saveMode: "copy" };
+        ? Object.assign({ rotate: 0, flipH: false, flipV: false, crop: null, cropAspect: "free", tilt: { straighten: 0, horizontal: 0, vertical: 0 }, blur: { strokes: [], rects: [] }, saveMode: "copy" }, JSON.parse(JSON.stringify(opts.editState)))
+        : { rotate: 0, flipH: false, flipV: false, crop: null, cropAspect: "free", tilt: { straighten: 0, horizontal: 0, vertical: 0 }, blur: { strokes: [], rects: [] }, saveMode: "copy" };
       photoCropActive = !!(opts.enterEdit && photoEditState.crop);
 
       closePopovers();
@@ -922,7 +952,10 @@
       syncShortsNav();
       playShortsAnim();
       photoImg.onload = function () {
-        if (mode === "photo-edit" && photoCropActive) schedulePhotoCropRender();
+        if (mode === "photo-edit") {
+          if (photoCropActive) schedulePhotoCropRender();
+          syncPhotoEditUi();
+        }
       };
     }
 
