@@ -33,6 +33,9 @@ from .routes_studio import router as studio_router
 from .routes_system import router as system_router
 from .studio import StudioWorker
 from .studio_warmup import StudioWarmupCache
+from .ai_search import AISearchEngine
+from .routes_ai import router as ai_router
+from .routes_people import router as people_router
 from .semantic_search import SemanticSearchService
 from .static_assets import VersionedStaticFiles, compute_asset_token, inject_asset_token
 from .thumb_cache import ThumbLRUCache
@@ -77,7 +80,12 @@ def create_app(
     proxy_worker = ProxyWorker(cfg, key)  # type: ignore[arg-type]
     download_worker = DownloadWorker(cfg, key)
     semantic_service = SemanticSearchService(cfg, key)
-    download_worker.set_on_media_ingested(lambda _mid, _uid: semantic_service.notify())
+    ai_engine = AISearchEngine(cfg, key)
+    def _on_media_ingested(_mid, _uid):
+        semantic_service.notify()
+        if _uid is not None:
+            ai_engine.notify_owner(int(_uid))
+    download_worker.set_on_media_ingested(_on_media_ingested)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -92,9 +100,11 @@ def create_app(
             worker.start()
             proxy_worker.start()
             semantic_service.start()
+            ai_engine.start()
         try:
             yield
         finally:
+            ai_engine.stop()
             semantic_service.stop()
             worker.stop()
             proxy_worker.stop()
@@ -124,6 +134,7 @@ def create_app(
     app.state.proxy_worker = proxy_worker
     app.state.download_worker = download_worker
     app.state.semantic_service = semantic_service
+    app.state.ai_engine = ai_engine
     app.state.thumb_cache = thumb_cache
     asset_token = compute_asset_token(STATIC_DIR, __version__) if STATIC_DIR.exists() else __version__
     app.state.asset_token = asset_token
@@ -171,6 +182,8 @@ def create_app(
     app.include_router(extras_router)
     app.include_router(downloads_router)
     app.include_router(admin_router)
+    app.include_router(ai_router)
+    app.include_router(people_router)
 
     if STATIC_DIR.exists():
         app.mount(

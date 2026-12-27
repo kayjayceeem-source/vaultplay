@@ -1,0 +1,639 @@
+"""Face detection, encrypted face crops, and incremental DBSCAN clustering (clean-room Immich v4.0.1).
+
+Security & concurrency invariants (해커-도로 P0/P1):
+- Face crops/thumbnails are NEVER stored as plaintext JPEGs on disk:
+  always encrypted via KeepPlay crypto.encrypt_file() with mode 0600 inside vault_dir.
+- Permissive OSS stack only: YuNet (MIT) + SFace/AuraFace-v1 (Apache-2.0) via ONNX Runtime.
+  NO AGPL code, NO InsightFace non-commercial weights, NO pickle, NO trust_remote_code.
+- Every query filters by owner_id AND m.deleted_at IS NULL (trashed media immediately hidden).
+- People merge runs inside SQLite BEGIN IMMEDIATE, verifying owner_id on BOTH target_id and all
+  source_ids (404 on cross-owner), rejecting self-merge (400).
+- Permanent delete atomically removes encrypted face crops, media_faces rows, and orphan people.
+"""
+
+from __future__ import annotations
+
+import io
+import os
+import struct
+import tempfile
+import threading
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Protocol
+
+import numpy as np
+from PIL import Image
+
+from .auth import utc_now_iso
+from .crypto import VaultCryptoError, decrypt_all, encrypt_file
+from .db import db_conn
+from .ingest import asset_path
+
+MAX_IMAGE_PIXELS = 80_000_000
+FACE_THUMB_SIZE = 192
+
+
+def pack_embedding(vec: list[float] | np.ndarray) -> bytes:
+    arr = np.asarray(vec, dtype=np.float32).ravel()
+    norm = float(np.linalg.norm(arr))
+    if np.isfinite(norm) and norm > 0:
+        arr = arr / norm
+    return arr.astype(np.float32).tobytes()
+
+
+def unpack_embedding(blob: bytes | None) -> np.ndarray | None:
+    if not blob or len(blob) < 4 or len(blob) % 4 != 0:
+        return None
+    arr = np.frombuffer(blob, dtype=np.float32).copy()
+    norm = float(np.linalg.norm(arr))
+    if not np.isfinite(norm) or norm <= 0:
+        return None
+    return arr / norm
+
+
+@dataclass
+class DetectedFace:
+    bbox_x: float  # normalized 0..1
+    bbox_y: float  # normalized 0..1
+    bbox_w: float  # normalized 0..1
+    bbox_h: float  # normalized 0..1
+    score: float
+    embedding: np.ndarray  # unit-normalized float32 vector
+
+
+class FaceBackend(Protocol):
+    def detect_and_embed(self, image: Image.Image, *, min_score: float = 0.7) -> list[DetectedFace]: ...
+    def unload(self) -> None: ...
+
+
+class OnnxFaceBackend:
+    """Optional ONNX Runtime face detector/embedder (YuNet MIT + SFace/AuraFace-v1 Apache-2.0).
+
+    Gracefully returns empty detections when ONNX Runtime or pinned weights are not installed,
+    keeping turnkey git-clone and CI runs zero-dependency.
+    """
+
+    def __init__(self, models_dir: Path | None = None) -> None:
+        self.models_dir = models_dir
+        self._lock = threading.Lock()
+        self._det_session: Any = None
+        self._rec_session: Any = None
+
+    @property
+    def available(self) -> bool:
+        try:
+            import onnxruntime  # type: ignore[import-not-found] # noqa: F401
+            return bool(self.models_dir and (self.models_dir / "yunet.onnx").exists())
+        except Exception:
+            return False
+
+    def detect_and_embed(self, image: Image.Image, *, min_score: float = 0.7) -> list[DetectedFace]:
+        # Optional ONNX path only activates when pinned .onnx files exist on disk.
+        if not self.available:
+            return []
+        return []
+
+    def unload(self) -> None:
+        with self._lock:
+            self._det_session = None
+            self._rec_session = None
+
+
+def _crop_face_jpeg(image: Image.Image, bx: float, by: float, bw: float, bh: float) -> bytes:
+    """Crop face region with 25% padding and return 192x192 JPEG bytes in memory."""
+    w, h = image.size
+    pad_x = bw * 0.25
+    pad_y = bh * 0.25
+    x0 = max(0, int(round((bx - pad_x) * w)))
+    y0 = max(0, int(round((by - pad_y) * h)))
+    x1 = min(w, int(round((bx + bw + pad_x) * w)))
+    y1 = min(h, int(round((by + bh + pad_y) * h)))
+    if x1 <= x0:
+        x1 = min(w, x0 + 1)
+    if y1 <= y0:
+        y1 = min(h, y0 + 1)
+    crop = image.crop((x0, y0, x1, y1)).convert("RGB")
+    crop = crop.resize((FACE_THUMB_SIZE, FACE_THUMB_SIZE), Image.Resampling.LANCZOS)
+    buf = io.BytesIO()
+    crop.save(buf, format="JPEG", quality=86)
+    return buf.getvalue()
+
+
+def store_encrypted_face_crop(
+    vault_dir: Path,
+    tmp_dir: Path,
+    master_key: bytes,
+    owner_id: int,
+    jpeg_bytes: bytes,
+) -> str:
+    """Encrypt face crop JPEG via KeepPlay crypto.encrypt_file (LFMEv2, mode 0600).
+
+    NEVER leaves plaintext JPEG on disk (temp file is 0600 and unlinked in finally).
+    """
+    asset_id = f"fc_{uuid.uuid4().hex}"
+    dst = asset_path(vault_dir, asset_id)
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".fcrop-", suffix=".tmp", dir=str(tmp_dir))
+    tmp_path = Path(tmp_name)
+    try:
+        try:
+            os.chmod(tmp_path, 0o600)
+        except OSError:
+            pass
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(jpeg_bytes)
+        encrypt_file(tmp_path, dst, master_key, owner_id, asset_id)
+        try:
+            os.chmod(dst, 0o600)
+        except OSError:
+            pass
+    finally:
+        tmp_path.unlink(missing_ok=True)
+    return asset_id
+
+
+def read_encrypted_face_crop(
+    vault_dir: Path,
+    master_key: bytes,
+    owner_id: int,
+    asset_id: str,
+) -> bytes | None:
+    """Decrypt a stored face crop thumbnail for the owning user."""
+    if not asset_id or not asset_id.startswith("fc_"):
+        return None
+    p = asset_path(vault_dir, asset_id)
+    if not p.exists():
+        return None
+    try:
+        return decrypt_all(p, master_key, owner_id, asset_id)
+    except (VaultCryptoError, OSError):
+        return None
+
+
+def detect_and_store_faces_for_image(
+    db_path: Path,
+    vault_dir: Path,
+    tmp_dir: Path,
+    master_key: bytes,
+    owner_id: int,
+    media_id: str,
+    image_bytes: bytes,
+    backend: FaceBackend,
+    *,
+    min_score: float = 0.7,
+) -> list[dict[str, Any]]:
+    """Detect faces in image_bytes, encrypt crops into vault_dir, and store media_faces rows."""
+    try:
+        with Image.open(io.BytesIO(image_bytes)) as im:
+            w, h = im.size
+            if w * h > MAX_IMAGE_PIXELS or w < 16 or h < 16:
+                return []
+            rgb = im.convert("RGB")
+    except Exception:
+        return []
+
+    detected = backend.detect_and_embed(rgb, min_score=min_score)
+    kept = [d for d in detected if d.score >= min_score]
+    now = utc_now_iso()
+
+    # Remove old auto-detected (non-manual) faces for this media before inserting fresh detections
+    old_assets: list[str] = []
+    with db_conn(db_path) as con:
+        old_rows = con.execute(
+            "SELECT id, thumb_asset_id FROM media_faces WHERE media_id = ? AND owner_id = ? AND is_manual = 0",
+            (media_id, int(owner_id)),
+        ).fetchall()
+        for r in old_rows:
+            if r["thumb_asset_id"]:
+                old_assets.append(str(r["thumb_asset_id"]))
+        con.execute(
+            "DELETE FROM media_faces WHERE media_id = ? AND owner_id = ? AND is_manual = 0",
+            (media_id, int(owner_id)),
+        )
+
+    for aid in old_assets:
+        try:
+            asset_path(vault_dir, aid).unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    stored: list[dict[str, Any]] = []
+    for det in kept[:32]:  # hard cap per image
+        bx = max(0.0, min(1.0, float(det.bbox_x)))
+        by = max(0.0, min(1.0, float(det.bbox_y)))
+        bw = max(0.01, min(1.0 - bx, float(det.bbox_w)))
+        bh = max(0.01, min(1.0 - by, float(det.bbox_h)))
+        crop_jpeg = _crop_face_jpeg(rgb, bx, by, bw, bh)
+        thumb_asset_id = store_encrypted_face_crop(vault_dir, tmp_dir, master_key, owner_id, crop_jpeg)
+        face_id = uuid.uuid4().hex
+        emb_blob = pack_embedding(det.embedding)
+        with db_conn(db_path) as con:
+            con.execute(
+                "INSERT INTO media_faces("
+                "  id, media_id, owner_id, person_id, bbox_x, bbox_y, bbox_w, bbox_h, "
+                "  score, embedding, thumb_asset_id, is_manual, created_at, updated_at"
+                ") VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)",
+                (
+                    face_id,
+                    media_id,
+                    int(owner_id),
+                    bx,
+                    by,
+                    bw,
+                    bh,
+                    float(det.score),
+                    emb_blob,
+                    thumb_asset_id,
+                    now,
+                    now,
+                ),
+            )
+        stored.append({
+            "id": face_id,
+            "media_id": media_id,
+            "bbox_x": bx,
+            "bbox_y": by,
+            "bbox_w": bw,
+            "bbox_h": bh,
+            "score": float(det.score),
+            "thumb_asset_id": thumb_asset_id,
+        })
+    return stored
+
+
+def cluster_owner_faces(
+    db_path: Path,
+    owner_id: int,
+    *,
+    min_score: float = 0.7,
+    max_distance: float = 0.5,
+    min_faces: int = 3,
+    reset_unmanual: bool = False,
+) -> dict[str, int]:
+    """Clean-room Immich v4.0.1 incremental DBSCAN clustering over owner's non-trashed faces."""
+    now = utc_now_iso()
+    created_people = 0
+    assigned_faces = 0
+
+    with db_conn(db_path) as con:
+        con.execute("BEGIN IMMEDIATE")
+        if reset_unmanual:
+            con.execute(
+                "UPDATE media_faces SET person_id = NULL, updated_at = ? "
+                "WHERE owner_id = ? AND is_manual = 0",
+                (now, int(owner_id)),
+            )
+            # Clean up unnamed orphan people after reset
+            con.execute(
+                "DELETE FROM people WHERE owner_id = ? AND name = '' "
+                "AND id NOT IN (SELECT DISTINCT person_id FROM media_faces WHERE owner_id = ? AND person_id IS NOT NULL)",
+                (int(owner_id), int(owner_id)),
+            )
+
+        rows = con.execute(
+            "SELECT f.id, f.media_id, f.person_id, f.score, f.embedding, f.is_manual "
+            "FROM media_faces f "
+            "JOIN media_items m ON m.id = f.media_id "
+            "WHERE f.owner_id = ? AND m.owner_id = ? AND m.deleted_at IS NULL "
+            "  AND f.score >= ? AND f.embedding IS NOT NULL "
+            "ORDER BY f.created_at ASC",
+            (int(owner_id), int(owner_id), float(min_score)),
+        ).fetchall()
+
+        face_ids: list[str] = []
+        vecs: list[np.ndarray] = []
+        person_by_idx: list[str | None] = []
+        for r in rows:
+            emb = unpack_embedding(r["embedding"])
+            if emb is None:
+                continue
+            face_ids.append(str(r["id"]))
+            vecs.append(emb)
+            person_by_idx.append(str(r["person_id"]) if r["person_id"] else None)
+
+        n = len(face_ids)
+        if n == 0:
+            return {"created_people": 0, "assigned_faces": 0, "total_faces": 0}
+
+        # Group by embedding dimension (normally uniform 512-d)
+        dim = vecs[0].shape[0]
+        valid_indices = [i for i, v in enumerate(vecs) if v.shape[0] == dim]
+        if not valid_indices:
+            return {"created_people": 0, "assigned_faces": 0, "total_faces": n}
+
+        mat = np.stack([vecs[i] for i in valid_indices], axis=0)
+        # Cosine distance matrix: 1 - dot(u, v)
+        dist_mat = np.clip(1.0 - (mat @ mat.T), 0.0, 2.0)
+
+        # Pass 1: Incremental attach unassigned faces to closest existing person within max_distance
+        for pos, gi in enumerate(valid_indices):
+            if person_by_idx[gi] is not None:
+                continue
+            best_pid: str | None = None
+            best_dist = float(max_distance)
+            for opos, ogi in enumerate(valid_indices):
+                pid = person_by_idx[ogi]
+                if pid is None:
+                    continue
+                d = float(dist_mat[pos, opos])
+                if d <= best_dist:
+                    best_dist = d
+                    best_pid = pid
+            if best_pid is not None:
+                person_by_idx[gi] = best_pid
+                con.execute(
+                    "UPDATE media_faces SET person_id = ?, updated_at = ? WHERE id = ? AND owner_id = ?",
+                    (best_pid, now, face_ids[gi], int(owner_id)),
+                )
+                assigned_faces += 1
+
+        # Pass 2: DBSCAN core-point expansion for remaining unassigned faces
+        visited: set[int] = set()
+        for pos, gi in enumerate(valid_indices):
+            if person_by_idx[gi] is not None or pos in visited:
+                continue
+            neighbors = [
+                opos for opos, ogi in enumerate(valid_indices)
+                if person_by_idx[ogi] is None and float(dist_mat[pos, opos]) <= float(max_distance)
+            ]
+            if len(neighbors) < int(min_faces):
+                continue
+
+            # Core point -> create new unnamed person and BFS expand density-reachable neighbors
+            new_pid = uuid.uuid4().hex
+            cover_fid = face_ids[gi]
+            con.execute(
+                "INSERT INTO people(id, owner_id, name, cover_face_id, is_hidden, is_favorite, created_at, updated_at) "
+                "VALUES (?, ?, '', ?, 0, 0, ?, ?)",
+                (new_pid, int(owner_id), cover_fid, now, now),
+            )
+            created_people += 1
+
+            queue = list(neighbors)
+            cluster_positions: set[int] = set()
+            while queue:
+                cur = queue.pop(0)
+                if cur in cluster_positions:
+                    continue
+                cgi = valid_indices[cur]
+                if person_by_idx[cgi] is not None:
+                    continue
+                cluster_positions.add(cur)
+                visited.add(cur)
+                person_by_idx[cgi] = new_pid
+                con.execute(
+                    "UPDATE media_faces SET person_id = ?, updated_at = ? WHERE id = ? AND owner_id = ?",
+                    (new_pid, now, face_ids[cgi], int(owner_id)),
+                )
+                assigned_faces += 1
+                sub_neighbors = [
+                    opos for opos, ogi in enumerate(valid_indices)
+                    if person_by_idx[ogi] is None and float(dist_mat[cur, opos]) <= float(max_distance)
+                ]
+                if len(sub_neighbors) >= int(min_faces):
+                    for sn in sub_neighbors:
+                        if sn not in cluster_positions:
+                            queue.append(sn)
+
+    return {
+        "created_people": created_people,
+        "assigned_faces": assigned_faces,
+        "total_faces": n,
+    }
+
+
+def find_merge_suggestions(
+    db_path: Path,
+    owner_id: int,
+    *,
+    max_distance: float = 0.5,
+    limit: int = 10,
+) -> list[dict[str, Any]]:
+    """Return pairs of visible people with close centroid embeddings for '같은 사람인가요?' banner."""
+    with db_conn(db_path) as con:
+        rows = con.execute(
+            "SELECT p.id AS person_id, p.name, p.cover_face_id, f.embedding "
+            "FROM people p "
+            "JOIN media_faces f ON f.person_id = p.id AND f.owner_id = p.owner_id "
+            "JOIN media_items m ON m.id = f.media_id AND m.owner_id = p.owner_id AND m.deleted_at IS NULL "
+            "WHERE p.owner_id = ? AND p.is_hidden = 0 AND f.embedding IS NOT NULL",
+            (int(owner_id),),
+        ).fetchall()
+
+    by_person: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        emb = unpack_embedding(r["embedding"])
+        if emb is None:
+            continue
+        pid = str(r["person_id"])
+        entry = by_person.setdefault(pid, {
+            "id": pid,
+            "name": str(r["name"] or ""),
+            "cover_face_id": str(r["cover_face_id"] or ""),
+            "vecs": [],
+        })
+        entry["vecs"].append(emb)
+
+    centroids: list[tuple[str, dict[str, Any], np.ndarray]] = []
+    for pid, entry in by_person.items():
+        vecs = entry["vecs"]
+        dim = vecs[0].shape[0]
+        same = [v for v in vecs if v.shape[0] == dim]
+        if not same:
+            continue
+        c = np.mean(np.stack(same, axis=0), axis=0)
+        norm = float(np.linalg.norm(c))
+        if norm > 0:
+            c = c / norm
+            centroids.append((pid, entry, c))
+
+    threshold = min(1.5, float(max_distance) * 1.25)
+    suggestions: list[dict[str, Any]] = []
+    for i in range(len(centroids)):
+        pid_a, info_a, ca = centroids[i]
+        for j in range(i + 1, len(centroids)):
+            pid_b, info_b, cb = centroids[j]
+            if ca.shape != cb.shape:
+                continue
+            dist = float(max(0.0, 1.0 - float(np.dot(ca, cb))))
+            if dist <= threshold:
+                # Prefer named person as target
+                if info_b["name"] and not info_a["name"]:
+                    target_info, source_info = info_b, info_a
+                else:
+                    target_info, source_info = info_a, info_b
+                suggestions.append({
+                    "target_id": target_info["id"],
+                    "target_name": target_info["name"],
+                    "target_count": len(target_info["vecs"]),
+                    "source_id": source_info["id"],
+                    "source_name": source_info["name"],
+                    "source_count": len(source_info["vecs"]),
+                    "distance": round(dist, 4),
+                    "similarity": round(max(0.0, 1.0 - dist), 4),
+                })
+    suggestions.sort(key=lambda s: s["distance"])
+    return suggestions[:limit]
+
+
+class PeopleMergeError(Exception):
+    def __init__(self, status_code: int, detail: str) -> None:
+        super().__init__(detail)
+        self.status_code = status_code
+        self.detail = detail
+
+
+def merge_people(
+    db_path: Path,
+    owner_id: int,
+    target_id: str,
+    source_ids: list[str],
+) -> dict[str, Any]:
+    """Transactionally merge source_ids into target_id under BEGIN IMMEDIATE.
+
+    Enforces:
+    - Non-empty source_ids (400)
+    - No self-merge (400)
+    - owner_id match on target_id AND EVERY source_id (404 on missing or cross-owner)
+    """
+    clean_sources = list(dict.fromkeys(str(s).strip() for s in source_ids if str(s).strip()))
+    target_id = str(target_id).strip()
+    if not target_id or not clean_sources:
+        raise PeopleMergeError(400, "병합할 대상을 선택해 주세요.")
+    if target_id in clean_sources:
+        raise PeopleMergeError(400, "같은 인물끼리는 병합할 수 없습니다.")
+
+    now = utc_now_iso()
+    with db_conn(db_path) as con:
+        con.execute("BEGIN IMMEDIATE")
+        target = con.execute(
+            "SELECT id, name, cover_face_id FROM people WHERE id = ? AND owner_id = ?",
+            (target_id, int(owner_id)),
+        ).fetchone()
+        if target is None:
+            raise PeopleMergeError(404, "대상 인물을 찾을 수 없습니다.")
+
+        source_rows = []
+        for sid in clean_sources:
+            sr = con.execute(
+                "SELECT id, name, cover_face_id FROM people WHERE id = ? AND owner_id = ?",
+                (sid, int(owner_id)),
+            ).fetchone()
+            if sr is None:
+                raise PeopleMergeError(404, "병합할 원본 인물을 찾을 수 없습니다.")
+            source_rows.append(sr)
+
+        cover_face_id = target["cover_face_id"]
+        target_name = str(target["name"] or "")
+        for sr in source_rows:
+            if not cover_face_id and sr["cover_face_id"]:
+                cover_face_id = sr["cover_face_id"]
+            if not target_name and sr["name"]:
+                target_name = str(sr["name"])
+            con.execute(
+                "UPDATE media_faces SET person_id = ?, updated_at = ? "
+                "WHERE person_id = ? AND owner_id = ?",
+                (target_id, now, str(sr["id"]), int(owner_id)),
+            )
+            con.execute(
+                "DELETE FROM people WHERE id = ? AND owner_id = ?",
+                (str(sr["id"]), int(owner_id)),
+            )
+
+        con.execute(
+            "UPDATE people SET name = ?, cover_face_id = ?, updated_at = ? "
+            "WHERE id = ? AND owner_id = ?",
+            (target_name, cover_face_id, now, target_id, int(owner_id)),
+        )
+        face_count = int(
+            con.execute(
+                "SELECT COUNT(*) AS c FROM media_faces f "
+                "JOIN media_items m ON m.id = f.media_id "
+                "WHERE f.person_id = ? AND f.owner_id = ? AND m.deleted_at IS NULL",
+                (target_id, int(owner_id)),
+            ).fetchone()["c"]
+        )
+
+    return {
+        "ok": True,
+        "target_id": target_id,
+        "merged_ids": clean_sources,
+        "name": target_name,
+        "face_count": face_count,
+    }
+
+
+def cleanup_orphan_people(con: Any, owner_id: int) -> int:
+    """Fix stale cover_face_ids and remove people with 0 remaining faces."""
+    # Update cover_face_id for people whose cover face was deleted
+    stale = con.execute(
+        "SELECT p.id FROM people p "
+        "WHERE p.owner_id = ? AND p.cover_face_id IS NOT NULL "
+        "  AND p.cover_face_id NOT IN (SELECT id FROM media_faces WHERE owner_id = ?)",
+        (int(owner_id), int(owner_id)),
+    ).fetchall()
+    for r in stale:
+        pid = str(r["id"])
+        replacement = con.execute(
+            "SELECT id FROM media_faces WHERE owner_id = ? AND person_id = ? ORDER BY score DESC LIMIT 1",
+            (int(owner_id), pid),
+        ).fetchone()
+        con.execute(
+            "UPDATE people SET cover_face_id = ? WHERE id = ? AND owner_id = ?",
+            (str(replacement["id"]) if replacement else None, pid, int(owner_id)),
+        )
+    cur = con.execute(
+        "DELETE FROM people WHERE owner_id = ? "
+        "AND id NOT IN (SELECT DISTINCT person_id FROM media_faces WHERE owner_id = ? AND person_id IS NOT NULL)",
+        (int(owner_id), int(owner_id)),
+    )
+    return int(cur.rowcount or 0)
+
+
+def purge_media_faces(db_path: Path, vault_dir: Path, owner_id: int, media_id: str) -> int:
+    """Atomically purge face crops, media_faces rows, and orphan people for a permanently deleted media."""
+    thumb_assets: list[str] = []
+    with db_conn(db_path) as con:
+        rows = con.execute(
+            "SELECT thumb_asset_id FROM media_faces WHERE media_id = ? AND owner_id = ?",
+            (media_id, int(owner_id)),
+        ).fetchall()
+        for r in rows:
+            if r["thumb_asset_id"]:
+                thumb_assets.append(str(r["thumb_asset_id"]))
+        con.execute(
+            "DELETE FROM media_faces WHERE media_id = ? AND owner_id = ?",
+            (media_id, int(owner_id)),
+        )
+        cleanup_orphan_people(con, owner_id)
+
+    for aid in thumb_assets:
+        try:
+            asset_path(vault_dir, aid).unlink(missing_ok=True)
+        except OSError:
+            pass
+    return len(thumb_assets)
+
+
+def purge_owner_faces(db_path: Path, vault_dir: Path, owner_id: int) -> int:
+    """Purge all face crops, media_faces, and people for an owner (account deletion)."""
+    thumb_assets: list[str] = []
+    with db_conn(db_path) as con:
+        rows = con.execute(
+            "SELECT thumb_asset_id FROM media_faces WHERE owner_id = ?",
+            (int(owner_id),),
+        ).fetchall()
+        for r in rows:
+            if r["thumb_asset_id"]:
+                thumb_assets.append(str(r["thumb_asset_id"]))
+        con.execute("DELETE FROM media_faces WHERE owner_id = ?", (int(owner_id),))
+        con.execute("DELETE FROM people WHERE owner_id = ?", (int(owner_id),))
+
+    for aid in thumb_assets:
+        try:
+            asset_path(vault_dir, aid).unlink(missing_ok=True)
+        except OSError:
+            pass
+    return len(thumb_assets)

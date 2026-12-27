@@ -2124,7 +2124,16 @@ self, owner_id: int, job_id: str) -> bool:
             if disk_space_low(self.settings.vault_dir):
                 raise RuntimeError(DISK_LOW_MESSAGE)
 
-            self._update_job(job_id, status="downloading", progress_pct=1.0)
+            if self._is_paused(job_id) or self._is_canceled(job_id):
+                return
+            with db_conn(self.settings.db_path) as con:
+                cur = con.execute(
+                    "UPDATE download_jobs SET status = 'downloading', progress_pct = 1.0, updated_at = ? "
+                    "WHERE id = ? AND status NOT IN ('paused', 'canceled')",
+                    (utc_now_iso(), job_id),
+                )
+            if cur.rowcount == 0 or self._is_paused(job_id) or self._is_canceled(job_id):
+                return
 
             if options.get("use_cookies"):
                 cookies_path = materialize_user_cookies(

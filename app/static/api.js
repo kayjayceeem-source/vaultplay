@@ -613,6 +613,59 @@
     saveStudioPreview: function (jobId) {
       return request("/api/v1/studio/jobs/" + encodeURIComponent(jobId) + "/save", { method: "POST", body: {} });
     },
+
+    // v1.3.0 M2B: Hybrid AI Search, Smart OCR, People & Faces, Immich-style AI Settings
+    hybridSearch: function (params) {
+      var q = new URLSearchParams();
+      if (params && params.q) q.set("q", params.q);
+      if (params && params.person_ids && params.person_ids.length) q.set("person_ids", params.person_ids.join(","));
+      if (params && params.similar_to) q.set("similar_to", params.similar_to);
+      if (params && params.limit) q.set("limit", String(params.limit));
+      if (params && params.offset) q.set("offset", String(params.offset));
+      return request("/api/search/hybrid?" + q.toString());
+    },
+    triggerMediaOcr: function (mediaId) {
+      return request("/api/media/" + encodeURIComponent(mediaId) + "/ocr", { method: "POST", body: {} });
+    },
+    getAiSettings: function () {
+      return request("/api/ai/settings");
+    },
+    putAiSettings: function (payload) {
+      return request("/api/ai/settings", { method: "PUT", body: payload });
+    },
+    getAiStatus: function () {
+      return request("/api/ai/status");
+    },
+    scanMissingAi: function () {
+      return request("/api/ai/scan-missing", { method: "POST", body: {} });
+    },
+    reclusterFaces: function (reset) {
+      return request("/api/ai/recluster", { method: "POST", body: { reset: Boolean(reset) } });
+    },
+    listPeople: function (opts) {
+      var q = new URLSearchParams();
+      if (opts && opts.include_hidden) q.set("include_hidden", "true");
+      if (opts && opts.include_all) q.set("include_all", "true");
+      var qs = q.toString();
+      return request("/api/people" + (qs ? "?" + qs : ""));
+    },
+    getPersonDetail: function (personId) {
+      return request("/api/people/" + encodeURIComponent(personId));
+    },
+    patchPerson: function (personId, payload) {
+      return request("/api/people/" + encodeURIComponent(personId), { method: "PATCH", body: payload });
+    },
+    mergePeople: function (targetId, sourceIds) {
+      return request("/api/people/merge", { method: "POST", body: { target_id: targetId, source_ids: sourceIds } });
+    },
+    deletePerson: function (personId) {
+      return request("/api/people/" + encodeURIComponent(personId), { method: "DELETE" });
+    },
+    patchFace: function (faceId, payload) {
+      return request("/api/faces/" + encodeURIComponent(faceId), { method: "PATCH", body: payload });
+    },
+    detectMediaFaces: function (mediaId) {
+      return request("/api/media/" + encodeURIComponent(mediaId) + "/faces/detect", { method: "POST", body: {} });
+    },
   };
 })();
-

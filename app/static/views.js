@@ -496,6 +496,7 @@
           cursor = cursor.nextSibling;
         }
       }
+      lastDateKey = partialLastDk;
       if (groupByDate) syncTimelineScrubber(gridEl);
       if (window.VP_GALLERY_ZOOM) window.VP_GALLERY_ZOOM.layoutGrid(gridEl);
       if (Math.abs(window.scrollY - savedScrollY) > 1) window.scrollTo(window.scrollX, savedScrollY);

@@ -295,6 +295,79 @@ CREATE TABLE IF NOT EXISTS media_visual_features (
 CREATE INDEX IF NOT EXISTS idx_media_visual_features_owner
     ON media_visual_features(owner_id);
 
+CREATE TABLE IF NOT EXISTS media_ocr (
+    media_id TEXT PRIMARY KEY REFERENCES media_items(id) ON DELETE CASCADE,
+    owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    text TEXT NOT NULL DEFAULT '',
+    bigrams TEXT NOT NULL DEFAULT '',
+    lang TEXT NOT NULL DEFAULT 'ko',
+    status TEXT NOT NULL DEFAULT 'done',
+    box_count INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS media_ocr_fts USING fts5(
+    media_id UNINDEXED,
+    owner_id UNINDEXED,
+    text,
+    bigrams,
+    tokenize='unicode61'
+);
+
+CREATE TABLE IF NOT EXISTS people (
+    id TEXT PRIMARY KEY,
+    owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name TEXT NOT NULL DEFAULT '',
+    cover_face_id TEXT,
+    is_hidden INTEGER NOT NULL DEFAULT 0,
+    is_favorite INTEGER NOT NULL DEFAULT 0,
+    birthday TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS media_faces (
+    id TEXT PRIMARY KEY,
+    media_id TEXT NOT NULL REFERENCES media_items(id) ON DELETE CASCADE,
+    owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    person_id TEXT REFERENCES people(id) ON DELETE SET NULL,
+    bbox_x REAL NOT NULL,
+    bbox_y REAL NOT NULL,
+    bbox_w REAL NOT NULL,
+    bbox_h REAL NOT NULL,
+    score REAL NOT NULL DEFAULT 0.0,
+    embedding BLOB,
+    thumb_asset_id TEXT,
+    is_manual INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS media_keyframes (
+    id TEXT PRIMARY KEY,
+    media_id TEXT NOT NULL REFERENCES media_items(id) ON DELETE CASCADE,
+    owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    at_sec REAL NOT NULL,
+    vector BLOB NOT NULL,
+    ocr_text TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ai_settings (
+    owner_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    face_min_score REAL NOT NULL DEFAULT 0.7,
+    face_max_distance REAL NOT NULL DEFAULT 0.5,
+    face_min_faces INTEGER NOT NULL DEFAULT 3,
+    ocr_mode TEXT NOT NULL DEFAULT 'smart',
+    ocr_min_detection_score REAL NOT NULL DEFAULT 0.5,
+    ocr_min_recognition_score REAL NOT NULL DEFAULT 0.8,
+    ocr_max_resolution INTEGER NOT NULL DEFAULT 736,
+    duplicate_max_distance REAL NOT NULL DEFAULT 0.01,
+    idle_unload_seconds INTEGER NOT NULL DEFAULT 300,
+    updated_at TEXT NOT NULL
+);
+
 """
 
 
@@ -715,6 +788,17 @@ def _ensure_download_dedup_key(con: sqlite3.Connection) -> None:
             )
 
 
+
+
+def _ensure_ai_schema(con: sqlite3.Connection) -> None:
+    """v1.3.0 M2B: ensure AI/OCR/Faces/People indexes exist after ALTER TABLE migrations."""
+    con.execute("CREATE INDEX IF NOT EXISTS idx_media_ocr_owner ON media_ocr(owner_id)")
+    con.execute("CREATE INDEX IF NOT EXISTS idx_people_owner ON people(owner_id, is_hidden, name)")
+    con.execute("CREATE INDEX IF NOT EXISTS idx_media_faces_owner_media ON media_faces(owner_id, media_id)")
+    con.execute("CREATE INDEX IF NOT EXISTS idx_media_faces_owner_person ON media_faces(owner_id, person_id)")
+    con.execute("CREATE INDEX IF NOT EXISTS idx_media_keyframes_owner_media ON media_keyframes(owner_id, media_id)")
+
+
 def init_db(db_path: Path) -> None:
     """Create schema tables, indexes, and non-destructive migrations idempotently."""
     with db_conn(db_path) as con:
@@ -725,6 +809,7 @@ def init_db(db_path: Path) -> None:
         _migrate_schema(con)
         _ensure_download_dedup_key(con)
         _ensure_source_sha256_unique_index(con)
+        _ensure_ai_schema(con)
         # v1.2.1: composite performance indexes for fast 3k+ library listing & counts
         con.execute(
             "CREATE INDEX IF NOT EXISTS idx_media_owner_del_ingested "

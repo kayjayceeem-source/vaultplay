@@ -172,6 +172,8 @@ def extract_photo_exif(src_path: Path) -> dict[str, Any]:
             taken_at = (
                 _parse_exif_datetime(sub_exif.get("DateTimeOriginal"))
                 or _parse_exif_datetime(sub_exif.get("DateTimeDigitized"))
+                or _parse_exif_datetime(base.get("DateTimeOriginal"))
+                or _parse_exif_datetime(base.get("DateTimeDigitized"))
                 or _parse_exif_datetime(base.get("DateTime"))
             )
             if taken_at:

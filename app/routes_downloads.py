@@ -16,6 +16,7 @@ from .auth import AuthenticatedUser, require_user
 from .db import db_conn
 from .auth import utc_now_iso
 from .download_probe import PROBE_MAX_ITEMS_HARD_CAP, probe_download_url
+from .downloader import URLValidationError, validate_download_url
 from .downloader_options import normalize_options
 from .config import make_private_tempdir
 from .downloader_options import (
@@ -155,10 +156,17 @@ async def create_download_batch(
         skipped: list = []
         # One DNS/SSRF verdict per (host, port) for the whole batch.
         host_cache: dict = {}
+        cleaned_urls: list[str] = []
         for raw_url in payload.urls:
             clean = (raw_url or "").strip()
             if not clean:
                 continue
+            try:
+                validate_download_url(clean, resolver=getattr(worker, "_url_resolver", None), host_cache=host_cache)
+            except URLValidationError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            cleaned_urls.append(clean)
+        for clean in cleaned_urls:
             job = worker.enqueue(
                 owner_id=user.id,
                 url=clean,

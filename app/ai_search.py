@@ -1,0 +1,755 @@
+"""Hybrid AI Search Engine, Model Lifecycle Manager, and Background Indexer for KeepPlay v1.3.0 M2B.
+
+Security & Resource Guardrails (해커-도로 P0):
+1. Vault Lock Model: lock() immediately stops background worker, clears master_key, unloads all
+   per-owner vector indices & ML sessions, and calls gc.collect(). All queries require unlocked vault.
+2. Model Supply-Chain: ONNX / safetensors ONLY. Rejects pickle formats, NEVER trust_remote_code=True.
+   SHA-256 checksum verification helper for pinned model weights; graceful fallback when weights absent.
+3. GPU/VRAM Protection (accel-agi ComfyUI/Ollama co-tenancy):
+   - Global GPU inference semaphore (default 1)
+   - VRAM free-memory guard (< 2.5 GiB free -> CPU fallback / defer)
+   - 5-minute idle auto-unload (idle_unload_seconds, default 300s) with gc.collect() + CUDA cache clear
+   - Small-batch lock yielding so live search is never starved by bulk background indexing
+4. Trash & Permanent Delete Sync:
+   - Every query strictly joins media_items with m.owner_id = ? AND m.deleted_at IS NULL.
+   - purge_media() atomically removes vectors, OCR, faces, encrypted face crops, keyframes, orphan people.
+"""
+
+from __future__ import annotations
+
+import gc
+import hashlib
+import os
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from .auth import utc_now_iso
+from .config import Settings, ensure_tmp_dir
+from .crypto import VaultCryptoError, decrypt_all
+from .db import db_conn
+from .face_engine import (
+    FaceBackend,
+    OnnxFaceBackend,
+    cluster_owner_faces,
+    detect_and_store_faces_for_image,
+    purge_media_faces,
+    purge_owner_faces,
+)
+from .ingest import asset_path
+from .smart_ocr import (
+    OcrBackend,
+    RapidOcrBackend,
+    purge_media_ocr,
+    purge_owner_ocr,
+    run_smart_ocr_on_image_bytes,
+    search_ocr,
+    should_auto_ocr,
+    upsert_ocr_result,
+)
+from .vector_index import VectorIndexManager
+
+ALLOWED_MODEL_EXTENSIONS = frozenset({".onnx", ".safetensors"})
+MIN_FREE_VRAM_GIB = 2.5
+MAX_KEYFRAMES_PER_VIDEO = 16
+KEYFRAME_TIMEOUT_SEC = 30.0
+
+DEFAULT_AI_SETTINGS: dict[str, Any] = {
+    "face_min_score": 0.7,
+    "face_max_distance": 0.5,
+    "face_min_faces": 3,
+    "ocr_mode": "smart",
+    "ocr_min_detection_score": 0.5,
+    "ocr_min_recognition_score": 0.8,
+    "ocr_max_resolution": 736,
+    "duplicate_max_distance": 0.01,
+    "idle_unload_seconds": 300,
+}
+
+# Global GPU inference semaphore (max 1 concurrent GPU inference across workers)
+_GPU_SEMAPHORE = threading.Semaphore(1)
+
+
+def verify_model_artifact(path: Path, expected_sha256: str | None = None) -> bool:
+    """Enforce ONNX/safetensors-only supply chain and optional pinned SHA-256 verification."""
+    if not path.exists() or not path.is_file():
+        return False
+    if path.suffix.lower() not in ALLOWED_MODEL_EXTENSIONS:
+        raise ValueError(f"Disallowed model format: {path.suffix} (only ONNX/safetensors permitted)")
+    if expected_sha256:
+        h = hashlib.sha256()
+        with open(path, "rb") as fh:
+            for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                h.update(chunk)
+        if h.hexdigest().lower() != expected_sha256.strip().lower():
+            raise ValueError(f"Model SHA-256 mismatch for {path.name}")
+    return True
+
+
+def check_vram_available(min_free_gib: float = MIN_FREE_VRAM_GIB) -> bool:
+    """Check whether GPU has enough free VRAM (protects shared hosts like accel-agi)."""
+    try:
+        import torch  # type: ignore[import-not-found]
+        if torch.cuda.is_available():
+            free_bytes, _total_bytes = torch.cuda.mem_get_info()
+            return (free_bytes / (1024.0 ** 3)) >= float(min_free_gib)
+    except Exception:
+        pass
+    return False
+
+
+def release_gpu_memory() -> None:
+    """Force Python GC and clear CUDA cache if torch is loaded."""
+    gc.collect()
+    try:
+        import sys
+        torch = sys.modules.get("torch")
+        if torch is not None and torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception:
+        pass
+
+
+def get_ai_settings(db_path: Path, owner_id: int) -> dict[str, Any]:
+    """Read per-owner Immich-style AI & Face knobs, falling back to v4.0.1 defaults."""
+    with db_conn(db_path) as con:
+        row = con.execute(
+            "SELECT * FROM ai_settings WHERE owner_id = ?",
+            (int(owner_id),),
+        ).fetchone()
+    if row is None:
+        return dict(DEFAULT_AI_SETTINGS)
+    return {
+        "face_min_score": float(row["face_min_score"]),
+        "face_max_distance": float(row["face_max_distance"]),
+        "face_min_faces": int(row["face_min_faces"]),
+        "ocr_mode": str(row["ocr_mode"]),
+        "ocr_min_detection_score": float(row["ocr_min_detection_score"]),
+        "ocr_min_recognition_score": float(row["ocr_min_recognition_score"]),
+        "ocr_max_resolution": int(row["ocr_max_resolution"]),
+        "duplicate_max_distance": float(row["duplicate_max_distance"]),
+        "idle_unload_seconds": int(row["idle_unload_seconds"]),
+    }
+
+
+def save_ai_settings(db_path: Path, owner_id: int, updates: dict[str, Any]) -> dict[str, Any]:
+    """Persist validated AI & Face knobs for owner_id."""
+    cur = get_ai_settings(db_path, owner_id)
+    cur.update(updates)
+    now = utc_now_iso()
+    with db_conn(db_path) as con:
+        con.execute(
+            "INSERT INTO ai_settings("
+            "  owner_id, face_min_score, face_max_distance, face_min_faces, "
+            "  ocr_mode, ocr_min_detection_score, ocr_min_recognition_score, "
+            "  ocr_max_resolution, duplicate_max_distance, idle_unload_seconds, updated_at"
+            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(owner_id) DO UPDATE SET "
+            "  face_min_score = excluded.face_min_score, "
+            "  face_max_distance = excluded.face_max_distance, "
+            "  face_min_faces = excluded.face_min_faces, "
+            "  ocr_mode = excluded.ocr_mode, "
+            "  ocr_min_detection_score = excluded.ocr_min_detection_score, "
+            "  ocr_min_recognition_score = excluded.ocr_min_recognition_score, "
+            "  ocr_max_resolution = excluded.ocr_max_resolution, "
+            "  duplicate_max_distance = excluded.duplicate_max_distance, "
+            "  idle_unload_seconds = excluded.idle_unload_seconds, "
+            "  updated_at = excluded.updated_at",
+            (
+                int(owner_id),
+                float(cur["face_min_score"]),
+                float(cur["face_max_distance"]),
+                int(cur["face_min_faces"]),
+                str(cur["ocr_mode"]),
+                float(cur["ocr_min_detection_score"]),
+                float(cur["ocr_min_recognition_score"]),
+                int(cur["ocr_max_resolution"]),
+                float(cur["duplicate_max_distance"]),
+                int(cur["idle_unload_seconds"]),
+                now,
+            ),
+        )
+    return cur
+
+
+class AISearchEngine:
+    """Coordinated hybrid search, Smart OCR, Face Engine, and idle-unloading lifecycle manager."""
+
+    def __init__(
+        self,
+        settings: Settings,
+        master_key: bytes | None,
+        *,
+        ocr_backend: OcrBackend | None = None,
+        face_backend: FaceBackend | None = None,
+    ) -> None:
+        self.settings = settings
+        self.master_key = master_key
+        self._lock = threading.RLock()
+        self.vector_manager = VectorIndexManager(settings.db_path.parent)
+        self.ocr_backend: OcrBackend = ocr_backend or RapidOcrBackend()
+        self.face_backend: FaceBackend = face_backend or OnnxFaceBackend(settings.db_path.parent / "models")
+        self._last_use_ts: float = 0.0
+        self._stop_event = threading.Event()
+        self._wake_event = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._pending_owners: set[int] = set()
+
+    def set_ocr_backend(self, backend: OcrBackend) -> None:
+        with self._lock:
+            self.ocr_backend = backend
+
+    def set_face_backend(self, backend: FaceBackend) -> None:
+        with self._lock:
+            self.face_backend = backend
+
+    def set_master_key(self, key: bytes | None) -> None:
+        with self._lock:
+            self.master_key = key
+        if key is None:
+            self.lock()
+
+    def lock(self) -> None:
+        """Vault lock hook: immediately stop worker, clear key, unload indices & models."""
+        self.stop()
+        with self._lock:
+            self.master_key = None
+            self.vector_manager.unload_all()
+            try:
+                self.ocr_backend.unload()
+            except Exception:
+                pass
+            try:
+                self.face_backend.unload()
+            except Exception:
+                pass
+        release_gpu_memory()
+
+    def touch_model_activity(self) -> None:
+        self._last_use_ts = time.monotonic()
+
+    def maybe_idle_unload(self, idle_seconds: int = 300) -> bool:
+        """Unload ML sessions & release GPU/RAM when idle longer than idle_seconds."""
+        if self._last_use_ts <= 0:
+            return False
+        if (time.monotonic() - self._last_use_ts) >= max(30, int(idle_seconds)):
+            with self._lock:
+                try:
+                    self.ocr_backend.unload()
+                except Exception:
+                    pass
+                try:
+                    self.face_backend.unload()
+                except Exception:
+                    pass
+                self._last_use_ts = 0.0
+            release_gpu_memory()
+            return True
+        return False
+
+    def start(self) -> None:
+        with self._lock:
+            if self.master_key is None:
+                return
+            if self._thread is not None and self._thread.is_alive():
+                return
+            self._stop_event.clear()
+            self._thread = threading.Thread(target=self._run_loop, name="keepplay-ai", daemon=True)
+            self._thread.start()
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        self._wake_event.set()
+        t = self._thread
+        if t is not None and t.is_alive():
+            t.join(timeout=3.0)
+        self._thread = None
+
+    def notify_owner(self, owner_id: int) -> None:
+        with self._lock:
+            self._pending_owners.add(int(owner_id))
+        self._wake_event.set()
+
+    def _run_loop(self) -> None:
+        while not self._stop_event.is_set():
+            self._wake_event.wait(timeout=15.0)
+            self._wake_event.clear()
+            if self._stop_event.is_set() or self.master_key is None:
+                break
+            with self._lock:
+                owners = list(self._pending_owners)
+                self._pending_owners.clear()
+            for oid in owners:
+                if self._stop_event.is_set() or self.master_key is None:
+                    break
+                try:
+                    self.scan_missing_for_owner(oid, max_items=10)
+                except Exception:
+                    pass
+            # Check idle unload
+            self.maybe_idle_unload(300)
+
+    @staticmethod
+    def _mime_to_kind(mime_type: str | None) -> str:
+        mt = (mime_type or "").lower()
+        if mt.startswith("image/"):
+            return "image"
+        if mt.startswith("audio/"):
+            return "audio"
+        return "video"
+
+    def _decrypt_media_preview(self, owner_id: int, row: Any) -> bytes | None:
+        key = self.master_key
+        if key is None:
+            return None
+        # Prefer original image for photos (better OCR/face detail), thumb for videos
+        media_type = self._mime_to_kind(row["mime_type"])
+        candidates = (
+            [str(row["video_asset_id"]), str(row["thumb_asset_id"])]
+            if media_type == "image"
+            else [str(row["thumb_asset_id"])]
+        )
+        for aid in candidates:
+            if not aid:
+                continue
+            p = asset_path(self.settings.vault_dir, aid)
+            if p.exists():
+                try:
+                    return decrypt_all(p, key, owner_id, aid)
+                except (VaultCryptoError, OSError):
+                    continue
+        return None
+
+    def run_ocr_for_media(self, owner_id: int, media_id: str, *, force: bool = False) -> dict[str, Any]:
+        """Run Smart OCR on a single media item (respects mode unless force=True for on-demand)."""
+        if self.master_key is None:
+            raise RuntimeError("Vault is locked")
+        ai_cfg = get_ai_settings(self.settings.db_path, owner_id)
+        with db_conn(self.settings.db_path) as con:
+            row = con.execute(
+                "SELECT id, owner_id, mime_type, video_asset_id, thumb_asset_id "
+                "FROM media_items WHERE id = ? AND owner_id = ? AND deleted_at IS NULL",
+                (media_id, int(owner_id)),
+            ).fetchone()
+        if row is None:
+            raise LookupError("미디어를 찾을 수 없습니다.")
+
+        media_type = self._mime_to_kind(row["mime_type"])
+        if not force and not should_auto_ocr(media_type, ai_cfg["ocr_mode"]):
+            upsert_ocr_result(
+                self.settings.db_path,
+                owner_id,
+                media_id,
+                "",
+                box_count=0,
+                status="skipped",
+            )
+            return {
+                "media_id": media_id,
+                "status": "skipped",
+                "text": "",
+                "box_count": 0,
+                "recognition_skipped": True,
+            }
+
+        img_bytes = self._decrypt_media_preview(owner_id, row)
+        if not img_bytes:
+            return {"media_id": media_id, "status": "error", "text": "", "box_count": 0, "recognition_skipped": True}
+
+        with _GPU_SEMAPHORE:
+            self.touch_model_activity()
+            res = run_smart_ocr_on_image_bytes(
+                img_bytes,
+                self.ocr_backend,
+                min_detection_score=float(ai_cfg["ocr_min_detection_score"]),
+                min_recognition_score=float(ai_cfg["ocr_min_recognition_score"]),
+                max_resolution=int(ai_cfg["ocr_max_resolution"]),
+            )
+        upsert_ocr_result(
+            self.settings.db_path,
+            owner_id,
+            media_id,
+            res.text,
+            box_count=res.box_count,
+            status=res.status,
+        )
+        return {
+            "media_id": media_id,
+            "status": res.status,
+            "text": res.text,
+            "box_count": res.box_count,
+            "recognition_skipped": res.recognition_skipped,
+        }
+
+    def run_faces_for_media(self, owner_id: int, media_id: str, *, auto_cluster: bool = True) -> list[dict[str, Any]]:
+        """Detect & encrypt face crops for a media item, optionally running incremental clustering."""
+        key = self.master_key
+        if key is None:
+            raise RuntimeError("Vault is locked")
+        ai_cfg = get_ai_settings(self.settings.db_path, owner_id)
+        with db_conn(self.settings.db_path) as con:
+            row = con.execute(
+                "SELECT id, owner_id, mime_type, video_asset_id, thumb_asset_id "
+                "FROM media_items WHERE id = ? AND owner_id = ? AND deleted_at IS NULL",
+                (media_id, int(owner_id)),
+            ).fetchone()
+        if row is None:
+            raise LookupError("미디어를 찾을 수 없습니다.")
+
+        img_bytes = self._decrypt_media_preview(owner_id, row)
+        if not img_bytes:
+            return []
+
+        with _GPU_SEMAPHORE:
+            self.touch_model_activity()
+            faces = detect_and_store_faces_for_image(
+                self.settings.db_path,
+                self.settings.vault_dir,
+                ensure_tmp_dir(self.settings),
+                key,
+                owner_id,
+                media_id,
+                img_bytes,
+                self.face_backend,
+                min_score=float(ai_cfg["face_min_score"]),
+            )
+
+        if auto_cluster and faces:
+            cluster_owner_faces(
+                self.settings.db_path,
+                owner_id,
+                min_score=float(ai_cfg["face_min_score"]),
+                max_distance=float(ai_cfg["face_max_distance"]),
+                min_faces=int(ai_cfg["face_min_faces"]),
+            )
+        return faces
+
+    def scan_missing_for_owner(self, owner_id: int, *, max_items: int = 25) -> dict[str, int]:
+        """Process unindexed items in small batches, yielding locks between items."""
+        if self.master_key is None:
+            return {"ocr_processed": 0, "ocr_skipped": 0, "faces_detected": 0}
+        ai_cfg = get_ai_settings(self.settings.db_path, owner_id)
+        ocr_processed = 0
+        ocr_skipped = 0
+        faces_detected = 0
+
+        with db_conn(self.settings.db_path) as con:
+            missing_ocr = con.execute(
+                "SELECT m.id, m.mime_type FROM media_items m "
+                "LEFT JOIN media_ocr o ON o.media_id = m.id "
+                "WHERE m.owner_id = ? AND m.deleted_at IS NULL AND o.media_id IS NULL "
+                "ORDER BY m.ingested_at DESC LIMIT ?",
+                (int(owner_id), int(max_items)),
+            ).fetchall()
+
+        for r in missing_ocr:
+            if self.master_key is None:
+                break
+            res = self.run_ocr_for_media(owner_id, str(r["id"]), force=False)
+            if res["status"] == "skipped":
+                ocr_skipped += 1
+            else:
+                ocr_processed += 1
+            # Yield briefly between items so live search is never starved
+            time.sleep(0.005)
+
+        with db_conn(self.settings.db_path) as con:
+            missing_faces = con.execute(
+                "SELECT m.id FROM media_items m "
+                "WHERE m.owner_id = ? AND m.deleted_at IS NULL "
+                "  AND (m.mime_type LIKE 'image/%' OR m.mime_type LIKE 'video/%') "
+                "  AND m.id NOT IN (SELECT DISTINCT media_id FROM media_faces WHERE owner_id = ?) "
+                "ORDER BY m.ingested_at DESC LIMIT ?",
+                (int(owner_id), int(owner_id), int(max_items)),
+            ).fetchall()
+
+        for r in missing_faces:
+            if self.master_key is None:
+                break
+            detected = self.run_faces_for_media(owner_id, str(r["id"]), auto_cluster=False)
+            faces_detected += len(detected)
+            time.sleep(0.005)
+
+        if faces_detected > 0:
+            cluster_owner_faces(
+                self.settings.db_path,
+                owner_id,
+                min_score=float(ai_cfg["face_min_score"]),
+                max_distance=float(ai_cfg["face_max_distance"]),
+                min_faces=int(ai_cfg["face_min_faces"]),
+            )
+
+        return {
+            "ocr_processed": ocr_processed,
+            "ocr_skipped": ocr_skipped,
+            "faces_detected": faces_detected,
+        }
+
+    def hybrid_search(
+        self,
+        owner_id: int,
+        *,
+        query: str = "",
+        person_ids: list[str] | None = None,
+        similar_to: str | None = None,
+        limit: int = 40,
+        offset: int = 0,
+        semantic_service: Any = None,
+    ) -> dict[str, Any]:
+        """Hybrid RRF search combining semantic, visual similarity, Smart OCR FTS5,
+        video keyframe timestamps, lexical title/tags, and multi-person intersection.
+
+        Strictly enforces m.owner_id = ? AND m.deleted_at IS NULL across every signal.
+        """
+        clean_q = (query or "").strip()
+        clean_pids = list(dict.fromkeys(str(p).strip() for p in (person_ids or []) if str(p).strip()))
+
+        # 1. Verify all requested person_ids belong to owner_id and build allowed media intersection
+        person_media_filter: set[str] | None = None
+        if clean_pids:
+            with db_conn(self.settings.db_path) as con:
+                for pid in clean_pids:
+                    owned = con.execute(
+                        "SELECT id FROM people WHERE id = ? AND owner_id = ?",
+                        (pid, int(owner_id)),
+                    ).fetchone()
+                    if owned is None:
+                        return {"items": [], "total": 0, "query": clean_q, "person_ids": clean_pids}
+                    rows = con.execute(
+                        "SELECT DISTINCT f.media_id FROM media_faces f "
+                        "JOIN media_items m ON m.id = f.media_id "
+                        "WHERE f.person_id = ? AND f.owner_id = ? AND m.owner_id = ? AND m.deleted_at IS NULL",
+                        (pid, int(owner_id), int(owner_id)),
+                    ).fetchall()
+                    mset = {str(r["media_id"]) for r in rows}
+                    if person_media_filter is None:
+                        person_media_filter = mset
+                    else:
+                        person_media_filter &= mset
+                if not person_media_filter:
+                    return {"items": [], "total": 0, "query": clean_q, "person_ids": clean_pids}
+
+        # RRF accumulator: media_id -> {score, sources, ocr_snippet, matched_at_sec}
+        rrf: dict[str, dict[str, Any]] = {}
+
+        def _add_hit(
+            mid: str,
+            rank: int,
+            weight: float,
+            source: str,
+            *,
+            ocr_snippet: str | None = None,
+            matched_at_sec: float | None = None,
+        ) -> None:
+            if person_media_filter is not None and mid not in person_media_filter:
+                return
+            slot = rrf.setdefault(mid, {
+                "score": 0.0,
+                "sources": [],
+                "ocr_snippet": None,
+                "matched_at_sec": None,
+            })
+            slot["score"] += weight / (60.0 + float(rank))
+            if source not in slot["sources"]:
+                slot["sources"].append(source)
+            if ocr_snippet and not slot["ocr_snippet"]:
+                slot["ocr_snippet"] = ocr_snippet
+            if matched_at_sec is not None and slot["matched_at_sec"] is None:
+                slot["matched_at_sec"] = float(matched_at_sec)
+
+        # 2. Smart OCR FTS5 search (2-char Korean bigrams)
+        if clean_q:
+            ocr_hits = search_ocr(self.settings.db_path, owner_id, clean_q, limit=max(40, limit * 2))
+            for idx, hit in enumerate(ocr_hits):
+                _add_hit(hit["media_id"], idx, 1.35, "ocr", ocr_snippet=hit["snippet"])
+
+            # 3. Video keyframes OCR / scene match (returns matched_at_sec for direct scene jump!)
+            with db_conn(self.settings.db_path) as con:
+                like_esc = clean_q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+                kf_rows = con.execute(
+                    "SELECT k.media_id, k.at_sec, k.ocr_text "
+                    "FROM media_keyframes k "
+                    "JOIN media_items m ON m.id = k.media_id "
+                    "WHERE k.owner_id = ? AND m.owner_id = ? AND m.deleted_at IS NULL "
+                    "  AND k.ocr_text LIKE ? ESCAPE '\\' "
+                    "ORDER BY k.at_sec ASC LIMIT 40",
+                    (int(owner_id), int(owner_id), f"%{like_esc}%"),
+                ).fetchall()
+            for idx, kr in enumerate(kf_rows):
+                _add_hit(
+                    str(kr["media_id"]),
+                    idx,
+                    1.2,
+                    "keyframe",
+                    ocr_snippet=str(kr["ocr_text"] or "")[:160] or None,
+                    matched_at_sec=float(kr["at_sec"]),
+                )
+
+            # 4. Existing semantic search service (if enabled & healthy)
+            if semantic_service is not None:
+                try:
+                    sem_hits = semantic_service.search(owner_id, clean_q, limit=max(40, limit * 2))
+                    for idx, sh in enumerate(sem_hits or []):
+                        mid = str(sh.get("media_id") or sh.get("id") or "")
+                        if mid:
+                            _add_hit(mid, idx, 1.25, "semantic")
+                except Exception:
+                    pass
+
+            # 5. Lexical title / filename / tag fallback (always available offline!)
+            with db_conn(self.settings.db_path) as con:
+                like_esc = clean_q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+                lex_rows = con.execute(
+                    "SELECT m.id FROM media_items m "
+                    "WHERE m.owner_id = ? AND m.deleted_at IS NULL "
+                    "  AND (m.title LIKE ? ESCAPE '\\' OR m.source_name LIKE ? ESCAPE '\\' "
+                    "       OR m.id IN ("
+                    "         SELECT mt.media_id FROM media_tags mt JOIN tags t ON t.id = mt.tag_id "
+                    "         WHERE t.owner_id = ? AND t.name LIKE ? ESCAPE '\\'"
+                    "       )) "
+                    "ORDER BY m.ingested_at DESC LIMIT ?",
+                    (int(owner_id), f"%{like_esc}%", f"%{like_esc}%", int(owner_id), f"%{like_esc}%", max(40, limit * 2)),
+                ).fetchall()
+            for idx, lr in enumerate(lex_rows):
+                _add_hit(str(lr["id"]), idx, 1.0, "title")
+
+        # 6. Visual similarity (similar_to) via per-owner VectorIndex + media_visual_features
+        if similar_to:
+            with db_conn(self.settings.db_path) as con:
+                src = con.execute(
+                    "SELECT f.vector FROM media_visual_features f "
+                    "JOIN media_items m ON m.id = f.media_id "
+                    "WHERE f.media_id = ? AND f.owner_id = ? AND m.owner_id = ? AND m.deleted_at IS NULL",
+                    (similar_to, int(owner_id), int(owner_id)),
+                ).fetchone()
+            if src and src["vector"]:
+                qvec = np.frombuffer(src["vector"], dtype=np.float32)
+                vidx = self.vector_manager.get(owner_id, namespace="visual", dim=int(qvec.size))
+                hits = vidx.search(qvec, limit=max(40, limit * 2))
+                for idx, (mid, _sim) in enumerate(hits):
+                    if mid != similar_to:
+                        _add_hit(mid, idx, 1.3, "visual")
+
+        # 7. Person-only browse (when person_ids provided without text query or similar_to)
+        if person_media_filter is not None and not clean_q and not similar_to:
+            for idx, mid in enumerate(sorted(person_media_filter)):
+                _add_hit(mid, idx, 1.0, "face")
+
+        if not rrf:
+            return {"items": [], "total": 0, "query": clean_q, "person_ids": clean_pids}
+
+        # Re-verify every candidate media_id is still owned & non-trashed and hydrate metadata
+        ranked_ids = sorted(rrf.keys(), key=lambda m: rrf[m]["score"], reverse=True)
+        placeholders = ",".join("?" for _ in ranked_ids)
+        with db_conn(self.settings.db_path) as con:
+            rows = con.execute(
+                f"SELECT id, title, source_name, mime_type, width, height, duration_sec, "
+                f"       favorite, ingested_at, taken_at, camera_model "
+                f"FROM media_items "
+                f"WHERE owner_id = ? AND deleted_at IS NULL AND id IN ({placeholders})",
+                [int(owner_id)] + ranked_ids,
+            ).fetchall()
+        row_map = {str(r["id"]): dict(r) for r in rows}
+
+        hydrated: list[dict[str, Any]] = []
+        for mid in ranked_ids:
+            meta = row_map.get(mid)
+            if meta is None:
+                continue
+            info = rrf[mid]
+            meta["score"] = round(float(info["score"]), 6)
+            meta["match_sources"] = info["sources"]
+            meta["ocr_snippet"] = info["ocr_snippet"]
+            meta["matched_at_sec"] = info["matched_at_sec"]
+            hydrated.append(meta)
+
+        total = len(hydrated)
+        page = hydrated[offset : offset + limit]
+        return {
+            "items": page,
+            "total": total,
+            "query": clean_q,
+            "person_ids": clean_pids,
+        }
+
+    def remove_media_from_index(self, owner_id: int, media_id: str) -> None:
+        """Called on soft trash: remove from vector index immediately."""
+        self.vector_manager.remove_media(owner_id, media_id)
+
+    def purge_media(self, owner_id: int, media_id: str) -> None:
+        """Called on permanent delete: atomically purge vectors, OCR, faces, crops, keyframes, orphans."""
+        self.vector_manager.remove_media(owner_id, media_id)
+        purge_media_ocr(self.settings.db_path, owner_id, media_id)
+        purge_media_faces(self.settings.db_path, self.settings.vault_dir, owner_id, media_id)
+        with db_conn(self.settings.db_path) as con:
+            con.execute(
+                "DELETE FROM media_keyframes WHERE media_id = ? AND owner_id = ?",
+                (media_id, int(owner_id)),
+            )
+
+    def purge_owner(self, owner_id: int) -> None:
+        """Called on account deletion: purge all AI artifacts for owner_id."""
+        self.vector_manager.purge_owner(owner_id)
+        purge_owner_ocr(self.settings.db_path, owner_id)
+        purge_owner_faces(self.settings.db_path, self.settings.vault_dir, owner_id)
+        with db_conn(self.settings.db_path) as con:
+            con.execute("DELETE FROM media_keyframes WHERE owner_id = ?", (int(owner_id),))
+            con.execute("DELETE FROM ai_settings WHERE owner_id = ?", (int(owner_id),))
+
+    def get_status(self, owner_id: int) -> dict[str, Any]:
+        """Return per-owner AI indexing status and runtime capabilities."""
+        ai_cfg = get_ai_settings(self.settings.db_path, owner_id)
+        with db_conn(self.settings.db_path) as con:
+            total_media = int(
+                con.execute(
+                    "SELECT COUNT(*) AS c FROM media_items WHERE owner_id = ? AND deleted_at IS NULL",
+                    (int(owner_id),),
+                ).fetchone()["c"]
+            )
+            ocr_done = int(
+                con.execute(
+                    "SELECT COUNT(*) AS c FROM media_ocr o "
+                    "JOIN media_items m ON m.id = o.media_id "
+                    "WHERE o.owner_id = ? AND m.deleted_at IS NULL AND o.status = 'done'",
+                    (int(owner_id),),
+                ).fetchone()["c"]
+            )
+            faces_count = int(
+                con.execute(
+                    "SELECT COUNT(*) AS c FROM media_faces f "
+                    "JOIN media_items m ON m.id = f.media_id "
+                    "WHERE f.owner_id = ? AND m.deleted_at IS NULL",
+                    (int(owner_id),),
+                ).fetchone()["c"]
+            )
+            people_count = int(
+                con.execute(
+                    "SELECT COUNT(*) AS c FROM people WHERE owner_id = ? AND is_hidden = 0",
+                    (int(owner_id),),
+                ).fetchone()["c"]
+            )
+            keyframes_count = int(
+                con.execute(
+                    "SELECT COUNT(*) AS c FROM media_keyframes k "
+                    "JOIN media_items m ON m.id = k.media_id "
+                    "WHERE k.owner_id = ? AND m.deleted_at IS NULL",
+                    (int(owner_id),),
+                ).fetchone()["c"]
+            )
+        from .vector_index import HAS_USEARCH
+        return {
+            "vault_locked": self.master_key is None,
+            "total_media": total_media,
+            "ocr_indexed": ocr_done,
+            "faces_detected": faces_count,
+            "people_count": people_count,
+            "keyframes_indexed": keyframes_count,
+            "vector_backend": "usearch-f16-mmap" if HAS_USEARCH else "numpy-f16-atomic",
+            "vector_count": self.vector_manager.get(owner_id, namespace="visual").count(),
+            "gpu_available": check_vram_available(),
+            "idle_unload_seconds": int(ai_cfg["idle_unload_seconds"]),
+            "ocr_mode": str(ai_cfg["ocr_mode"]),
+        }

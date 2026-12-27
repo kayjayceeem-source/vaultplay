@@ -252,7 +252,7 @@ def probe_download_url(
         proc = subprocess.Popen(
             cmd,
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
             start_new_session=True,
             shell=False,
         )
@@ -290,8 +290,6 @@ def probe_download_url(
             try:
                 if proc.stdout:
                     proc.stdout.close()
-                if proc.stderr:
-                    proc.stderr.close()
             except Exception:
                 pass
 
@@ -321,6 +319,20 @@ def probe_download_url(
 
         if not isinstance(parsed, dict):
             raise HTTPException(status_code=422, detail="링크 메타데이터 형식이 올바르지 않습니다.")
-        return _sanitize_probe_payload(parsed, clean_url, capped_max)
+        sanitized = _sanitize_probe_payload(parsed, clean_url, capped_max)
+        safe_items = []
+        item_host_cache: dict[Any, Any] = {}
+        for it in sanitized.get("items", []):
+            iu = str(it.get("url") or "").strip()
+            if not iu:
+                continue
+            try:
+                validate_download_url(iu, resolver=url_resolver, host_cache=item_host_cache)
+                safe_items.append(it)
+            except URLValidationError:
+                continue
+        sanitized["items"] = safe_items
+        sanitized["returned_count"] = len(safe_items)
+        return sanitized
     finally:
         _release_probe_slot(owner_id)

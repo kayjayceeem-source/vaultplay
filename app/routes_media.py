@@ -430,8 +430,9 @@ def list_media(
         where.append("m.plain_size <= ?")
         params.append(int(round(max_size_mb * 1024 * 1024)))
     if camera and camera.strip():
-        where.append("m.camera_model LIKE ?")
-        params.append(f"%{camera.strip()}%")
+        cam_esc = camera.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        where.append("m.camera_model LIKE ? ESCAPE '\\'")
+        params.append(f"%{cam_esc}%")
 
     sem_scores: dict[str, float] = {}
     if q and q.strip():
@@ -860,6 +861,57 @@ def list_media_cameras(
     return {"cameras": cameras}
 
 
+
+def _load_media_faces_info(db_path: Path, owner_id: int, media_id: str) -> list[dict]:
+    try:
+        with db_conn(db_path) as con:
+            rows = con.execute(
+                "SELECT f.id, f.person_id, f.bbox_x, f.bbox_y, f.bbox_w, f.bbox_h, f.score, "
+                "       f.thumb_asset_id, COALESCE(p.name, '') AS person_name "
+                "FROM media_faces f "
+                "JOIN media_items m ON m.id = f.media_id "
+                "LEFT JOIN people p ON p.id = f.person_id AND p.owner_id = f.owner_id "
+                "WHERE f.media_id = ? AND f.owner_id = ? AND m.owner_id = ? AND m.deleted_at IS NULL "
+                "ORDER BY f.bbox_x ASC",
+                (media_id, int(owner_id), int(owner_id)),
+            ).fetchall()
+        return [
+            {
+                "id": str(r["id"]),
+                "person_id": str(r["person_id"]) if r["person_id"] else None,
+                "person_name": str(r["person_name"] or ""),
+                "bbox_x": float(r["bbox_x"]),
+                "bbox_y": float(r["bbox_y"]),
+                "bbox_w": float(r["bbox_w"]),
+                "bbox_h": float(r["bbox_h"]),
+                "score": float(r["score"]),
+                "thumbnail_url": f"/api/faces/{r['id']}/thumbnail" if r["thumb_asset_id"] else None,
+            }
+            for r in rows
+        ]
+    except Exception:
+        return []
+
+
+def _load_media_ocr_info(db_path: Path, owner_id: int, media_id: str) -> dict:
+    try:
+        with db_conn(db_path) as con:
+            r = con.execute(
+                "SELECT text, status, box_count, updated_at FROM media_ocr "
+                "WHERE media_id = ? AND owner_id = ?",
+                (media_id, int(owner_id)),
+            ).fetchone()
+        if r is None:
+            return {"status": "none", "text": "", "box_count": 0}
+        return {
+            "status": str(r["status"] or "none"),
+            "text": str(r["text"] or ""),
+            "box_count": int(r["box_count"] or 0),
+        }
+    except Exception:
+        return {"status": "none", "text": "", "box_count": 0}
+
+
 @router.get("/media/{media_id}/info")
 @router.get("/v1/media/{media_id}/info")
 def get_media_info(
@@ -951,7 +1003,8 @@ def get_media_info(
             "audio_codec": exif.get("audio_codec", ""),
         },
         "related": related,
-        "faces": [],
+        "faces": _load_media_faces_info(settings.db_path, user.id, media_id),
+        "ocr": _load_media_ocr_info(settings.db_path, user.id, media_id),
     }
 
 
@@ -1064,6 +1117,9 @@ def delete_media(
         sem = getattr(request.app.state, "semantic_service", None)
         if sem is not None:
             sem.remove_media(user.id, media_id)
+        ai_eng = getattr(request.app.state, "ai_engine", None)
+        if ai_eng is not None:
+            ai_eng.remove_media_from_index(user.id, media_id)
         warmup = getattr(request.app.state, "studio_warmup", None)
         if warmup is not None:
             warmup.invalidate_media(media_id, user.id)
@@ -1090,6 +1146,10 @@ def delete_media(
         if proxy_asset_id(row["proxy_relpath"]):
             asset_ids.append(str(proxy_asset_id(row["proxy_relpath"])))
         cache_paths = preview_cache_paths(settings.vault_dir, str(row["preview_asset_id"]))
+    ai_eng = getattr(request.app.state, "ai_engine", None)
+    if ai_eng is not None:
+        ai_eng.purge_media(user.id, media_id)
+    with db_conn(settings.db_path) as con:
         con.execute("DELETE FROM media_items WHERE id = ? AND owner_id = ?", (media_id, user.id))
 
     for aid in asset_ids:
@@ -1175,8 +1235,14 @@ def empty_trash(
             (user.id,),
         ).fetchall()
         asset_ids.extend(str(fr["asset_id"]) for fr in frame_rows)
+        trashed_ids = [str(r["id"]) for r in rows]
         deleted_count = len(rows)
-        if deleted_count:
+    ai_eng = getattr(request.app.state, "ai_engine", None)
+    if ai_eng is not None:
+        for tid in trashed_ids:
+            ai_eng.purge_media(user.id, tid)
+    if deleted_count:
+        with db_conn(settings.db_path) as con:
             con.execute(
                 "DELETE FROM media_items WHERE owner_id = ? AND deleted_at IS NOT NULL",
                 (user.id,),

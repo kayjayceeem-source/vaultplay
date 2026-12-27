@@ -291,6 +291,150 @@
     var infoDrawer = document.getElementById("qlInfoDrawer");
     var infoBody = document.getElementById("qlInfoBody");
     var infoCloseBtn = document.getElementById("qlInfoCloseBtn");
+    var faceBoxOverlay = document.getElementById("qlFaceBoxOverlay");
+    var activeFacePopover = null;
+    var activeFacePopoverDetach = null;
+    function closeFacePopover() {
+      if (activeFacePopoverDetach) { activeFacePopoverDetach(); activeFacePopoverDetach = null; }
+      if (activeFacePopover && activeFacePopover.parentNode) activeFacePopover.parentNode.removeChild(activeFacePopover);
+      activeFacePopover = null;
+      if (faceBoxOverlay) faceBoxOverlay.hidden = true;
+    }
+    function highlightFaceBox(f) {
+      if (!faceBoxOverlay || !photoImg || !f) return;
+      var imgRect = photoImg.getBoundingClientRect();
+      var stageEl = photoImg.parentElement;
+      if (!stageEl || !imgRect.width || !imgRect.height) return;
+      var stageRect = stageEl.getBoundingClientRect();
+      faceBoxOverlay.style.left = (imgRect.left - stageRect.left + f.bbox_x * imgRect.width) + "px";
+      faceBoxOverlay.style.top = (imgRect.top - stageRect.top + f.bbox_y * imgRect.height) + "px";
+      faceBoxOverlay.style.width = Math.max(16, f.bbox_w * imgRect.width) + "px";
+      faceBoxOverlay.style.height = Math.max(16, f.bbox_h * imgRect.height) + "px";
+      faceBoxOverlay.hidden = false;
+    }
+    function openFacePopover(anchorBtn, f, mediaObj) {
+      closeFacePopover();
+      var pop = document.createElement("div");
+      pop.className = "kp-popover ql-face-popover";
+      pop.setAttribute("role", "dialog");
+      pop.setAttribute("aria-label", "얼굴 인물 지정");
+
+      var title = document.createElement("div");
+      title.className = "kp-pop-section-label";
+      title.textContent = f.person_name ? ("인물: " + f.person_name) : "인물 이름 지정";
+      pop.appendChild(title);
+
+      var row = document.createElement("div");
+      row.className = "kp-pop-input-row";
+      var inp = document.createElement("input");
+      inp.type = "text";
+      inp.className = "kp-input kp-input-sm";
+      inp.placeholder = "이름 입력...";
+      inp.value = f.person_name || "";
+      inp.maxLength = 120;
+      var saveBtn = document.createElement("button");
+      saveBtn.type = "button";
+      saveBtn.className = "kp-btn kp-btn-primary kp-btn-sm";
+      saveBtn.textContent = "저장";
+      function doAssignName() {
+        var nm = inp.value.trim();
+        if (!nm) return;
+        saveBtn.disabled = true;
+        window.VP_API.patchFace(f.id, { new_person_name: nm }).then(function () {
+          closeFacePopover();
+          if (opts.onToast) opts.onToast("인물 이름을 지정했습니다.", false);
+          refreshInfoDrawerData(mediaObj);
+        }).catch(function (err) {
+          if (opts.onToast) opts.onToast((err && err.message) || "지정 실패", true);
+          saveBtn.disabled = false;
+        });
+      }
+      saveBtn.addEventListener("click", doAssignName);
+      inp.addEventListener("keydown", function (ev) {
+        if (ev.key === "Enter") { ev.preventDefault(); doAssignName(); }
+      });
+      row.appendChild(inp);
+      row.appendChild(saveBtn);
+      pop.appendChild(row);
+
+      var existWrap = document.createElement("div");
+      existWrap.className = "ql-face-pop-existing";
+      pop.appendChild(existWrap);
+      window.VP_API.listPeople({ include_hidden: false }).then(function (pdata) {
+        var people = ((pdata && pdata.named) || []).concat((pdata && pdata.unnamed) || []).filter(function (p) {
+          return p.id !== f.person_id;
+        }).slice(0, 5);
+        if (!people.length || !activeFacePopover) return;
+        var elbl = document.createElement("div");
+        elbl.className = "kp-pop-section-label";
+        elbl.textContent = "기존 인물에 연결";
+        existWrap.appendChild(elbl);
+        people.forEach(function (p) {
+          var pb = document.createElement("button");
+          pb.type = "button";
+          pb.className = "kp-pop-list-item";
+          pb.textContent = (p.name || "이름 없음") + " (" + (p.media_count || 0) + "개)";
+          pb.addEventListener("click", function () {
+            window.VP_API.patchFace(f.id, { person_id: p.id }).then(function () {
+              closeFacePopover();
+              if (opts.onToast) opts.onToast("기존 인물에 연결했습니다.", false);
+              refreshInfoDrawerData(mediaObj);
+            }).catch(function (err) {
+              if (opts.onToast) opts.onToast((err && err.message) || "연결 실패", true);
+            });
+          });
+          existWrap.appendChild(pb);
+        });
+      }).catch(function () {});
+
+      var sep = document.createElement("div");
+      sep.className = "kp-pop-sep";
+      pop.appendChild(sep);
+
+      if (f.person_id) {
+        var viewAllBtn = document.createElement("button");
+        viewAllBtn.type = "button";
+        viewAllBtn.className = "kp-pop-list-item";
+        viewAllBtn.textContent = "이 인물 사진 모두 보기";
+        viewAllBtn.addEventListener("click", function () {
+          closeFacePopover();
+          close();
+          if (typeof opts.onOpenPerson === "function") opts.onOpenPerson(f.person_id);
+        });
+        pop.appendChild(viewAllBtn);
+
+        var detachBtn = document.createElement("button");
+        detachBtn.type = "button";
+        detachBtn.className = "kp-pop-list-item danger";
+        detachBtn.textContent = "이 사람 아니에요 (분리)";
+        detachBtn.addEventListener("click", function () {
+          window.VP_API.patchFace(f.id, { detach: true }).then(function () {
+            closeFacePopover();
+            if (opts.onToast) opts.onToast("얼굴을 인물에서 분리했습니다.", false);
+            refreshInfoDrawerData(mediaObj);
+          }).catch(function (err) {
+            if (opts.onToast) opts.onToast((err && err.message) || "분리 실패", true);
+          });
+        });
+        pop.appendChild(detachBtn);
+      }
+
+      document.body.appendChild(pop);
+      activeFacePopover = pop;
+      if (window.VP_UI && window.VP_UI.anchorFloating) {
+        window.VP_UI.anchorFloating(pop, anchorBtn, { placement: "left", align: "start", gap: 8 });
+      }
+      if (window.VP_UI && window.VP_UI.bindDismissable) {
+        activeFacePopoverDetach = window.VP_UI.bindDismissable(pop, function () { return anchorBtn; }, function () { return Boolean(activeFacePopover); }, closeFacePopover);
+      }
+      setTimeout(function () { inp.focus(); }, 20);
+    }
+    function refreshInfoDrawerData(mediaObj) {
+      if (!mediaObj || !mediaObj.id) return;
+      window.VP_API.getMediaInfo(mediaObj.id).then(function (d) {
+        if (!infoDrawer.hidden) renderInfoDrawer(d);
+      }).catch(function () {});
+    }
     var photoInfoBtn = document.getElementById("qlPhotoInfoBtn");
     var videoInfoBtn = document.getElementById("qlVideoInfoBtn");
     var infoReqSeq = 0;
@@ -647,6 +791,7 @@
       if (drawerBackdrop) drawerBackdrop.hidden = true;
       if (notesDrawer) notesDrawer.hidden = true;
       if (framesDrawer) framesDrawer.hidden = true;
+      closeFacePopover();
       if (infoDrawer) infoDrawer.hidden = true;
       if (notesBtn) notesBtn.classList.remove("active");
       if (framesBtn) framesBtn.classList.remove("active");
@@ -1579,25 +1724,77 @@
         if (ex.gps_text) addInfoRow(exifSec, "GPS 좌표", ex.gps_text);
       }
 
-      // 3. Faces slot (ready for Milestone 2B People / Face recognition)
+      // 3. Faces (v1.3.0 M2B — hover bbox highlight + click anchored popover)
       var facesSec = addInfoSection(infoBody, "인물");
       var faces = (data && Array.isArray(data.faces)) ? data.faces : [];
       if (faces.length) {
         var faceWrap = document.createElement("div");
         faceWrap.className = "ql-info-faces";
         faces.forEach(function (f) {
-          var chip = document.createElement("span");
-          chip.className = "ql-info-face-chip";
-          chip.textContent = (f && f.name) ? String(f.name) : "이름 없음";
-          faceWrap.appendChild(chip);
+          var btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "ql-info-face-btn";
+          btn.setAttribute("data-face-id", f.id || "");
+          if (f.thumbnail_url) {
+            var fimg = document.createElement("img");
+            fimg.className = "ql-info-face-avatar";
+            fimg.src = f.thumbnail_url;
+            fimg.alt = f.person_name || "얼굴";
+            btn.appendChild(fimg);
+          }
+          var fnm = document.createElement("span");
+          fnm.className = "ql-info-face-name";
+          fnm.textContent = f.person_name ? String(f.person_name) : "이름 없음";
+          btn.appendChild(fnm);
+          btn.addEventListener("mouseenter", function () { highlightFaceBox(f); });
+          btn.addEventListener("mouseleave", function () { if (faceBoxOverlay && !activeFacePopover) faceBoxOverlay.hidden = true; });
+          btn.addEventListener("click", function () {
+            highlightFaceBox(f);
+            openFacePopover(btn, f, m);
+          });
+          faceWrap.appendChild(btn);
         });
         facesSec.appendChild(faceWrap);
       } else {
         var emptyFace = document.createElement("p");
         emptyFace.className = "ql-info-muted";
-        emptyFace.textContent = "인식된 인물 없음 · 인물 인식(v1.3.0 2B) 연결 준비 완료";
+        emptyFace.textContent = "인식된 인물 없음";
         facesSec.appendChild(emptyFace);
       }
+
+      // 3b. Smart OCR section (strictly textContent — zero innerHTML!)
+      var ocrSec = addInfoSection(infoBody, "글자 인식 (OCR)");
+      var ocr = (data && data.ocr) ? data.ocr : { status: "none", text: "", box_count: 0 };
+      if (ocr.text) {
+        var ocrPre = document.createElement("div");
+        ocrPre.className = "ql-info-ocr-text";
+        ocrPre.textContent = String(ocr.text);
+        ocrSec.appendChild(ocrPre);
+      } else {
+        var ocrMuted = document.createElement("p");
+        ocrMuted.className = "ql-info-muted";
+        ocrMuted.textContent = ocr.status === "skipped"
+          ? "영상은 기본 생략됩니다 · 필요할 때 추출할 수 있습니다."
+          : "추출된 글자가 없습니다.";
+        ocrSec.appendChild(ocrMuted);
+      }
+      var ocrBtn = document.createElement("button");
+      ocrBtn.type = "button";
+      ocrBtn.className = "kp-btn kp-btn-secondary kp-btn-sm ql-info-ocr-btn";
+      ocrBtn.textContent = ocr.text ? "글자 다시 추출 (OCR)" : "글자 추출 (OCR)";
+      ocrBtn.addEventListener("click", function () {
+        ocrBtn.disabled = true;
+        ocrBtn.textContent = "추출 중...";
+        window.VP_API.triggerMediaOcr(m.id).then(function (res) {
+          if (opts.onToast) opts.onToast(res && res.text ? "글자를 추출했습니다." : "추출할 글자가 없습니다.", false);
+          refreshInfoDrawerData(m);
+        }).catch(function (err) {
+          if (opts.onToast) opts.onToast((err && err.message) || "OCR 추출 실패", true);
+          ocrBtn.disabled = false;
+          ocrBtn.textContent = "글자 추출 (OCR)";
+        });
+      });
+      ocrSec.appendChild(ocrBtn);
 
       // 4. Related media
       var related = (data && Array.isArray(data.related)) ? data.related : [];

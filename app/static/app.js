@@ -55,6 +55,8 @@
 
   var downloadsView = document.getElementById("downloadsView");
   var adminView = document.getElementById("adminView");
+  var peopleView = document.getElementById("peopleView");
+  var aiSettingsView = document.getElementById("aiSettingsView");
   var adminNavBtn = document.getElementById("adminNavBtn");
   var sidebarQuotaBox = document.getElementById("sidebarQuotaBox");
   var sidebarQuotaUser = document.getElementById("sidebarQuotaUser");
@@ -1538,6 +1540,22 @@
       }
     }
     updateSimilarBanner(0);
+    var selectedPids = peopleCtrl ? peopleCtrl.getSelectedPersonIds() : [];
+    if (selectedPids.length && state.view === "library" && window.VP_API && typeof window.VP_API.hybridSearch === "function") {
+      cancelMediaLoad();
+      var hSeq = mediaLoadSeq;
+      return window.VP_API.hybridSearch({ q: state.search || "", person_ids: selectedPids, limit: 80 }).then(function (res) {
+        if (hSeq !== mediaLoadSeq) return;
+        var items = (res && res.items) || [];
+        state.items = items;
+        lastRenderedCacheKey = "hybrid::" + selectedPids.join(",") + "::" + (state.search || "");
+        lastRenderedSignature = computeItemsSignature(items);
+        renderCurrentMediaGrid();
+      }).catch(function (err) {
+        if (hSeq !== mediaLoadSeq) return;
+        showToast((err && err.message) || "인물 검색 실패", true);
+      });
+    }
     var params = buildMediaQueryParams();
     var cacheKey = state.view + "::" + JSON.stringify(params);
     var cached = !mediaCacheDirty ? mediaViewCache[cacheKey] : null;
@@ -2108,6 +2126,26 @@
     onOpenPatchNotes: openPatchNotesModal,
   }) : null;
 
+  var peopleCtrl = window.VP_PEOPLE ? window.VP_PEOPLE.createPeopleController({
+    toast: showToast,
+    onOpenMedia: function (item) {
+      if (!item) return;
+      if (item.media_kind === "photo" || String(item.mime_type || "").indexOf("image/") === 0) {
+        quicklook.openVaultPhoto(item);
+      } else {
+        quicklook.openVideo(item);
+      }
+    },
+    onSearchFilterChange: function () {
+      if (state.view !== "library" && state.view !== "edited") switchView("library");
+      loadMediaView({ force: true });
+    },
+  }) : null;
+
+  var aiSettingsPanel = window.VP_AI_SETTINGS ? window.VP_AI_SETTINGS.createAiSettingsPanel({
+    toast: showToast,
+  }) : null;
+
   function switchView(nextView) {
     if (window.VP_UI && window.VP_UI.exitFullscreenSafe) window.VP_UI.exitFullscreenSafe();
     var prevView = state.view;
@@ -2133,6 +2171,8 @@
     collectionsView.hidden = nextView !== "collections";
     if (downloadsView) downloadsView.hidden = nextView !== "downloads";
     if (adminView) adminView.hidden = nextView !== "admin";
+    if (peopleView) peopleView.hidden = nextView !== "people";
+    if (aiSettingsView) aiSettingsView.hidden = nextView !== "ai-settings";
     jobsView.hidden = nextView !== "jobs";
     trashView.hidden = nextView !== "trash";
     filterBar.hidden = !(nextView === "library" || nextView === "edited");
@@ -2175,6 +2215,14 @@
       viewCount.textContent = "";
       if (downloader) { downloader.setUser(state.user); downloader.refresh(); }
 
+    } else if (nextView === "people") {
+      viewTitle.textContent = "인물";
+      viewCount.textContent = "";
+      if (peopleCtrl) peopleCtrl.refresh();
+    } else if (nextView === "ai-settings") {
+      viewTitle.textContent = "AI · 얼굴 인식 설정";
+      viewCount.textContent = "";
+      if (aiSettingsPanel) aiSettingsPanel.refresh();
     } else if (nextView === "admin") {
       viewTitle.textContent = "관리자 설정";
       viewCount.textContent = "";
@@ -2634,6 +2682,8 @@
     if (downloader) downloader.clearSession();
     if (miniAudioBar) miniAudioBar.clearSession();
     if (adminPanel) adminPanel.clearSession();
+    if (peopleCtrl) peopleCtrl.clearSession();
+    if (aiSettingsPanel) aiSettingsPanel.clearSession();
     if (adminNavBtn) adminNavBtn.hidden = true;
     savePendingStudioAppend([]);
     markMediaCacheDirty();
