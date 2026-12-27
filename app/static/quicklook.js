@@ -787,7 +787,9 @@
       photoRot = 0;
       closePopovers();
       overlay.classList.remove("floating-mode");
-      if (!opts.studioPreview) overlay.classList.remove("studio-preview-mode");
+      // v1.2.1.2: this function has no `opts`; referencing it threw ReferenceError,
+      // so clicking an extracted frame never opened the photo viewer.
+      overlay.classList.remove("studio-preview-mode");
       sheet.style.cssText = "";
       floatChrome.hidden = true;
       photoStage.hidden = false;
@@ -805,7 +807,10 @@
       photoTitle.textContent = item.title || item.media_title || "추출한 프레임";
       photoMeta.textContent = item.at_sec !== undefined ? ("@ " + fmtSec(item.at_sec)) : "";
       photoCounter.textContent = (photoIdx + 1) + " / " + photoItems.length;
-      if (photoDownload) photoDownload.href = (item.url || item.image_url) + "?download=1";
+      if (photoDownload) {
+        var photoUrl = item.url || item.image_url || "";
+        photoDownload.href = item.download_url || (photoUrl + (photoUrl.indexOf("?") >= 0 ? "&" : "?") + "download=1");
+      }
       photoPrev.disabled = photoItems.length <= 1;
       photoNext.disabled = photoItems.length <= 1;
       if (qlPhotoEditBtn) qlPhotoEditBtn.hidden = !currentPhotoMedia;
@@ -1535,7 +1540,11 @@
         currentFrames.unshift(frame);
         if (!framesDrawer.hidden) renderFramesDrawer();
         if (typeof hooks.onCaptureToast === "function") {
-          hooks.onCaptureToast("프레임 캡처됨 · " + fmtSec(atSec), frame.url || frame.image_url);
+          var savedToLibrary = !!(frame && frame.library_media_id);
+          hooks.onCaptureToast((savedToLibrary ? "보관함에 프레임 저장됨 · " : "프레임 캡처됨 · ") + fmtSec(atSec), frame.url || frame.image_url);
+        }
+        if (frame && frame.library_media_id && typeof hooks.onLibraryPhotoAdded === "function") {
+          hooks.onLibraryPhotoAdded(frame.media_item || null);
         }
       }).catch(function (err) {
         if (typeof hooks.onToast === "function") hooks.onToast(err.message || "프레임 캡처 실패", true);

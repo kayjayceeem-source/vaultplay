@@ -446,7 +446,7 @@
       state.keywordQuery = "";
       if (searchInput) searchInput.value = "";
       if (state.view !== "library") {
-        setView("library");
+        switchView("library");
       } else {
         loadMediaView({ force: true });
       }
@@ -456,6 +456,11 @@
       taskbar.setMinimizedEdits(state.minimizedEdits);
     },
     onCaptureToast: showCaptureToast,
+    onLibraryPhotoAdded: function () {
+      // The capture is now a Library photo: drop cached Library views so it shows immediately.
+      markMediaCacheDirty();
+      if (state.view === "library") loadMediaView({ force: true });
+    },
     onEditSubmitted: function (job) { jobsMgr.onJobCreated(job); },
     onOverflowDraft: function (snap) { jobsMgr.addDraft(snap); },
     onClearDraft: function (mediaId) { jobsMgr.removeDraft(mediaId); },
@@ -1593,6 +1598,32 @@
     }).catch(function () {});
   }
 
+  // v1.2.1.2: a captured frame linked to a live Library photo opens as that full photo
+  // (edit/download/collections); legacy frames open in the frame photo viewer.
+  function openCapturedFrame(frames, idx) {
+    var fr = frames[idx] || {};
+    var legacy = function () {
+      quickLook.openPhoto(frames.map(function (f) {
+        return {
+          url: f.url || f.image_url,
+          download_url: f.download_url,
+          title: f.media_title || "프레임",
+          at_sec: f.at_sec,
+          id: f.id,
+          media_id: f.media_id,
+        };
+      }), idx);
+    };
+    if (!fr.library_media_id) {
+      legacy();
+      return;
+    }
+    window.VP_API.getMedia(fr.library_media_id).then(function (m) {
+      if (m && !m.deleted_at && quickLook.openVaultPhoto) quickLook.openVaultPhoto(m);
+      else legacy();
+    }).catch(legacy);
+  }
+
   function openFramesCollection() {
     state.activeCollection = "__frames__";
     filterBar.hidden = true;
@@ -1609,11 +1640,7 @@
       viewCount.textContent = state.frames.length + "장";
       collectionsEmpty.hidden = state.frames.length > 0;
       window.VP_VIEWS.renderFramesGallery(framesGalleryGrid, state.frames, {
-        onOpenFrame: function (frames, idx) {
-          quickLook.openPhoto(frames.map(function (f) {
-            return { url: f.url || f.image_url, title: f.media_title || "프레임", at_sec: f.at_sec, id: f.id, media_id: f.media_id };
-          }), idx);
-        },
+        onOpenFrame: openCapturedFrame,
       });
     }).catch(function () {});
   }

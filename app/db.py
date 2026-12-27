@@ -268,6 +268,18 @@ CREATE TABLE IF NOT EXISTS media_embeddings (
 CREATE INDEX IF NOT EXISTS idx_media_embeddings_owner
     ON media_embeddings(owner_user_id);
 
+-- v1.2.1.2: cached local thumbnail fingerprints for "similar videos" (no ml-svc needed).
+CREATE TABLE IF NOT EXISTS media_visual_features (
+    media_id TEXT PRIMARY KEY REFERENCES media_items(id) ON DELETE CASCADE,
+    owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    model TEXT NOT NULL,
+    thumb_asset_id TEXT NOT NULL,
+    vector BLOB NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_media_visual_features_owner
+    ON media_visual_features(owner_id);
+
 """
 
 
@@ -479,6 +491,10 @@ def _ensure_source_sha256_unique_index(con: sqlite3.Connection) -> None:
 
 def _migrate_schema(con: sqlite3.Connection) -> None:
     """Apply non-destructive idempotent migrations for pre-v0.2.0 databases."""
+    # v1.2.1.2: captured frames link to the Library photo created from them.
+    frame_cols = {str(r["name"]) for r in con.execute("PRAGMA table_info(video_frames)").fetchall()}
+    if frame_cols and "library_media_id" not in frame_cols:
+        con.execute("ALTER TABLE video_frames ADD COLUMN library_media_id TEXT")
     # v1.1.0: saved baseline per Studio project + project link per export job.
     proj_cols = {str(r["name"]) for r in con.execute("PRAGMA table_info(studio_projects)").fetchall()}
     if proj_cols and "saved_snapshot_json" not in proj_cols:

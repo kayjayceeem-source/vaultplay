@@ -35,6 +35,8 @@ from .crypto import (
 from .db import db_conn
 from .ingest import asset_path, av1_input_decoder_args
 from .naming import build_content_disposition
+from .quotas import serialized_quota_write
+from .routes_media import _serialize_media
 from .routes_media import NO_STORE_HEADERS
 
 router = APIRouter(tags=["extras"])
@@ -118,7 +120,49 @@ def _serialize_frame(row: Any) -> dict[str, Any]:
         "created_at": str(row["created_at"]),
         "image_url": f"/api/videos/{mid}/frames/{fid}/image",
         "download_url": f"/api/videos/{mid}/frames/{fid}/image?download=1",
+        "library_media_id": _linked_library_id(row),
     }
+
+
+def _format_mmss(sec: float) -> str:
+    total = max(0, int(sec))
+    hours, rem = divmod(total, 3600)
+    minutes, seconds = divmod(rem, 60)
+    if hours:
+        return f"{hours}:{minutes:02d}:{seconds:02d}"
+    return f"{minutes}:{seconds:02d}"
+
+
+def _make_library_thumb(png_path: Path, tmp_root: Path) -> Path | None:
+    """JPEG thumbnail for the Library card; None if thumbnailing fails (card falls back)."""
+    from .photo_edit import probe_and_thumb_photo
+
+    thumb_tmp = tmp_root / "library_thumb.jpg"
+    try:
+        probe_and_thumb_photo(png_path, thumb_tmp)
+    except Exception:
+        return None
+    if thumb_tmp.exists() and thumb_tmp.stat().st_size > 0:
+        return thumb_tmp
+    return None
+
+
+def _unlink_all(paths: list[Path]) -> None:
+    for path in paths:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _linked_library_id(row: Any) -> str | None:
+    """Library photo id for a captured frame, or None for legacy/trashed/deleted links."""
+    keys = row.keys()
+    if "library_media_id" not in keys or not row["library_media_id"]:
+        return None
+    if "library_alive" in keys and not row["library_alive"]:
+        return None
+    return str(row["library_media_id"])
 
 
 # ==================== Encrypted Video Comments ====================
@@ -279,6 +323,14 @@ def delete_comment(
     return {"ok": True, "id": comment_id}
 
 
+# Frame rows joined with their linked Library photo so a trashed/deleted photo link is hidden.
+_FRAMES_WITH_LIBRARY_SQL = (
+    "SELECT vf.*, (lm.id IS NOT NULL AND lm.deleted_at IS NULL) AS library_alive "
+    "FROM video_frames vf "
+    "LEFT JOIN media_items lm ON lm.id = vf.library_media_id AND lm.owner_id = vf.owner_id "
+)
+
+
 # ==================== Encrypted Frame Extraction & Contact Sheet ====================
 
 
@@ -294,8 +346,8 @@ def list_frames(
     with db_conn(db_path) as con:
         _require_owned_media(con, media_id, user.id)
         rows = con.execute(
-            "SELECT * FROM video_frames WHERE media_id = ? AND owner_id = ? "
-            "ORDER BY created_at DESC, id DESC",
+            _FRAMES_WITH_LIBRARY_SQL + "WHERE vf.media_id = ? AND vf.owner_id = ? "
+            "ORDER BY vf.created_at DESC, vf.id DESC",
             (media_id, user.id),
         ).fetchall()
     response.headers.update(NO_STORE_HEADERS)
@@ -325,6 +377,8 @@ def extract_single_frame(
     frame_id = uuid.uuid4().hex
     frame_aid = f"frm_{uuid.uuid4().hex}"
     frame_dst = asset_path(settings.vault_dir, frame_aid)
+    written_assets: list[Path] = []
+    lib_thumb_id = ""
 
     # L1: at most 2 frame/contact-sheet/poster extractions run at once.
     FRAME_EXTRACT_SLOTS.acquire()
@@ -362,11 +416,29 @@ def extract_single_frame(
 
         w, h = _png_dimensions(out_png)
         encrypt_file(out_png, frame_dst, master_key, user.id, frame_aid)
+        written_assets.append(frame_dst)
+
+        # v1.2.1.2: also keep the capture as a real Library photo (own encrypted copy,
+        # so deleting the frame record or the source video never breaks the photo).
+        library_media_id = uuid.uuid4().hex
+        lib_asset_id = f"vid_{uuid.uuid4().hex}"
+        lib_dst = asset_path(settings.vault_dir, lib_asset_id)
+        written_assets.append(lib_dst)
+        encrypt_file(out_png, lib_dst, master_key, user.id, lib_asset_id)
+        out_png_size = out_png.stat().st_size
+        lib_size = out_png_size
+        thumb_tmp = _make_library_thumb(out_png, tmp_root)
+        if thumb_tmp is not None:
+            lib_thumb_id = f"thb_{uuid.uuid4().hex}"
+            lib_thumb_dst = asset_path(settings.vault_dir, lib_thumb_id)
+            written_assets.append(lib_thumb_dst)
+            encrypt_file(thumb_tmp, lib_thumb_dst, master_key, user.id, lib_thumb_id)
+            lib_size += thumb_tmp.stat().st_size
     except HTTPException:
-        frame_dst.unlink(missing_ok=True)
+        _unlink_all(written_assets)
         raise
     except Exception as exc:
-        frame_dst.unlink(missing_ok=True)
+        _unlink_all(written_assets)
         raise HTTPException(status_code=500, detail="프레임 암호화에 실패했습니다.") from exc
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
@@ -374,16 +446,44 @@ def extract_single_frame(
 
     now = utc_now_iso()
     ts_list = [round(seek, 2)]
-    with db_conn(settings.db_path) as con:
-        con.execute(
-            "INSERT INTO video_frames "
-            "(id, media_id, owner_id, kind, at_sec, frame_count, width, height, asset_id, timestamps_json, created_at) "
-            "VALUES (?, ?, ?, 'frame', ?, 1, ?, ?, ?, ?, ?)",
-            (frame_id, media_id, user.id, round(seek, 2), w, h, frame_aid, json.dumps(ts_list), now),
-        )
-        row = con.execute("SELECT * FROM video_frames WHERE id = ?", (frame_id,)).fetchone()
+    stamp = _format_mmss(seek)
+    source_title = str(media["title"] or "영상")
+    try:
+        # Quota check + both INSERTs are serialized per user (lock + BEGIN IMMEDIATE).
+        with serialized_quota_write(settings.db_path, user.id, lib_size) as con:
+            _require_owned_media(con, media_id, user.id)
+            con.execute(
+                "INSERT INTO media_items "
+                "(id, owner_id, title, channel, description, duration_sec, width, height, "
+                " fps, codec, mime_type, plain_size, video_asset_id, thumb_asset_id, "
+                " preview_asset_id, source_name, source_sha256, parent_media_id, deleted_at, "
+                " favorite, created_at, ingested_at, preview_summary) "
+                "VALUES (?, ?, ?, '프레임 캡처', '', 0.0, ?, ?, 0.0, 'png', 'image/png', ?, ?, ?, '', ?, NULL, NULL, NULL, 0, ?, ?, 0)",
+                (
+                    library_media_id, user.id, f"{source_title} · {stamp}",
+                    w, h, out_png_size, lib_asset_id, lib_thumb_id,
+                    f"frame-{media_id[:8]}-{stamp.replace(':', '-')}.png", now, now,
+                ),
+            )
+            con.execute(
+                "INSERT INTO video_frames "
+                "(id, media_id, owner_id, kind, at_sec, frame_count, width, height, asset_id, timestamps_json, created_at, library_media_id) "
+                "VALUES (?, ?, ?, 'frame', ?, 1, ?, ?, ?, ?, ?, ?)",
+                (frame_id, media_id, user.id, round(seek, 2), w, h, frame_aid, json.dumps(ts_list), now, library_media_id),
+            )
+            row = con.execute("SELECT * FROM video_frames WHERE id = ?", (frame_id,)).fetchone()
+            lib_row = con.execute(
+                "SELECT m.*, NULL AS position_sec, NULL AS progress_updated_at FROM media_items m WHERE m.id = ?",
+                (library_media_id,),
+            ).fetchone()
+    except BaseException:
+        _unlink_all(written_assets)
+        raise
+    result = _serialize_frame(row)
+    result["library_media_id"] = library_media_id
+    result["media_item"] = _serialize_media(lib_row, [], [])
     response.headers.update(NO_STORE_HEADERS)
-    return _serialize_frame(row)
+    return result
 
 
 @router.post("/api/videos/{media_id}/frames/contact-sheet", status_code=201)
@@ -545,8 +645,10 @@ def list_all_frames(
     db_path: Path = request.app.state.settings.db_path
     with db_conn(db_path) as con:
         rows = con.execute(
-            "SELECT vf.*, m.title AS media_title, m.deleted_at AS media_deleted_at "
+            "SELECT vf.*, m.title AS media_title, m.deleted_at AS media_deleted_at, "
+            "(lm.id IS NOT NULL AND lm.deleted_at IS NULL) AS library_alive "
             "FROM video_frames vf JOIN media_items m ON m.id = vf.media_id "
+            "LEFT JOIN media_items lm ON lm.id = vf.library_media_id AND lm.owner_id = vf.owner_id "
             "WHERE vf.owner_id = ? AND m.owner_id = ? AND m.deleted_at IS NULL "
             "ORDER BY vf.created_at DESC, vf.id DESC",
             (user.id, user.id),

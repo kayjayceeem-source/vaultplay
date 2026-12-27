@@ -5322,3 +5322,28 @@ html[data-theme="dark"] .dl-fmt-badge.is-audio { color: #fbbf24; }
   right: 8px;
   display: flex;
 }
+
+/* ===== KeepPlay v1.2.1.2: collapsed sidebar icons share one center axis =====
+   Collapsed labels/dots were only width:0 + opacity:0, so they stayed flex items and
+   the 11px flex gap before each hidden item pushed the palette icon left.
+   display:none removes them (and their gaps) from layout entirely. Desktop only:
+   the mobile drawer always shows labels. */
+@media (min-width: 861px) {
+  .app-shell.sidebar-collapsed .sidebar .nav-label,
+  .app-shell.sidebar-collapsed .sidebar .accent-dot,
+  html.sidebar-collapsed-init .sidebar .nav-label,
+  html.sidebar-collapsed-init .sidebar .accent-dot {
+    display: none;
+  }
+  .app-shell.sidebar-collapsed .sidebar .nav-item,
+  html.sidebar-collapsed-init .sidebar .nav-item {
+    justify-content: center;
+    gap: 0;
+    padding-left: 0;
+    padding-right: 0;
+  }
+  .app-shell.sidebar-collapsed .sidebar .nav-item > svg,
+  html.sidebar-collapsed-init .sidebar .nav-item > svg {
+    margin: 0;
+  }
+}

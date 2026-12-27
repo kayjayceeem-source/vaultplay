@@ -147,13 +147,8 @@
       </nav>
 
       <!-- Stage Manager Sidebar Taskbar (Option C Mini-Window Tiles + Single-Slot Upload Tile) -->
-      <!-- v0.2.6: collections listed like folders; each is a drop target for files/folders. -->
-      <section id="sidebarCollections" class="sidebar-collections" aria-label="컬렉션 목록" hidden>
-        <div class="sidebar-collections-head">
-          <span class="sidebar-collections-label">컬렉션</span>
-        </div>
-        <div id="sidebarCollectionsList" class="sidebar-collections-list" role="list"></div>
-      </section>
+      <!-- v1.2.1.2: the separate sidebar collections list was removed; collections open via the 컬렉션 tab,
+           leaving the space below the nav for the taskbar. -->
 
       <section id="sidebarTaskbar" class="sidebar-taskbar" aria-label="작업 표시줄" hidden>
         <div class="sidebar-taskbar-head">
@@ -211,7 +206,7 @@
           <span class="nav-label">로그아웃</span>
         </button>
         <div class="sidebar-version-row">
-          <button id="sidebarVersionBtn" type="button" class="sidebar-version-pill" title="패치노트 보기">v1.2.1.1</button>
+          <button id="sidebarVersionBtn" type="button" class="sidebar-version-pill" title="패치노트 보기">v1.2.1.2</button>
         </div>
       </div>
       <div id="sidebarResizeHandle" class="sidebar-resize-handle" role="separator" aria-orientation="vertical" aria-label="사이드바 너비 조절" title="드래그하여 너비 조절 (더블클릭 초기화)"></div>

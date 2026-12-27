@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import secrets
 import sqlite3
+import struct
 from pathlib import Path
 from typing import Optional
 
@@ -18,6 +19,7 @@ from .db import db_conn
 from .ingest import asset_path
 from .preview_hd import preview_cache_paths, resolve_preview_variant
 from .proxy import proxy_asset_id
+from .visual_features import cosine as cosine_similarity, load_visual_features
 from .thumb_cache import ThumbLRUCache, detect_image_mime, maybe_transcode_webp
 from .naming import MAX_NAME_LEN, build_content_disposition, sanitize_export_filename, validate_display_name
 from .zipstream import sanitize_zip_filename
@@ -619,6 +621,60 @@ def _title_tokens(text: str) -> set[str]:
     }
 
 
+_GENERIC_CHANNELS = {"", "직접 업로드", "direct upload", "metube", "프레임 캡처", "업로드"}
+
+
+def _load_clip_vectors(con: sqlite3.Connection, owner_id: int) -> dict[str, tuple[float, ...]]:
+    """Optional ml-svc embeddings for one owner, keyed by media id (same model only)."""
+    rows = con.execute(
+        "SELECT e.media_id, e.model, e.dim, e.vector FROM media_embeddings e "
+        "JOIN media_items m ON m.id = e.media_id "
+        "WHERE e.owner_user_id = ? AND m.owner_id = ? AND m.deleted_at IS NULL",
+        (owner_id, owner_id),
+    ).fetchall()
+    out: dict[str, tuple[float, ...]] = {}
+    models: dict[str, str] = {}
+    for r in rows:
+        blob = bytes(r["vector"] or b"")
+        dim = int(r["dim"] or 0)
+        if dim <= 0 or len(blob) != dim * 4:
+            continue
+        out[str(r["media_id"])] = struct.unpack(f"<{dim}f", blob)
+        models[str(r["media_id"])] = str(r["model"])
+    return out
+
+
+def _similar_score(
+    *,
+    visual: float | None,
+    clip: float | None,
+    same_channel: bool,
+    shared_tags: int,
+    shared_title_tokens: int,
+    same_kind: bool,
+    aspect_diff: float | None,
+    duration_ratio: float | None,
+) -> float:
+    """Content signals (visual, channel, tags, title) dominate; format signals only break ties."""
+    score = 0.0
+    if clip is not None:
+        score += 6.0 * max(0.0, clip)
+    if visual is not None:
+        # Local thumbnail fingerprint; slightly lower weight when a CLIP score exists.
+        score += (4.0 if clip is not None else 6.0) * max(0.0, visual)
+    if same_channel:
+        score += 1.6
+    score += min(3, shared_tags) * 4.0
+    score += min(3, shared_title_tokens) * 2.0
+    if same_kind:
+        score += 0.25
+    if aspect_diff is not None and aspect_diff <= 0.15:
+        score += 0.15
+    if duration_ratio is not None and duration_ratio >= 0.5:
+        score += 0.15 * duration_ratio
+    return score
+
+
 @router.get("/media/{media_id}/similar")
 @router.get("/v1/media/{media_id}/similar")
 def list_similar_media(
@@ -628,17 +684,15 @@ def list_similar_media(
     limit: int = Query(default=12, ge=1, le=40),
     user: AuthenticatedUser = Depends(require_user),
 ) -> dict:
-    """v1.2.1: Fast 100% local similar media finder for QuickView.
+    """Similar media finder for QuickView (v1.2.1.2: visual + content first).
 
-    Strictly scoped to the authenticated user's non-trashed media (excluding media_id).
-    Uses local visual/CLIP embeddings when available, plus shared tags, title tokens,
-    media kind, aspect ratio, and duration similarity (zero external network calls).
+    Strictly scoped to the authenticated user's non-trashed media (excluding media_id)
+    and searches the whole library, not a recent-items window. Ranking combines:
+    optional ml-svc CLIP embeddings, local thumbnail fingerprints (always available),
+    same channel, shared tags, shared title words; kind/aspect/duration are tie-breakers.
     """
-    import math
-    import struct
-
-    db_path: Path = request.app.state.settings.db_path
-    with db_conn(db_path) as con:
+    settings = request.app.state.settings
+    with db_conn(settings.db_path) as con:
         cur = con.execute(
             "SELECT * FROM media_items WHERE id = ? AND owner_id = ? AND deleted_at IS NULL",
             (media_id, user.id),
@@ -646,94 +700,92 @@ def list_similar_media(
         if cur is None:
             raise HTTPException(status_code=404, detail="미디어를 찾을 수 없습니다.")
 
-        cur_tags = set(_load_tags_map(con, [media_id]).get(media_id, []))
-        cur_tokens = _title_tokens(f"{cur['title'] or ''} {cur['channel'] or ''}")
-        cur_mime = str(cur["mime_type"] or "")
-        cur_kind = "photo" if cur_mime.startswith("image/") else ("audio" if cur_mime.startswith("audio/") else "video")
-        cur_w = int(cur["width"] or 0)
-        cur_h = int(cur["height"] or 0)
-        cur_ar = (cur_w / cur_h) if (cur_w > 0 and cur_h > 0) else 0.0
-        cur_dur = float(cur["duration_sec"] or 0.0)
-
-        # Optional local embedding cosine similarity (100% local SQLite)
-        emb_scores: dict[str, float] = {}
-        try:
-            src_emb_row = con.execute(
-                "SELECT embedding FROM media_embeddings WHERE media_id = ? AND owner_user_id = ?",
-                (media_id, user.id),
-            ).fetchone()
-            if src_emb_row and src_emb_row["embedding"]:
-                raw_src = bytes(src_emb_row["embedding"])
-                dim = len(raw_src) // 4
-                if dim > 0 and len(raw_src) == dim * 4:
-                    src_vec = struct.unpack(f"<{dim}f", raw_src)
-                    src_norm = math.sqrt(sum(v * v for v in src_vec)) or 1.0
-                    other_embs = con.execute(
-                        "SELECT media_id, embedding FROM media_embeddings "
-                        "WHERE owner_user_id = ? AND media_id != ? LIMIT 1500",
-                        (user.id, media_id),
-                    ).fetchall()
-                    for er in other_embs:
-                        rb = bytes(er["embedding"])
-                        if len(rb) != dim * 4:
-                            continue
-                        ov = struct.unpack(f"<{dim}f", rb)
-                        onorm = math.sqrt(sum(v * v for v in ov)) or 1.0
-                        cos = sum(a * b for a, b in zip(src_vec, ov)) / (src_norm * onorm)
-                        if cos > 0.0:
-                            emb_scores[str(er["media_id"])] = cos
-        except Exception:
-            pass
-
         cand_rows = con.execute(
             "SELECT m.*, mp.title AS parent_title, wp.position_sec, wp.updated_at AS progress_updated_at "
             "FROM media_items m "
             "LEFT JOIN watch_progress wp ON wp.media_id = m.id AND wp.user_id = ? "
             "LEFT JOIN media_items mp ON mp.id = m.parent_media_id "
             "WHERE m.owner_id = ? AND m.deleted_at IS NULL AND m.id != ? "
-            "ORDER BY m.ingested_at DESC LIMIT 800",
+            "ORDER BY m.ingested_at DESC",
             (user.id, user.id, media_id),
         ).fetchall()
-        cand_ids = [str(r["id"]) for r in cand_rows]
-        tags_map = _load_tags_map(con, cand_ids)
+        all_ids = [media_id] + [str(r["id"]) for r in cand_rows]
+        tags_map = _load_tags_map(con, all_ids)
+        try:
+            clip_vecs = _load_clip_vectors(con, user.id)
+        except sqlite3.Error:
+            clip_vecs = {}
 
-        scored: list[tuple[float, sqlite3.Row]] = []
-        for r in cand_rows:
-            cid = str(r["id"])
-            score = emb_scores.get(cid, 0.0) * 10.0
-            r_tags = set(tags_map.get(cid, []))
-            if cur_tags and r_tags:
-                score += len(cur_tags & r_tags) * 3.0
-            r_tokens = _title_tokens(f"{r['title'] or ''} {r['channel'] or ''}")
-            if cur_tokens and r_tokens:
-                score += min(4, len(cur_tokens & r_tokens)) * 1.5
-            rmime = str(r["mime_type"] or "")
-            rkind = "photo" if rmime.startswith("image/") else ("audio" if rmime.startswith("audio/") else "video")
-            if rkind == cur_kind:
-                score += 2.0
-            rw, rh = int(r["width"] or 0), int(r["height"] or 0)
-            if cur_ar > 0 and rw > 0 and rh > 0:
-                rar = rw / rh
-                diff = abs(rar - cur_ar) / max(cur_ar, 0.1)
-                if diff <= 0.15:
-                    score += 1.5
-                elif diff <= 0.35:
-                    score += 0.6
-            rdur = float(r["duration_sec"] or 0.0)
-            if cur_dur > 0 and rdur > 0:
-                ratio = min(cur_dur, rdur) / max(cur_dur, rdur)
-                if ratio >= 0.5:
-                    score += 1.0 * ratio
-            scored.append((score, r))
+    master_key = getattr(request.app.state, "master_key", None)
+    visual_vecs: dict[str, tuple[float, ...]] = {}
+    if master_key is not None:
+        try:
+            visual_vecs = load_visual_features(
+                settings.db_path, settings.vault_dir, master_key, user.id, [cur, *cand_rows]
+            )
+        except Exception:
+            visual_vecs = {}
 
-        scored.sort(key=lambda pair: (pair[0], str(pair[1]["ingested_at"])), reverse=True)
-        top_rows = [r for _s, r in scored[:limit]]
-        top_ids = [str(r["id"]) for r in top_rows]
+    cur_tags = {t.lower() for t in tags_map.get(media_id, [])}
+    cur_tokens = _title_tokens(str(cur["title"] or ""))
+    cur_channel = str(cur["channel"] or "").strip().lower()
+    cur_mime = str(cur["mime_type"] or "")
+    cur_kind = "photo" if cur_mime.startswith("image/") else ("audio" if cur_mime.startswith("audio/") else "video")
+    cur_w, cur_h = int(cur["width"] or 0), int(cur["height"] or 0)
+    cur_ar = (cur_w / cur_h) if (cur_w > 0 and cur_h > 0) else 0.0
+    cur_dur = float(cur["duration_sec"] or 0.0)
+    src_visual = visual_vecs.get(media_id)
+    src_clip = clip_vecs.get(media_id)
+
+    scored: list[tuple[float, sqlite3.Row]] = []
+    for r in cand_rows:
+        cid = str(r["id"])
+        visual = None
+        if src_visual is not None and cid in visual_vecs:
+            visual = cosine_similarity(src_visual, visual_vecs[cid])
+        clip = None
+        cand_clip = clip_vecs.get(cid)
+        if src_clip is not None and cand_clip is not None and len(cand_clip) == len(src_clip):
+            clip = cosine_similarity(src_clip, cand_clip)
+
+        r_channel = str(r["channel"] or "").strip().lower()
+        same_channel = r_channel == cur_channel and cur_channel not in _GENERIC_CHANNELS
+        shared_tags = len(cur_tags & {t.lower() for t in tags_map.get(cid, [])})
+        shared_tokens = len(cur_tokens & _title_tokens(str(r["title"] or "")))
+
+        rmime = str(r["mime_type"] or "")
+        rkind = "photo" if rmime.startswith("image/") else ("audio" if rmime.startswith("audio/") else "video")
+        rw, rh = int(r["width"] or 0), int(r["height"] or 0)
+        aspect_diff = None
+        if cur_ar > 0 and rw > 0 and rh > 0:
+            rar = rw / rh
+            aspect_diff = abs(rar - cur_ar) / max(cur_ar, 0.1)
+        rdur = float(r["duration_sec"] or 0.0)
+        duration_ratio = None
+        if cur_dur > 0 and rdur > 0:
+            duration_ratio = min(cur_dur, rdur) / max(cur_dur, rdur)
+
+        score = _similar_score(
+            visual=visual,
+            clip=clip,
+            same_channel=same_channel,
+            shared_tags=shared_tags,
+            shared_title_tokens=shared_tokens,
+            same_kind=(rkind == cur_kind),
+            aspect_diff=aspect_diff,
+            duration_ratio=duration_ratio,
+        )
+        scored.append((score, r))
+
+    scored.sort(key=lambda pair: (pair[0], str(pair[1]["ingested_at"])), reverse=True)
+    top_rows = [r for _s, r in scored[:limit]]
+    top_ids = [str(r["id"]) for r in top_rows]
+    with db_conn(settings.db_path) as con:
         col_map = _load_collections_map(con, top_ids)
-        items = [
-            _serialize_media(r, tags_map.get(str(r["id"]), []), col_map.get(str(r["id"]), []))
-            for r in top_rows
-        ]
+    items = [
+        _serialize_media(r, tags_map.get(str(r["id"]), []), col_map.get(str(r["id"]), []))
+        for r in top_rows
+    ]
 
     response.headers.update(NO_STORE_HEADERS)
     return {"items": items, "total": len(items)}
