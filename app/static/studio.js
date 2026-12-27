@@ -3,7 +3,7 @@
   "use strict";
 
   var MAX_UNDO = 40;
-  var SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
+  var SPEEDS = [0.2, 0.5, 0.75, 1, 1.25, 1.5, 2, 4];
 
   var containerEl = null;
   var hooks = null;
@@ -27,6 +27,408 @@
   var saveSeq = 0; // invalidates debounced saves scheduled before a project switch
   var projectsOpen = false;
   var pendingSnapshot = null; // export snapshot requested from the 작업 tab before mount
+  var pxPerSec = 36; // NLE timeline zoom scale (14..120 px/sec)
+  var activePopKind = null; // null | "speed" | "subtitle" | "add" | "project"
+  var nleRefs = { playheadEl: null, timecodeEl: null, subtitleEl: null, stageFrame: null, scrollEl: null, playBtn: null, rulerEl: null };
+  var deck = null; // Persistent double-buffered A/B <video> + synced <audio> deck (zero flicker!)
+  var rafId = 0;
+
+  function ensureDeck() {
+    if (deck) return deck;
+    function mkVid(id) {
+      var v = document.createElement("video");
+      v.id = id;
+      v.className = "st-preview-video";
+      v.playsInline = true;
+      v.preload = "auto";
+      return v;
+    }
+    var a = mkVid("stPreviewVideoA");
+    var b = mkVid("stPreviewVideoB");
+    a.classList.add("is-active");
+    var bgm = document.createElement("audio");
+    bgm.id = "stPreviewBgm";
+    bgm.preload = "auto";
+    deck = {
+      slotA: a,
+      slotB: b,
+      active: "A",
+      mediaId: { A: "", B: "" },
+      src: { A: "", B: "" },
+      bgm: bgm,
+      bgmSrc: "",
+      currentClipUid: null,
+      swapping: false,
+    };
+    return deck;
+  }
+
+  function activeVideoEl() {
+    var d = ensureDeck();
+    return d.active === "A" ? d.slotA : d.slotB;
+  }
+
+  function standbyVideoEl() {
+    var d = ensureDeck();
+    return d.active === "A" ? d.slotB : d.slotA;
+  }
+
+  function fmtTimecode(sec) {
+    var s = Math.max(0, Number(sec) || 0);
+    var m = Math.floor(s / 60);
+    var rem = s - m * 60;
+    var whole = Math.floor(rem);
+    var tenths = Math.floor((rem - whole) * 10);
+    return (m < 10 ? "0" + m : String(m)) + ":" + (whole < 10 ? "0" + whole : String(whole)) + "." + tenths;
+  }
+
+  // Compute flush magnetic timeline layout for all video clips
+  function computeTimelineLayout() {
+    var items = [];
+    var cursor = 0;
+    for (var i = 0; i < project.clips.length; i++) {
+      var c = project.clips[i];
+      var dur = clipDuration(c);
+      var overlap = 0;
+      if (i > 0) {
+        var prev = project.clips[i - 1];
+        if (prev.transition && prev.transition !== "cut") {
+          overlap = Math.min(Number(prev.transition_duration) || 0.6, clipDuration(prev) / 2, dur / 2);
+        }
+      }
+      var start = Math.max(0, cursor - overlap);
+      var end = start + dur;
+      items.push({ clip: c, idx: i, start: start, end: end, dur: dur, overlap: overlap });
+      cursor = end;
+    }
+    return { items: items, total: cursor };
+  }
+
+  function clipAtTimelineTime(t) {
+    var lay = computeTimelineLayout();
+    if (!lay.items.length) return null;
+    var clamped = Math.max(0, Math.min(lay.total, Number(t) || 0));
+    var chosen = lay.items[lay.items.length - 1];
+    for (var i = 0; i < lay.items.length; i++) {
+      if (clamped < lay.items[i].end - 0.001 || i === lay.items.length - 1) {
+        chosen = lay.items[i];
+        break;
+      }
+    }
+    var localEff = Math.max(0, Math.min(chosen.dur, clamped - chosen.start));
+    var srcSec = chosen.clip.is_photo ? 0 : effectiveToSourceTime(chosen.clip, localEff);
+    return { item: chosen, clip: chosen.clip, idx: chosen.idx, localEff: localEff, srcSec: srcSec, total: lay.total };
+  }
+
+  function applySubtitleLive(clip) {
+    if (!nleRefs.subtitleEl) return;
+    var el = nleRefs.subtitleEl;
+    var sub = clip && clip.subtitle;
+    var txt = sub && sub.text ? sub.text.trim() : "";
+    if (!txt) {
+      el.hidden = true;
+      el.textContent = "";
+      return;
+    }
+    el.hidden = false;
+    el.textContent = txt;
+    el.className = "st-subtitle-preview pos-" + (sub.position || "bottom") + " sz-" + (sub.size || "medium");
+  }
+
+  function computeFadeOpacity(hit) {
+    if (!hit || !hit.clip) return 1;
+    var lay = computeTimelineLayout();
+    var idx = hit.idx;
+    var local = hit.localEff;
+    var dur = hit.item.dur;
+    var op = 1;
+    // Outgoing fade on clip idx -> idx+1
+    if (idx < lay.items.length - 1) {
+      var tr = hit.clip.transition;
+      if (tr && tr !== "cut") {
+        var td = Math.min(Number(hit.clip.transition_duration) || 0.6, dur / 2, lay.items[idx + 1].dur / 2);
+        if (td > 0.05 && dur - local < td) {
+          op = Math.min(op, Math.max(0.08, (dur - local) / td));
+        }
+      }
+    }
+    // Incoming fade from clip idx-1 -> idx
+    if (idx > 0) {
+      var prev = lay.items[idx - 1].clip;
+      if (prev.transition && prev.transition !== "cut") {
+        var ptd = Math.min(Number(prev.transition_duration) || 0.6, lay.items[idx - 1].dur / 2, dur / 2);
+        if (ptd > 0.05 && local < ptd) {
+          op = Math.min(op, Math.max(0.08, local / ptd));
+        }
+      }
+    }
+    return op;
+  }
+
+  function preloadStandbyForIndex(idx) {
+    var d = ensureDeck();
+    var nextClip = project.clips[idx + 1];
+    if (!nextClip || nextClip.is_photo) return;
+    var sbKey = d.active === "A" ? "B" : "A";
+    var sbEl = sbKey === "A" ? d.slotA : d.slotB;
+    if (d.mediaId[sbKey] !== nextClip.media_id) {
+      d.mediaId[sbKey] = nextClip.media_id;
+      d.src[sbKey] = nextClip.stream_url;
+      sbEl.src = nextClip.stream_url;
+      sbEl.muted = true;
+      sbEl.preload = "auto";
+      sbEl.addEventListener("loadedmetadata", function onSbMeta() {
+        sbEl.removeEventListener("loadedmetadata", onSbMeta);
+        try { sbEl.currentTime = Number(nextClip.in_sec) || 0; } catch (_e) {}
+      });
+    } else if (sbEl.readyState >= 1) {
+      var target = Number(nextClip.in_sec) || 0;
+      if (Math.abs((sbEl.currentTime || 0) - target) > 0.15) {
+        try { sbEl.currentTime = target; } catch (_e) {}
+      }
+    }
+  }
+
+  function syncBgmToTimeline(t, playing) {
+    var d = ensureDeck();
+    if (!project.audioClips.length) {
+      if (!d.bgm.paused) d.bgm.pause();
+      return;
+    }
+    // Find which audio clip covers timeline time t
+    var acc = 0;
+    var found = null;
+    for (var i = 0; i < project.audioClips.length; i++) {
+      var a = project.audioClips[i];
+      var ad = audioClipDuration(a);
+      if (t >= acc && t < acc + ad) {
+        found = { clip: a, local: t - acc };
+        break;
+      }
+      acc += ad;
+    }
+    if (!found) {
+      if (!d.bgm.paused) d.bgm.pause();
+      return;
+    }
+    var aClip = found.clip;
+    if (d.bgmSrc !== aClip.stream_url) {
+      d.bgmSrc = aClip.stream_url;
+      d.bgm.src = aClip.stream_url;
+    }
+    d.bgm.muted = !!aClip.muted;
+    var vol = Math.max(0, Math.min(1, Number(aClip.volume !== undefined ? aClip.volume : 0.8) * Number(project.bgmVolume !== undefined ? project.bgmVolume : 0.8)));
+    d.bgm.volume = vol;
+    var targetSrc = (Number(aClip.in_sec) || 0) + found.local;
+    if (Math.abs((d.bgm.currentTime || 0) - targetSrc) > 0.25 && d.bgm.readyState >= 1) {
+      try { d.bgm.currentTime = targetSrc; } catch (_e) {}
+    }
+    if (playing && d.bgm.paused) d.bgm.play().catch(function () {});
+    if (!playing && !d.bgm.paused) d.bgm.pause();
+  }
+
+  function updatePlayheadVisuals(t, total) {
+    if (nleRefs.playheadEl) {
+      nleRefs.playheadEl.style.left = (Math.max(0, t) * pxPerSec).toFixed(1) + "px";
+    }
+    if (nleRefs.timecodeEl) {
+      nleRefs.timecodeEl.textContent = fmtTimecode(t) + " / " + fmtTimecode(total);
+    }
+  }
+
+  function syncDeckToHit(hit, opts) {
+    opts = opts || {};
+    var d = ensureDeck();
+    if (!hit || !hit.clip) return;
+    var clip = hit.clip;
+    d.currentClipUid = clip.uid;
+    applySubtitleLive(clip);
+
+    if (clip.is_photo) {
+      if (!d.slotA.paused) d.slotA.pause();
+      if (!d.slotB.paused) d.slotB.pause();
+      return;
+    }
+
+    var actKey = d.active;
+    var sbKey = actKey === "A" ? "B" : "A";
+    var actEl = actKey === "A" ? d.slotA : d.slotB;
+    var sbEl = sbKey === "A" ? d.slotA : d.slotB;
+
+    var rate = Math.max(0.2, Math.min(4.0, Number(clip.speed) || 1.0));
+    var muted = !!clip.muted;
+    var vol = Math.max(0, Math.min(1, Number(clip.volume !== undefined ? clip.volume : 1.0)));
+
+    // 1. SAME-SOURCE EDIT / SEEK: NEVER reassign .src or call .load()!
+    if (d.mediaId[actKey] === clip.media_id) {
+      actEl.muted = muted;
+      actEl.volume = vol;
+      try { actEl.playbackRate = rate; } catch (_e) {}
+      actEl.style.opacity = String(computeFadeOpacity(hit));
+      if (opts.seek !== false) {
+        if (actEl.readyState >= 1) {
+          if (Math.abs((actEl.currentTime || 0) - hit.srcSec) > 0.04) {
+            try { actEl.currentTime = hit.srcSec; } catch (_e) {}
+          }
+        } else {
+          actEl.addEventListener("loadedmetadata", function onM() {
+            actEl.removeEventListener("loadedmetadata", onM);
+            try { actEl.currentTime = hit.srcSec; } catch (_e) {}
+          });
+        }
+      }
+      if (opts.play && actEl.paused) actEl.play().catch(function () {});
+      preloadStandbyForIndex(hit.idx);
+      return;
+    }
+
+    // 2. CROSS-CLIP SWAP: use preloaded standby buffer if ready, else load into standby while keeping active frame visible!
+    function finishSwap() {
+      d.active = sbKey;
+      sbEl.muted = muted;
+      sbEl.volume = vol;
+      try { sbEl.playbackRate = rate; } catch (_e) {}
+      sbEl.classList.add("is-active");
+      sbEl.style.opacity = String(computeFadeOpacity(hit));
+      actEl.classList.remove("is-active");
+      actEl.style.opacity = "0";
+      if (!actEl.paused) actEl.pause();
+      if (opts.play && sbEl.paused) sbEl.play().catch(function () {});
+      preloadStandbyForIndex(hit.idx);
+    }
+
+    if (d.mediaId[sbKey] === clip.media_id && sbEl.readyState >= 2) {
+      try { sbEl.currentTime = hit.srcSec; } catch (_e) {}
+      finishSwap();
+      return;
+    }
+
+    // Load into standby slot while keeping old frame visible underneath (zero black flash!)
+    d.mediaId[sbKey] = clip.media_id;
+    d.src[sbKey] = clip.stream_url;
+    sbEl.src = clip.stream_url;
+    sbEl.muted = true;
+    sbEl.preload = "auto";
+    var swapped = false;
+    function onReady() {
+      if (swapped) return;
+      swapped = true;
+      sbEl.removeEventListener("loadeddata", onReady);
+      sbEl.removeEventListener("canplay", onReady);
+      try { sbEl.currentTime = hit.srcSec; } catch (_e) {}
+      finishSwap();
+    }
+    sbEl.addEventListener("loadeddata", onReady);
+    sbEl.addEventListener("canplay", onReady);
+    // Fallback if first load (active slot has nothing yet)
+    if (!d.mediaId[actKey]) {
+      d.mediaId[actKey] = clip.media_id;
+      d.src[actKey] = clip.stream_url;
+      actEl.src = clip.stream_url;
+      actEl.muted = muted;
+      actEl.volume = vol;
+      try { actEl.playbackRate = rate; } catch (_e) {}
+      actEl.addEventListener("loadedmetadata", function onFirst() {
+        actEl.removeEventListener("loadedmetadata", onFirst);
+        try { actEl.currentTime = hit.srcSec; } catch (_e) {}
+        if (opts.play) actEl.play().catch(function () {});
+      });
+      preloadStandbyForIndex(hit.idx);
+    }
+  }
+
+  function seekTimeline(t, opts) {
+    opts = opts || {};
+    var lay = computeTimelineLayout();
+    var total = lay.total;
+    playheadSec = Math.max(0, Math.min(total, Number(t) || 0));
+    updatePlayheadVisuals(playheadSec, total);
+    var hit = clipAtTimelineTime(playheadSec);
+    if (hit) {
+      syncDeckToHit(hit, { seek: true, play: !!opts.play });
+      syncBgmToTimeline(playheadSec, !!opts.play);
+    }
+  }
+
+  function stopPlayback() {
+    isPlaying = false;
+    if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+    var d = ensureDeck();
+    if (!d.slotA.paused) d.slotA.pause();
+    if (!d.slotB.paused) d.slotB.pause();
+    if (!d.bgm.paused) d.bgm.pause();
+    if (nleRefs.playBtn) nleRefs.playBtn.textContent = "▶";
+  }
+
+  function startPlayback() {
+    var lay = computeTimelineLayout();
+    if (!lay.items.length || lay.total <= 0) return;
+    if (playheadSec >= lay.total - 0.05) playheadSec = 0;
+    isPlaying = true;
+    if (nleRefs.playBtn) nleRefs.playBtn.textContent = "❚❚";
+    var hit = clipAtTimelineTime(playheadSec);
+    if (!hit) { stopPlayback(); return; }
+    syncDeckToHit(hit, { seek: true, play: true });
+    syncBgmToTimeline(playheadSec, true);
+
+    var lastTick = performance.now();
+    function tick(now) {
+      if (!isPlaying) return;
+      var dt = Math.min(0.1, Math.max(0, (now - lastTick) / 1000));
+      lastTick = now;
+      var curLay = computeTimelineLayout();
+      if (!curLay.items.length) { stopPlayback(); return; }
+      var curHit = clipAtTimelineTime(playheadSec);
+      if (!curHit) { stopPlayback(); return; }
+
+      if (curHit.clip.is_photo) {
+        playheadSec += dt;
+      } else {
+        var v = activeVideoEl();
+        var segs = keptSegments(curHit.clip);
+        var lastEnd = segs.length ? segs[segs.length - 1].end : (curHit.clip.out_sec || curHit.clip.duration_sec || 1);
+        if (v && !v.paused && v.readyState >= 2) {
+          var hitCut = findCutAt(curHit.clip, v.currentTime);
+          if (hitCut) {
+            if (hitCut.end >= lastEnd - 0.03) {
+              playheadSec = curHit.item.end + 0.01;
+            } else {
+              v.currentTime = hitCut.end;
+              playheadSec = curHit.item.start + sourceToEffectiveTime(curHit.clip, hitCut.end);
+            }
+          } else if (v.currentTime >= lastEnd - 0.03 || v.ended) {
+            playheadSec = curHit.item.end + 0.01;
+          } else {
+            playheadSec = curHit.item.start + sourceToEffectiveTime(curHit.clip, v.currentTime);
+          }
+          v.style.opacity = String(computeFadeOpacity(curHit));
+        } else {
+          playheadSec += dt;
+        }
+      }
+
+      if (playheadSec >= curLay.total - 0.02) {
+        playheadSec = curLay.total;
+        updatePlayheadVisuals(playheadSec, curLay.total);
+        stopPlayback();
+        return;
+      }
+
+      var nextHit = clipAtTimelineTime(playheadSec);
+      if (nextHit && ensureDeck().currentClipUid !== nextHit.clip.uid) {
+        syncDeckToHit(nextHit, { seek: true, play: true });
+      }
+      updatePlayheadVisuals(playheadSec, curLay.total);
+      syncBgmToTimeline(playheadSec, true);
+      rafId = requestAnimationFrame(tick);
+    }
+    rafId = requestAnimationFrame(tick);
+  }
+
+  function togglePlayback() {
+    if (isPlaying) stopPlayback();
+    else startPlayback();
+  }
 
   function defaultProject() {
     return {
@@ -123,7 +525,7 @@
   function sourceToEffectiveTime(c, srcSec) {
     if (!c || c.is_photo) return 0;
     var segs = keptSegments(c);
-    var speed = Math.max(0.5, Number(c.speed) || 1);
+    var speed = Math.max(0.2, Number(c.speed) || 1);
     var acc = 0;
     for (var i = 0; i < segs.length; i++) {
       if (srcSec <= segs[i].start) break;
@@ -141,7 +543,7 @@
     if (!c || c.is_photo) return 0;
     var segs = keptSegments(c);
     if (!segs.length) return Number(c.in_sec) || 0;
-    var speed = Math.max(0.5, Number(c.speed) || 1);
+    var speed = Math.max(0.2, Number(c.speed) || 1);
     var rem = Math.max(0, effSec * speed);
     for (var i = 0; i < segs.length; i++) {
       var len = segs[i].end - segs[i].start;
@@ -211,7 +613,7 @@
     var raw = 0;
     for (var i = 0; i < segs.length; i++) raw += (segs[i].end - segs[i].start);
     raw = Math.max(0.05, raw);
-    return raw / Math.max(0.5, Number(c.speed) || 1);
+    return raw / Math.max(0.2, Number(c.speed) || 1);
   }
 
   function audioClipDuration(a) {
@@ -605,7 +1007,8 @@
   }
 
   function splitSelectedClip() {
-    var c = getSelectedVideoClip();
+    var hit = clipAtTimelineTime(playheadSec);
+    var c = (hit && hit.clip) ? hit.clip : getSelectedVideoClip();
     if (!c) return;
     var idx = project.clips.findIndex(function (x) { return x.uid === c.uid; });
     if (idx < 0) return;
@@ -618,6 +1021,7 @@
       var copyP = cloneProject(c);
       copyP.uid = "vc_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7);
       project.clips.splice(idx + 1, 0, copyP);
+      selected.track = "video";
       selected.uid = copyP.uid;
       persistDraft();
       render();
@@ -625,13 +1029,11 @@
       return;
     }
 
-    // Compute split point from current video preview time or midpoint
-    var vidEl = containerEl ? containerEl.querySelector("#stPreviewVideo") : null;
     var splitSrc = (c.in_sec + c.out_sec) / 2;
-    if (vidEl && vidEl.currentTime > c.in_sec + 0.25 && vidEl.currentTime < c.out_sec - 0.25) {
-      splitSrc = vidEl.currentTime;
+    if (hit && hit.clip.uid === c.uid && hit.srcSec > c.in_sec + 0.15 && hit.srcSec < c.out_sec - 0.15) {
+      splitSrc = hit.srcSec;
     }
-    if (splitSrc - c.in_sec < 0.2 || c.out_sec - splitSrc < 0.2) {
+    if (splitSrc - c.in_sec < 0.15 || c.out_sec - splitSrc < 0.15) {
       toast("클립이 너무 짧아 나눌 수 없습니다", true);
       return;
     }
@@ -641,11 +1043,9 @@
     var rightCuts = [];
     for (var ci = 0; ci < origCuts.length; ci++) {
       var cr = origCuts[ci];
-      if (cr.end <= splitPt) {
-        leftCuts.push({ start: cr.start, end: cr.end });
-      } else if (cr.start >= splitPt) {
-        rightCuts.push({ start: cr.start, end: cr.end });
-      } else {
+      if (cr.end <= splitPt) leftCuts.push({ start: cr.start, end: cr.end });
+      else if (cr.start >= splitPt) rightCuts.push({ start: cr.start, end: cr.end });
+      else {
         if (splitPt - cr.start >= 0.05) leftCuts.push({ start: cr.start, end: splitPt });
         if (cr.end - splitPt >= 0.05) rightCuts.push({ start: splitPt, end: cr.end });
       }
@@ -653,7 +1053,7 @@
     var leftTest = Object.assign({}, c, { out_sec: splitPt, cut_ranges: leftCuts });
     var rightTest = Object.assign({}, c, { in_sec: splitPt, cut_ranges: rightCuts });
     if (!keptSegments(leftTest).length || !keptSegments(rightTest).length) {
-      toast("잘라낸 구간 안에서는 나눌 수 없습니다. 남는 구간으로 이동해 주세요", true);
+      toast("잘라낸 구간 안에서는 나눌 수 없습니다", true);
       return;
     }
     pushUndo();
@@ -665,10 +1065,11 @@
     right.in_sec = splitPt;
     right.cut_ranges = rightCuts;
     project.clips.splice(idx + 1, 0, right);
+    selected.track = "video";
     selected.uid = right.uid;
     persistDraft();
     render();
-    toast("클립을 현재 위치에서 나누었습니다 (가운데 클립을 선택해 삭제할 수 있습니다)");
+    toast("현재 위치에서 클립을 나누었습니다");
   }
 
   function duplicateSelectedClip() {
@@ -1531,6 +1932,50 @@
     };
     delete payload.project_snapshot._projectId;
 
+    // v1.2.0: Seamless background worker save — ZERO blocking modal!
+    if (mode === "save") {
+      if (window.VP_UI && window.VP_UI.toast) {
+        window.VP_UI.toast("백그라운드에서 저장 중입니다...");
+      }
+      var bgGen = window.VP_API.getSessionGen ? window.VP_API.getSessionGen() : 0;
+      (async function runBgSave() {
+        try {
+          if (typeof flushSaveNow === "function") {
+            await flushSaveNow().catch(function () {});
+          }
+          if (project && project._projectId) payload.project_id = project._projectId;
+          var res = await window.VP_API.startStudioRender(payload);
+          var jid = res && (res.job_id || (res.job && res.job.id));
+          if (window.VP_TASKBAR && window.VP_TASKBAR.refresh) window.VP_TASKBAR.refresh();
+          if (!jid) return;
+          for (var poll = 0; poll < 600; poll++) {
+            await new Promise(function (r) { setTimeout(r, 1000); });
+            if (window.VP_API.getSessionGen && window.VP_API.getSessionGen() !== bgGen) return;
+            var j = await window.VP_API.getStudioJob(jid);
+            var stVal = j && (j.status || (j.job && j.job.status));
+            if (stVal === "done" || stVal === "completed") {
+              if (window.VP_TASKBAR && window.VP_TASKBAR.refresh) window.VP_TASKBAR.refresh();
+              if (window.VP_UI && window.VP_UI.toast) window.VP_UI.toast("보관함에 저장했습니다");
+              if (hooks && typeof hooks.onSaved === "function") hooks.onSaved(j);
+              return;
+            }
+            if (stVal === "failed" || stVal === "error" || stVal === "canceled") {
+              if (window.VP_TASKBAR && window.VP_TASKBAR.refresh) window.VP_TASKBAR.refresh();
+              if (stVal !== "canceled" && window.VP_UI && window.VP_UI.toast) {
+                window.VP_UI.toast("저장에 실패했습니다: " + ((j && j.error) || "알 수 없는 오류"));
+              }
+              return;
+            }
+          }
+        } catch (err) {
+          if (window.VP_UI && window.VP_UI.toast) {
+            window.VP_UI.toast("저장을 시작할 수 없습니다: " + (err && err.message || err));
+          }
+        }
+      })();
+      return;
+    }
+
     var backdrop = document.createElement("div");
     backdrop.className = "st-modal-backdrop";
     backdrop.setAttribute("data-st-modal", "export");
@@ -1585,7 +2030,7 @@
     function showCanceled() {
       finished = true;
       h3.textContent = "내보내기를 취소했습니다";
-      statusTxt.textContent = "편집 내용은 그대로 남아 있습니다. 언제든 다시 편집 완료를 누를 수 있습니다.";
+      statusTxt.textContent = "편집 내용은 그대로 남아 있습니다. 언제든 다시 저장을 누를 수 있습니다.";
       footer.textContent = "";
       var cb = document.createElement("button");
       cb.type = "button";
@@ -1695,18 +2140,52 @@
   }
 
   // ===== Main Render =====
+  // Floating macOS/iOS 2026 popover opening cleanly ABOVE its anchor button
+  function openAbovePopover(anchorEl, kind, buildBodyFn) {
+    var wasSame = activePopKind === kind && activePopover;
+    closePopover();
+    activePopKind = null;
+    if (wasSame) return;
+
+    var pop = document.createElement("div");
+    pop.className = "st-float-popover";
+    pop.setAttribute("data-pop-kind", kind);
+    pop.addEventListener("pointerdown", function (ev) { ev.stopPropagation(); });
+    pop.addEventListener("click", function (ev) { ev.stopPropagation(); });
+    buildBodyFn(pop);
+    document.body.appendChild(pop);
+
+    var r = anchorEl.getBoundingClientRect();
+    var pw = pop.offsetWidth || 260;
+    var ph = pop.offsetHeight || 120;
+    var left = Math.max(12, Math.min(window.innerWidth - pw - 12, r.left + r.width / 2 - pw / 2));
+    var top = Math.max(12, r.top - ph - 10);
+    pop.style.left = left + "px";
+    pop.style.top = top + "px";
+    activePopover = pop;
+    activePopKind = kind;
+  }
+
   function render() {
     if (!containerEl) return;
     ensureValidSelection();
-    // The Stage is rebuilt below, so release the previous waveform instance first.
     destroyWaveSurfer();
+
+    // Clamp playhead cleanly whenever timeline duration changes (e.g. after delete/trim/split)
+    var lay = computeTimelineLayout();
+    var totalDur = lay.total;
+    if (playheadSec > totalDur) playheadSec = totalDur;
+    if (playheadSec < 0) playheadSec = 0;
+
+    var d = ensureDeck();
     containerEl.textContent = "";
 
-    var totalDur = totalTimelineDuration();
     var selV = getSelectedVideoClip();
     var selA = getSelectedAudioClip();
+    var hitNow = clipAtTimelineTime(playheadSec);
+    var activeVisual = (hitNow && hitNow.clip) || selV || project.clips[0] || null;
 
-    // 1. Top Bar
+    // 1. Compact 1-Row Studio Topbar
     var topbar = document.createElement("div");
     topbar.className = "st-topbar";
 
@@ -1721,22 +2200,22 @@
       project.title = titleIn.value;
       persistDraft();
     });
-    var autoPill = document.createElement("span");
-    autoPill.className = "st-autosave-pill";
-    autoPill.textContent = "✓ 자동 저장됨";
+    var autoDot = document.createElement("span");
+    autoDot.className = "st-autosave-dot";
+    autoDot.textContent = "● 자동 저장됨";
     tLeft.appendChild(titleIn);
-    tLeft.appendChild(autoPill);
+    tLeft.appendChild(autoDot);
 
-    // Seamless projects: no manual save button; switch or start fresh with big plain buttons.
+    var tRight = document.createElement("div");
+    tRight.className = "st-topbar-right";
+
     var recentWrap = document.createElement("div");
     recentWrap.className = "st-projects-wrap";
     var recentBtn = document.createElement("button");
     recentBtn.type = "button";
     recentBtn.id = "stRecentProjectsBtn";
-    recentBtn.className = "st-pill-btn st-big-pill" + (projectsOpen ? " active" : "");
-    recentBtn.textContent = "최근 프로젝트";
-    recentBtn.setAttribute("aria-haspopup", "true");
-    recentBtn.setAttribute("aria-expanded", projectsOpen ? "true" : "false");
+    recentBtn.className = "st-ghost-btn" + (projectsOpen ? " active" : "");
+    recentBtn.textContent = "최근";
     recentBtn.addEventListener("click", function (ev) {
       ev.stopPropagation();
       toggleProjectsPanel();
@@ -1749,7 +2228,7 @@
       panel.addEventListener("click", function (ev) { ev.stopPropagation(); });
       var panelHead = document.createElement("div");
       panelHead.className = "st-projects-head";
-      panelHead.textContent = "최근 프로젝트 · 누르면 그 편집으로 돌아갑니다";
+      panelHead.textContent = "최근 프로젝트";
       panel.appendChild(panelHead);
       var list = document.createElement("div");
       list.className = "st-projects-list";
@@ -1761,23 +2240,17 @@
       panel.appendChild(list);
       recentWrap.appendChild(panel);
     }
-    tLeft.appendChild(recentWrap);
 
     var newBtn = document.createElement("button");
     newBtn.type = "button";
     newBtn.id = "stNewProjectBtn";
-    newBtn.className = "st-pill-btn st-big-pill";
-    newBtn.textContent = "+ 새 편집";
-    newBtn.title = "지금 편집은 자동 저장되어 '최근 프로젝트'에 남습니다";
+    newBtn.className = "st-ghost-btn";
+    newBtn.textContent = "새 편집";
     newBtn.addEventListener("click", startNewProject);
-    tLeft.appendChild(newBtn);
-
-    var tRight = document.createElement("div");
-    tRight.className = "st-topbar-right";
 
     var undoBtn = document.createElement("button");
     undoBtn.type = "button";
-    undoBtn.className = "st-pill-btn icon-only";
+    undoBtn.className = "st-ghost-btn icon";
     undoBtn.id = "stUndoBtn";
     undoBtn.title = "되돌리기 (Ctrl+Z)";
     undoBtn.textContent = "↶";
@@ -1786,7 +2259,7 @@
 
     var redoBtn = document.createElement("button");
     redoBtn.type = "button";
-    redoBtn.className = "st-pill-btn icon-only";
+    redoBtn.className = "st-ghost-btn icon";
     redoBtn.id = "stRedoBtn";
     redoBtn.title = "다시 실행 (Ctrl+Shift+Z)";
     redoBtn.textContent = "↷";
@@ -1795,7 +2268,7 @@
 
     var dlBtn = document.createElement("button");
     dlBtn.type = "button";
-    dlBtn.className = "st-pill-btn";
+    dlBtn.className = "st-ghost-btn";
     dlBtn.id = "stExportDownloadBtn";
     dlBtn.textContent = "다운로드";
     dlBtn.disabled = project.clips.length === 0;
@@ -1803,13 +2276,14 @@
 
     var saveBtn = document.createElement("button");
     saveBtn.type = "button";
-    saveBtn.className = "st-pill-btn primary";
+    saveBtn.className = "st-primary-btn";
     saveBtn.id = "stExportSaveBtn";
-    saveBtn.textContent = "편집 완료";
-    saveBtn.title = "완성본을 미리 보고, 마음에 들면 보관함에 저장합니다";
+    saveBtn.textContent = "저장";
     saveBtn.disabled = project.clips.length === 0;
-    saveBtn.addEventListener("click", function () { startExport("preview"); });
+    saveBtn.addEventListener("click", function () { startExport("save"); });
 
+    tRight.appendChild(recentWrap);
+    tRight.appendChild(newBtn);
     tRight.appendChild(undoBtn);
     tRight.appendChild(redoBtn);
     tRight.appendChild(dlBtn);
@@ -1818,192 +2292,175 @@
     topbar.appendChild(tRight);
     containerEl.appendChild(topbar);
 
-    // 2. Main Upper Grid: Preview Monitor + Inspector
-    var grid = document.createElement("div");
-    grid.className = "st-main-grid";
+    // 2. ONE Unified Centered NLE Frame (Wide Preview + Seamless Timeline + Bottom Icon Toolbar; ZERO right sidebar!)
+    var shell = document.createElement("div");
+    shell.className = "st-nle-shell";
 
-    // Preview Monitor
     var mon = document.createElement("div");
-    mon.className = "st-monitor-card";
-    var stage = document.createElement("div");
-    stage.className = "st-stage-wrap";
+    mon.className = "st-nle-preview-wrap";
 
-    var activeVisual = selV || project.clips[0] || null;
-    var blurBg = document.createElement("div");
-    blurBg.className = "st-stage-blur-bg" + (project.fillMode === "blur" && activeVisual && activeVisual.thumb_url ? " visible" : "");
-    if (activeVisual && activeVisual.thumb_url) {
-      blurBg.style.backgroundImage = 'url("' + activeVisual.thumb_url + '")';
-    }
-    stage.appendChild(blurBg);
-
-    var previewVid = null;
-    if (activeVisual) {
-      var badge = document.createElement("div");
-      badge.className = "st-clip-badge";
-      var idxNum = project.clips.indexOf(activeVisual) + 1;
-      badge.textContent = "클립 " + idxNum + " · " + activeVisual.title;
-      stage.appendChild(badge);
-
-      var frame = document.createElement("div");
-      frame.className = "st-stage-frame" + (project.aspectRatio === "9:16" ? " ratio-9-16" : "");
-
-      if (activeVisual.is_photo) {
-        var img = document.createElement("img");
-        img.className = "st-preview-photo";
-        img.src = activeVisual.stream_url || activeVisual.thumb_url;
-        img.alt = activeVisual.title;
-        frame.appendChild(img);
-      } else {
-        previewVid = document.createElement("video");
-        previewVid.id = "stPreviewVideo";
-        previewVid.className = "st-preview-video";
-        previewVid.src = activeVisual.stream_url;
-        previewVid.playsInline = true;
-        previewVid.preload = "metadata";
-        previewVid.muted = !!activeVisual.muted;
-        previewVid.volume = Math.max(0, Math.min(1, Number(activeVisual.volume !== undefined ? activeVisual.volume : 1)));
-        previewVid.playbackRate = Number(activeVisual.speed) || 1;
-        previewVid.addEventListener("loadedmetadata", function () {
-          if (activeVisual.in_sec > 0) previewVid.currentTime = activeVisual.in_sec;
-        });
-        frame.appendChild(previewVid);
-      }
-
-      // Live 1-line subtitle preview
-      if (activeVisual.subtitle && activeVisual.subtitle.text && activeVisual.subtitle.text.trim()) {
-        var subOv = document.createElement("div");
-        subOv.className = "st-subtitle-preview pos-" + (activeVisual.subtitle.position || "bottom") + " sz-" + (activeVisual.subtitle.size || "medium");
-        subOv.textContent = activeVisual.subtitle.text.trim();
-        frame.appendChild(subOv);
-      }
-      stage.appendChild(frame);
-    } else {
-      var emp = document.createElement("div");
-      emp.className = "st-stage-empty";
-      var ep = document.createElement("p");
-      ep.textContent = "보관함에서 영상이나 사진을 선택해 편집실에 추가해 보세요";
-      var ebtn = document.createElement("button");
-      ebtn.type = "button";
-      ebtn.className = "st-pill-btn primary";
-      ebtn.textContent = "+ 보관함에서 가져오기";
-      ebtn.addEventListener("click", function () { openMediaPickerModal({ mode: "video", tab: "library" }); });
-      emp.appendChild(ep);
-      emp.appendChild(ebtn);
-      stage.appendChild(emp);
-    }
     var audioStageClip = stageMode === "audio" ? getSelectedAudioClip() : null;
     if (audioStageClip) {
       buildInlineAudioStage(mon, audioStageClip);
     } else {
       stageMode = "video";
+      var stage = document.createElement("div");
+      stage.className = "st-nle-stage";
+      if (activeVisual) {
+        stage.addEventListener("click", function () { togglePlayback(); });
+        var frame = document.createElement("div");
+        frame.className = "st-stage-frame" + (project.aspectRatio === "9:16" ? " ratio-9-16" : "");
+        nleRefs.stageFrame = frame;
+
+        if (activeVisual.is_photo) {
+          var img = document.createElement("img");
+          img.className = "st-preview-photo";
+          img.src = activeVisual.stream_url || activeVisual.thumb_url;
+          img.alt = activeVisual.title;
+          frame.appendChild(img);
+        } else {
+          // Re-attach the persistent double-buffered A/B <video> elements (ZERO src reload / ZERO black flash!)
+          frame.appendChild(d.slotA);
+          frame.appendChild(d.slotB);
+        }
+
+        var subOv = document.createElement("div");
+        subOv.className = "st-subtitle-preview";
+        subOv.hidden = true;
+        nleRefs.subtitleEl = subOv;
+        frame.appendChild(subOv);
+        stage.appendChild(frame);
+      } else {
+        var emp = document.createElement("div");
+        emp.className = "st-stage-empty";
+        var ep = document.createElement("p");
+        ep.textContent = "보관함에서 영상이나 사진을 추가해 편집을 시작하세요";
+        var ebtn = document.createElement("button");
+        ebtn.type = "button";
+        ebtn.className = "st-primary-btn";
+        ebtn.textContent = "+ 미디어 추가";
+        ebtn.addEventListener("click", function () { openMediaPickerModal({ mode: "video", tab: "library" }); });
+        emp.appendChild(ep);
+        emp.appendChild(ebtn);
+        stage.appendChild(emp);
+      }
       if (project.audioClips.length) stage.appendChild(buildStageModeSwitch());
       mon.appendChild(stage);
+
+      // Minimal centered transport strip (NO scrub bar here — the unified NLE timeline below IS the single scrubber!)
+      var trans = document.createElement("div");
+      trans.className = "st-nle-transport";
+
+      var prevBtn = document.createElement("button");
+      prevBtn.type = "button";
+      prevBtn.className = "st-tr-ico";
+      prevBtn.title = "처음으로";
+      prevBtn.textContent = "⏮";
+      prevBtn.disabled = project.clips.length === 0;
+      prevBtn.addEventListener("click", function () { seekTimeline(0, { play: isPlaying }); });
+
+      var playBtn = document.createElement("button");
+      playBtn.type = "button";
+      playBtn.className = "st-tr-play";
+      playBtn.id = "stPlayPauseBtn";
+      playBtn.title = "재생 / 일시정지 (Space)";
+      playBtn.textContent = isPlaying ? "❚❚" : "▶";
+      playBtn.disabled = project.clips.length === 0;
+      playBtn.addEventListener("click", togglePlayback);
+      nleRefs.playBtn = playBtn;
+
+      var nextBtn = document.createElement("button");
+      nextBtn.type = "button";
+      nextBtn.className = "st-tr-ico";
+      nextBtn.title = "끝으로";
+      nextBtn.textContent = "⏭";
+      nextBtn.disabled = project.clips.length === 0;
+      nextBtn.addEventListener("click", function () { seekTimeline(totalDur, { play: false }); });
+
+      var tc = document.createElement("span");
+      tc.className = "st-nle-timecode";
+      tc.id = "stLiveTimecode";
+      tc.textContent = fmtTimecode(playheadSec) + " / " + fmtTimecode(totalDur);
+      nleRefs.timecodeEl = tc;
+
+      trans.appendChild(prevBtn);
+      trans.appendChild(playBtn);
+      trans.appendChild(nextBtn);
+      trans.appendChild(tc);
+      mon.appendChild(trans);
+    }
+    shell.appendChild(mon);
+
+    if (ytState.open) shell.appendChild(buildYoutubeInlineBar());
+
+    // 3. Unified NLE Multi-Track Timeline (Seamlessly attached to the Preview Frame!)
+    var nle = document.createElement("section");
+    nle.className = "st-nle-timeline";
+    nle.setAttribute("aria-label", "타임라인");
+
+    var body = document.createElement("div");
+    body.className = "st-nle-body";
+
+    // Fixed left track labels
+    var headers = document.createElement("div");
+    headers.className = "st-nle-headers";
+    var hCorner = document.createElement("div");
+    hCorner.className = "st-nle-h-ruler";
+    var hVid = document.createElement("div");
+    hVid.className = "st-nle-h-row video";
+    hVid.textContent = "영상";
+    var hAud = document.createElement("div");
+    hAud.className = "st-nle-h-row audio";
+    hAud.textContent = "오디오";
+    headers.appendChild(hCorner);
+    headers.appendChild(hVid);
+    headers.appendChild(hAud);
+    body.appendChild(headers);
+
+    // Horizontally scrollable tracks area
+    var scroll = document.createElement("div");
+    scroll.className = "st-nle-scroll";
+    scroll.id = "stNleScroll";
+    nleRefs.scrollEl = scroll;
+
+    var contentW = Math.max(760, Math.ceil((totalDur + 4) * pxPerSec));
+    var canvas = document.createElement("div");
+    canvas.className = "st-nle-canvas";
+    canvas.style.width = contentW + "px";
+
+    // Time Ruler (0:00, 0:05, 0:10...)
+    var ruler = document.createElement("div");
+    ruler.className = "st-nle-ruler";
+    ruler.id = "stNleRuler";
+    nleRefs.rulerEl = ruler;
+    var stepSec = pxPerSec >= 60 ? 1 : (pxPerSec >= 28 ? 5 : 10);
+    var maxSec = Math.ceil(contentW / pxPerSec);
+    for (var s = 0; s <= maxSec; s++) {
+      var isMajor = (s % stepSec === 0);
+      if (!isMajor && pxPerSec < 22) continue;
+      var tick = document.createElement("div");
+      tick.className = "st-ruler-tick" + (isMajor ? " major" : "");
+      tick.style.left = (s * pxPerSec) + "px";
+      if (isMajor) {
+        var lbl = document.createElement("span");
+        lbl.className = "st-ruler-lbl";
+        lbl.textContent = fmtTime(s);
+        tick.appendChild(lbl);
+      }
+      ruler.appendChild(tick);
     }
 
-    // Transport bar
-    var trans = document.createElement("div");
-    trans.className = "st-transport";
-    var playBtn = document.createElement("button");
-    playBtn.type = "button";
-    playBtn.className = "st-play-circle";
-    playBtn.textContent = "▶";
-    playBtn.setAttribute("aria-label", "재생 또는 일시정지");
-
-    var timeLbl = document.createElement("span");
-    timeLbl.className = "st-time-label";
-    timeLbl.textContent = fmtTime(playheadSec) + " / " + fmtTime(totalDur);
-
-    // ONE unified playback/scrub/cut bar (no duplicate side trim bar!)
-    var scrubWrap = document.createElement("div");
-    scrubWrap.className = "st-unified-scrub";
-    scrubWrap.id = "stUnifiedScrub";
-    scrubWrap.title = "클릭하거나 드래그해 재생 위치를 이동하세요";
-
-    var scrubFill = document.createElement("div");
-    scrubFill.className = "st-unified-fill";
-    scrubWrap.appendChild(scrubFill);
-
-    var scrubNeedle = document.createElement("div");
-    scrubNeedle.className = "st-unified-needle";
-    scrubWrap.appendChild(scrubNeedle);
-
-    var activeCuts = (activeVisual && !activeVisual.is_photo) ? normalizeCutRanges(activeVisual) : [];
-    var activeIn = (activeVisual && !activeVisual.is_photo) ? (Number(activeVisual.in_sec) || 0) : 0;
-    var activeOut = (activeVisual && !activeVisual.is_photo) ? (Number(activeVisual.out_sec) || Number(activeVisual.duration_sec) || 1) : 1;
-    var activeSpan = Math.max(0.1, activeOut - activeIn);
-
-    // Render any middle cut-out zones directly on this single unified playback bar
-    if (activeVisual && !activeVisual.is_photo && activeCuts.length) {
-      activeCuts.forEach(function (cr, ci) {
-        var zone = document.createElement("div");
-        zone.className = "st-cut-zone";
-        zone.setAttribute("data-cut-idx", String(ci));
-        var lPct = Math.max(0, Math.min(100, ((cr.start - activeIn) / activeSpan) * 100));
-        var wPct = Math.max(1.2, Math.min(100 - lPct, ((cr.end - cr.start) / activeSpan) * 100));
-        zone.style.left = lPct.toFixed(2) + "%";
-        zone.style.width = wPct.toFixed(2) + "%";
-        zone.title = "잘라냄: " + fmtTime(cr.start) + " ~ " + fmtTime(cr.end);
-        ["left", "right"].forEach(function (side) {
-          var h = document.createElement("span");
-          h.className = "st-cut-handle " + side;
-          h.setAttribute("data-cut-handle", side);
-          h.addEventListener("pointerdown", function (ev) {
-            ev.stopPropagation();
-            ev.preventDefault();
-            pushUndo();
-            var rect = scrubWrap.getBoundingClientRect();
-            var minGap = 0.1;
-            var prevEnd = ci > 0 ? activeCuts[ci - 1].end + 0.05 : activeIn;
-            var nextStart = ci < activeCuts.length - 1 ? activeCuts[ci + 1].start - 0.05 : activeOut;
-            function onMove(mv) {
-              var frac = Math.max(0, Math.min(1, (mv.clientX - rect.left) / Math.max(1, rect.width)));
-              var sec = Number((activeIn + frac * activeSpan).toFixed(2));
-              if (side === "left") cr.start = Math.max(prevEnd, Math.min(cr.end - minGap, sec));
-              else cr.end = Math.min(nextStart, Math.max(cr.start + minGap, sec));
-              zone.style.left = (((cr.start - activeIn) / activeSpan) * 100).toFixed(2) + "%";
-              zone.style.width = Math.max(1.2, (((cr.end - cr.start) / activeSpan) * 100)).toFixed(2) + "%";
-              activeVisual.cut_ranges = activeCuts.slice();
-              if (previewVid) previewVid.currentTime = side === "left" ? cr.start : cr.end;
-            }
-            function onUp() {
-              window.removeEventListener("pointermove", onMove);
-              window.removeEventListener("pointerup", onUp);
-              activeVisual.cut_ranges = normalizeCutRanges(activeVisual);
-              persistDraft();
-              render();
-            }
-            window.addEventListener("pointermove", onMove);
-            window.addEventListener("pointerup", onUp);
-          });
-          zone.appendChild(h);
-        });
-        scrubWrap.appendChild(zone);
-      });
+    function scrubFromPointer(ev) {
+      var rect = canvas.getBoundingClientRect();
+      var x = Math.max(0, ev.clientX - rect.left);
+      var t = Math.max(0, Math.min(totalDur, x / pxPerSec));
+      seekTimeline(t, { play: false });
     }
-
-    function syncUnifiedBar(srcSec) {
-      var frac = Math.max(0, Math.min(1, ((srcSec || activeIn) - activeIn) / activeSpan));
-      scrubFill.style.width = (frac * 100).toFixed(2) + "%";
-      scrubNeedle.style.left = (frac * 100).toFixed(2) + "%";
-    }
-    syncUnifiedBar(activeIn);
-
-    function scrubToClientX(clientX) {
-      if (!activeVisual || activeVisual.is_photo || !previewVid) return;
-      var rect = scrubWrap.getBoundingClientRect();
-      var frac = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
-      var srcSec = activeIn + frac * activeSpan;
-      previewVid.currentTime = srcSec;
-      playheadSec = sourceToEffectiveTime(activeVisual, srcSec);
-      timeLbl.textContent = fmtTime(playheadSec) + " / " + fmtTime(totalDur);
-      syncUnifiedBar(srcSec);
-    }
-
-    scrubWrap.addEventListener("pointerdown", function (ev) {
-      if (ev.target && ev.target.classList && ev.target.classList.contains("st-cut-handle")) return;
+    ruler.addEventListener("pointerdown", function (ev) {
       ev.preventDefault();
-      scrubToClientX(ev.clientX);
-      function onMove(mv) { scrubToClientX(mv.clientX); }
+      if (isPlaying) stopPlayback();
+      scrubFromPointer(ev);
+      function onMove(mv) { scrubFromPointer(mv); }
       function onUp() {
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
@@ -2011,973 +2468,760 @@
       window.addEventListener("pointermove", onMove);
       window.addEventListener("pointerup", onUp);
     });
+    canvas.appendChild(ruler);
 
-    if (previewVid) {
-      playBtn.addEventListener("click", function () {
-        if (previewVid.paused) {
-          var segs = keptSegments(activeVisual);
-          var firstStart = segs.length ? segs[0].start : activeVisual.in_sec;
-          var lastEnd = segs.length ? segs[segs.length - 1].end : activeVisual.out_sec;
-          if (previewVid.currentTime < firstStart || previewVid.currentTime >= lastEnd - 0.03) {
-            previewVid.currentTime = firstStart;
-          } else {
-            var cutNow = findCutAt(activeVisual, previewVid.currentTime);
-            if (cutNow) previewVid.currentTime = Math.min(lastEnd, cutNow.end);
-          }
-          previewVid.play().catch(function () {});
-        } else {
-          previewVid.pause();
-        }
-      });
-      previewVid.addEventListener("play", function () { isPlaying = true; playBtn.textContent = "❚❚"; });
-      previewVid.addEventListener("pause", function () { isPlaying = false; playBtn.textContent = "▶"; });
-      previewVid.addEventListener("timeupdate", function () {
-        var segs = keptSegments(activeVisual);
-        var lastEnd = segs.length ? segs[segs.length - 1].end : activeVisual.out_sec;
-        if (!previewVid.paused) {
-          var hitCut = findCutAt(activeVisual, previewVid.currentTime);
-          if (hitCut) {
-            if (hitCut.end >= lastEnd - 0.02) {
-              previewVid.currentTime = lastEnd;
-              previewVid.pause();
-            } else {
-              previewVid.currentTime = hitCut.end;
-            }
-          } else if (previewVid.currentTime >= lastEnd) {
-            previewVid.pause();
-          }
-        }
-        playheadSec = sourceToEffectiveTime(activeVisual, previewVid.currentTime);
-        timeLbl.textContent = fmtTime(playheadSec) + " / " + fmtTime(totalDur);
-        syncUnifiedBar(previewVid.currentTime);
-      });
-    }
+    // Single Continuous Red Vertical Playhead across BOTH tracks
+    var playhead = document.createElement("div");
+    playhead.className = "st-nle-playhead";
+    playhead.id = "stNlePlayhead";
+    playhead.style.left = (playheadSec * pxPerSec).toFixed(1) + "px";
+    var phCap = document.createElement("div");
+    phCap.className = "st-nle-playhead-cap";
+    playhead.appendChild(phCap);
+    nleRefs.playheadEl = playhead;
+    canvas.appendChild(playhead);
 
-    var splitQuick = document.createElement("button");
-    splitQuick.type = "button";
-    splitQuick.className = "st-transport-pill primary";
-    splitQuick.id = "stTransportSplitBtn";
-    splitQuick.textContent = "✂ 나누기 (X)";
-    splitQuick.title = "현재 위치에서 나누기 (X) · Space 재생/일시정지 · ←/→ 이동 · Delete 삭제";
-    splitQuick.disabled = !activeVisual;
-    splitQuick.addEventListener("click", splitSelectedClip);
-
-    var addCutQuick = document.createElement("button");
-    addCutQuick.type = "button";
-    addCutQuick.className = "st-transport-pill";
-    addCutQuick.id = "stAddCutBtn";
-    addCutQuick.textContent = "중간 빼기";
-    addCutQuick.title = "현재 재생 위치 주변 중간 구간만 잘라내기 (앞·뒤 자동 연결)";
-    addCutQuick.disabled = !activeVisual || activeVisual.is_photo;
-    addCutQuick.addEventListener("click", function () {
-      if (!activeVisual || activeVisual.is_photo) return;
-      var pref = previewVid ? previewVid.currentTime : undefined;
-      if (addMiddleCutRange(activeVisual, pref)) render();
-    });
-
-    var muteQuick = document.createElement("button");
-    muteQuick.type = "button";
-    muteQuick.className = "st-transport-pill" + (activeVisual && activeVisual.muted ? " active" : "");
-    muteQuick.textContent = activeVisual && activeVisual.muted ? "소리 꺼짐" : "소리 켜짐";
-    muteQuick.disabled = !activeVisual || activeVisual.is_photo;
-    muteQuick.addEventListener("click", function () {
-      if (!activeVisual) return;
-      pushUndo();
-      activeVisual.muted = !activeVisual.muted;
-      persistDraft();
-      render();
-    });
-
-    trans.appendChild(playBtn);
-    trans.appendChild(timeLbl);
-    trans.appendChild(scrubWrap);
-    trans.appendChild(splitQuick);
-    trans.appendChild(addCutQuick);
-    trans.appendChild(muteQuick);
-    if (!audioStageClip) {
-      mon.appendChild(trans);
-      if (activeVisual && !activeVisual.is_photo && activeCuts.length) {
-        var cutStrip = document.createElement("div");
-        cutStrip.className = "st-cut-strip";
-        cutStrip.id = "stCutList";
-        activeCuts.forEach(function (cr, ci) {
-          var chip = document.createElement("span");
-          chip.className = "st-cut-chip";
-          var lbl = document.createElement("span");
-          lbl.className = "st-cut-chip-lbl";
-          lbl.textContent = "제외 " + (ci + 1) + " · " + fmtTime(cr.start) + "–" + fmtTime(cr.end) + " (-" + fmtSec1(cr.end - cr.start) + ")";
-          var rmBtn = document.createElement("button");
-          rmBtn.type = "button";
-          rmBtn.className = "st-cut-chip-del";
-          rmBtn.setAttribute("data-cut-del", String(ci));
-          rmBtn.title = "이 잘라내기 구간 해제";
-          rmBtn.setAttribute("aria-label", "잘라내기 해제");
-          rmBtn.textContent = "×";
-          rmBtn.addEventListener("click", function (ev) {
-            ev.stopPropagation();
-            pushUndo();
-            activeVisual.cut_ranges = activeCuts.filter(function (_x, idx) { return idx !== ci; });
-            persistDraft();
-            render();
-          });
-          chip.appendChild(lbl);
-          chip.appendChild(rmBtn);
-          cutStrip.appendChild(chip);
-        });
-        mon.appendChild(cutStrip);
-      }
-    }
-    grid.appendChild(mon);
-
-    // 3. Right Inspector Panel
-    var insp = document.createElement("aside");
-    insp.className = "st-inspector";
-    insp.setAttribute("aria-label", "선택한 클립 설정");
-
-    if (selV) {
-      var vIdx = project.clips.indexOf(selV);
-      var iHead = document.createElement("div");
-      iHead.className = "st-insp-head";
-      var iMeta = document.createElement("div");
-      iMeta.style.minWidth = "0";
-      var iSub = document.createElement("div");
-      iSub.className = "st-insp-sub";
-      iSub.textContent = selV.is_photo ? "선택한 사진" : "선택한 영상";
-      var iTitle = document.createElement("div");
-      iTitle.className = "st-insp-title";
-      iTitle.textContent = selV.title;
-      iMeta.appendChild(iSub);
-      iMeta.appendChild(iTitle);
-      iHead.appendChild(iMeta);
-      insp.appendChild(iHead);
-
-      // Quick clip action pills: Split, Duplicate, Move L/R, Delete
-      var actRow = document.createElement("div");
-      actRow.className = "st-seg-pills";
-      var splitBtn = document.createElement("button");
-      splitBtn.type = "button";
-      splitBtn.className = "st-pill-btn small soft";
-      splitBtn.id = "stSplitBtn";
-      splitBtn.textContent = "✂ 나누기 (S)";
-      splitBtn.title = "현재 재생 위치에서 클립을 둘로 나눕니다 (단축키 S)";
-      splitBtn.addEventListener("click", splitSelectedClip);
-
-      var dupBtn = document.createElement("button");
-      dupBtn.type = "button";
-      dupBtn.className = "st-pill-btn small";
-      dupBtn.textContent = "복제";
-      dupBtn.addEventListener("click", duplicateSelectedClip);
-
-      var mvL = document.createElement("button");
-      mvL.type = "button";
-      mvL.className = "st-pill-btn small";
-      mvL.textContent = "←";
-      mvL.title = "왼쪽으로 이동";
-      mvL.disabled = vIdx <= 0;
-      mvL.addEventListener("click", function () { moveClip("video", vIdx, -1); });
-
-      var mvR = document.createElement("button");
-      mvR.type = "button";
-      mvR.className = "st-pill-btn small";
-      mvR.textContent = "→";
-      mvR.title = "오른쪽으로 이동";
-      mvR.disabled = vIdx >= project.clips.length - 1;
-      mvR.addEventListener("click", function () { moveClip("video", vIdx, 1); });
-
-      var delBtn = document.createElement("button");
-      delBtn.type = "button";
-      delBtn.className = "st-pill-btn small danger";
-      delBtn.textContent = "삭제";
-      delBtn.addEventListener("click", deleteSelectedClip);
-
-      actRow.appendChild(dupBtn);
-      actRow.appendChild(mvL);
-      actRow.appendChild(mvR);
-      actRow.appendChild(delBtn);
-      insp.appendChild(actRow);
-
-      if (selV.is_photo) {
-        // Item 2: Photo duration & gentle zoom
-        var pSec = document.createElement("div");
-        pSec.className = "st-insp-section";
-        var pRow = document.createElement("div");
-        pRow.className = "st-insp-row";
-        var pLbl = document.createElement("span");
-        pLbl.className = "st-insp-label";
-        pLbl.textContent = "사진 표시 시간";
-        var pVal = document.createElement("span");
-        pVal.className = "st-insp-val";
-        pVal.textContent = fmtSec1(selV.photo_duration || 3);
-        pRow.appendChild(pLbl);
-        pRow.appendChild(pVal);
-        var pSl = document.createElement("input");
-        pSl.type = "range";
-        pSl.className = "st-slider";
-        pSl.min = "1";
-        pSl.max = "30";
-        pSl.step = "0.5";
-        pSl.value = String(selV.photo_duration || 3);
-        pSl.addEventListener("input", function () {
-          selV.photo_duration = Number(pSl.value);
-          pVal.textContent = fmtSec1(selV.photo_duration);
-        });
-        pSl.addEventListener("change", function () { persistDraft(); render(); });
-
-        var zRow = document.createElement("label");
-        zRow.className = "st-toggle-row";
-        var zTxt = document.createElement("span");
-        zTxt.textContent = "부드러운 줌 효과";
-        var zChk = document.createElement("input");
-        zChk.type = "checkbox";
-        zChk.checked = !!selV.gentle_zoom;
-        zChk.addEventListener("change", function () {
-          pushUndo();
-          selV.gentle_zoom = zChk.checked;
-          persistDraft();
-        });
-        zRow.appendChild(zTxt);
-        zRow.appendChild(zChk);
-        pSec.appendChild(pRow);
-        pSec.appendChild(pSl);
-        pSec.appendChild(zRow);
-        insp.appendChild(pSec);
-      } else {
-        // Clean clip duration summary (playback, split, and cut-out live on the ONE unified bar under the preview)
-        var tSec = document.createElement("div");
-        tSec.className = "st-insp-section";
-        var cuts = normalizeCutRanges(selV);
-        var cutDurTotal = cutTotalDuration(selV);
-        var effDur = clipDuration(selV);
-        var tRow = document.createElement("div");
-        tRow.className = "st-insp-row";
-        var tLbl = document.createElement("span");
-        tLbl.className = "st-insp-label";
-        tLbl.textContent = "클립 구간";
-        var tVal = document.createElement("span");
-        tVal.className = "st-insp-val";
-        tVal.id = "stEffectiveDurLabel";
-        tVal.textContent = fmtSec1(effDur) + " (" + fmtTime(selV.in_sec) + " ~ " + fmtTime(selV.out_sec) + ")" + (cuts.length ? (" · -" + fmtSec1(cutDurTotal)) : "");
-        tRow.appendChild(tLbl);
-        tRow.appendChild(tVal);
-        tSec.appendChild(tRow);
-        insp.appendChild(tSec);
-
-        // Speed pills
-        var spSec = document.createElement("div");
-        spSec.className = "st-insp-section";
-        var spRow = document.createElement("div");
-        spRow.className = "st-insp-row";
-        var spLbl = document.createElement("span");
-        spLbl.className = "st-insp-label";
-        spLbl.textContent = "배속";
-        var spVal = document.createElement("span");
-        spVal.className = "st-insp-val";
-        spVal.textContent = (selV.speed || 1) + "x";
-        spRow.appendChild(spLbl);
-        spRow.appendChild(spVal);
-        var spPills = document.createElement("div");
-        spPills.className = "st-seg-pills";
-        SPEEDS.forEach(function (sp) {
-          var b = document.createElement("button");
-          b.type = "button";
-          b.className = "st-seg-pill" + (Number(selV.speed || 1) === sp ? " active" : "");
-          b.textContent = sp + "x";
-          b.addEventListener("click", function () {
-            pushUndo();
-            selV.speed = sp;
-            persistDraft();
-            render();
-          });
-          spPills.appendChild(b);
-        });
-        spSec.appendChild(spRow);
-        spSec.appendChild(spPills);
-        insp.appendChild(spSec);
-
-        // Clip volume
-        var vSec = document.createElement("div");
-        vSec.className = "st-insp-section";
-        var vRow = document.createElement("div");
-        vRow.className = "st-insp-row";
-        var vLbl = document.createElement("span");
-        vLbl.className = "st-insp-label";
-        vLbl.textContent = "원본 소리";
-        var vVal = document.createElement("span");
-        vVal.className = "st-insp-val";
-        vVal.textContent = selV.muted ? "음소거" : Math.round((selV.volume !== undefined ? selV.volume : 1) * 100) + "%";
-        vRow.appendChild(vLbl);
-        vRow.appendChild(vVal);
-        var vSl = document.createElement("input");
-        vSl.type = "range";
-        vSl.className = "st-slider";
-        vSl.min = "0";
-        vSl.max = "200";
-        vSl.value = String(Math.round((selV.volume !== undefined ? selV.volume : 1) * 100));
-        vSl.addEventListener("input", function () {
-          selV.volume = Number(vSl.value) / 100;
-          selV.muted = selV.volume === 0;
-          vVal.textContent = selV.muted ? "음소거" : Math.round(selV.volume * 100) + "%";
-        });
-        vSl.addEventListener("change", function () { persistDraft(); });
-        vSec.appendChild(vRow);
-        vSec.appendChild(vSl);
-        insp.appendChild(vSec);
-      }
-
-      // Item 3: Simple 1-line Title / Subtitle overlay
-      var subSec = document.createElement("div");
-      subSec.className = "st-insp-section";
-      var subLbl = document.createElement("span");
-      subLbl.className = "st-insp-label";
-      subLbl.textContent = "한 줄 자막 · 제목";
-      if (!selV.subtitle) selV.subtitle = { text: "", position: "bottom", size: "medium" };
-      var subIn = document.createElement("input");
-      subIn.type = "text";
-      subIn.className = "st-text-input";
-      subIn.id = "stSubtitleInput";
-      subIn.maxLength = 120;
-      subIn.placeholder = "예: 2026년 가족 여행";
-      subIn.value = selV.subtitle.text || "";
-      subIn.addEventListener("input", function () {
-        selV.subtitle.text = subIn.value;
-        persistDraft();
-        // Update live preview overlay without full re-render
-        var ov = containerEl.querySelector(".st-subtitle-preview");
-        var frameEl = containerEl.querySelector(".st-stage-frame");
-        if (selV.subtitle.text.trim()) {
-          if (!ov && frameEl) {
-            ov = document.createElement("div");
-            frameEl.appendChild(ov);
-          }
-          if (ov) {
-            ov.className = "st-subtitle-preview pos-" + (selV.subtitle.position || "bottom") + " sz-" + (selV.subtitle.size || "medium");
-            ov.textContent = selV.subtitle.text.trim();
-          }
-        } else if (ov) {
-          ov.remove();
-        }
-      });
-
-      var posPills = document.createElement("div");
-      posPills.className = "st-seg-pills";
-      [["top", "위"], ["center", "가운데"], ["bottom", "아래"]].forEach(function (pair) {
-        var b = document.createElement("button");
-        b.type = "button";
-        b.className = "st-seg-pill" + ((selV.subtitle.position || "bottom") === pair[0] ? " active" : "");
-        b.textContent = pair[1];
-        b.addEventListener("click", function () {
-          selV.subtitle.position = pair[0];
-          persistDraft();
-          render();
-        });
-        posPills.appendChild(b);
-      });
-
-      var szPills = document.createElement("div");
-      szPills.className = "st-seg-pills";
-      [["small", "작게"], ["medium", "보통"], ["large", "크게"]].forEach(function (pair) {
-        var b = document.createElement("button");
-        b.type = "button";
-        b.className = "st-seg-pill" + ((selV.subtitle.size || "medium") === pair[0] ? " active" : "");
-        b.textContent = pair[1];
-        b.addEventListener("click", function () {
-          selV.subtitle.size = pair[0];
-          persistDraft();
-          render();
-        });
-        szPills.appendChild(b);
-      });
-
-      subSec.appendChild(subLbl);
-      subSec.appendChild(subIn);
-      subSec.appendChild(posPills);
-      subSec.appendChild(szPills);
-      insp.appendChild(subSec);
-
-    } else if (selA) {
-      var aIdx = project.audioClips.indexOf(selA);
-      var aHead = document.createElement("div");
-      aHead.className = "st-insp-head";
-      var aMeta = document.createElement("div");
-      var aSub = document.createElement("div");
-      aSub.className = "st-insp-sub";
-      aSub.textContent = "선택한 배경음악";
-      var aTitle = document.createElement("div");
-      aTitle.className = "st-insp-title";
-      aTitle.textContent = selA.title;
-      aMeta.appendChild(aSub);
-      aMeta.appendChild(aTitle);
-      aHead.appendChild(aMeta);
-      insp.appendChild(aHead);
-
-      var aActs = document.createElement("div");
-      aActs.className = "st-seg-pills";
-      var waveBtn = document.createElement("button");
-      waveBtn.type = "button";
-      waveBtn.className = "st-pill-btn small soft";
-      waveBtn.id = "stAudioWaveformBtn";
-      waveBtn.textContent = "파형으로 자르기";
-      waveBtn.addEventListener("click", function () {
-        showAudioStage(selA);
-      });
-      var aDup = document.createElement("button");
-      aDup.type = "button";
-      aDup.className = "st-pill-btn small";
-      aDup.textContent = "복제";
-      aDup.addEventListener("click", duplicateSelectedClip);
-      var aDel = document.createElement("button");
-      aDel.type = "button";
-      aDel.className = "st-pill-btn small danger";
-      aDel.textContent = "삭제";
-      aDel.addEventListener("click", deleteSelectedClip);
-      aActs.appendChild(waveBtn);
-      aActs.appendChild(aDup);
-      aActs.appendChild(aDel);
-      insp.appendChild(aActs);
-
-      var aTrimSec = document.createElement("div");
-      aTrimSec.className = "st-insp-section";
-      var aTrimRow = document.createElement("div");
-      aTrimRow.className = "st-insp-row";
-      var aTrimLbl = document.createElement("span");
-      aTrimLbl.className = "st-insp-label";
-      aTrimLbl.textContent = "선택 구간";
-      var aTrimVal = document.createElement("span");
-      aTrimVal.className = "st-insp-val";
-      aTrimVal.id = "stAudioTrimValue";
-      aTrimVal.textContent = fmtClock(selA.in_sec) + " ~ " + fmtClock(selA.out_sec);
-      aTrimRow.appendChild(aTrimLbl);
-      aTrimRow.appendChild(aTrimVal);
-      aTrimSec.appendChild(aTrimRow);
-      insp.appendChild(aTrimSec);
-
-      // Audio volume & fade in/out (Item 4)
-      var avSec = document.createElement("div");
-      avSec.className = "st-insp-section";
-      var avRow = document.createElement("div");
-      avRow.className = "st-insp-row";
-      var avLbl = document.createElement("span");
-      avLbl.className = "st-insp-label";
-      avLbl.textContent = "배경음악 볼륨";
-      var avVal = document.createElement("span");
-      avVal.className = "st-insp-val";
-      avVal.textContent = Math.round((selA.volume !== undefined ? selA.volume : 0.8) * 100) + "%";
-      avRow.appendChild(avLbl);
-      avRow.appendChild(avVal);
-      var avSl = document.createElement("input");
-      avSl.type = "range";
-      avSl.className = "st-slider";
-      avSl.min = "0";
-      avSl.max = "200";
-      avSl.value = String(Math.round((selA.volume !== undefined ? selA.volume : 0.8) * 100));
-      avSl.addEventListener("input", function () {
-        selA.volume = Number(avSl.value) / 100;
-        avVal.textContent = Math.round(selA.volume * 100) + "%";
-      });
-      avSl.addEventListener("change", function () { persistDraft(); });
-
-      var fiSwitch = makeSwitch("시작 부드럽게", (selA.fade_in || 0) > 0, function (on) {
-        pushUndo();
-        selA.fade_in = on ? 1.5 : 0;
-        persistDraft();
-        render();
-      }, "stAudioFadeInToggle");
-      fiSwitch.title = "페이드 인 1.5초";
-
-      var foSwitch = makeSwitch("끝 부드럽게", (selA.fade_out || 0) > 0, function (on) {
-        pushUndo();
-        selA.fade_out = on ? 1.5 : 0;
-        persistDraft();
-        render();
-      }, "stAudioFadeOutToggle");
-      foSwitch.title = "페이드 아웃 1.5초";
-
-      avSec.appendChild(avRow);
-      avSec.appendChild(avSl);
-      var fadeSwitches = document.createElement("div");
-      fadeSwitches.className = "st-switch-row";
-      fadeSwitches.appendChild(fiSwitch);
-      fadeSwitches.appendChild(foSwitch);
-      avSec.appendChild(fadeSwitches);
-      insp.appendChild(avSec);
-    }
-
-    // Project-level settings (Items 4 & 5): Auto BGM Ducking + Aspect Ratio + Blur Fill
-    var projSec = document.createElement("div");
-    projSec.className = "st-insp-section";
-
-    var duckSwitch = makeSwitch("배경음악 자동 낮춤", !!project.bgmDucking, function (on) {
-      pushUndo();
-      project.bgmDucking = on;
-      persistDraft();
-      render();
-    }, "stBgmDuckingToggle");
-    projSec.appendChild(duckSwitch);
-
-    var arLbl = document.createElement("span");
-    arLbl.className = "st-insp-label";
-    arLbl.textContent = "화면 비율";
-    var arPills = document.createElement("div");
-    arPills.className = "st-seg-pills";
-    [["16:9", "가로 16:9"], ["9:16", "세로 9:16"], ["auto", "원본 자동"]].forEach(function (pair) {
-      var b = document.createElement("button");
-      b.type = "button";
-      b.className = "st-seg-pill" + ((project.aspectRatio || "16:9") === pair[0] ? " active" : "");
-      b.textContent = pair[1];
-      b.addEventListener("click", function () {
-        pushUndo();
-        project.aspectRatio = pair[0];
-        persistDraft();
-        render();
-      });
-      arPills.appendChild(b);
-    });
-    projSec.appendChild(arLbl);
-    projSec.appendChild(arPills);
-
-    var fmLbl = document.createElement("span");
-    fmLbl.className = "st-insp-label";
-    fmLbl.textContent = "세로·가로 섞임 여백";
-    var fmPills = document.createElement("div");
-    fmPills.className = "st-seg-pills";
-    [["blur", "흐린 배경 채우기"], ["letterbox", "검은 여백"]].forEach(function (pair) {
-      var b = document.createElement("button");
-      b.type = "button";
-      b.className = "st-seg-pill" + ((project.fillMode || "blur") === pair[0] ? " active" : "");
-      b.textContent = pair[1];
-      b.addEventListener("click", function () {
-        pushUndo();
-        project.fillMode = pair[0];
-        persistDraft();
-        render();
-      });
-      fmPills.appendChild(b);
-    });
-    projSec.appendChild(fmLbl);
-    projSec.appendChild(fmPills);
-    insp.appendChild(projSec);
-
-    grid.appendChild(insp);
-    containerEl.appendChild(grid);
-
-    // 4. Lower 2-Track Timeline Card (Option A)
-    var tl = document.createElement("section");
-    tl.className = "st-timeline-card";
-    tl.setAttribute("aria-label", "2트랙 타임라인");
-
-    var tlHead = document.createElement("div");
-    tlHead.className = "st-tl-head";
-    var tlMeta = document.createElement("div");
-    tlMeta.className = "st-tl-meta";
-    var tlStrong = document.createElement("strong");
-    tlStrong.textContent = "타임라인";
-    var tlCounts = document.createElement("span");
-    tlCounts.textContent = "영상·사진 " + project.clips.length + "개 · 배경음악 " + project.audioClips.length + "개 · 전체 " + fmtTime(totalDur);
-    tlMeta.appendChild(tlStrong);
-    tlMeta.appendChild(tlCounts);
-
-    var tlActs = document.createElement("div");
-    tlActs.className = "st-tl-actions";
-    var addLibBtn = document.createElement("button");
-    addLibBtn.type = "button";
-    addLibBtn.className = "st-pill-btn small";
-    addLibBtn.id = "stAddLibVideoBtn";
-    addLibBtn.textContent = "+ 보관함에서 가져오기";
-    addLibBtn.addEventListener("click", function () { openMediaPickerModal({ mode: "video", tab: "library" }); });
-
-    var addYtBtn = document.createElement("button");
-    addYtBtn.type = "button";
-    addYtBtn.className = "st-pill-btn small soft" + (ytState.open ? " active" : "");
-    addYtBtn.textContent = "+ 유튜브에서 오디오/영상 가져오기";
-    addYtBtn.id = "stAddYoutubeBtn";
-    addYtBtn.setAttribute("aria-expanded", ytState.open ? "true" : "false");
-    addYtBtn.addEventListener("click", function () {
-      ytState.open = !ytState.open;
-      ytState.status = "";
-      render();
-      if (ytState.open) focusYoutubeInput();
-    });
-
-    tlActs.appendChild(addLibBtn);
-    tlActs.appendChild(addYtBtn);
-    tlHead.appendChild(tlMeta);
-    tlHead.appendChild(tlActs);
-    tl.appendChild(tlHead);
-    if (ytState.open) tl.appendChild(buildYoutubeInlineBar());
-
-    // Video Track
-    var vTrackRow = document.createElement("div");
-    vTrackRow.className = "st-track-row";
-    var vLabel = document.createElement("div");
-    vLabel.className = "st-track-label";
-    vLabel.textContent = "🎬 영상";
+    // Video Track: Flush, duration-proportional filmstrip blocks (ZERO gaps!)
     var vLane = document.createElement("div");
-    vLane.className = "st-track-lane";
+    vLane.className = "st-nle-lane video";
     vLane.id = "stVideoTrackLane";
 
-    project.clips.forEach(function (c, i) {
-      var tile = document.createElement("div");
-      tile.className = "st-clip-tile" + (selected.track === "video" && selected.uid === c.uid ? " selected" : "");
-      tile.draggable = true;
-      tile.setAttribute("data-clip-uid", c.uid);
+    lay.items.forEach(function (it, i) {
+      var c = it.clip;
+      var block = document.createElement("div");
+      var isSel = selected.track === "video" && selected.uid === c.uid;
+      block.className = "st-nle-clip" + (isSel ? " selected" : "");
+      block.draggable = true;
+      block.setAttribute("data-clip-uid", c.uid);
+      block.style.left = (it.start * pxPerSec).toFixed(1) + "px";
+      block.style.width = Math.max(36, it.dur * pxPerSec).toFixed(1) + "px";
 
       if (c.thumb_url) {
-        var th = document.createElement("img");
-        th.className = "st-clip-thumb";
-        th.src = c.thumb_url;
-        th.alt = "";
-        tile.appendChild(th);
+        var strip = document.createElement("div");
+        strip.className = "st-nle-filmstrip";
+        strip.style.backgroundImage = 'url("' + c.thumb_url + '")';
+        block.appendChild(strip);
       }
-      var info = document.createElement("div");
-      info.className = "st-clip-info";
-      var nm = document.createElement("div");
-      nm.className = "st-clip-name";
+
+      var meta = document.createElement("div");
+      meta.className = "st-nle-clip-meta";
+      var nm = document.createElement("span");
+      nm.className = "st-nle-clip-title";
       nm.textContent = c.title;
-      var dr = document.createElement("div");
-      dr.className = "st-clip-dur";
-      dr.textContent = fmtSec1(clipDuration(c));
-      if (c.is_photo) {
-        var ptag = document.createElement("span");
-        ptag.className = "st-mini-tag";
-        ptag.textContent = "사진";
-        dr.appendChild(ptag);
-      }
-      if (c.subtitle && c.subtitle.text && c.subtitle.text.trim()) {
-        var stag = document.createElement("span");
-        stag.className = "st-mini-tag";
-        stag.textContent = "자막";
-        dr.appendChild(stag);
-      }
-      var cCuts = normalizeCutRanges(c);
-      if (cCuts.length) {
-        var cutTag = document.createElement("span");
-        cutTag.className = "st-mini-tag cut";
-        cutTag.textContent = "중간컷 " + cCuts.length;
-        dr.appendChild(cutTag);
-      }
-      info.appendChild(nm);
-      info.appendChild(dr);
-      tile.appendChild(info);
+      var durSpan = document.createElement("span");
+      durSpan.className = "st-nle-clip-dur";
+      var spTag = (Number(c.speed || 1) !== 1) ? (" · " + Number(c.speed).toFixed(1).replace(/.0$/, "") + "×") : "";
+      var muteTag = c.muted ? " · 음소거" : "";
+      durSpan.textContent = it.dur.toFixed(1) + "s" + spTag + muteTag;
+      meta.appendChild(nm);
+      meta.appendChild(durSpan);
+      block.appendChild(meta);
 
-      // Quiet hover-only circular delete affordance on each clip card
-      var tileRm = document.createElement("button");
-      tileRm.type = "button";
-      tileRm.className = "st-clip-rm";
-      tileRm.title = "클립 제거";
-      tileRm.setAttribute("aria-label", "클립 제거");
-      tileRm.textContent = "×";
-      tileRm.addEventListener("click", function (ev) {
+      // Selected clip: draggable Left & Right Edge Trim Handles (live-seeks video player as you drag!)
+      if (isSel && !c.is_photo) {
+        ["left", "right"].forEach(function (edge) {
+          var handle = document.createElement("div");
+          handle.className = "st-trim-edge " + edge;
+          handle.setAttribute("data-trim-edge", edge);
+          handle.title = edge === "left" ? "드래그해 시작 지점 자르기" : "드래그해 끝 지점 자르기";
+          handle.addEventListener("pointerdown", function (ev) {
+            ev.stopPropagation();
+            ev.preventDefault();
+            if (isPlaying) stopPlayback();
+            pushUndo();
+            var startX = ev.clientX;
+            var origIn = Number(c.in_sec) || 0;
+            var origOut = Number(c.out_sec) || Number(c.duration_sec) || 1;
+            var maxD = Number(c.duration_sec) || origOut;
+            var speed = Math.max(0.2, Number(c.speed) || 1);
+            function onMove(mv) {
+              var dxSec = ((mv.clientX - startX) / pxPerSec) * speed;
+              if (edge === "left") {
+                c.in_sec = Number(Math.max(0, Math.min(origOut - 0.2, origIn + dxSec)).toFixed(2));
+                var newDur = clipDuration(c);
+                block.style.width = Math.max(36, newDur * pxPerSec).toFixed(1) + "px";
+                durSpan.textContent = newDur.toFixed(1) + "s";
+                // Live-seek preview to exact left trim frame!
+                var vEl = activeVideoEl();
+                if (vEl && Number.isFinite(c.in_sec)) {
+                  try { vEl.currentTime = c.in_sec; } catch (_) {}
+                }
+              } else {
+                c.out_sec = Number(Math.max(origIn + 0.2, Math.min(maxD, origOut + dxSec)).toFixed(2));
+                var newDurR = clipDuration(c);
+                block.style.width = Math.max(36, newDurR * pxPerSec).toFixed(1) + "px";
+                durSpan.textContent = newDurR.toFixed(1) + "s";
+                var vElR = activeVideoEl();
+                if (vElR && Number.isFinite(c.out_sec)) {
+                  try { vElR.currentTime = Math.max(c.in_sec, c.out_sec - 0.05); } catch (_) {}
+                }
+              }
+            }
+            function onUp() {
+              window.removeEventListener("pointermove", onMove);
+              window.removeEventListener("pointerup", onUp);
+              persistDraft();
+              schedulePrerenderSelected();
+              render();
+              seekTimeline(playheadSec, { play: false });
+            }
+            window.addEventListener("pointermove", onMove);
+            window.addEventListener("pointerup", onUp);
+          });
+          block.appendChild(handle);
+        });
+      }
+
+      block.addEventListener("click", function (ev) {
         ev.stopPropagation();
-        pushUndo();
-        project.clips.splice(i, 1);
-        ensureValidSelection();
-        persistDraft();
-        render();
-      });
-      tile.appendChild(tileRm);
-
-      tile.addEventListener("click", function () {
-        selected.track = "video";
-        selected.uid = c.uid;
-        showVideoStage();
-        render();
-      });
-      tile.addEventListener("dragstart", function () { dragState = { track: "video", idx: i }; });
-      tile.addEventListener("dragover", function (ev) { ev.preventDefault(); });
-      tile.addEventListener("drop", function (ev) {
-        ev.preventDefault();
-        if (!dragState || dragState.track !== "video" || dragState.idx === i) return;
-        pushUndo();
-        var moved = project.clips.splice(dragState.idx, 1)[0];
-        project.clips.splice(i, 0, moved);
-        dragState = null;
-        persistDraft();
-        render();
-      });
-      vLane.appendChild(tile);
-
-      // Subtle transition connector between adjacent clips (quiet icon at rest; soft badge only when active)
-      if (i < project.clips.length - 1) {
-        var hasFx = !!(c.transition && c.transition !== "cut");
-        var tp = document.createElement("button");
-        tp.type = "button";
-        tp.className = "st-trans-pill" + (hasFx ? " has-fx" : "");
-        tp.setAttribute("data-trans-idx", String(i));
-        if (hasFx) {
-          var fxDur = Number(c.transition_duration || 0.6).toFixed(1) + "s";
-          tp.textContent = (c.transition === "fade_black" ? "암전 " : "페이드 ") + fxDur;
-          tp.title = "클립 전환 설정 변경";
-        } else {
-          tp.textContent = "+";
-          tp.title = "클립 사이 전환(페이드) 추가";
-          tp.setAttribute("aria-label", "클립 사이 전환 추가");
+        selected = { track: "video", uid: c.uid };
+        if (playheadSec < it.start || playheadSec > it.end) {
+          playheadSec = it.start;
         }
-        tp.addEventListener("click", function (ev) {
+        render();
+        seekTimeline(playheadSec, { play: false });
+      });
+
+      block.addEventListener("dragstart", function (ev) {
+        dragState = { track: "video", uid: c.uid };
+        block.classList.add("dragging");
+        if (ev.dataTransfer) {
+          ev.dataTransfer.effectAllowed = "move";
+          ev.dataTransfer.setData("text/plain", c.uid);
+        }
+      });
+      block.addEventListener("dragend", function () {
+        dragState = null;
+        block.classList.remove("dragging");
+      });
+      block.addEventListener("dragover", function (ev) {
+        if (!dragState || dragState.uid === c.uid) return;
+        ev.preventDefault();
+        block.classList.add("drag-over");
+      });
+      block.addEventListener("dragleave", function () {
+        block.classList.remove("drag-over");
+      });
+      block.addEventListener("drop", function (ev) {
+        ev.preventDefault();
+        block.classList.remove("drag-over");
+        if (!dragState || dragState.uid === c.uid) return;
+        var fromIdx = project.clips.findIndex(function (x) { return x.uid === dragState.uid; });
+        var toIdx = project.clips.findIndex(function (x) { return x.uid === c.uid; });
+        if (fromIdx >= 0 && toIdx >= 0 && fromIdx !== toIdx) {
+          pushUndo();
+          var moved = project.clips.splice(fromIdx, 1)[0];
+          project.clips.splice(toIdx, 0, moved);
+          persistDraft();
+          render();
+          seekTimeline(playheadSec, { play: false });
+        }
+      });
+
+      vLane.appendChild(block);
+
+      // Subtle 18px Transition Seam Hotspot between adjacent clips
+      if (i < lay.items.length - 1) {
+        var nextClip = lay.items[i + 1].clip;
+        var seam = document.createElement("button");
+        seam.type = "button";
+        seam.className = "st-nle-seam" + (nextClip.transition && nextClip.transition !== "cut" ? " active" : "");
+        seam.style.left = (it.end * pxPerSec - 9).toFixed(1) + "px";
+        seam.title = nextClip.transition === "fade" ? "전환: 부드럽게 (클릭해 해제)" : "전환 효과 (클릭해 페이드 토글)";
+        seam.textContent = "◐";
+        seam.addEventListener("click", function (ev) {
           ev.stopPropagation();
-          openTransitionPopover(tp, "video", i);
+          pushUndo();
+          if (nextClip.transition === "fade") {
+            nextClip.transition = "cut";
+            nextClip.transition_duration = 0;
+          } else {
+            nextClip.transition = "fade";
+            nextClip.transition_duration = 0.5;
+          }
+          persistDraft();
+          render();
         });
-        vLane.appendChild(tp);
+        vLane.appendChild(seam);
       }
     });
+    canvas.appendChild(vLane);
 
-    var addClipBtn = document.createElement("button");
-    addClipBtn.type = "button";
-    addClipBtn.className = "st-add-dashed";
-    addClipBtn.id = "stAddClipInlineBtn";
-    addClipBtn.textContent = "+ 클립 추가";
-    addClipBtn.addEventListener("click", function () { openMediaPickerModal({ mode: "video", tab: "library" }); });
-    vLane.appendChild(addClipBtn);
-
-    vTrackRow.appendChild(vLabel);
-    vTrackRow.appendChild(vLane);
-    tl.appendChild(vTrackRow);
-
-    // Audio Track (BGM)
-    var aTrackRow = document.createElement("div");
-    aTrackRow.className = "st-track-row";
-    var aLabel = document.createElement("div");
-    aLabel.className = "st-track-label audio";
-    aLabel.textContent = "🎵 배경음악";
+    // Audio Track aligned underneath Video Track
     var aLane = document.createElement("div");
-    aLane.className = "st-track-lane audio-lane";
+    aLane.className = "st-nle-lane audio";
     aLane.id = "stAudioTrackLane";
-
-    project.audioClips.forEach(function (a, i) {
-      var tile = document.createElement("div");
-      tile.className = "st-clip-tile audio-tile" + (selected.track === "audio" && selected.uid === a.uid ? " selected" : "");
-      tile.draggable = true;
-      tile.setAttribute("data-audio-uid", a.uid);
-
-      var info = document.createElement("div");
-      info.className = "st-clip-info";
-      var nm = document.createElement("div");
-      nm.className = "st-clip-name";
-      nm.textContent = "♫ " + a.title;
-      var dr = document.createElement("div");
-      dr.className = "st-clip-dur";
-      dr.textContent = fmtTime(a.in_sec) + "~" + fmtTime(a.out_sec) + " (" + fmtSec1(audioClipDuration(a)) + ")";
-      info.appendChild(nm);
-      info.appendChild(dr);
-      tile.appendChild(info);
-
-      tile.addEventListener("click", function () {
-        showAudioStage(a);
-      });
-      tile.addEventListener("dragstart", function () { dragState = { track: "audio", idx: i }; });
-      tile.addEventListener("dragover", function (ev) { ev.preventDefault(); });
-      tile.addEventListener("drop", function (ev) {
-        ev.preventDefault();
-        if (!dragState || dragState.track !== "audio" || dragState.idx === i) return;
-        pushUndo();
-        var moved = project.audioClips.splice(dragState.idx, 1)[0];
-        project.audioClips.splice(i, 0, moved);
-        dragState = null;
-        persistDraft();
+    var aCursor = 0;
+    (project.audioClips || []).forEach(function (a) {
+      var ad = audioClipDuration(a);
+      var ab = document.createElement("div");
+      var aSel = selected.track === "audio" && selected.uid === a.uid;
+      ab.className = "st-nle-audio-clip" + (aSel ? " selected" : "");
+      ab.setAttribute("data-audio-uid", a.uid);
+      ab.style.left = (aCursor * pxPerSec).toFixed(1) + "px";
+      ab.style.width = Math.max(36, ad * pxPerSec).toFixed(1) + "px";
+      ab.textContent = "♪ " + (a.title || "오디오") + " (" + ad.toFixed(1) + "s)";
+      ab.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        selected = { track: "audio", uid: a.uid };
         render();
       });
-      aLane.appendChild(tile);
+      aLane.appendChild(ab);
+      aCursor += ad;
+    });
+    if (!project.audioClips || !project.audioClips.length) {
+      var aEmpty = document.createElement("button");
+      aEmpty.type = "button";
+      aEmpty.className = "st-nle-audio-empty";
+      aEmpty.textContent = "+ 배경 음악 추가";
+      aEmpty.addEventListener("click", function () { openMediaPickerModal({ filter: "audio" }); });
+      aLane.appendChild(aEmpty);
+    }
+    canvas.appendChild(aLane);
 
-      if (i < project.audioClips.length - 1) {
-        var aHasFx = !!(a.transition && a.transition !== "cut");
-        var atp = document.createElement("button");
-        atp.type = "button";
-        atp.className = "st-trans-pill" + (aHasFx ? " has-fx" : "");
-        if (aHasFx) {
-          atp.textContent = "페이드 " + Number(a.transition_duration || 1.0).toFixed(1) + "s";
-          atp.title = "오디오 전환 설정 변경";
-        } else {
-          atp.textContent = "+";
-          atp.title = "오디오 사이 전환 추가";
-          atp.setAttribute("aria-label", "오디오 사이 전환 추가");
+    scroll.appendChild(canvas);
+    body.appendChild(scroll);
+    nle.appendChild(body);
+    shell.appendChild(nle);
+
+    // 4. Sleek Bottom Icon Toolbar with floating macOS/iOS 2026 popovers opening ABOVE each button
+    var bar = document.createElement("div");
+    bar.className = "st-nle-toolbar";
+    bar.id = "stNleToolbar";
+
+    var selClip = getSelectedVideoClip();
+    var left = document.createElement("div");
+    left.className = "st-nle-tb-group";
+
+    // Split at playhead (X)
+    var splitBtn = document.createElement("button");
+    splitBtn.type = "button";
+    splitBtn.id = "stSplitBtn";
+    splitBtn.className = "st-nle-tb-btn";
+    splitBtn.title = "재생 헤드에서 나누기 (X)";
+    splitBtn.textContent = "✂ 나누기";
+    splitBtn.disabled = !project.clips.length;
+    splitBtn.addEventListener("click", function () {
+      closePopover();
+      splitSelectedClip();
+      schedulePrerenderSelected();
+    });
+    left.appendChild(splitBtn);
+
+    // Speed popover button (0.2x .. 4.0x with slider + clickable number -> inline numeric input)
+    var spBtn = document.createElement("button");
+    spBtn.type = "button";
+    spBtn.id = "stSpeedPopBtn";
+    spBtn.className = "st-nle-tb-btn";
+    var curSp = selClip ? Number(selClip.speed || 1) : 1;
+    spBtn.textContent = curSp.toFixed(1).replace(/\.0$/, "") + "×";
+    spBtn.title = "재생 속도 (0.2× ~ 4.0×)";
+    spBtn.disabled = !selClip || selClip.is_photo;
+    spBtn.addEventListener("click", function (ev) {
+      ev.stopPropagation();
+      if (!selClip) return;
+      openAbovePopover(spBtn, "speed", function (pop) {
+        pop.id = "stNlePopover";
+        var hdr = document.createElement("div");
+        hdr.className = "st-pop-head";
+        var lbl = document.createElement("span");
+        lbl.textContent = "재생 속도";
+        var valWrap = document.createElement("span");
+        var valBtn = document.createElement("button");
+        valBtn.type = "button";
+        valBtn.id = "stSpeedValBtn";
+        valBtn.className = "st-pop-val-btn";
+        valBtn.title = "클릭해 숫자 직접 입력";
+        valBtn.textContent = Number(selClip.speed || 1).toFixed(1) + "×";
+
+        function applySpeed(nextSp) {
+          var clamped = Math.max(0.2, Math.min(4.0, Math.round(nextSp * 10) / 10));
+          pushUndo();
+          selClip.speed = clamped;
+          valBtn.textContent = clamped.toFixed(1) + "×";
+          slider.value = String(clamped);
+          spBtn.textContent = clamped.toFixed(1).replace(/\.0$/, "") + "×";
+          persistDraft();
+          schedulePrerenderSelected();
+          render();
+          seekTimeline(playheadSec, { play: false });
         }
-        atp.addEventListener("click", function (ev) {
-          ev.stopPropagation();
-          openTransitionPopover(atp, "audio", i);
+
+        valBtn.addEventListener("click", function (e2) {
+          e2.stopPropagation();
+          var inp = document.createElement("input");
+          inp.type = "number";
+          inp.id = "stSpeedNumInput";
+          inp.className = "st-pop-num-input";
+          inp.min = "0.2";
+          inp.max = "4.0";
+          inp.step = "0.1";
+          inp.value = String(Number(selClip.speed || 1).toFixed(1));
+          valWrap.innerHTML = "";
+          valWrap.appendChild(inp);
+          inp.focus();
+          inp.select();
+          var committed = false;
+          function commit() {
+            if (committed) return;
+            committed = true;
+            var v = parseFloat(inp.value);
+            if (Number.isFinite(v)) applySpeed(v);
+            else { valWrap.innerHTML = ""; valWrap.appendChild(valBtn); }
+          }
+          inp.addEventListener("keydown", function (ke) {
+            if (ke.key === "Enter") { ke.preventDefault(); commit(); }
+            if (ke.key === "Escape") { committed = true; valWrap.innerHTML = ""; valWrap.appendChild(valBtn); }
+          });
+          inp.addEventListener("blur", commit);
         });
-        aLane.appendChild(atp);
-      }
+
+        valWrap.appendChild(valBtn);
+        hdr.appendChild(lbl);
+        hdr.appendChild(valWrap);
+        pop.appendChild(hdr);
+
+        var slider = document.createElement("input");
+        slider.type = "range";
+        slider.className = "st-pop-slider";
+        slider.min = "0.2";
+        slider.max = "4.0";
+        slider.step = "0.1";
+        slider.value = String(Number(selClip.speed || 1));
+        slider.addEventListener("input", function () {
+          var v = parseFloat(slider.value);
+          valBtn.textContent = v.toFixed(1) + "×";
+          spBtn.textContent = v.toFixed(1).replace(/\.0$/, "") + "×";
+        });
+        slider.addEventListener("change", function () { applySpeed(parseFloat(slider.value)); });
+        pop.appendChild(slider);
+
+        var presets = document.createElement("div");
+        presets.className = "st-pop-presets";
+        [0.2, 0.5, 1.0, 1.5, 2.0, 4.0].forEach(function (pv) {
+          var pb = document.createElement("button");
+          pb.type = "button";
+          pb.className = "st-pop-chip" + (Math.abs((selClip.speed || 1) - pv) < 0.05 ? " active" : "");
+          pb.textContent = pv + "×";
+          pb.addEventListener("click", function () { applySpeed(pv); });
+          presets.appendChild(pb);
+        });
+        pop.appendChild(presets);
+      });
     });
+    left.appendChild(spBtn);
 
-    var addAudioBtn = document.createElement("button");
-    addAudioBtn.type = "button";
-    addAudioBtn.className = "st-add-dashed";
-    addAudioBtn.id = "stAddAudioTrackBtn";
-    addAudioBtn.textContent = "+ 오디오 추가";
-    addAudioBtn.addEventListener("click", function () { openMediaPickerModal({ mode: "audio", tab: "library" }); });
-    aLane.appendChild(addAudioBtn);
-
-    aTrackRow.appendChild(aLabel);
-    aTrackRow.appendChild(aLane);
-    tl.appendChild(aTrackRow);
-
-    containerEl.appendChild(tl);
-  }
-
-  function bindGlobalHandlers() {
-    if (keyHandlerBound) return;
-    keyHandlerBound = true;
-    document.addEventListener("pointerdown", function (ev) {
-      if (activePopover && !activePopover.contains(ev.target)) {
-        closePopover();
-      }
-      // Clicking outside the 최근 프로젝트 panel closes it (no close button needed).
-      if (projectsOpen && containerEl) {
-        var wrap = containerEl.querySelector(".st-projects-wrap");
-        if (!wrap || !wrap.contains(ev.target)) {
-          projectsOpen = false;
-          render();
-        }
-      }
+    // 1-click Mute/Unmute toggle
+    var muteBtn = document.createElement("button");
+    muteBtn.type = "button";
+    muteBtn.id = "stSoundToggleBtn";
+    muteBtn.className = "st-nle-tb-btn" + (selClip && selClip.muted ? " active" : "");
+    muteBtn.title = selClip && selClip.muted ? "소리 켜기" : "음소거";
+    muteBtn.textContent = selClip && selClip.muted ? "🔇" : "🔊";
+    muteBtn.disabled = !selClip || selClip.is_photo;
+    muteBtn.addEventListener("click", function () {
+      if (!selClip) return;
+      pushUndo();
+      selClip.muted = !selClip.muted;
+      persistDraft();
+      schedulePrerenderSelected();
+      render();
+      seekTimeline(playheadSec, { play: false });
     });
-    document.addEventListener("keydown", function (ev) {
-      if (!containerEl || containerEl.hidden) return;
-      if (ev.key === "Escape") {
-        closePopover();
-        closeModal();
-        if (projectsOpen) {
-          projectsOpen = false;
-          render();
-        }
-        return;
-      }
-      var tgt = ev.target;
-      var tag = (tgt && tgt.tagName || "").toLowerCase();
-      if (tag === "input" || tag === "textarea" || tag === "select" || (tgt && tgt.isContentEditable)) return;
-      if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "z") {
-        ev.preventDefault();
-        if (ev.shiftKey) doRedo();
-        else doUndo();
-        return;
-      }
-      if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
-      var keyLow = (ev.key || "").toLowerCase();
-      if (ev.key === " " || ev.code === "Space") {
-        var pv = containerEl.querySelector("#stPreviewVideo");
-        if (pv) {
-          ev.preventDefault();
-          if (pv.paused) pv.play().catch(function () {});
-          else pv.pause();
-        }
-        return;
-      }
-      if (keyLow === "x" || keyLow === "s") {
-        ev.preventDefault();
-        splitSelectedClip();
-        return;
-      }
-      if (ev.key === "Delete" || ev.key === "Backspace") {
-        if (getSelectedVideoClip() || getSelectedAudioClip()) {
-          ev.preventDefault();
-          deleteSelectedClip();
-        }
-        return;
-      }
-      if (ev.key === "ArrowLeft" || ev.key === "ArrowRight") {
-        var pvSeek = containerEl.querySelector("#stPreviewVideo");
-        var selClip = getSelectedVideoClip();
-        if (pvSeek && selClip && !selClip.is_photo) {
-          ev.preventDefault();
-          var step = ev.shiftKey ? 5.0 : 1.0;
-          var dir = ev.key === "ArrowRight" ? 1 : -1;
-          var minT = Number(selClip.in_sec) || 0;
-          var maxT = Number(selClip.out_sec) || Number(selClip.duration_sec) || pvSeek.duration || 0;
-          pvSeek.currentTime = Math.max(minT, Math.min(maxT, (pvSeek.currentTime || minT) + dir * step));
-        }
-      }
-    });
-  }
+    left.appendChild(muteBtn);
 
-  function mount(el, opts) {
-    containerEl = el;
-    hooks = opts || {};
-    var nextUid = (opts && opts.user && opts.user.id !== undefined) ? opts.user.id : null;
-    if (nextUid !== currentUserId) {
-      currentUserId = nextUid;
-      undoStack = [];
-      redoStack = [];
-      project = loadDraftForUser();
-    } else {
-      // Pick up any clips added from Library while Studio was mounted previously
-      project = loadDraftForUser();
+    // Overlay Text popover (T 텍스트: text input, 위/중앙/아래, 소/중/대, 지우기, live preview)
+    var subBtn = document.createElement("button");
+    subBtn.type = "button";
+    subBtn.id = "stSubPopBtn";
+    subBtn.className = "st-nle-tb-btn" + (selClip && selClip.subtitle && selClip.subtitle.text ? " active" : "");
+    subBtn.textContent = "T 텍스트";
+    subBtn.title = "오버레이 텍스트 추가";
+    subBtn.disabled = !selClip;
+    subBtn.addEventListener("click", function (ev) {
+      ev.stopPropagation();
+      if (!selClip) return;
+      openAbovePopover(subBtn, "subtitle", function (pop) {
+        pop.id = "stNlePopover";
+        var curSub = selClip.subtitle || { text: "", position: "bottom", size: "medium" };
+        var posVal = curSub.position || "bottom";
+        var sizeVal = curSub.size || "medium";
+
+        var hdr = document.createElement("div");
+        hdr.className = "st-pop-head";
+        var hTitle = document.createElement("span");
+        hTitle.textContent = "오버레이 텍스트";
+        var clrBtn = document.createElement("button");
+        clrBtn.type = "button";
+        clrBtn.id = "stOverlayTextClearBtn";
+        clrBtn.className = "st-pop-clear-btn";
+        clrBtn.textContent = "지우기";
+        clrBtn.addEventListener("click", function () {
+          pushUndo();
+          selClip.subtitle = null;
+          inp.value = "";
+          subBtn.classList.remove("active");
+          persistDraft();
+          schedulePrerenderSelected();
+          applySubtitleLive(selClip);
+        });
+        hdr.appendChild(hTitle);
+        hdr.appendChild(clrBtn);
+        pop.appendChild(hdr);
+
+        var inp = document.createElement("input");
+        inp.type = "text";
+        inp.id = "stOverlayTextInput";
+        inp.className = "st-pop-text";
+        inp.placeholder = "영상 위에 표시할 텍스트 입력...";
+        inp.value = curSub.text || "";
+
+        function applyOverlay() {
+          var t = inp.value;
+          if (!t.trim()) {
+            selClip.subtitle = null;
+            subBtn.classList.remove("active");
+          } else {
+            selClip.subtitle = { text: t, position: posVal, size: sizeVal };
+            subBtn.classList.add("active");
+          }
+          persistDraft();
+          schedulePrerenderSelected();
+          applySubtitleLive(selClip);
+        }
+        inp.addEventListener("input", applyOverlay);
+        pop.appendChild(inp);
+
+        var posRow = document.createElement("div");
+        posRow.className = "st-pop-opt-row";
+        var posLbl = document.createElement("span");
+        posLbl.className = "st-pop-opt-lbl";
+        posLbl.textContent = "위치";
+        var posPills = document.createElement("div");
+        posPills.className = "st-pop-presets";
+        [["top", "위"], ["center", "중앙"], ["bottom", "아래"]].forEach(function (pair) {
+          var b = document.createElement("button");
+          b.type = "button";
+          b.className = "st-pop-chip" + (posVal === pair[0] ? " active" : "");
+          b.textContent = pair[1];
+          b.addEventListener("click", function () {
+            posVal = pair[0];
+            posPills.querySelectorAll(".st-pop-chip").forEach(function (x) { x.classList.remove("active"); });
+            b.classList.add("active");
+            applyOverlay();
+          });
+          posPills.appendChild(b);
+        });
+        posRow.appendChild(posLbl);
+        posRow.appendChild(posPills);
+        pop.appendChild(posRow);
+
+        var sizeRow = document.createElement("div");
+        sizeRow.className = "st-pop-opt-row";
+        var sizeLbl = document.createElement("span");
+        sizeLbl.className = "st-pop-opt-lbl";
+        sizeLbl.textContent = "크기";
+        var sizePills = document.createElement("div");
+        sizePills.className = "st-pop-presets";
+        [["small", "소"], ["medium", "중"], ["large", "대"]].forEach(function (pair) {
+          var b = document.createElement("button");
+          b.type = "button";
+          b.className = "st-pop-chip" + (sizeVal === pair[0] ? " active" : "");
+          b.textContent = pair[1];
+          b.addEventListener("click", function () {
+            sizeVal = pair[0];
+            sizePills.querySelectorAll(".st-pop-chip").forEach(function (x) { x.classList.remove("active"); });
+            b.classList.add("active");
+            applyOverlay();
+          });
+          sizePills.appendChild(b);
+        });
+        sizeRow.appendChild(sizeLbl);
+        sizeRow.appendChild(sizePills);
+        pop.appendChild(sizeRow);
+      });
+    });
+    left.appendChild(subBtn);
+
+    // Duplicate & Delete
+    var dupBtn = document.createElement("button");
+    dupBtn.type = "button";
+    dupBtn.id = "stDupBtn";
+    dupBtn.className = "st-nle-tb-btn";
+    dupBtn.title = "클립 복제";
+    dupBtn.textContent = "복제";
+    dupBtn.disabled = !selClip;
+    dupBtn.addEventListener("click", function () { duplicateSelectedClip(); });
+    left.appendChild(dupBtn);
+
+    var delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.id = "stDelBtn";
+    delBtn.className = "st-nle-tb-btn danger";
+    delBtn.title = "선택 클립 삭제 (Delete)";
+    delBtn.textContent = "삭제";
+    delBtn.disabled = !selClip && !getSelectedAudioClip();
+    delBtn.addEventListener("click", function () { closePopover(); deleteSelectedClip(); });
+    left.appendChild(delBtn);
+    bar.appendChild(left);
+
+    // Right group: + 추가, 비율, 확대 slider
+    var right = document.createElement("div");
+    right.className = "st-nle-tb-group";
+
+    var addBtn = document.createElement("button");
+    addBtn.type = "button";
+    addBtn.id = "stAddPopBtn";
+    addBtn.className = "st-nle-tb-btn";
+    addBtn.textContent = "+ 추가";
+    addBtn.addEventListener("click", function (ev) {
+      ev.stopPropagation();
+      openAbovePopover(addBtn, "add", function (pop) {
+        pop.id = "stNlePopover";
+        var b1 = document.createElement("button");
+        b1.type = "button";
+        b1.className = "st-pop-menu-item";
+        b1.textContent = "영상 / 사진 추가";
+        b1.addEventListener("click", function () { closePopover(); openMediaPickerModal({ filter: "visual" }); });
+        var b2 = document.createElement("button");
+        b2.type = "button";
+        b2.className = "st-pop-menu-item";
+        b2.textContent = "배경 음악 추가";
+        b2.addEventListener("click", function () { closePopover(); openMediaPickerModal({ filter: "audio" }); });
+        pop.appendChild(b1);
+        pop.appendChild(b2);
+      });
+    });
+    right.appendChild(addBtn);
+
+    var aspBtn = document.createElement("button");
+    aspBtn.type = "button";
+    aspBtn.id = "stAspectPopBtn";
+    aspBtn.className = "st-nle-tb-btn";
+    aspBtn.textContent = project.aspectRatio || "16:9";
+    aspBtn.title = "화면 비율";
+    aspBtn.addEventListener("click", function (ev) {
+      ev.stopPropagation();
+      openAbovePopover(aspBtn, "project", function (pop) {
+        pop.id = "stNlePopover";
+        var hdr = document.createElement("div");
+        hdr.className = "st-pop-head";
+        hdr.textContent = "화면 비율";
+        pop.appendChild(hdr);
+        var row = document.createElement("div");
+        row.className = "st-pop-presets";
+        ["source", "16:9", "9:16", "1:1"].forEach(function (ar) {
+          var ab = document.createElement("button");
+          ab.type = "button";
+          ab.className = "st-pop-chip" + (project.aspectRatio === ar ? " active" : "");
+          ab.textContent = ar === "source" ? "원본" : ar;
+          ab.addEventListener("click", function () {
+            pushUndo();
+            project.aspectRatio = ar;
+            persistDraft();
+            closePopover();
+            render();
+          });
+          row.appendChild(ab);
+        });
+        pop.appendChild(row);
+      });
+    });
+    right.appendChild(aspBtn);
+
+    var zoomWrap = document.createElement("label");
+    zoomWrap.className = "st-nle-zoom";
+    zoomWrap.title = "타임라인 확대/축소";
+    var zSpan = document.createElement("span");
+    zSpan.textContent = "확대";
+    var zInp = document.createElement("input");
+    zInp.type = "range";
+    zInp.id = "stZoomSlider";
+    zInp.min = "14";
+    zInp.max = "120";
+    zInp.step = "2";
+    zInp.value = String(pxPerSec);
+    zInp.addEventListener("input", function () {
+      pxPerSec = parseFloat(zInp.value) || 36;
+      render();
+    });
+    zoomWrap.appendChild(zSpan);
+    zoomWrap.appendChild(zInp);
+    right.appendChild(zoomWrap);
+
+    bar.appendChild(right);
+    shell.appendChild(bar);
+    containerEl.appendChild(shell);
+
+    // Non-blocking warm-up for loaded clips
+    if (project.clips.length || (project.audioClips && project.audioClips.length)) {
+      var warmIds = project.clips.map(function (cl) { return cl.media_id; });
+      (project.audioClips || []).forEach(function (ac) { warmIds.push(ac.media_id); });
+      triggerWarmup(warmIds);
     }
-    bindGlobalHandlers();
-    ensureValidSelection();
-    if (hooks.onBadgeChange) hooks.onBadgeChange(project.clips.length + project.audioClips.length);
-    render();
-    reconcileActiveProject();
-    if (pendingSnapshot) {
-      var pend = pendingSnapshot;
-      pendingSnapshot = null;
-      restoreJobSnapshot(pend.snapshot, pend.skipped);
+
+    if (project.clips.length) {
+      seekTimeline(Math.min(playheadSec, totalDur), { play: false });
     }
   }
 
-  // The server decides which project is active. If this browser's cached copy belongs
-  // to a different project (e.g. switched elsewhere), load the server's active project.
-  function reconcileActiveProject() {
-    if (currentUserId === null || !window.VP_API.getStudioDraft) return;
-    var gen = window.VP_API.getSessionGen ? window.VP_API.getSessionGen() : 0;
-    var uid = currentUserId;
-    var seqAtStart = saveSeq;
-    window.VP_API.getStudioDraft().then(function (res) {
-      if (!sessionIsCurrent(gen, uid) || !res || !res.project_id) return;
-      if (!activeProjectId) {
-        activeProjectId = res.project_id;
-        writeLocalDraft();
-        return;
+  // --- Warm-up & Debounced Background Segment Pre-render ---
+  var _warmedIds = new Set();
+  var _prerenderTimer = null;
+
+  function triggerWarmup(mediaIds) {
+    if (!mediaIds || !mediaIds.length || !window.VP_API) return;
+    var fresh = [];
+    for (var i = 0; i < mediaIds.length; i++) {
+      var mid = String(mediaIds[i] || "").trim();
+      if (mid && !_warmedIds.has(mid)) {
+        _warmedIds.add(mid);
+        fresh.push(mid);
       }
-      if (res.project_id === activeProjectId || seqAtStart !== saveSeq) return;
-      adoptProject(res.draft || defaultProject(), res.project_id);
+    }
+    if (!fresh.length) return;
+    fetch("/api/studio/warmup", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": window.VP_API.getCsrfToken() || "" },
+      body: JSON.stringify({ media_ids: fresh.slice(0, 8) }),
     }).catch(function () {});
   }
 
-  function flushDraft() {
-    if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
-    if (currentUserId === null) return null;
-    return cloneProject(project);
+  function clearWarmup() {
+    if (_prerenderTimer) { clearTimeout(_prerenderTimer); _prerenderTimer = null; }
+    if (!_warmedIds.size || !window.VP_API) return;
+    _warmedIds.clear();
+    fetch("/api/studio/warmup", {
+      method: "DELETE",
+      headers: { "X-CSRF-Token": window.VP_API.getCsrfToken() || "" },
+    }).catch(function () {});
+  }
+
+  function schedulePrerenderSelected() {
+    if (_prerenderTimer) clearTimeout(_prerenderTimer);
+    var clip = getSelectedVideoClip();
+    if (!clip || clip.is_photo || !window.VP_API) return;
+    _prerenderTimer = setTimeout(function () {
+      _prerenderTimer = null;
+      if (!clip || !clip.media_id) return;
+      fetch("/api/studio/prerender-segment", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": window.VP_API.getCsrfToken() || "" },
+        body: JSON.stringify({
+          media_id: clip.media_id,
+          in_sec: Number(clip.in_sec) || 0,
+          out_sec: Number(clip.out_sec) || Number(clip.duration_sec) || 1,
+          speed: Number(clip.speed) || 1,
+          muted: !!clip.muted,
+          volume: clip.volume !== undefined ? Number(clip.volume) : 1,
+          subtitle: clip.subtitle || null,
+          cut_ranges: clip.cut_ranges || [],
+          aspect_ratio: project.aspectRatio || "16:9",
+          fill_mode: project.fillMode || "blur",
+          quality: "standard",
+        }),
+      }).catch(function () {});
+    }, 1500);
+  }
+
+  function handleKeydown(ev) {
+    if (!containerEl || containerEl.hidden || activeModal) return;
+    if (ev.key === "Escape") {
+      closePopover();
+      if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+      return;
+    }
+    var tag = (ev.target && ev.target.tagName || "").toLowerCase();
+    if (tag === "input" || tag === "textarea" || tag === "select") return;
+    if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "z") {
+      ev.preventDefault();
+      if (ev.shiftKey) doRedo(); else doUndo();
+      return;
+    }
+    if (ev.code === "Space") {
+      ev.preventDefault();
+      togglePlayback();
+    } else if (ev.key.toLowerCase() === "x" || ev.key.toLowerCase() === "s") {
+      ev.preventDefault();
+      splitSelectedClip();
+      schedulePrerenderSelected();
+    } else if (ev.key === "Delete" || ev.key === "Backspace") {
+      ev.preventDefault();
+      deleteSelectedClip();
+    } else if (ev.key === "ArrowLeft") {
+      ev.preventDefault();
+      seekTimeline(Math.max(0, playheadSec - (ev.shiftKey ? 5 : 1)), { play: false });
+    } else if (ev.key === "ArrowRight") {
+      ev.preventDefault();
+      seekTimeline(Math.min(totalTimelineDuration(), playheadSec + (ev.shiftKey ? 5 : 1)), { play: false });
+    } else if (ev.key === "Escape") {
+      closePopover();
+    }
+  }
+
+  function mount(el, h) {
+    containerEl = el;
+    hooks = h || {};
+    var uid = hooks.getUserId ? hooks.getUserId() : null;
+    if (uid !== currentUserId) {
+      currentUserId = uid;
+      loadDraftForUser();
+    }
+    if (!keyHandlerBound) {
+      keyHandlerBound = true;
+      window.addEventListener("keydown", handleKeydown);
+      document.addEventListener("click", function (ev) {
+        if (activePopover && !activePopover.contains(ev.target)) {
+          closePopover();
+        }
+      });
+    }
+    if (pendingSnapshot) {
+      var snap = pendingSnapshot;
+      pendingSnapshot = null;
+      restoreJobSnapshot(snap.snapshot, snap.skippedCount);
+      return;
+    }
+    render();
   }
 
   function clearSession() {
-    if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+    clearWarmup();
+    stopPlayback();
     closePopover();
     closeModal();
-    currentUserId = null;
+    destroyWaveSurfer();
     project = defaultProject();
-    stageMode = "video";
-    activeProjectId = null;
-    projectsOpen = false;
-    pendingSnapshot = null;
-    saveSeq += 1;
-    ytState = { open: false, kind: "audio", url: "", busy: false, status: "", error: false };
     selected = { track: "video", uid: null };
+    playheadSec = 0;
     undoStack = [];
     redoStack = [];
-    playheadSec = 0;
-    isPlaying = false;
-    if (containerEl) {
-      containerEl.querySelectorAll("video, audio").forEach(function (m) {
-        try { m.pause(); m.removeAttribute("src"); m.load(); } catch (_err) {}
-      });
-      containerEl.textContent = "";
+    activeProjectId = null;
+    currentUserId = null;
+    if (deck) {
+      if (deck.slotA && deck.slotA.video) deck.slotA.video.remove();
+      if (deck.slotB && deck.slotB.video) deck.slotB.video.remove();
+      if (deck.bgm) deck.bgm.remove();
+      deck = null;
     }
   }
 
   window.VP_STUDIO = {
     mount: mount,
-    appendItems: appendItems,
     clearSession: clearSession,
-    flushDraft: flushDraft,
-    openAudioQuickView: function (tab) {
-      if (tab === "youtube") {
-        ytState.open = true;
-        render();
-        focusYoutubeInput();
-        return;
-      }
-      openMediaPickerModal({ mode: "audio", tab: tab || "library" });
+    clearWarmup: clearWarmup,
+    appendItems: appendItems,
+    flushDraft: function () { persistDraft(); return cloneProject(project); },
+    restoreJobSnapshot: function (snap, skipped) {
+      if (!containerEl) { pendingSnapshot = { snapshot: snap, skippedCount: skipped || 0 }; return; }
+      restoreJobSnapshot(snap, skipped || 0);
     },
-    getProjectSnapshot: function () { return cloneProject(project); },
-    getActiveProjectId: function () { return activeProjectId; },
-    restoreJobSnapshot: restoreJobSnapshot,
+    openWithClip: function (item) {
+      if (!item) return;
+      project = defaultProject();
+      project.title = (item.title || "새 편집") + " 편집";
+      appendItems([item]);
+      if (containerEl) render();
+    },
   };
 })();

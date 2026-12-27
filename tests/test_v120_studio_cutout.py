@@ -386,3 +386,220 @@ def test_v120_downloader_korean_and_dot_leading_filenames(tmp_path: Path) -> Non
     yt_args = cmd[2:]
     parsed = yt_dlp.parse_options(yt_args)
     assert parsed is not None
+
+def test_studio_speed_02x_and_4x_render(tmp_path):
+    """v1.2.0: speed range 0.2x..4.0x chains atempo filters and renders valid output."""
+    from app.studio import StudioVideoClip
+
+    assert StudioVideoClip(media_id="m1", speed=0.2).speed == 0.2
+    assert StudioVideoClip(media_id="m1", speed=4.0).speed == 4.0
+
+    src = tmp_path / "src.mp4"
+    _make_video(src, duration=4.0)
+
+    # 4.0x speed: 4s clip -> ~1.0s output
+    out_fast = tmp_path / "fast.mp4"
+    ver_fast = render_studio_project(
+        clips=[{"path": str(src), "is_image": False, "in_sec": 0.0, "out_sec": 4.0, "speed": 4.0, "volume": 1.0, "muted": False, "transition": "cut", "transition_duration": 0.0}],
+        audio_clips=[],
+        aspect_ratio="16:9",
+        fill_mode="blur",
+        bgm_ducking=False,
+        original_volume=1.0,
+        bgm_volume=0.8,
+        quality="standard",
+        work_dir=tmp_path / "w_fast",
+        out_path=out_fast,
+    )
+    assert 0.7 <= ver_fast.duration_sec <= 1.3
+
+    # 0.2x speed: 1s clip -> ~5.0s output
+    out_slow = tmp_path / "slow.mp4"
+    ver_slow = render_studio_project(
+        clips=[{"path": str(src), "is_image": False, "in_sec": 0.0, "out_sec": 1.0, "speed": 0.2, "volume": 1.0, "muted": False, "transition": "cut", "transition_duration": 0.0}],
+        audio_clips=[],
+        aspect_ratio="16:9",
+        fill_mode="blur",
+        bgm_ducking=False,
+        original_volume=1.0,
+        bgm_volume=0.8,
+        quality="standard",
+        work_dir=tmp_path / "w_slow",
+        out_path=out_slow,
+    )
+    assert 4.5 <= ver_slow.duration_sec <= 5.5
+
+
+def test_studio_warmup_auth_idor_and_wipe(vp_env, tmp_path):
+    """v1.2.0: warmup enforces ownership (404 on IDOR/trashed), caches in private tmp_dir, DELETE wipes."""
+    from app.auth import create_user
+
+    client = vp_env["client"]
+    cfg = vp_env["settings"]
+    csrf_a = login_client(client)
+
+    # Upload a sample video as alice
+    src = _make_video(tmp_path / "warm_src.mp4", duration=3.0)
+    with src.open("rb") as f:
+        up = client.post(
+            "/api/media/upload",
+            files={"file": ("warm_src.mp4", f, "video/mp4")},
+            headers={"X-CSRF-Token": csrf_a},
+        )
+    assert up.status_code in (200, 201), up.text
+    up_j = up.json(); alice_mid = up_j.get("id") or (up_j.get("item") or {}).get("id") or (up_j.get("media") or {}).get("id")
+
+    # Create bob and verify bob CANNOT warm alice's media_id (anti-IDOR 404)
+    create_user(cfg.db_path, "bob", "BobPass1234!", is_admin=False)
+    csrf_b = login_client(client, "bob", "BobPass1234!")
+    r_idor = client.post(
+        "/api/studio/warmup",
+        json={"media_ids": [alice_mid]},
+        headers={"X-CSRF-Token": csrf_b},
+    )
+    assert r_idor.status_code == 404
+
+    # Log back in as alice, warm synchronously via cache and verify private 0700 subdir under cfg.tmp_dir
+    csrf_a = login_client(client)
+    r_ok = client.post(
+        "/api/studio/warmup",
+        json={"media_ids": [alice_mid]},
+        headers={"X-CSRF-Token": csrf_a},
+    )
+    assert r_ok.status_code == 200, r_ok.text
+    body = r_ok.json()
+    assert body["ok"] is True
+    assert alice_mid in body["scheduled"] or alice_mid in body["cached"]
+
+    # Wait briefly for background warmup thread to finish
+    import time
+    warmup = client.app.state.studio_warmup
+    entry = None
+    for _ in range(50):
+        entry = warmup.get(1, alice_mid)
+        if entry is not None:
+            break
+        time.sleep(0.05)
+    assert entry is not None
+    assert entry.path.exists()
+    assert str(cfg.tmp_dir) in str(entry.path)
+    assert entry.probe.has_video and entry.probe.duration > 2.5
+
+    # DELETE /api/studio/warmup immediately wipes alice's warmed file
+    r_del = client.delete("/api/studio/warmup", headers={"X-CSRF-Token": csrf_a})
+    assert r_del.status_code == 200
+    assert not entry.path.exists()
+    assert warmup.get(1, alice_mid) is None
+
+
+def test_studio_warmup_cache_hit_during_render_and_fast_cut(tmp_path):
+    """v1.2.0: cached_probe reuse + fast-cut stream-copy produces valid output and preserves warmed file."""
+    from app.studio_render import _can_fast_cut
+
+    src = _make_video(tmp_path / "fc_src.mp4", width=640, height=360, duration=6.0)
+    cached = probe_media(src)
+    clips = [{
+        "path": str(src),
+        "cached_probe": cached,
+        "is_image": False,
+        "in_sec": 0.0,
+        "out_sec": 6.0,
+        "speed": 1.0,
+        "volume": 1.0,
+        "muted": False,
+        "transition": "cut",
+        "transition_duration": 0.0,
+        "cut_ranges": [{"start": 2.0, "end": 4.0}],
+    }]
+    assert _can_fast_cut(clips, [cached], [], "16:9", False, 1.0) is True
+    # Speed != 1.0 disqualifies fast-cut (falls back to re-encode)
+    clips_slow = [dict(clips[0], speed=0.5)]
+    assert _can_fast_cut(clips_slow, [cached], [], "16:9", False, 1.0) is False
+
+    out_fc = tmp_path / "fc_out.mp4"
+    ver = render_studio_project(
+        clips=clips,
+        audio_clips=[],
+        aspect_ratio="16:9",
+        fill_mode="blur",
+        bgm_ducking=False,
+        original_volume=1.0,
+        bgm_volume=0.8,
+        quality="standard",
+        work_dir=tmp_path / "w_fc",
+        out_path=out_fc,
+    )
+    assert out_fc.exists() and ver.size_bytes > 0
+    assert 3.0 <= ver.duration_sec <= 5.0
+    # Warmed source file was NOT deleted by render
+    assert src.exists()
+
+def test_studio_prerender_segment_cache_and_fast_concat(vp_env, tmp_path):
+    """v1.2.0: per-clip segment pre-render caches normalized MP4 and final render concats via -c copy."""
+    from app.studio_warmup import compute_segment_key
+
+    client = vp_env["client"]
+    cfg = vp_env["settings"]
+    csrf = login_client(client)
+
+    src = _make_video(tmp_path / "pre_src.mp4", width=640, height=360, duration=4.0)
+    with src.open("rb") as f:
+        up = client.post(
+            "/api/media/upload",
+            files={"file": ("pre_src.mp4", f, "video/mp4")},
+            headers={"X-CSRF-Token": csrf},
+        )
+    assert up.status_code in (200, 201), up.text
+    up_j = up.json()
+    mid = up_j.get("id") or (up_j.get("item") or {}).get("id") or (up_j.get("media") or {}).get("id")
+
+    # Fetch DB row for sync pre-render of 2 segments (with speed=1.5 and overlay text)
+    from app.db import db_conn
+    with db_conn(cfg.db_path) as conn:
+        row = dict(conn.execute("SELECT id, owner_id, source_name, mime_type, video_asset_id FROM media_items WHERE id = ?", (mid,)).fetchone())
+    uid = int(row["owner_id"])
+    warmup = client.app.state.studio_warmup
+
+    spec1 = {"in_sec": 0.0, "out_sec": 2.0, "speed": 1.0, "muted": False, "volume": 1.0, "subtitle": {"text": "안녕", "position": "bottom", "size": "medium"}, "cut_ranges": [], "aspect_ratio": "16:9", "fill_mode": "blur", "quality": "standard"}
+    spec2 = {"in_sec": 2.0, "out_sec": 4.0, "speed": 2.0, "muted": False, "volume": 1.0, "subtitle": None, "cut_ranges": [], "aspect_ratio": "16:9", "fill_mode": "blur", "quality": "standard"}
+
+    p1 = warmup.prerender_sync(uid, row, spec1)
+    p2 = warmup.prerender_sync(uid, row, spec2)
+    assert p1 is not None and p1.exists()
+    assert p2 is not None and p2.exists()
+
+    # Endpoint returns cached=True on hit!
+    r_hit = client.post(
+        "/api/studio/prerender-segment",
+        json={"media_id": mid, **spec1},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert r_hit.status_code == 200
+    assert r_hit.json()["cached"] is True
+    assert r_hit.json()["key"] == compute_segment_key(uid, mid, spec1)
+
+    # Final render using both pre-rendered segments concats cleanly in sub-second!
+    out_concat = tmp_path / "smart_concat.mp4"
+    ver = render_studio_project(
+        clips=[
+            {"path": str(src), "prerendered_path": str(p1), "is_image": False, "in_sec": 0.0, "out_sec": 2.0, "speed": 1.0, "volume": 1.0, "muted": False, "transition": "cut", "transition_duration": 0.0, "subtitle": spec1["subtitle"]},
+            {"path": str(src), "prerendered_path": str(p2), "is_image": False, "in_sec": 2.0, "out_sec": 4.0, "speed": 2.0, "volume": 1.0, "muted": False, "transition": "cut", "transition_duration": 0.0, "subtitle": None},
+        ],
+        audio_clips=[],
+        aspect_ratio="16:9",
+        fill_mode="blur",
+        bgm_ducking=False,
+        original_volume=1.0,
+        bgm_volume=0.8,
+        quality="standard",
+        work_dir=tmp_path / "w_concat",
+        out_path=out_concat,
+    )
+    assert out_concat.exists() and ver.size_bytes > 0
+    # 2.0s @ 1x + 2.0s @ 2x = ~3.0s
+    assert 2.5 <= ver.duration_sec <= 3.6
+
+    # DELETE /api/studio/warmup wipes pre-rendered segment files too!
+    r_del = client.delete("/api/studio/warmup", headers={"X-CSRF-Token": csrf})
+    assert r_del.status_code == 200
+    assert not p1.exists() and not p2.exists()

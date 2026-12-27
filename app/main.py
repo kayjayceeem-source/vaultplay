@@ -32,6 +32,7 @@ from .routes_media import router as media_router
 from .routes_studio import router as studio_router
 from .routes_system import router as system_router
 from .studio import StudioWorker
+from .studio_warmup import StudioWarmupCache
 from .semantic_search import SemanticSearchService
 from .static_assets import VersionedStaticFiles, compute_asset_token, inject_asset_token
 from .thumb_cache import ThumbLRUCache
@@ -71,7 +72,8 @@ def create_app(
     worker = IngestWorker(cfg, key)  # type: ignore[arg-type]
     thumb_cache = ThumbLRUCache()
     edit_worker = EditWorker(cfg, key, thumb_cache=thumb_cache)  # type: ignore[arg-type]
-    studio_worker = StudioWorker(cfg, key)  # type: ignore[arg-type]
+    studio_warmup = StudioWarmupCache(cfg, key)
+    studio_worker = StudioWorker(cfg, key, warmup_cache=studio_warmup)  # type: ignore[arg-type]
     proxy_worker = ProxyWorker(cfg, key)  # type: ignore[arg-type]
     download_worker = DownloadWorker(cfg, key)
     semantic_service = SemanticSearchService(cfg, key)
@@ -81,6 +83,7 @@ def create_app(
     async def lifespan(_app: FastAPI):
         purge_stale_temp(cfg)
         edit_worker.start()
+        studio_warmup.start()
         studio_worker.start()
         download_worker.start()
         if cfg.enable_worker and not _app.state.vault_locked:
@@ -95,6 +98,7 @@ def create_app(
             proxy_worker.stop()
             download_worker.stop()
             studio_worker.stop()
+            studio_warmup.stop()
             edit_worker.stop()
 
     app = FastAPI(
@@ -113,6 +117,7 @@ def create_app(
     app.state.started_at = time.monotonic()
     app.state.ingest_worker = worker
     app.state.edit_worker = edit_worker
+    app.state.studio_warmup = studio_warmup
     app.state.studio_worker = studio_worker
     app.state.proxy_worker = proxy_worker
     app.state.download_worker = download_worker

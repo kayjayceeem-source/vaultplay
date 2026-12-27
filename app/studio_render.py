@@ -114,6 +114,8 @@ class MediaProbe:
     height: int
     duration: float
     is_image: bool
+    video_codec: str = ""
+    audio_codec: str = ""
 
 
 @dataclass(frozen=True)
@@ -498,7 +500,7 @@ def resolve_canvas(aspect_ratio: str, quality: str, first_w: int, first_h: int) 
 
 def _atempo_chain(speed: float) -> str:
     parts: list[str] = []
-    s = max(0.25, min(4.0, float(speed)))
+    s = max(0.2, min(4.0, float(speed)))
     while s < 0.5:
         parts.append("atempo=0.5")
         s /= 0.5
@@ -594,6 +596,214 @@ def verify_export_ffprobe(out_path: Path, planned_duration: float, fps: int = ST
     )
 
 
+
+
+
+
+def _try_prerender_concat(
+    *,
+    clips: list[dict[str, Any]],
+    audio_clips: list[dict[str, Any]],
+    bgm_ducking: bool,
+    original_volume: float,
+    work_dir: Path,
+    out_path: Path,
+    on_progress: Optional[Callable[[int], None]] = None,
+) -> Optional[ExportVerification]:
+    """Sub-second concat (-c copy) when every clip already has a valid pre-rendered segment."""
+    if not clips or audio_clips or bgm_ducking or abs(float(original_volume) - 1.0) > 0.01:
+        return None
+    seg_paths: list[Path] = []
+    for c in clips:
+        tr = str(c.get("transition") or "cut").lower()
+        if tr not in ("", "cut", "none"):
+            return None
+        pp = c.get("prerendered_path")
+        if not pp:
+            return None
+        p = Path(str(pp))
+        if not p.exists() or p.stat().st_size == 0:
+            return None
+        seg_paths.append(p)
+    work_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        if len(seg_paths) == 1:
+            shutil.copy2(seg_paths[0], out_path)
+        else:
+            list_file = work_dir / "prerender_concat.txt"
+            list_file.write_text(
+                "\n".join(f"file '{sp.resolve().as_posix()}'" for sp in seg_paths) + "\n",
+                encoding="utf-8",
+            )
+            cmd = [
+                "ffmpeg", "-y", "-v", "error",
+                "-f", "concat", "-safe", "0",
+                "-i", str(list_file),
+                "-c", "copy",
+                "-fps_mode", "cfr", "-video_track_timescale", "30000", "-movflags", "+faststart",
+                str(out_path),
+            ]
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+            if proc.returncode != 0:
+                out_path.unlink(missing_ok=True)
+                return None
+        if on_progress:
+            on_progress(95)
+        first_probe = probe_media(seg_paths[0])
+        ver = verify_export_ffprobe(out_path, expected_has_audio=first_probe.has_audio)
+        if on_progress:
+            on_progress(100)
+        return ver
+    except Exception:
+        out_path.unlink(missing_ok=True)
+        return None
+
+
+def _can_fast_cut(
+    clips: list[dict[str, Any]],
+    probes: list[MediaProbe],
+    audio_clips: list[dict[str, Any]],
+    aspect_ratio: str,
+    bgm_ducking: bool,
+    original_volume: float,
+) -> bool:
+    """True when export is a pure cut/trim/split/middle-cut eligible for stream-copy."""
+    if not clips or audio_clips or bgm_ducking:
+        return False
+    if abs(float(original_volume) - 1.0) > 0.01:
+        return False
+    if aspect_ratio not in ("source", "original", "16:9"):
+        return False
+    first = probes[0]
+    if first.is_image or not first.has_video or first.width <= 0 or first.height <= 0:
+        return False
+    if aspect_ratio == "16:9" and abs((first.width / max(1, first.height)) - (16.0 / 9.0)) > 0.05:
+        return False
+    for c, p in zip(clips, probes):
+        if p.is_image or not p.has_video:
+            return False
+        if (p.width, p.height, p.has_audio, p.video_codec, p.audio_codec) != (
+            first.width,
+            first.height,
+            first.has_audio,
+            first.video_codec,
+            first.audio_codec,
+        ):
+            return False
+        if abs(float(c.get("speed") or 1.0) - 1.0) > 0.001:
+            return False
+        if bool(c.get("muted")):
+            return False
+        if abs(float(c.get("volume") if c.get("volume") is not None else 1.0) - 1.0) > 0.01:
+            return False
+        if c.get("subtitle"):
+            return False
+        tr = str(c.get("transition") or "cut").lower()
+        if tr not in ("", "cut", "none"):
+            return False
+    return True
+
+
+def _try_fast_cut_render(
+    *,
+    clips: list[dict[str, Any]],
+    probes: list[MediaProbe],
+    work_dir: Path,
+    out_path: Path,
+    on_progress: Optional[Callable[[int], None]] = None,
+    should_cancel: Optional[Callable[[], bool]] = None,
+) -> Optional[ExportVerification]:
+    """Attempt lossless stream-copy (-c copy) fast-cut export; return None to fall back."""
+    segments: list[tuple[Path, float, float]] = []
+    for c, p in zip(clips, probes):
+        src_dur = p.duration if p.duration > 0 else max(0.2, float(c.get("out_sec") or 1.0))
+        in_s = max(0.0, min(float(c.get("in_sec") or 0.0), max(0.0, src_dur - 0.1)))
+        raw_out = float(c.get("out_sec") or src_dur)
+        out_s = min(src_dur, max(in_s + 0.1, raw_out))
+        cuts = c.get("cut_ranges") or []
+        kept = compute_kept_segments(in_s, out_s, cuts)
+        for seg_s, seg_e in kept:
+            segments.append((p.path, seg_s, seg_e))
+    if not segments:
+        return None
+    expected_dur = sum(e - s for _, s, e in segments)
+    fast_dir = work_dir / "fastcut"
+    fast_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        if len(segments) == 1:
+            src_p, s0, e0 = segments[0]
+            cmd = [
+                "ffmpeg", "-y", "-v", "error",
+                "-ss", f"{s0:.3f}", "-to", f"{e0:.3f}",
+                "-i", str(src_p),
+                "-c", "copy",
+                "-avoid_negative_ts", "make_zero",
+                "-movflags", "+faststart",
+                str(out_path),
+            ]
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+            if proc.returncode != 0:
+                out_path.unlink(missing_ok=True)
+                return None
+        else:
+            seg_files: list[Path] = []
+            for idx, (src_p, s0, e0) in enumerate(segments):
+                if should_cancel and should_cancel():
+                    raise StudioRenderCanceled("사용자가 렌더링을 취소했습니다.")
+                seg_out = fast_dir / f"seg_{idx:03d}.mp4"
+                cmd = [
+                    "ffmpeg", "-y", "-v", "error",
+                    "-ss", f"{s0:.3f}", "-to", f"{e0:.3f}",
+                    "-i", str(src_p),
+                    "-c", "copy",
+                    "-avoid_negative_ts", "make_zero",
+                    str(seg_out),
+                ]
+                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+                if proc.returncode != 0 or not seg_out.exists() or seg_out.stat().st_size == 0:
+                    return None
+                seg_files.append(seg_out)
+            list_file = fast_dir / "concat.txt"
+            list_file.write_text(
+                "\n".join(f"file '{sf.resolve().as_posix()}'" for sf in seg_files) + "\n",
+                encoding="utf-8",
+            )
+            first_p = probe_media(seg_paths[0])
+            cmd = [
+                "ffmpeg", "-y", "-v", "error",
+                "-f", "concat", "-safe", "0",
+                "-i", str(list_file),
+                "-c:v", "copy",
+                "-video_track_timescale", "30000",
+            ]
+            if first_p.has_audio:
+                cmd.extend(["-af", "aresample=async=1:first_pts=0", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2"])
+            else:
+                cmd.append("-an")
+            cmd.extend(["-movflags", "+faststart", str(out_path)])
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+            if proc.returncode != 0:
+                out_path.unlink(missing_ok=True)
+                return None
+
+        if on_progress:
+            on_progress(95)
+        ver = verify_export_ffprobe(out_path, expected_has_audio=probes[0].has_audio)
+        # Ensure keyframe-aligned copy didn't wildly distort duration; otherwise fall back to accurate re-encode
+        if ver.duration_sec <= 0.05 or abs(ver.duration_sec - expected_dur) > max(1.5, expected_dur * 0.35):
+            out_path.unlink(missing_ok=True)
+            return None
+        if on_progress:
+            on_progress(100)
+        return ver
+    except StudioRenderCanceled:
+        out_path.unlink(missing_ok=True)
+        raise
+    except Exception:
+        out_path.unlink(missing_ok=True)
+        return None
+
+
 def render_studio_project(
     *,
     clips: list[dict[str, Any]],
@@ -617,7 +827,37 @@ def render_studio_project(
 
     probes: list[MediaProbe] = []
     for c in clips:
-        probes.append(probe_media(Path(c["path"]), is_image_hint=bool(c.get("is_image"))))
+        cp = c.get("cached_probe")
+        if isinstance(cp, MediaProbe) and Path(cp.path) == Path(c["path"]):
+            probes.append(cp)
+        else:
+            probes.append(probe_media(Path(c["path"]), is_image_hint=bool(c.get("is_image"))))
+
+    # v1.2.0 Smart Render Cache: sub-second concat if all clips have valid pre-rendered segments
+    pre_ver = _try_prerender_concat(
+        clips=clips,
+        audio_clips=audio_clips,
+        bgm_ducking=bgm_ducking,
+        original_volume=original_volume,
+        work_dir=work_dir,
+        out_path=out_path,
+        on_progress=on_progress,
+    )
+    if pre_ver is not None:
+        return pre_ver
+
+    # v1.2.0 Fast-Cut path: lossless stream-copy for pure cut/trim/split/middle-cut with automatic fallback
+    if _can_fast_cut(clips, probes, audio_clips, aspect_ratio, bgm_ducking, original_volume):
+        fast_ver = _try_fast_cut_render(
+            clips=clips,
+            probes=probes,
+            work_dir=work_dir,
+            out_path=out_path,
+            on_progress=on_progress,
+            should_cancel=should_cancel,
+        )
+        if fast_ver is not None:
+            return fast_ver
 
     W, H = resolve_canvas(aspect_ratio, quality, probes[0].width, probes[0].height)
     fps = STUDIO_FPS
@@ -646,7 +886,7 @@ def render_studio_project(
             in_s = max(0.0, min(float(c.get("in_sec") or 0.0), max(0.0, src_dur - 0.1)))
             raw_out = float(c.get("out_sec") or src_dur)
             out_s = min(src_dur, max(in_s + 0.1, raw_out))
-            speed = max(0.5, min(2.0, float(c.get("speed") or 1.0)))
+            speed = max(0.2, min(4.0, float(c.get("speed") or 1.0)))
             kept_segs = compute_kept_segments(in_s, out_s, c.get("cut_ranges"), strict=True)
             src_len = max(MIN_REMAINING_CLIP_SEC, sum(e - s for s, e in kept_segs))
             frames = max(1, int(round(src_len / speed * fps)))

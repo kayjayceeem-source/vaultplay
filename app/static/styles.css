@@ -5129,3 +5129,19 @@ html[data-theme="dark"] .dl-fmt-badge.is-audio { color: #fbbf24; }
 #quickLookOverlay.studio-preview-mode #qlFloatBtn {
   display: none;
 }
+
+
+/* v1.2.0: Strictly ONE visible sidebar toggle at every viewport + zero clipped nav badges when collapsed */
+@media (min-width: 861px) {
+  .mobile-only {
+    display: none !important;
+  }
+}
+@media (max-width: 860px) {
+  .app-shell:not(.mobile-sidebar-open) #sidebarCollapseBtn {
+    display: none !important;
+  }
+}
+.app-shell.sidebar-collapsed .nav-badge {
+  display: none !important;
+}

@@ -9,7 +9,6 @@
     var container = document.getElementById("sidebarTaskbar");
     var listEl = document.getElementById("sidebarTaskbarList");
     var countEl = document.getElementById("sidebarTaskbarCount");
-    var collapseBadge = document.getElementById("sidebarCollapseBadge");
     var mobileDock = document.getElementById("minDockMobile");
     var jobsMinSection = document.getElementById("jobsMinimizedSection");
     var jobsMinList = document.getElementById("jobsMinimizedList");
@@ -764,10 +763,6 @@
       if (container) container.hidden = total === 0;
       if (countEl) countEl.textContent = total > 0 ? String(total) : "";
 
-      if (collapseBadge) {
-        collapseBadge.textContent = total > 0 ? String(total) : "";
-        collapseBadge.hidden = total === 0;
-      }
 
       if (listEl) {
         listEl.textContent = "";

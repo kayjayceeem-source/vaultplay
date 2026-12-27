@@ -36,6 +36,7 @@ from .studio_projects import (
     record_job_created,
     record_job_update,
 )
+from .studio_warmup import compute_ffmpeg_threads, compute_segment_key
 from .studio_render import (
     MAX_CUT_RANGES_PER_CLIP,
     StudioRenderCanceled,
@@ -92,7 +93,7 @@ class StudioVideoClip(BaseModel):
     media_id: str = Field(min_length=1, max_length=80)
     in_sec: float = Field(default=0.0, ge=0.0, le=MAX_STUDIO_TOTAL_SEC, allow_inf_nan=False)
     out_sec: Optional[float] = Field(default=None, gt=0.0, le=MAX_STUDIO_TOTAL_SEC, allow_inf_nan=False)
-    speed: float = Field(default=1.0, ge=0.5, le=2.0, allow_inf_nan=False)
+    speed: float = Field(default=1.0, ge=0.2, le=4.0, allow_inf_nan=False)
     volume: float = Field(default=1.0, ge=0.0, le=2.0, allow_inf_nan=False)
     muted: bool = False
     photo_duration: float = Field(default=3.0, ge=1.0, le=30.0, allow_inf_nan=False)
@@ -167,7 +168,7 @@ class StudioRenderRequest(BaseModel):
             if c.out_sec is not None:
                 kept = compute_kept_segments(c.in_sec, c.out_sec, c.cut_ranges, strict=True)
                 kept_dur = sum(e - s for s, e in kept)
-                est += max(0.05, kept_dur / max(0.5, c.speed))
+                est += max(0.05, kept_dur / max(0.2, c.speed))
             else:
                 est += c.photo_duration
         if est > MAX_STUDIO_TOTAL_SEC:
@@ -244,9 +245,10 @@ def _sha256_file(path: Path) -> str:
 class StudioWorker:
     """Dedicated background worker for KeepPlay Editing Studio renders."""
 
-    def __init__(self, settings: Settings, master_key: bytes) -> None:
+    def __init__(self, settings: Settings, master_key: bytes, warmup_cache: Any = None) -> None:
         self.settings = settings
         self.master_key = master_key
+        self.warmup_cache = warmup_cache
         self._pool = concurrent.futures.ThreadPoolExecutor(
             max_workers=2,
             thread_name_prefix="vp-studio",
@@ -361,7 +363,7 @@ class StudioWorker:
                     kept = compute_kept_segments(c.in_sec, out_s, c.cut_ranges, strict=True)
                 except ValueError as exc:
                     raise StudioValidationError(str(exc)) from exc
-                est_total += max(0.05, sum(e - s for s, e in kept) / max(0.5, c.speed))
+                est_total += max(0.05, sum(e - s for s, e in kept) / max(0.2, c.speed))
         for a in req.audio_clips:
             if a.cut_ranges:
                 ameta = found[a.media_id]
@@ -604,7 +606,7 @@ class StudioWorker:
                 thumb_jpg,
                 duration,
                 at_sec=min(1.0, max(0.0, duration * 0.2)),
-                threads=self.settings.ffmpeg_threads,
+                threads=compute_ffmpeg_threads(max(1, active_renders)),
             )
             if thumb_jpg.is_file() and thumb_jpg.stat().st_size > 0:
                 new_thumb_aid = f"thb_{uuid.uuid4().hex}"
@@ -688,14 +690,24 @@ class StudioWorker:
             self._finish_canceled(job_id)
             return
         self._set_job(job_id, status="running", progress=5)
+        if self.warmup_cache is not None and hasattr(self.warmup_cache, "begin_priority_render"):
+            self.warmup_cache.begin_priority_render()
         self.settings.tmp_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         work_dir = Path(tempfile.mkdtemp(dir=self.settings.tmp_dir, prefix="vp-studio-"))
         keep_work_dir = False
         written_assets: list[Path] = []
         try:
-            # Decrypt each unique referenced media_id once into work_dir
+            # Reuse warm-up cache when available; decrypt only misses into work_dir
             decrypted: dict[str, Path] = {}
+            cached_probes: dict[str, Any] = {}
             for mid, meta in media_map.items():
+                if self.warmup_cache is not None:
+                    warm_entry = self.warmup_cache.get(owner_id, mid)
+                    if warm_entry is not None and warm_entry.path.exists():
+                        decrypted[mid] = warm_entry.path
+                        cached_probes[mid] = warm_entry.probe
+                        self._raise_if_canceled(job_id)
+                        continue
                 ext = Path(str(meta.get("source_name") or "")).suffix.lower()
                 if not ext:
                     mime = str(meta.get("mime_type") or "")
@@ -724,8 +736,27 @@ class StudioWorker:
             for c in req.clips:
                 meta = media_map[c.media_id]
                 mime = str(meta.get("mime_type") or "")
+                seg_spec = {
+                    "in_sec": c.in_sec,
+                    "out_sec": c.out_sec,
+                    "speed": c.speed,
+                    "volume": c.volume,
+                    "muted": c.muted,
+                    "subtitle": c.subtitle.model_dump() if c.subtitle else None,
+                    "cut_ranges": [{"start": r.start, "end": r.end} for r in c.cut_ranges],
+                    "aspect_ratio": req.aspect_ratio,
+                    "fill_mode": req.fill_mode,
+                    "quality": req.quality,
+                }
+                pre_path = None
+                if self.warmup_cache is not None:
+                    pre_p = self.warmup_cache.get_segment(owner_id, compute_segment_key(owner_id, c.media_id, seg_spec))
+                    if pre_p is not None and pre_p.exists():
+                        pre_path = str(pre_p)
                 clip_specs.append({
                     "path": str(decrypted[c.media_id]),
+                    "cached_probe": cached_probes.get(c.media_id),
+                    "prerendered_path": pre_path,
                     "is_image": mime.startswith("image/"),
                     "in_sec": c.in_sec,
                     "out_sec": c.out_sec,
@@ -756,6 +787,8 @@ class StudioWorker:
                 })
 
             out_mp4 = work_dir / "studio_export.mp4"
+            with self._lock:
+                active_renders = sum(1 for j in self._jobs.values() if j.status == 'running')
             ver = render_studio_project(
                 clips=clip_specs,
                 audio_clips=audio_specs,
@@ -906,6 +939,8 @@ class StudioWorker:
                 client_error = "편집실 내보내기에 실패했습니다."
             self._set_job(job_id, status="failed", error=client_error)
         finally:
+            if self.warmup_cache is not None and hasattr(self.warmup_cache, "end_priority_render"):
+                self.warmup_cache.end_priority_render()
             if not keep_work_dir:
                 shutil.rmtree(work_dir, ignore_errors=True)
             # If a cancel landed right as the output was being kept, drop the kept file too.

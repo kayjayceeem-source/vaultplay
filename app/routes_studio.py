@@ -333,3 +333,109 @@ def save_studio_preview(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     response.headers.update(NO_STORE_HEADERS)
     return job
+
+
+class StudioWarmupRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    media_ids: list[str] = Field(default_factory=list, max_length=8)
+
+
+@router.post("/api/studio/warmup")
+def api_studio_warmup(
+    payload: StudioWarmupRequest,
+    request: Request,
+    response: Response,
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict[str, Any]:
+    """Asynchronously decrypt + probe user-owned media into private vault tmp_dir."""
+    for k, v in NO_STORE_HEADERS.items():
+        response.headers[k] = v
+    if getattr(request.app.state, "vault_locked", False):
+        raise HTTPException(status_code=503, detail="보관함이 잠겨 있습니다.")
+    raw_ids = [str(m).strip() for m in payload.media_ids if str(m).strip()]
+    unique_ids = list(dict.fromkeys(raw_ids))[:8]
+    if not unique_ids:
+        return {"ok": True, "cached": [], "scheduled": []}
+
+    settings = request.app.state.settings
+    placeholders = ",".join("?" for _ in unique_ids)
+    with db_conn(settings.db_path) as conn:
+        rows = conn.execute(
+            f"""
+            SELECT id, owner_id, source_name, mime_type, video_asset_id
+            FROM media_items
+            WHERE id IN ({placeholders}) AND owner_id = ? AND deleted_at IS NULL
+            """,
+            (*unique_ids, user.id),
+        ).fetchall()
+    by_id = {str(r["id"]): dict(r) for r in rows}
+    if len(by_id) != len(unique_ids):
+        # Reject any missing, trashed, or other-user media_id (strict anti-IDOR)
+        raise HTTPException(status_code=404, detail="미디어를 찾을 수 없습니다.")
+
+    warmup = getattr(request.app.state, "studio_warmup", None)
+    if warmup is None:
+        return {"ok": True, "cached": [], "scheduled": []}
+    ordered_rows = [by_id[mid] for mid in unique_ids]
+    res = warmup.schedule(user.id, ordered_rows)
+    return {"ok": True, **res}
+
+
+@router.delete("/api/studio/warmup")
+def api_studio_warmup_clear(
+    request: Request,
+    response: Response,
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict[str, Any]:
+    """Immediately wipe the calling user's Studio warm-up temp files."""
+    for k, v in NO_STORE_HEADERS.items():
+        response.headers[k] = v
+    warmup = getattr(request.app.state, "studio_warmup", None)
+    cleared = warmup.clear_user(user.id) if warmup is not None else 0
+    return {"ok": True, "cleared": cleared}
+
+
+class StudioPrerenderSegmentRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    media_id: str
+    in_sec: float = Field(default=0.0, ge=0.0)
+    out_sec: float = Field(default=0.0, ge=0.0)
+    speed: float = Field(default=1.0, ge=0.2, le=4.0)
+    muted: bool = False
+    volume: float = Field(default=1.0, ge=0.0, le=2.0)
+    subtitle: dict[str, Any] | None = None
+    cut_ranges: list[dict[str, float]] = Field(default_factory=list, max_length=32)
+    aspect_ratio: str = "16:9"
+    fill_mode: str = "blur"
+    quality: str = "standard"
+
+
+@router.post("/api/studio/prerender-segment")
+def api_studio_prerender_segment(
+    payload: StudioPrerenderSegmentRequest,
+    request: Request,
+    response: Response,
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict[str, Any]:
+    """Debounced per-clip background pre-render into user's private 0700 warm-up dir."""
+    for k, v in NO_STORE_HEADERS.items():
+        response.headers[k] = v
+    if getattr(request.app.state, "vault_locked", False):
+        raise HTTPException(status_code=503, detail="보관함이 잠겨 있습니다.")
+    settings = request.app.state.settings
+    with db_conn(settings.db_path) as conn:
+        row = conn.execute(
+            """
+            SELECT id, owner_id, source_name, mime_type, video_asset_id
+            FROM media_items
+            WHERE id = ? AND owner_id = ? AND deleted_at IS NULL
+            """,
+            (payload.media_id, user.id),
+        ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="미디어를 찾을 수 없습니다.")
+    warmup = getattr(request.app.state, "studio_warmup", None)
+    if warmup is None:
+        return {"ok": True, "key": "", "cached": False}
+    res = warmup.schedule_prerender(user.id, dict(row), payload.model_dump())
+    return {"ok": True, **res}

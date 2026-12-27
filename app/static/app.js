@@ -1680,6 +1680,7 @@
     if (window.VP_UI && window.VP_UI.exitFullscreenSafe) window.VP_UI.exitFullscreenSafe();
     state.view = nextView;
     if (window.VP_VIEWS.clearHoverPreviews) window.VP_VIEWS.clearHoverPreviews();
+    if (state.view === "studio" && nextView !== "studio" && window.VP_STUDIO && typeof window.VP_STUDIO.clearWarmup === "function") window.VP_STUDIO.clearWarmup();
     if (nextView !== "library" && nextView !== "edited") cancelMediaLoad();
     clearSelection();
     closeMobileSidebar();
@@ -1693,6 +1694,8 @@
 
     libraryView.hidden = !(nextView === "library" || nextView === "edited");
     if (studioView) studioView.hidden = nextView !== "studio";
+    var vh = document.getElementById("viewHeader");
+    if (vh) vh.hidden = nextView === "studio";
     collectionsView.hidden = nextView !== "collections";
     if (downloadsView) downloadsView.hidden = nextView !== "downloads";
     if (adminView) adminView.hidden = nextView !== "admin";

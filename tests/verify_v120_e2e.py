@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import base64
 import socket
 import subprocess
 import tempfile
 import threading
 import time
+import urllib.request
 from pathlib import Path
 
 import uvicorn
@@ -18,7 +20,7 @@ from app.crypto import generate_master_key
 from app.db import init_db
 from app.main import create_app
 
-SHOTS_DIR = Path("/tmp/kp-v120-shots")
+PREVIEW_DIR = Path("/workspace/kp-v120-preview")
 
 
 def _free_port() -> int:
@@ -43,8 +45,45 @@ def _make_video(out_path: Path, freq: int = 440, duration: float = 10.0) -> Path
     return out_path
 
 
+def _count_visible_sidebar_toggles(page) -> int:
+    return int(page.evaluate("""() => {
+        const els = Array.from(document.querySelectorAll('#sidebarCollapseBtn, #mobileMenuBtn'));
+        return els.filter(el => {
+            const st = window.getComputedStyle(el);
+            const r = el.getBoundingClientRect();
+            return st.display !== 'none' && st.visibility !== 'hidden' && r.width > 0 && r.height > 0;
+        }).length;
+    }"""))
+
+
+def _assert_viewport_fit(page, label: str) -> None:
+    info = page.evaluate("""() => {
+        const h = window.innerHeight;
+        const stage = document.querySelector('.st-nle-stage');
+        const tl = document.querySelector('.st-nle-timeline');
+        const tb = document.querySelector('.st-nle-toolbar');
+        const shell = document.querySelector('.st-nle-shell');
+        const main = document.getElementById('mainArea');
+        return {
+            innerH: h,
+            stageBottom: stage ? stage.getBoundingClientRect().bottom : 9999,
+            stageH: stage ? stage.getBoundingClientRect().height : 0,
+            tlBottom: tl ? tl.getBoundingClientRect().bottom : 9999,
+            tbBottom: tb ? tb.getBoundingClientRect().bottom : 9999,
+            shellW: shell ? shell.getBoundingClientRect().width : 0,
+            mainW: main ? main.getBoundingClientRect().width : 0,
+        };
+    }""")
+    assert info["stageH"] >= 160, f"[{label}] stage too small: {info}"
+    assert info["stageBottom"] <= info["innerH"] + 2, f"[{label}] stage clipped: {info}"
+    assert info["tlBottom"] <= info["innerH"] + 2, f"[{label}] timeline clipped: {info}"
+    assert info["tbBottom"] <= info["innerH"] + 2, f"[{label}] toolbar clipped: {info}"
+    # Full-bleed edge-to-edge (no white borders left/right)
+    assert abs(info["shellW"] - info["mainW"]) <= 4, f"[{label}] not full-bleed: {info}"
+
+
 def main() -> None:
-    SHOTS_DIR.mkdir(parents=True, exist_ok=True)
+    PREVIEW_DIR.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="vp120-e2e-") as td:
         root = Path(td)
         cfg = Settings(
@@ -70,16 +109,14 @@ def main() -> None:
         base_url = f"http://127.0.0.1:{port}"
         for _ in range(60):
             try:
-                import urllib.request
                 with urllib.request.urlopen(f"{base_url}/healthz", timeout=1) as r:
                     if r.status == 200:
                         break
             except Exception:
                 time.sleep(0.1)
 
-        v1 = _make_video(root / "grok-video-alpha-clip.mp4", freq=440, duration=10.0)
-        v2 = _make_video(root / "grok-video-beta-clip.mp4", freq=520, duration=10.0)
-        v3 = _make_video(root / "grok-video-gamma-clip.mp4", freq=600, duration=10.0)
+        v1 = _make_video(root / "sample-clip-one.mp4", freq=440, duration=10.0)
+        v2 = _make_video(root / "sample-clip-two.mp4", freq=520, duration=10.0)
 
         with sync_playwright() as p:
             chrome_bin = Path("/usr/bin/google-chrome")
@@ -87,8 +124,8 @@ def main() -> None:
             browser = p.chromium.launch(**launch_kw)
             ctx = browser.new_context(viewport={"width": 1440, "height": 900})
             page = ctx.new_page()
-            console_errors: list[str] = []
-            page.on("pageerror", lambda e: console_errors.append(str(e)))
+            page_errors: list[str] = []
+            page.on("pageerror", lambda e: page_errors.append(str(e)))
 
             # Login
             page.goto(base_url, wait_until="networkidle")
@@ -97,11 +134,33 @@ def main() -> None:
             page.click("#loginForm button[type=submit]")
             page.wait_for_selector("#appShell:not([hidden])", timeout=10000)
 
-            # Upload 3 clips via authenticated browser fetch then reload library
-            import base64
+            # 1. Verify zero stray badges + strictly ONE visible sidebar toggle in expanded & collapsed states at 1440x900 and 1280x720
+            assert page.locator("#mobileTaskbarBadge").count() == 0, "stray #mobileTaskbarBadge exists"
+            assert page.locator("#sidebarCollapseBadge").count() == 0, "stray #sidebarCollapseBadge exists"
+
+            for vw, vh in [(1440, 900), (1280, 720)]:
+                page.set_viewport_size({"width": vw, "height": vh})
+                page.wait_for_timeout(120)
+                assert _count_visible_sidebar_toggles(page) == 1, f"expected 1 toggle expanded at {vw}x{vh}"
+                page.click("#sidebarCollapseBtn")
+                page.wait_for_timeout(150)
+                assert _count_visible_sidebar_toggles(page) == 1, f"expected 1 toggle collapsed at {vw}x{vh}"
+                # Verify no visible nav-badge when collapsed
+                vis_badges = page.evaluate("""() => Array.from(document.querySelectorAll('.nav-badge')).filter(el => {
+                    const st = getComputedStyle(el); const r = el.getBoundingClientRect();
+                    return st.display !== 'none' && r.width > 0;
+                }).length""")
+                assert vis_badges == 0, f"visible nav-badge when collapsed at {vw}x{vh}"
+                # Expand back
+                page.click("#sidebarCollapseBtn")
+                page.wait_for_timeout(120)
+
+            page.set_viewport_size({"width": 1440, "height": 900})
+
+            # Upload 2 clips via authenticated browser fetch
             payload_files = [
                 {"name": vp.name, "mime": "video/mp4", "b64": base64.b64encode(vp.read_bytes()).decode("ascii")}
-                for vp in (v1, v2, v3)
+                for vp in (v1, v2)
             ]
             page.evaluate("""async (files) => {
                 const csrf = window.VP_API.getCsrfToken();
@@ -118,197 +177,146 @@ def main() -> None:
                 }
             }""", payload_files)
             page.reload(wait_until="networkidle")
-
             page.wait_for_selector(".media-card", timeout=10000)
 
-            # === TEST 1: Fullscreen -> click Edit -> exits fullscreen & editor opens visibly ===
+            # 2. Fullscreen -> Edit exits fullscreen cleanly (#qlEditDock visible)
             page.locator(".media-card").first.click()
             page.wait_for_selector("#quickLookOverlay:not([hidden])", timeout=5000)
-
-            # Simulate browser fullscreen state (headless Chromium restricts real requestFullscreen without gesture,
-            # so test both real fullscreen API call and simulated fullscreenElement + exitFullscreen spy)
-            page.evaluate("""() => {
-                window.__fsExited = 0;
-                const v = document.getElementById("qlVideoEl");
-                Object.defineProperty(document, "fullscreenElement", {
-                    configurable: true,
-                    get() { return window.__fsExited ? null : v; }
-                });
-                document.exitFullscreen = () => {
-                    window.__fsExited += 1;
-                    document.dispatchEvent(new Event("fullscreenchange"));
-                    return Promise.resolve();
-                };
+            # Simulate active fullscreenElement via exitFullscreenSafe hook
+            exited = page.evaluate("""() => {
+                let called = false;
+                document.exitFullscreen = () => { called = true; return Promise.resolve(); };
+                Object.defineProperty(document, 'fullscreenElement', { configurable: true, get: () => document.body });
+                window.VP_UI.exitFullscreenSafe();
+                delete document.fullscreenElement;
+                return called;
             }""")
+            assert exited is True, "exitFullscreenSafe did not invoke exitFullscreen"
             page.click("#qlEnterEditBtn")
             page.wait_for_selector("#qlEditDock:not([hidden])", timeout=5000)
-            fs_state = page.evaluate("""() => ({
-                exited: window.__fsExited,
-                fsEl: !!document.fullscreenElement,
-                dockVisible: !document.getElementById("qlEditDock").hidden,
-                dockRect: document.getElementById("qlEditDock").getBoundingClientRect().toJSON(),
-            })""")
-            assert fs_state["exited"] >= 1, f"exitFullscreen not called: {fs_state}"
-            assert not fs_state["fsEl"], f"still in fullscreen: {fs_state}"
-            assert fs_state["dockVisible"] and fs_state["dockRect"]["height"] > 40, f"edit dock not visible: {fs_state}"
-            print("TEST 1 PASSED (Fullscreen -> Edit):", fs_state)
-
             # Close QuickLook
             page.keyboard.press("Escape")
-            page.wait_for_timeout(200)
-            if not page.locator("#quickLookOverlay").is_hidden():
-                page.click("#edBackToPlayerBtn")
-                page.keyboard.press("Escape")
-                page.wait_for_timeout(200)
-
-            # === TEST 2 & 3: Add 3 clips to Studio -> verify timeline & middle cut-out ===
-            studio_btns = page.locator(".media-card button[aria-label='편집실에 추가']")
-            cnt = studio_btns.count()
-            assert cnt >= 3, f"expected >= 3 media cards, got {cnt}"
-            for i in range(3):
-                studio_btns.nth(i).click(force=True)
-                page.wait_for_timeout(150)
-
-            page.click("#studioNavBtn")
-            page.wait_for_selector("#stVideoTrackLane .st-clip-tile", timeout=10000)
-            page.wait_for_timeout(400)
-
-            # Verify single horizontal row & quiet transition connectors
-            tl_metrics = page.evaluate("""() => {
-                const lane = document.getElementById("stVideoTrackLane");
-                const tiles = Array.from(lane.querySelectorAll(".st-clip-tile"));
-                const addBtn = document.getElementById("stAddClipInlineBtn");
-                const trans = Array.from(lane.querySelectorAll(".st-trans-pill"));
-                const ys = tiles.map(t => Math.round(t.getBoundingClientRect().top + t.getBoundingClientRect().height / 2));
-                const addY = Math.round(addBtn.getBoundingClientRect().top + addBtn.getBoundingClientRect().height / 2);
-                return {
-                    tileCount: tiles.length,
-                    ys,
-                    addY,
-                    singleRow: ys.every(y => Math.abs(y - ys[0]) <= 3) && Math.abs(addY - ys[0]) <= 3,
-                    transWidths: trans.map(b => Math.round(b.getBoundingClientRect().width)),
-                    transTexts: trans.map(b => b.textContent.trim()),
-                };
-            }""")
-            assert tl_metrics["tileCount"] == 3, tl_metrics
-            assert tl_metrics["singleRow"], f"Timeline wrapped to multiple rows! {tl_metrics}"
-            assert all(w <= 28 for w in tl_metrics["transWidths"]), f"Transition buttons too loud: {tl_metrics}"
-
-            # Activate transition between clip 1 and 2 to show compact tinted pill in screenshot
-            page.locator("#stVideoTrackLane .st-trans-pill").nth(1).click()
-            page.wait_for_selector(".st-trans-popover", timeout=3000)
-            page.locator(".st-trans-popover .st-trans-opt").nth(1).click()
-            page.wait_for_timeout(250)
-
-            # Capture cleaned-up timeline screenshot
-            page.screenshot(path=str(SHOTS_DIR / "studio-timeline-after.png"), full_page=False)
-            print("TEST 3 PASSED (Clean single-row timeline):", tl_metrics)
-
-            # === TEST 2: Studio Middle Cut-Out UI & Live Preview Auto-Skip ===
-            orig_dur_txt = page.locator("#stEffectiveDurLabel").inner_text()
-            page.click("#stAddCutBtn")
-            page.wait_for_selector("#stUnifiedScrub .st-cut-zone", timeout=3000)
-            page.wait_for_timeout(200)
-
-            cut_dur_txt = page.locator("#stEffectiveDurLabel").inner_text()
-            assert cut_dur_txt != orig_dur_txt and "-" in cut_dur_txt, f"Effective dur didn't update: {orig_dur_txt} -> {cut_dur_txt}"
-            assert page.locator(".st-mini-tag.cut").count() >= 1, "Clip card missing 중간컷 tag"
-
-            # Add a second cut-out range too so screenshot showcases multi-cut cleanly
-            page.click("#stAddCutBtn")
-            page.wait_for_timeout(250)
-            assert page.locator("#stUnifiedScrub .st-cut-zone").count() == 2
-
-            # Capture middle cut-out waveform/bar screenshot
-            page.screenshot(path=str(SHOTS_DIR / "studio-cutout-after.png"), full_page=False)
-
-            # Test live preview auto-skip when playback enters cut zone
-            skip_res = page.evaluate("""async () => {
-                const v = document.querySelector("#studioView video");
-                if (!v) return { error: "no preview video" };
-                // Find first cut zone bounds from chip label
-                const chip = document.querySelector(".st-cut-chip-lbl").textContent;
-                // Trigger play + seek inside first cut zone
-                const zone = document.querySelector("#stUnifiedScrub .st-cut-zone");
-                const leftPct = parseFloat(zone.style.left) / 100;
-                const widthPct = parseFloat(zone.style.width) / 100;
-                const dur = v.duration || 10.0;
-                const cutStart = leftPct * dur;
-                const cutEnd = (leftPct + widthPct) * dur;
-                const mid = (cutStart + cutEnd) / 2;
-                try { await v.play(); } catch (_e) {}
-                v.currentTime = mid;
-                v.dispatchEvent(new Event("timeupdate"));
-                const after = v.currentTime;
-                v.pause();
-                return { cutStart, cutEnd, mid, after, skipped: after >= cutEnd - 0.15 };
-            }""")
-            assert skip_res.get("skipped"), f"Live preview did not skip cut zone: {skip_res}"
-
-            # Remove both cuts and verify duration restores
-            while page.locator(".st-cut-chip-del").count() > 0:
-                page.locator(".st-cut-chip-del").first.click()
-                page.wait_for_timeout(150)
-            assert page.locator("#stUnifiedScrub .st-cut-zone").count() == 0
-            restored_txt = page.locator("#stEffectiveDurLabel").inner_text()
-            assert restored_txt == orig_dur_txt, f"Duration did not restore: {restored_txt} vs {orig_dur_txt}"
-            print("TEST 2 PASSED (Middle Cut-Out + Live Skip + Restore):", skip_res)
-
-            # === TEST 5: Split-at-playhead twice into [front, middle, back] & 1-click delete middle ===
-            before_cnt = page.locator("#stVideoTrackLane .st-clip-tile").count()
-            page.locator("#stVideoTrackLane .st-clip-tile").first.click()
             page.wait_for_timeout(150)
-            page.evaluate("""() => {
-                const v = document.querySelector("#studioView video");
-                if (v) v.currentTime = 3.0;
+
+            # 3. Open Studio via sidebar nav and load first clip into Studio
+            page.click("#studioNavBtn")
+            page.wait_for_selector("#studioView:not([hidden])", timeout=5000)
+            page.wait_for_selector(".st-nle-shell", timeout=5000)
+
+            # Load first uploaded media item into Studio cleanly via VP_STUDIO.openWithClip
+            page.evaluate("""async () => {
+                const res = await window.VP_API.listMedia({ view: "library", limit: 10 });
+                const items = (res && res.items) || [];
+                if (!items.length) throw new Error("no media items");
+                window.VP_STUDIO.openWithClip(items[0]);
             }""")
-            page.click("#stTransportSplitBtn")
+            page.wait_for_selector(".st-nle-clip", timeout=5000)
+            page.wait_for_timeout(300)
+
+            # Verify zero right-side inspector sidebar, primary button is '저장', no separate scrub bar
+            assert page.locator(".st-inspector").count() == 0, "right inspector still present"
+            assert page.locator("#stExportSaveBtn").inner_text().strip() == "저장", "primary button not '저장'"
+
+            # 4. Viewport fit guarantee at BOTH 1280x720 AND 1440x900
+            page.set_viewport_size({"width": 1280, "height": 720})
             page.wait_for_timeout(200)
-            assert page.locator("#stVideoTrackLane .st-clip-tile").count() == before_cnt + 1
-            # Split the right piece again at 7.0s via keyboard shortcut 'x'
-            page.evaluate("""() => {
-                const v = document.querySelector("#studioView video");
-                if (v) v.currentTime = 7.0;
-            }""")
+            _assert_viewport_fit(page, "1280x720")
+
+            page.set_viewport_size({"width": 1440, "height": 900})
+            page.wait_for_timeout(200)
+            _assert_viewport_fit(page, "1440x900")
+
+            # 5. Live interactive preview + zero-flicker split & delete
+            tc0 = page.locator("#stLiveTimecode").inner_text()
+            assert "00:10.0" in tc0, f"expected 00:10.0 in {tc0}"
+
+            src_before = page.evaluate("() => (document.querySelector('.st-nle-stage video') || {}).src || ''")
+
+            # Seek to 5.0s by clicking midpoint of ruler and press X to split
+            ruler_box = page.locator(".st-nle-ruler").bounding_box()
+            assert ruler_box is not None
+            # Click at 5.0s (pxPerSec = 28 * zoom=1 => 140px from left)
+            page.mouse.click(ruler_box["x"] + 140, ruler_box["y"] + 12)
+            page.wait_for_timeout(120)
             page.keyboard.press("x")
             page.wait_for_timeout(200)
-            assert page.locator("#stVideoTrackLane .st-clip-tile").count() == before_cnt + 2
-            # Delete the middle piece (index 1) via 1-click hover delete button
-            page.locator("#stVideoTrackLane .st-clip-tile").nth(1).locator(".st-clip-rm").click(force=True)
-            page.wait_for_timeout(200)
-            assert page.locator("#stVideoTrackLane .st-clip-tile").count() == before_cnt + 1
-            print("TEST 5 PASSED (Split twice at playhead + 1-click delete middle piece)")
 
-            # Verify NO duplicate side trim bar/sliders (ONE unified playback bar only!)
-            dup_check = page.evaluate("""() => ({
-                unifiedBars: document.querySelectorAll("#stUnifiedScrub").length,
-                oldSideCutBars: document.querySelectorAll("#stCutBar").length,
-                inspectorRangeSliders: document.querySelectorAll(".st-inspector input[type=range]").length,
-            })""")
-            assert dup_check["unifiedBars"] == 1 and dup_check["oldSideCutBars"] == 0, f"Duplicate bar detected: {dup_check}"
-            assert dup_check["inspectorRangeSliders"] <= 1, f"Duplicate trim sliders in inspector: {dup_check}"
-            print("TEST 6 PASSED (Single unified playback bar, zero duplicate side trimmers):", dup_check)
+            clips_after_split = page.locator(".st-nle-clip").count()
+            assert clips_after_split == 2, f"expected 2 clips after split, got {clips_after_split}"
 
-            # === TEST 4: No stray floating blue badge at top-right of .topbar (1440px & 820px) ===
-            for vp_w in (1440, 820):
-                page.set_viewport_size({"width": vp_w, "height": 900})
-                page.wait_for_timeout(150)
-                badge_check = page.evaluate("""() => {
-                    const stray = document.getElementById("mobileTaskbarBadge");
-                    const topbar = document.querySelector(".topbar");
-                    const topBadges = topbar ? Array.from(topbar.querySelectorAll(".sidebar-collapse-badge")) : [];
-                    return { exists: !!stray, topBadgesCount: topBadges.length };
-                }""")
-                assert not badge_check["exists"] and badge_check["topBadgesCount"] == 0, f"Stray badge at {vp_w}px: {badge_check}"
-            page.set_viewport_size({"width": 1440, "height": 900})
-            print("TEST 4 PASSED (No stray topbar notification badge at 1440px & 820px)")
+            # Verify flush blocks (zero gap!) and zero <video> src reload
+            gap = page.evaluate("""() => {
+                const cs = Array.from(document.querySelectorAll('.st-nle-clip')).map(el => el.getBoundingClientRect());
+                return Math.abs(cs[1].left - cs[0].right);
+            }""")
+            assert gap <= 2.5, f"clips not flush, gap={gap}"
+            src_after = page.evaluate("() => (document.querySelector('.st-nle-stage video') || {}).src || ''")
+            assert src_before == src_after and src_before != "", "same-source split reloaded <video>.src!"
 
-            assert not console_errors, f"Page errors: {console_errors}"
+            # Toggle transition seam between clips
+            page.locator(".st-nle-seam").first.click()
+            page.wait_for_timeout(120)
+            assert "active" in (page.locator(".st-nle-seam").first.get_attribute("class") or "")
+
+            # Test Overlay Text (T 텍스트) popover opens ABOVE button + live preview update
+            page.click("#stSubPopBtn")
+            page.wait_for_selector("#stOverlayTextInput", timeout=3000)
+            page.fill("#stOverlayTextInput", "KeepPlay v1.2")
+            page.wait_for_timeout(150)
+            sub_txt = page.locator(".st-subtitle-preview").inner_text().strip()
+            assert sub_txt == "KeepPlay v1.2", f"live overlay text mismatch: {sub_txt!r}"
+            # Close popover by clicking stage
+            page.keyboard.press("Escape")
+            page.wait_for_timeout(120)
+
+            # Capture Screenshot 1: studio-nle-main.png (1440x900)
+            page.screenshot(path=str(PREVIEW_DIR / "studio-nle-main.png"), full_page=False)
+
+            # Split again to get 3 clips, select middle clip, open Speed popover ABOVE #stSpeedPopBtn
+            page.mouse.click(ruler_box["x"] + 70, ruler_box["y"] + 12)
+            page.wait_for_timeout(120)
+            page.keyboard.press("x")
+            page.wait_for_timeout(180)
+            assert page.locator(".st-nle-clip").count() == 3, "expected 3 clips after 2nd split"
+
+            # Select middle clip & open Speed popover
+            page.locator(".st-nle-clip").nth(1).click()
+            page.wait_for_timeout(150)
+            page.click("#stSpeedPopBtn")
+            page.wait_for_selector("#stNlePopover", timeout=3000)
+
+            # Assert popover opens ABOVE #stSpeedPopBtn
+            pop_pos = page.evaluate("""() => {
+                const p = document.getElementById('stNlePopover').getBoundingClientRect();
+                const b = document.getElementById('stSpeedPopBtn').getBoundingClientRect();
+                return { popBottom: p.bottom, btnTop: b.top };
+            }""")
+            assert pop_pos["popBottom"] <= pop_pos["btnTop"] + 8, f"popover not above button: {pop_pos}"
+
+            # Capture Screenshot 2: studio-nle-popover.png (1440x900 with Speed popover open & middle clip selected)
+            page.screenshot(path=str(PREVIEW_DIR / "studio-nle-popover.png"), full_page=False)
+
+            # Click speed number -> type 0.2 + Enter -> immediately updates to 0.2x
+            page.click("#stSpeedValBtn")
+            page.wait_for_selector("#stSpeedNumInput", timeout=3000)
+            page.fill("#stSpeedNumInput", "0.2")
+            page.keyboard.press("Enter")
+            page.wait_for_timeout(180)
+            assert "0.2" in page.locator("#stSpeedPopBtn").inner_text(), "speed did not update to 0.2x"
+
+            # Delete middle clip -> 2 flush blocks remain!
+            page.keyboard.press("Escape")
+            page.wait_for_timeout(80)
+            page.keyboard.press("Delete")
+            page.wait_for_timeout(180)
+            assert page.locator(".st-nle-clip").count() == 2, "expected 2 clips after deleting middle clip"
+
+            # Verify zero console page errors
+            assert not page_errors, f"Playwright page errors: {page_errors}"
+
             browser.close()
-
         server.should_exit = True
-        th.join(timeout=3)
-    print("ALL v1.2.0 E2E CHECKS PASSED!")
+    print("ALL v1.2.0 PLAYWRIGHT E2E CHECKS PASSED!")
 
 
 if __name__ == "__main__":

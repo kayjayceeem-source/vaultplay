@@ -196,7 +196,7 @@ def unlock_vault(
     # Activate master key in RAM and propagate to all workers.
     request.app.state.master_key = master_key
     request.app.state.vault_locked = False
-    for attr in ("ingest_worker", "edit_worker", "studio_worker", "proxy_worker", "download_worker", "semantic_service"):
+    for attr in ("ingest_worker", "edit_worker", "studio_warmup", "studio_worker", "proxy_worker", "download_worker", "semantic_service"):
         w = getattr(request.app.state, attr, None)
         if w is not None:
             if hasattr(w, "set_master_key"):

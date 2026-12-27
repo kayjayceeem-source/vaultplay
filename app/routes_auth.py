@@ -77,6 +77,9 @@ def logout(
     delete_session(settings.db_path, user.token_hash)
     for token_hash in session_token_hashes_in_cookies(request):
         delete_session(settings.db_path, token_hash)
+    warmup = getattr(request.app.state, "studio_warmup", None)
+    if warmup is not None:
+        warmup.clear_user(user.id)
     clear_session_cookies(response)
     response.headers["Cache-Control"] = "private, no-store"
     return {"ok": True}
