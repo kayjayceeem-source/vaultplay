@@ -233,6 +233,12 @@
         syncTriggerBadge();
         if (isOpen) renderBody();
       },
+      setState: function (nextState) {
+        applied = cloneState(nextState || emptyState());
+        draft = cloneState(applied);
+        syncTriggerBadge();
+        if (isOpen) renderBody();
+      },
       getActiveCount: function () { return countActive(applied); },
     };
   }

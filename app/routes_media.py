@@ -385,12 +385,30 @@ def list_media(
     sem_scores: dict[str, float] = {}
     if q and q.strip():
         clean_q = q.strip()
-        like = f"%{clean_q}%"
-        lex_clause = (
-            "(m.title LIKE ? OR m.channel LIKE ? OR m.description LIKE ? OR "
-            "EXISTS (SELECT 1 FROM media_tags mt_q JOIN tags t_q ON t_q.id = mt_q.tag_id "
-            "        WHERE mt_q.media_id = m.id AND t_q.name LIKE ?))"
-        )
+        # Split into whitespace tokens so combining search text + #hashtag chip matches both!
+        # Strip leading '#' on tag matches so '#travel' matches tags.name='travel'.
+        tokens = [tok.strip() for tok in clean_q.split() if tok.strip()][:8]
+        tok_clauses: list[str] = []
+        tok_params: list[Any] = []
+        for tok in tokens:
+            if tok.startswith("#") and len(tok) > 1:
+                tag_tok = tok.lstrip("#").strip()
+                t_like = f"%{tag_tok}%"
+                tok_clauses.append(
+                    "(EXISTS (SELECT 1 FROM media_tags mt_q JOIN tags t_q ON t_q.id = mt_q.tag_id "
+                    "         WHERE mt_q.media_id = m.id AND t_q.name LIKE ?) "
+                    " OR m.title LIKE ? OR m.description LIKE ?)"
+                )
+                tok_params.extend([t_like, f"%{tok}%", f"%{tok}%"])
+            else:
+                like = f"%{tok}%"
+                tok_clauses.append(
+                    "(m.title LIKE ? OR m.channel LIKE ? OR m.description LIKE ? OR "
+                    "EXISTS (SELECT 1 FROM media_tags mt_q JOIN tags t_q ON t_q.id = mt_q.tag_id "
+                    "        WHERE mt_q.media_id = m.id AND t_q.name LIKE ?))"
+                )
+                tok_params.extend([like, like, like, like])
+        lex_clause = "(" + " AND ".join(tok_clauses) + ")" if tok_clauses else "1=1"
         semantic = getattr(request.app.state, "semantic_service", None)
         if semantic is not None and semantic.enabled and not trashed:
             sem_hits = semantic.search_similar(user.id, clean_q, top_k=50)
@@ -398,10 +416,10 @@ def list_media(
         if sem_scores:
             placeholders = ",".join("?" for _ in sem_scores)
             where.append(f"({lex_clause} OR m.id IN ({placeholders}))")
-            params.extend([like, like, like, like, *sem_scores.keys()])
+            params.extend([*tok_params, *sem_scores.keys()])
         else:
             where.append(lex_clause)
-            params.extend([like, like, like, like])
+            params.extend(tok_params)
 
     order_map = {
         "newest": "m.ingested_at DESC, m.id DESC",
@@ -592,6 +610,135 @@ def random_similar_video(
     return {"item": item}
 
 
+def _title_tokens(text: str) -> set[str]:
+    import re
+    return {
+        tok
+        for tok in re.findall(r"[0-9a-zA-Z가-힣]{2,}", (text or "").lower())
+        if len(tok) >= 2
+    }
+
+
+@router.get("/media/{media_id}/similar")
+@router.get("/v1/media/{media_id}/similar")
+def list_similar_media(
+    media_id: str,
+    request: Request,
+    response: Response,
+    limit: int = Query(default=12, ge=1, le=40),
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict:
+    """v1.2.1: Fast 100% local similar media finder for QuickView.
+
+    Strictly scoped to the authenticated user's non-trashed media (excluding media_id).
+    Uses local visual/CLIP embeddings when available, plus shared tags, title tokens,
+    media kind, aspect ratio, and duration similarity (zero external network calls).
+    """
+    import math
+    import struct
+
+    db_path: Path = request.app.state.settings.db_path
+    with db_conn(db_path) as con:
+        cur = con.execute(
+            "SELECT * FROM media_items WHERE id = ? AND owner_id = ? AND deleted_at IS NULL",
+            (media_id, user.id),
+        ).fetchone()
+        if cur is None:
+            raise HTTPException(status_code=404, detail="미디어를 찾을 수 없습니다.")
+
+        cur_tags = set(_load_tags_map(con, [media_id]).get(media_id, []))
+        cur_tokens = _title_tokens(f"{cur['title'] or ''} {cur['channel'] or ''}")
+        cur_mime = str(cur["mime_type"] or "")
+        cur_kind = "photo" if cur_mime.startswith("image/") else ("audio" if cur_mime.startswith("audio/") else "video")
+        cur_w = int(cur["width"] or 0)
+        cur_h = int(cur["height"] or 0)
+        cur_ar = (cur_w / cur_h) if (cur_w > 0 and cur_h > 0) else 0.0
+        cur_dur = float(cur["duration_sec"] or 0.0)
+
+        # Optional local embedding cosine similarity (100% local SQLite)
+        emb_scores: dict[str, float] = {}
+        try:
+            src_emb_row = con.execute(
+                "SELECT embedding FROM media_embeddings WHERE media_id = ? AND owner_user_id = ?",
+                (media_id, user.id),
+            ).fetchone()
+            if src_emb_row and src_emb_row["embedding"]:
+                raw_src = bytes(src_emb_row["embedding"])
+                dim = len(raw_src) // 4
+                if dim > 0 and len(raw_src) == dim * 4:
+                    src_vec = struct.unpack(f"<{dim}f", raw_src)
+                    src_norm = math.sqrt(sum(v * v for v in src_vec)) or 1.0
+                    other_embs = con.execute(
+                        "SELECT media_id, embedding FROM media_embeddings "
+                        "WHERE owner_user_id = ? AND media_id != ? LIMIT 1500",
+                        (user.id, media_id),
+                    ).fetchall()
+                    for er in other_embs:
+                        rb = bytes(er["embedding"])
+                        if len(rb) != dim * 4:
+                            continue
+                        ov = struct.unpack(f"<{dim}f", rb)
+                        onorm = math.sqrt(sum(v * v for v in ov)) or 1.0
+                        cos = sum(a * b for a, b in zip(src_vec, ov)) / (src_norm * onorm)
+                        if cos > 0.0:
+                            emb_scores[str(er["media_id"])] = cos
+        except Exception:
+            pass
+
+        cand_rows = con.execute(
+            "SELECT m.*, mp.title AS parent_title, wp.position_sec, wp.updated_at AS progress_updated_at "
+            "FROM media_items m "
+            "LEFT JOIN watch_progress wp ON wp.media_id = m.id AND wp.user_id = ? "
+            "LEFT JOIN media_items mp ON mp.id = m.parent_media_id "
+            "WHERE m.owner_id = ? AND m.deleted_at IS NULL AND m.id != ? "
+            "ORDER BY m.ingested_at DESC LIMIT 800",
+            (user.id, user.id, media_id),
+        ).fetchall()
+        cand_ids = [str(r["id"]) for r in cand_rows]
+        tags_map = _load_tags_map(con, cand_ids)
+
+        scored: list[tuple[float, sqlite3.Row]] = []
+        for r in cand_rows:
+            cid = str(r["id"])
+            score = emb_scores.get(cid, 0.0) * 10.0
+            r_tags = set(tags_map.get(cid, []))
+            if cur_tags and r_tags:
+                score += len(cur_tags & r_tags) * 3.0
+            r_tokens = _title_tokens(f"{r['title'] or ''} {r['channel'] or ''}")
+            if cur_tokens and r_tokens:
+                score += min(4, len(cur_tokens & r_tokens)) * 1.5
+            rmime = str(r["mime_type"] or "")
+            rkind = "photo" if rmime.startswith("image/") else ("audio" if rmime.startswith("audio/") else "video")
+            if rkind == cur_kind:
+                score += 2.0
+            rw, rh = int(r["width"] or 0), int(r["height"] or 0)
+            if cur_ar > 0 and rw > 0 and rh > 0:
+                rar = rw / rh
+                diff = abs(rar - cur_ar) / max(cur_ar, 0.1)
+                if diff <= 0.15:
+                    score += 1.5
+                elif diff <= 0.35:
+                    score += 0.6
+            rdur = float(r["duration_sec"] or 0.0)
+            if cur_dur > 0 and rdur > 0:
+                ratio = min(cur_dur, rdur) / max(cur_dur, rdur)
+                if ratio >= 0.5:
+                    score += 1.0 * ratio
+            scored.append((score, r))
+
+        scored.sort(key=lambda pair: (pair[0], str(pair[1]["ingested_at"])), reverse=True)
+        top_rows = [r for _s, r in scored[:limit]]
+        top_ids = [str(r["id"]) for r in top_rows]
+        col_map = _load_collections_map(con, top_ids)
+        items = [
+            _serialize_media(r, tags_map.get(str(r["id"]), []), col_map.get(str(r["id"]), []))
+            for r in top_rows
+        ]
+
+    response.headers.update(NO_STORE_HEADERS)
+    return {"items": items, "total": len(items)}
+
+
 @router.get("/media/{media_id}")
 def get_media(
     media_id: str,
@@ -701,6 +848,9 @@ def delete_media(
         sem = getattr(request.app.state, "semantic_service", None)
         if sem is not None:
             sem.remove_media(user.id, media_id)
+        warmup = getattr(request.app.state, "studio_warmup", None)
+        if warmup is not None:
+            warmup.invalidate_media(media_id, user.id)
         response.headers.update(NO_STORE_HEADERS)
         return {"ok": True, "id": media_id, "trashed": True, "deleted_at": now}
 
@@ -740,6 +890,9 @@ def delete_media(
     sem = getattr(request.app.state, "semantic_service", None)
     if sem is not None:
         sem.remove_media(user.id, media_id)
+    warmup = getattr(request.app.state, "studio_warmup", None)
+    if warmup is not None:
+        warmup.invalidate_media(media_id, user.id)
     response.headers.update(NO_STORE_HEADERS)
     return {"ok": True, "id": media_id, "permanent": True}
 

@@ -101,21 +101,40 @@
   /** Safely exit any active browser / native video fullscreen before showing editors, modals, or Studio. */
   function exitFullscreenSafe() {
     try {
-      var fsEl = document.fullscreenElement || document.webkitFullscreenElement || document.mozFullScreenElement || document.msFullscreenElement;
-      if (fsEl) {
-        var exitFn = document.exitFullscreen || document.webkitExitFullscreen || document.mozCancelFullScreen || document.msExitFullscreen;
-        if (typeof exitFn === "function") {
-          var res = exitFn.call(document);
-          if (res && typeof res.then === "function") {
-            return res.catch(function () {});
-          }
-          return Promise.resolve();
-        }
-      }
       var vids = document.querySelectorAll("video");
       for (var i = 0; i < vids.length; i++) {
         if (vids[i] && vids[i].webkitDisplayingFullscreen && typeof vids[i].webkitExitFullscreen === "function") {
           try { vids[i].webkitExitFullscreen(); } catch (_ve) {}
+        }
+      }
+      var fsEl = document.fullscreenElement || document.webkitFullscreenElement || document.mozFullScreenElement || document.msFullscreenElement;
+      if (fsEl) {
+        var exitFn = document.exitFullscreen || document.webkitExitFullscreen || document.mozCancelFullScreen || document.msExitFullscreen;
+        if (typeof exitFn === "function") {
+          return new Promise(function (resolve) {
+            var done = false;
+            var finish = function () {
+              if (done) return;
+              done = true;
+              document.removeEventListener("fullscreenchange", onChange);
+              document.removeEventListener("webkitfullscreenchange", onChange);
+              requestAnimationFrame(function () { resolve(); });
+            };
+            var onChange = function () {
+              if (!document.fullscreenElement && !document.webkitFullscreenElement) finish();
+            };
+            document.addEventListener("fullscreenchange", onChange);
+            document.addEventListener("webkitfullscreenchange", onChange);
+            setTimeout(finish, 260);
+            try {
+              var res = exitFn.call(document);
+              if (res && typeof res.then === "function") {
+                res.then(finish, finish);
+              }
+            } catch (_err) {
+              finish();
+            }
+          });
         }
       }
     } catch (_e) {}

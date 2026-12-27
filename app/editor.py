@@ -535,10 +535,11 @@ def serialize_edit_job(row: Any) -> dict[str, Any]:
 class EditWorker:
     """Dedicated concurrent video editing worker pool with cancellation and SSE events."""
 
-    def __init__(self, settings: Settings, master_key: bytes, thumb_cache: Any = None) -> None:
+    def __init__(self, settings: Settings, master_key: bytes, thumb_cache: Any = None, warmup_cache: Any = None) -> None:
         self.settings = settings
         self.master_key = master_key
         self.thumb_cache = thumb_cache
+        self.warmup_cache = warmup_cache
         self._pool = concurrent.futures.ThreadPoolExecutor(
             max_workers=max(1, settings.edit_workers),
             thread_name_prefix="vp-edit",

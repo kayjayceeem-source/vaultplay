@@ -36,7 +36,8 @@ from .studio_projects import (
     record_job_created,
     record_job_update,
 )
-from .studio_warmup import compute_ffmpeg_threads, compute_segment_key
+from .ram_staging import make_studio_export_staging_dir
+from .studio_warmup import compute_ffmpeg_threads, compute_segment_key, media_version_token
 from .studio_render import (
     MAX_CUT_RANGES_PER_CLIP,
     StudioRenderCanceled,
@@ -87,6 +88,36 @@ class SubtitleOverlay(BaseModel):
     size: Literal["small", "medium", "large"] = "medium"
 
 
+class ClipCrop(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False, extra="forbid")
+
+    x: float = Field(default=0.0, ge=0.0, le=0.95, allow_inf_nan=False)
+    y: float = Field(default=0.0, ge=0.0, le=0.95, allow_inf_nan=False)
+    w: float = Field(default=1.0, ge=0.05, le=1.0, allow_inf_nan=False)
+    h: float = Field(default=1.0, ge=0.05, le=1.0, allow_inf_nan=False)
+
+
+class StudioOverlay(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False, extra="forbid")
+
+    kind: Literal["text", "image"] = "text"
+    text: str = Field(default="", max_length=160)
+    media_id: Optional[str] = Field(default=None, max_length=80)
+    start_sec: float = Field(default=0.0, ge=0.0, le=MAX_STUDIO_TOTAL_SEC, allow_inf_nan=False)
+    end_sec: float = Field(default=3.0, gt=0.0, le=MAX_STUDIO_TOTAL_SEC, allow_inf_nan=False)
+    x: float = Field(default=0.5, ge=0.0, le=1.0, allow_inf_nan=False)
+    y: float = Field(default=0.5, ge=0.0, le=1.0, allow_inf_nan=False)
+    scale: float = Field(default=1.0, ge=0.15, le=3.5, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def _check_overlay(self) -> "StudioOverlay":
+        if self.end_sec <= self.start_sec:
+            raise ValueError("오버레이 종료 시간은 시작 시간보다 커야 합니다.")
+        if self.kind == "image" and not (self.media_id or "").strip():
+            raise ValueError("이미지 오버레이에는 미디어 ID가 필요합니다.")
+        return self
+
+
 class StudioVideoClip(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False, extra="forbid")
 
@@ -102,6 +133,10 @@ class StudioVideoClip(BaseModel):
     transition_duration: float = Field(default=0.6, ge=0.0, le=3.0, allow_inf_nan=False)
     subtitle: Optional[SubtitleOverlay] = None
     cut_ranges: list[CutRange] = Field(default_factory=list, max_length=MAX_CUT_RANGES_PER_CLIP)
+    rotate: Literal[0, 90, 180, 270] = 0
+    flip_h: bool = False
+    flip_v: bool = False
+    crop: Optional[ClipCrop] = None
 
     @model_validator(mode="after")
     def _check_range(self) -> "StudioVideoClip":
@@ -151,13 +186,16 @@ class StudioRenderRequest(BaseModel):
     title: str = Field(default="편집실 프로젝트", min_length=1, max_length=120)
     clips: list[StudioVideoClip] = Field(min_length=1, max_length=MAX_STUDIO_CLIPS)
     audio_clips: list[StudioAudioClip] = Field(default_factory=list, max_length=MAX_STUDIO_CLIPS)
-    aspect_ratio: Literal["16:9", "9:16", "auto"] = "16:9"
+    overlays: list[StudioOverlay] = Field(default_factory=list, max_length=30)
+    aspect_ratio: Literal["auto", "source", "original", "16:9", "9:16", "1:1", "4:3"] = "16:9"
     fill_mode: Literal["blur", "letterbox"] = "blur"
     bgm_ducking: bool = False
     original_volume: float = Field(default=1.0, ge=0.0, le=2.0, allow_inf_nan=False)
     bgm_volume: float = Field(default=0.8, ge=0.0, le=2.0, allow_inf_nan=False)
     quality: Literal["standard", "high"] = "standard"
+    resolution: Literal["auto", "original", "720p", "1080p", "4k"] = "auto"
     mode: Literal["save", "download", "preview"] = "save"
+    project_id: Optional[str] = Field(default=None, max_length=80)
     # Optional client-side project state (UI fields included) stored as the export snapshot.
     project_snapshot: Optional[dict[str, Any]] = None
 
@@ -322,13 +360,17 @@ class StudioWorker:
         self, owner_id: int, req: StudioRenderRequest
     ) -> dict[str, dict[str, Any]]:
         """Verify every referenced media_id belongs to owner_id and is not trashed."""
-        needed = {c.media_id for c in req.clips} | {a.media_id for a in req.audio_clips}
+        needed = (
+            {c.media_id for c in req.clips}
+            | {a.media_id for a in req.audio_clips}
+            | {o.media_id for o in req.overlays if o.kind == "image" and o.media_id}
+        )
         found: dict[str, dict[str, Any]] = {}
         with db_conn(self.settings.db_path) as con:
             placeholders = ",".join("?" for _ in needed)
             rows = con.execute(
                 f"SELECT id, owner_id, title, mime_type, duration_sec, width, height, "
-                f"video_asset_id, source_name, deleted_at "
+                f"video_asset_id, source_name, plain_size, edited_at, deleted_at "
                 f"FROM media_items WHERE owner_id = ? AND deleted_at IS NULL AND id IN ({placeholders})",
                 [owner_id, *sorted(needed)],
             ).fetchall()
@@ -391,7 +433,7 @@ class StudioWorker:
                 raise StudioQueueFull("동시에 진행할 수 있는 편집실 내보내기 한도를 초과했습니다. 잠시 후 다시 시도해 주세요.")
             job_id = uuid.uuid4().hex
             job = StudioJob(job_id=job_id, owner_id=owner_id, title=derive_export_title(req), mode=req.mode)
-            job.project_id = active_project_id(self.settings.db_path, owner_id)
+            job.project_id = (req.project_id or "").strip() or active_project_id(self.settings.db_path, owner_id)
             self._jobs[job_id] = job
             snapshot = req.project_snapshot or req.model_dump(mode="json", exclude={"project_snapshot"})
             snapshot_bytes = len(json.dumps(snapshot, ensure_ascii=False, allow_nan=False).encode("utf-8"))
@@ -692,8 +734,7 @@ class StudioWorker:
         self._set_job(job_id, status="running", progress=5)
         if self.warmup_cache is not None and hasattr(self.warmup_cache, "begin_priority_render"):
             self.warmup_cache.begin_priority_render()
-        self.settings.tmp_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-        work_dir = Path(tempfile.mkdtemp(dir=self.settings.tmp_dir, prefix="vp-studio-"))
+        work_dir = make_studio_export_staging_dir(self.settings, prefix="vp-studio-")
         keep_work_dir = False
         written_assets: list[Path] = []
         try:
@@ -702,7 +743,7 @@ class StudioWorker:
             cached_probes: dict[str, Any] = {}
             for mid, meta in media_map.items():
                 if self.warmup_cache is not None:
-                    warm_entry = self.warmup_cache.get(owner_id, mid)
+                    warm_entry = self.warmup_cache.get(owner_id, mid, expected_version=media_version_token(meta))
                     if warm_entry is not None and warm_entry.path.exists():
                         decrypted[mid] = warm_entry.path
                         cached_probes[mid] = warm_entry.probe
@@ -747,10 +788,15 @@ class StudioWorker:
                     "aspect_ratio": req.aspect_ratio,
                     "fill_mode": req.fill_mode,
                     "quality": req.quality,
+                    "resolution": req.resolution,
+                    "rotate": c.rotate,
+                    "flip_h": c.flip_h,
+                    "flip_v": c.flip_v,
+                    "crop": c.crop.model_dump() if c.crop else None,
                 }
                 pre_path = None
                 if self.warmup_cache is not None:
-                    pre_p = self.warmup_cache.get_segment(owner_id, compute_segment_key(owner_id, c.media_id, seg_spec))
+                    pre_p = self.warmup_cache.get_segment(owner_id, compute_segment_key(owner_id, c.media_id, seg_spec), expected_version=media_version_token(meta))
                     if pre_p is not None and pre_p.exists():
                         pre_path = str(pre_p)
                 clip_specs.append({
@@ -769,6 +815,10 @@ class StudioWorker:
                     "transition_duration": c.transition_duration,
                     "subtitle": c.subtitle.model_dump() if c.subtitle else None,
                     "cut_ranges": [{"start": r.start, "end": r.end} for r in c.cut_ranges],
+                    "rotate": c.rotate,
+                    "flip_h": c.flip_h,
+                    "flip_v": c.flip_v,
+                    "crop": c.crop.model_dump() if c.crop else None,
                 })
 
             audio_specs: list[dict[str, Any]] = []
@@ -789,15 +839,32 @@ class StudioWorker:
             out_mp4 = work_dir / "studio_export.mp4"
             with self._lock:
                 active_renders = sum(1 for j in self._jobs.values() if j.status == 'running')
+            overlay_specs: list[dict[str, Any]] = []
+            for ov in req.overlays:
+                item: dict[str, Any] = {
+                    "kind": ov.kind,
+                    "text": ov.text,
+                    "start_sec": ov.start_sec,
+                    "end_sec": ov.end_sec,
+                    "x": ov.x,
+                    "y": ov.y,
+                    "scale": ov.scale,
+                }
+                if ov.kind == "image" and ov.media_id and ov.media_id in decrypted:
+                    item["path"] = str(decrypted[ov.media_id])
+                overlay_specs.append(item)
+
             ver = render_studio_project(
                 clips=clip_specs,
                 audio_clips=audio_specs,
+                overlays=overlay_specs,
                 aspect_ratio=req.aspect_ratio,
                 fill_mode=req.fill_mode,
                 bgm_ducking=req.bgm_ducking,
                 original_volume=req.original_volume,
                 bgm_volume=req.bgm_volume,
                 quality=req.quality,
+                resolution=req.resolution,
                 work_dir=work_dir,
                 out_path=out_mp4,
                 threads=self.settings.ffmpeg_threads,

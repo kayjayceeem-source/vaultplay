@@ -195,6 +195,11 @@
     var qualityBtn = document.getElementById("qlQualityBtn");
     var floatBtn = document.getElementById("qlFloatBtn");
     var enterEditBtn = document.getElementById("qlEnterEditBtn");
+    var similarBtn = document.getElementById("qlSimilarBtn");
+    var floatSimilarBtn = document.getElementById("qlFloatSimilarBtn");
+    var similarPopover = document.getElementById("qlSimilarPopover");
+    var similarStrip = document.getElementById("qlSimilarStrip");
+    var similarCloseBtn = document.getElementById("qlSimilarCloseBtn");
     var notesBtn = document.getElementById("qlNotesBtn");
     var framesBtn = document.getElementById("qlFramesBtn");
     var videoMoreBtn = document.getElementById("qlVideoMoreBtn");
@@ -607,6 +612,9 @@
 
     function closePopovers() {
       if (overflowMenu) overflowMenu.hidden = true;
+      if (similarPopover) similarPopover.hidden = true;
+      if (similarBtn) similarBtn.classList.remove("active");
+      if (floatSimilarBtn) floatSimilarBtn.classList.remove("active");
       if (videoEditorApi && typeof videoEditorApi.closePopovers === "function") videoEditorApi.closePopovers();
       if (drawerBackdrop) drawerBackdrop.hidden = true;
       if (notesDrawer) notesDrawer.hidden = true;
@@ -779,6 +787,7 @@
       photoRot = 0;
       closePopovers();
       overlay.classList.remove("floating-mode");
+      if (!opts.studioPreview) overlay.classList.remove("studio-preview-mode");
       sheet.style.cssText = "";
       floatChrome.hidden = true;
       photoStage.hidden = false;
@@ -1697,21 +1706,31 @@
       enterEditBtn.addEventListener("pointerenter", prewarmCurrentMediaEditor);
       enterEditBtn.addEventListener("focus", prewarmCurrentMediaEditor);
       enterEditBtn.addEventListener("click", function (ev) {
-        if (ev) ev.stopPropagation();
+        if (ev) { ev.stopPropagation(); ev.preventDefault(); }
         if (!currentMedia) return;
-        var kind = isAudioMedia(currentMedia) ? "audio" : "video";
-        exitFullscreenSafe().then(function () {
-          return ensureEditor(kind);
-        }).then(function () {
+        var targetMedia = currentMedia;
+        var kind = isAudioMedia(targetMedia) ? "audio" : "video";
+        videoStage.classList.remove("ql-idle-hide");
+        clearTimeout(idleTimer);
+        var enterNow = function () {
+          if (!currentMedia || currentMedia.id !== targetMedia.id) return;
           closePopovers();
           resetZoom();
+          overlay.classList.remove("floating-mode");
+          overlay.classList.remove("studio-preview-mode");
+          overlay.hidden = false;
+          videoStage.hidden = false;
           mode = "editor";
-          editState = defaultEditState(videoEl.duration || currentMedia.duration_sec || 0);
+          editState = defaultEditState(videoEl.duration || targetMedia.duration_sec || 0);
           editUndoStack = [];
           cropActive = false;
           setVideoUiMode(true);
           applyVideoEditTransform();
-        }).catch(function (err) {
+        };
+        exitFullscreenSafe().then(function () {
+          return ensureEditor(kind);
+        }).then(enterNow).catch(function (err) {
+          enterNow();
           if (typeof hooks.onToast === "function") hooks.onToast((err && err.message) || "편집기 로딩 실패", true);
         });
       });
@@ -1929,13 +1948,33 @@
       else if (mode === "photo" || mode === "video") closeCompletely();
     });
 
+
+    // ===== v1.2.1 FIND SIMILAR -> LIBRARY SEARCH RESULTS =====
+    function triggerFindSimilar(ev) {
+      if (ev) { ev.stopPropagation(); ev.preventDefault(); }
+      if (!currentMedia) return;
+      var target = currentMedia;
+      closePopovers();
+      var done = function () {
+        closeCompletely();
+        if (hooks && typeof hooks.onFindSimilar === "function") {
+          hooks.onFindSimilar(target);
+        }
+      };
+      if (document.fullscreenElement && window.VP_UI && typeof window.VP_UI.exitFullscreenSafe === "function") {
+        window.VP_UI.exitFullscreenSafe().then(done, done);
+      } else {
+        done();
+      }
+    }
+    if (similarBtn) similarBtn.addEventListener("click", triggerFindSimilar);
+    if (floatSimilarBtn) floatSimilarBtn.addEventListener("click", triggerFindSimilar);
+
     sheet.addEventListener("click", function (e) {
       if (!overflowMenu.hidden && !overflowMenu.contains(e.target) && !e.target.closest("#qlVideoMoreBtn, #qlPhotoMoreBtn, #edMoreBtn")) {
         overflowMenu.hidden = true;
       }
     });
-
-
 
     // ===== v0.2.6 floating mini-player mute + hover volume =====
     var floatVolume = document.getElementById("qlFloatVolume");

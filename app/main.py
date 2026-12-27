@@ -71,8 +71,8 @@ def create_app(
 
     worker = IngestWorker(cfg, key)  # type: ignore[arg-type]
     thumb_cache = ThumbLRUCache()
-    edit_worker = EditWorker(cfg, key, thumb_cache=thumb_cache)  # type: ignore[arg-type]
     studio_warmup = StudioWarmupCache(cfg, key)
+    edit_worker = EditWorker(cfg, key, thumb_cache=thumb_cache, warmup_cache=studio_warmup)  # type: ignore[arg-type]
     studio_worker = StudioWorker(cfg, key, warmup_cache=studio_warmup)  # type: ignore[arg-type]
     proxy_worker = ProxyWorker(cfg, key)  # type: ignore[arg-type]
     download_worker = DownloadWorker(cfg, key)

@@ -19,6 +19,7 @@ import logging
 import math
 import os
 import platform
+import shutil
 import signal
 import time
 import subprocess
@@ -246,6 +247,77 @@ def render_subtitle_png(
     text_y = pill_y + (pill_h - th) // 2 - bbox[1]
     # Subtle drop shadow for legibility
     draw.text((text_x, text_y + 2), clean, font=font, fill=(0, 0, 0, 140))
+    draw.text((text_x, text_y), clean, font=font, fill=(255, 255, 255, 255))
+
+    img.save(out_path, format="PNG")
+    return out_path
+
+
+def render_text_overlay_png(
+    *,
+    text: str,
+    canvas_w: int,
+    canvas_h: int,
+    x: float,
+    y: float,
+    scale: float,
+    out_path: Path,
+) -> Path:
+    """Render a freely positioned & scaled text overlay onto a transparent RGBA canvas."""
+    clean = " ".join((text or "").splitlines()).strip()[:160]
+    img = Image.new("RGBA", (canvas_w, canvas_h), (0, 0, 0, 0))
+    if not clean:
+        img.save(out_path, format="PNG")
+        return out_path
+
+    draw = ImageDraw.Draw(img)
+    base_dim = min(canvas_w, canvas_h)
+    clamped_scale = max(0.3, min(3.5, float(scale or 1.0)))
+    font_px = max(16, min(220, int(round(base_dim * 0.056 * clamped_scale))))
+
+    font_path = find_korean_font()
+    font: ImageFont.FreeTypeFont | ImageFont.ImageFont
+    if font_path is not None:
+        try:
+            font = ImageFont.truetype(str(font_path), font_px)
+        except OSError:
+            font = ImageFont.load_default()
+    else:
+        font = ImageFont.load_default()
+
+    max_text_w = int(canvas_w * 0.92)
+    while font_px > 16 and font_path is not None:
+        bbox = draw.textbbox((0, 0), clean, font=font)
+        if (bbox[2] - bbox[0]) <= max_text_w:
+            break
+        font_px = max(16, int(font_px * 0.90))
+        try:
+            font = ImageFont.truetype(str(font_path), font_px)
+        except OSError:
+            break
+
+    bbox = draw.textbbox((0, 0), clean, font=font)
+    tw = bbox[2] - bbox[0]
+    th = bbox[3] - bbox[1]
+    pad_x = max(14, int(round(font_px * 0.55)))
+    pad_y = max(8, int(round(font_px * 0.30)))
+    pill_w = min(canvas_w - 8, tw + pad_x * 2)
+    pill_h = min(canvas_h - 8, th + pad_y * 2)
+
+    cx = max(0.0, min(1.0, float(x))) * canvas_w
+    cy = max(0.0, min(1.0, float(y))) * canvas_h
+    pill_x = max(4, min(canvas_w - pill_w - 4, int(round(cx - pill_w / 2.0))))
+    pill_y = max(4, min(canvas_h - pill_h - 4, int(round(cy - pill_h / 2.0))))
+
+    radius = min(pill_h // 2, max(10, int(round(font_px * 0.40))))
+    draw.rounded_rectangle(
+        [pill_x, pill_y, pill_x + pill_w, pill_y + pill_h],
+        radius=radius,
+        fill=(15, 23, 42, 188),
+    )
+    text_x = pill_x + (pill_w - tw) // 2 - bbox[0]
+    text_y = pill_y + (pill_h - th) // 2 - bbox[1]
+    draw.text((text_x, text_y + 2), clean, font=font, fill=(0, 0, 0, 150))
     draw.text((text_x, text_y), clean, font=font, fill=(255, 255, 255, 255))
 
     img.save(out_path, format="PNG")
@@ -485,17 +557,127 @@ def render_audio_cutout(
     )
 
 
-def resolve_canvas(aspect_ratio: str, quality: str, first_w: int, first_h: int) -> tuple[int, int]:
-    """Return even (width, height) target canvas dimensions."""
-    high = quality == "high"
+def _even(n: int) -> int:
+    return max(2, int(n) - (int(n) % 2))
+
+
+def resolve_canvas(
+    aspect_ratio: str,
+    quality: str,
+    first_w: int,
+    first_h: int,
+    resolution: str = "",
+) -> tuple[int, int]:
+    """Return even (width, height) target canvas dimensions honoring resolution preset & aspect ratio."""
+    res = (resolution or "").lower()
+    # Determine short-side target for explicit presets; "original" keeps source scale when valid
+    if res == "720p":
+        short_side = 720
+    elif res == "1080p":
+        short_side = 1080
+    elif res == "4k":
+        short_side = 2160
+    elif res == "original" and first_w > 0 and first_h > 0:
+        if aspect_ratio in ("auto", "source", "original"):
+            return (_even(first_w), _even(first_h))
+        short_side = min(first_w, first_h)
+    else:
+        short_side = 1080 if quality == "high" else 720
+
     if aspect_ratio == "16:9":
-        return (1920, 1080) if high else (1280, 720)
+        return (_even(round(short_side * 16 / 9)), _even(short_side))
     if aspect_ratio == "9:16":
-        return (1080, 1920) if high else (720, 1280)
-    # "auto"
-    if first_h > first_w and first_w > 0:
-        return (1080, 1920) if high else (720, 1280)
-    return (1920, 1080) if high else (1280, 720)
+        return (_even(short_side), _even(round(short_side * 16 / 9)))
+    if aspect_ratio == "1:1":
+        return (_even(short_side), _even(short_side))
+    if aspect_ratio == "4:3":
+        return (_even(round(short_side * 4 / 3)), _even(short_side))
+
+    # "auto" / "source" / "original"
+    if first_w > 0 and first_h > 0:
+        if first_h > first_w:
+            h = _even(round(short_side * first_h / first_w))
+            return (_even(short_side), h)
+        w = _even(round(short_side * first_w / first_h))
+        return (w, _even(short_side))
+    return (_even(round(short_side * 16 / 9)), _even(short_side))
+
+
+def _has_clip_transform(clip: dict[str, Any]) -> bool:
+    rot = int(clip.get("rotate") or 0) % 360
+    if rot in (90, 180, 270):
+        return True
+    if bool(clip.get("flip_h")) or bool(clip.get("flip_v")):
+        return True
+    crop = clip.get("crop")
+    if isinstance(crop, dict):
+        x = float(crop.get("x") or 0.0)
+        y = float(crop.get("y") or 0.0)
+        w = float(crop.get("w") if crop.get("w") is not None else 1.0)
+        h = float(crop.get("h") if crop.get("h") is not None else 1.0)
+        if x > 0.001 or y > 0.001 or w < 0.999 or h < 0.999:
+            return True
+    return False
+
+
+def _transform_filter(src_label: str, idx: int, clip: dict[str, Any]) -> tuple[list[str], str]:
+    """Apply FullQuickEdit per-clip transforms (rotate, flip_h/v, normalized crop) before fit."""
+    steps: list[str] = []
+    rot = int(clip.get("rotate") or 0) % 360
+    if rot == 90:
+        steps.append("transpose=1")
+    elif rot == 180:
+        steps.append("transpose=1,transpose=1")
+    elif rot == 270:
+        steps.append("transpose=2")
+    if bool(clip.get("flip_h")):
+        steps.append("hflip")
+    if bool(clip.get("flip_v")):
+        steps.append("vflip")
+    crop = clip.get("crop")
+    if isinstance(crop, dict):
+        x = max(0.0, min(0.95, float(crop.get("x") or 0.0)))
+        y = max(0.0, min(0.95, float(crop.get("y") or 0.0)))
+        w = max(0.05, min(1.0 - x, float(crop.get("w") if crop.get("w") is not None else 1.0)))
+        h = max(0.05, min(1.0 - y, float(crop.get("h") if crop.get("h") is not None else 1.0)))
+        if x > 0.001 or y > 0.001 or w < 0.999 or h < 0.999:
+            steps.append(
+                f"crop=w='max(2,trunc(iw*{w:.6f}/2)*2)':h='max(2,trunc(ih*{h:.6f}/2)*2)'"
+                f":x='trunc(iw*{x:.6f}/2)*2':y='trunc(ih*{y:.6f}/2)*2'"
+            )
+    if not steps:
+        return [], src_label
+    out_lbl = f"[xf_{idx}]"
+    return [f"{src_label}{','.join(steps)}{out_lbl}"], out_lbl
+
+
+def _is_keyframe_aligned(src_path: Path, in_sec: float, tol: float = 0.15) -> bool:
+    """Verify via ffprobe that in_sec is within tol seconds of a video keyframe before stream-copy."""
+    if in_sec <= 0.05:
+        return True
+    win_start = max(0.0, in_sec - 1.0)
+    cmd = [
+        "ffprobe",
+        "-v", "error",
+        "-select_streams", "v:0",
+        "-skip_frame", "nokey",
+        "-read_intervals", f"{win_start:.3f}%+2.0",
+        "-show_entries", "frame=best_effort_timestamp_time,pkt_pts_time",
+        "-of", "csv=p=0",
+        str(src_path),
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=10, check=False)
+    except Exception:
+        return False
+    if proc.returncode != 0:
+        return False
+    for line in (proc.stdout or "").splitlines():
+        for tok in line.strip().split(","):
+            val = _safe_float(tok.strip())
+            if tok.strip() and abs(val - in_sec) <= tol:
+                return True
+    return False
 
 
 def _atempo_chain(speed: float) -> str:
@@ -604,6 +786,7 @@ def _try_prerender_concat(
     *,
     clips: list[dict[str, Any]],
     audio_clips: list[dict[str, Any]],
+    overlays: list[dict[str, Any]] | None = None,
     bgm_ducking: bool,
     original_volume: float,
     work_dir: Path,
@@ -613,7 +796,7 @@ def _try_prerender_concat(
     on_process: Optional[Callable[[Optional["subprocess.Popen[str]"]], None]] = None,
 ) -> Optional[ExportVerification]:
     """Sub-second concat (-c copy) when every clip already has a valid pre-rendered segment."""
-    if not clips or audio_clips or bgm_ducking or abs(float(original_volume) - 1.0) > 0.01:
+    if not clips or audio_clips or overlays or bgm_ducking or abs(float(original_volume) - 1.0) > 0.01:
         return None
     seg_paths: list[Path] = []
     for c in clips:
@@ -676,9 +859,13 @@ def _can_fast_cut(
     aspect_ratio: str,
     bgm_ducking: bool,
     original_volume: float,
+    overlays: list[dict[str, Any]] | None = None,
+    resolution: str = "original",
 ) -> bool:
     """True when export is a pure cut/trim/split/middle-cut eligible for stream-copy."""
-    if not clips or audio_clips or bgm_ducking:
+    if not clips or audio_clips or overlays or bgm_ducking:
+        return False
+    if (resolution or "").lower() not in ("", "auto", "original"):
         return False
     if abs(float(original_volume) - 1.0) > 0.01:
         return False
@@ -706,7 +893,7 @@ def _can_fast_cut(
             return False
         if abs(float(c.get("volume") if c.get("volume") is not None else 1.0) - 1.0) > 0.01:
             return False
-        if c.get("subtitle"):
+        if c.get("subtitle") or _has_clip_transform(c):
             return False
         tr = str(c.get("transition") or "cut").lower()
         if tr not in ("", "cut", "none"):
@@ -737,6 +924,10 @@ def _try_fast_cut_render(
             segments.append((p.path, seg_s, seg_e))
     if not segments:
         return None
+    # Keyframe alignment gate: refuse stream-copy if any non-zero cut start isn't near a keyframe
+    for src_p, seg_s, _seg_e in segments:
+        if seg_s > 0.05 and not _is_keyframe_aligned(src_p, seg_s):
+            return None
     expected_dur = sum(e - s for _, s, e in segments)
     fast_dir = work_dir / "fastcut"
     fast_dir.mkdir(parents=True, exist_ok=True)
@@ -819,12 +1010,14 @@ def render_studio_project(
     *,
     clips: list[dict[str, Any]],
     audio_clips: list[dict[str, Any]],
+    overlays: list[dict[str, Any]] | None = None,
     aspect_ratio: str,
     fill_mode: str,
     bgm_ducking: bool,
     original_volume: float,
     bgm_volume: float,
     quality: str,
+    resolution: str = "",
     work_dir: Path,
     out_path: Path,
     threads: int = 2,
@@ -848,6 +1041,7 @@ def render_studio_project(
     pre_ver = _try_prerender_concat(
         clips=clips,
         audio_clips=audio_clips,
+        overlays=overlays,
         bgm_ducking=bgm_ducking,
         original_volume=original_volume,
         work_dir=work_dir,
@@ -860,7 +1054,7 @@ def render_studio_project(
         return pre_ver
 
     # v1.2.0 Fast-Cut path: lossless stream-copy for pure cut/trim/split/middle-cut with automatic fallback
-    if _can_fast_cut(clips, probes, audio_clips, aspect_ratio, bgm_ducking, original_volume):
+    if _can_fast_cut(clips, probes, audio_clips, aspect_ratio, bgm_ducking, original_volume, overlays=overlays, resolution=resolution):
         fast_ver = _try_fast_cut_render(
             clips=clips,
             probes=probes,
@@ -873,7 +1067,7 @@ def render_studio_project(
         if fast_ver is not None:
             return fast_ver
 
-    W, H = resolve_canvas(aspect_ratio, quality, probes[0].width, probes[0].height)
+    W, H = resolve_canvas(aspect_ratio, quality, probes[0].width, probes[0].height, resolution=resolution)
     fps = STUDIO_FPS
 
     inputs: list[str] = []
@@ -946,13 +1140,67 @@ def render_studio_project(
             sub_input_indices[i] = input_idx
             input_idx += 1
 
+    # 3b. Render/register timeline Overlay Layers (text PNGs + image overlays)
+    overlay_entries: list[dict[str, Any]] = []
+    for ov_i, ov in enumerate(overlays or []):
+        if not isinstance(ov, dict):
+            continue
+        kind = str(ov.get("kind") or "text").lower()
+        st_sec = max(0.0, float(ov.get("start_sec") or 0.0))
+        en_sec = max(st_sec + 0.05, float(ov.get("end_sec") or (st_sec + 3.0)))
+        ox = max(0.0, min(1.0, float(ov.get("x") if ov.get("x") is not None else 0.5)))
+        oy = max(0.0, min(1.0, float(ov.get("y") if ov.get("y") is not None else 0.5)))
+        oscale = max(0.15, min(3.5, float(ov.get("scale") if ov.get("scale") is not None else 1.0)))
+        if kind == "text":
+            txt = str(ov.get("text") or "").strip()
+            if not txt:
+                continue
+            ov_png = work_dir / f"ov_txt_{ov_i}.png"
+            render_text_overlay_png(
+                text=txt,
+                canvas_w=W,
+                canvas_h=H,
+                x=ox,
+                y=oy,
+                scale=oscale,
+                out_path=ov_png,
+            )
+            inputs.extend(["-i", str(ov_png)])
+            overlay_entries.append({
+                "kind": "text",
+                "idx": input_idx,
+                "start": st_sec,
+                "end": en_sec,
+                "x": ox,
+                "y": oy,
+                "scale": oscale,
+            })
+            input_idx += 1
+        elif kind == "image" and ov.get("path"):
+            ov_path = Path(str(ov["path"]))
+            if not ov_path.is_file():
+                continue
+            inputs.extend(["-i", str(ov_path)])
+            overlay_entries.append({
+                "kind": "image",
+                "idx": input_idx,
+                "start": st_sec,
+                "end": en_sec,
+                "x": ox,
+                "y": oy,
+                "scale": oscale,
+            })
+            input_idx += 1
+
     if on_progress:
         on_progress(15)
 
     # 4. Per-clip video + audio normalization chains
     for i, (c, p, in_idx, d, frames) in enumerate(zip(clips, probes, clip_input_indices, durs, frames_list)):
         if p.is_image:
-            fit_lines, fit_lbl = _fit_filter(f"[{in_idx}:v]", i, W, H, fill_mode)
+            xf_lines, xf_lbl = _transform_filter(f"[{in_idx}:v]", i, c)
+            graph.extend(xf_lines)
+            fit_lines, fit_lbl = _fit_filter(xf_lbl, i, W, H, fill_mode)
             graph.extend(fit_lines)
             if c.get("gentle_zoom"):
                 # Smooth 8% zoom-in over the photo's exact frame count
@@ -987,7 +1235,9 @@ def render_studio_project(
                 graph.append(
                     f"{''.join(seg_lbls)}concat=n={k}:v=1:a=0,setpts=PTS-STARTPTS[vtrim_{i}]"
                 )
-            fit_lines, fit_lbl = _fit_filter(f"[vtrim_{i}]", i, W, H, fill_mode)
+            xf_lines, xf_lbl = _transform_filter(f"[vtrim_{i}]", i, c)
+            graph.extend(xf_lines)
+            fit_lines, fit_lbl = _fit_filter(xf_lbl, i, W, H, fill_mode)
             graph.extend(fit_lines)
             graph.append(
                 f"{fit_lbl}fps={fps},format=yuv420p,"
@@ -1063,6 +1313,29 @@ def render_studio_project(
         cur_v, cur_a = nv, na
 
     total_dur = cur_len
+
+    # 5b. Composite timeline Overlay Layers (text & image) over the joined video stream
+    for ov_k, oe in enumerate(overlay_entries):
+        oi = oe["idx"]
+        st_s = max(0.0, min(total_dur, float(oe["start"])))
+        en_s = max(st_s + 0.05, min(total_dur + 0.05, float(oe["end"])))
+        nv = f"[vov_{ov_k}]"
+        if oe["kind"] == "text":
+            graph.append(
+                f"{cur_v}[{oi}:v]overlay=0:0:format=auto:eof_action=repeat:"
+                f"enable='between(t,{st_s:.3f},{en_s:.3f})',fps={fps},format=yuv420p,settb=AVTB{nv}"
+            )
+        else:
+            # Image overlay scaled to percentage of canvas width, centered at (x*W, y*H)
+            target_w = _even(max(32, min(W, int(round(W * 0.28 * float(oe["scale"]))))))
+            ox_px = int(round(float(oe["x"]) * W))
+            oy_px = int(round(float(oe["y"]) * H))
+            graph.append(f"[{oi}:v]scale={target_w}:-2:force_original_aspect_ratio=decrease,format=rgba[ovimg_{ov_k}]")
+            graph.append(
+                f"{cur_v}[ovimg_{ov_k}]overlay=x='{ox_px}-w/2':y='{oy_px}-h/2':format=auto:eof_action=repeat:"
+                f"enable='between(t,{st_s:.3f},{en_s:.3f})',fps={fps},format=yuv420p,settb=AVTB{nv}"
+            )
+        cur_v = nv
 
     # 6. BGM track normalization, sequential join, fade in/out, and optional auto-ducking
     orig_vol = max(0.0, min(2.0, float(original_volume)))

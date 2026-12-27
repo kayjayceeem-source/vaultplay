@@ -52,6 +52,11 @@ def compute_ffmpeg_threads(active_jobs: int) -> int:
     return max(2, min(8, cpus // max(1, int(active_jobs))))
 
 
+def media_version_token(row: dict[str, Any]) -> str:
+    """Stable version fingerprint for a media row so edits/replacements invalidate cached segments."""
+    return f"{row.get('video_asset_id') or ''}:{row.get('edited_at') or ''}"
+
+
 @dataclass
 class WarmupEntry:
     user_id: int
@@ -60,6 +65,7 @@ class WarmupEntry:
     probe: MediaProbe
     size_bytes: int
     last_used: float
+    media_version: str = ""
 
 
 def _ext_for_meta(meta: dict[str, Any]) -> str:
@@ -113,6 +119,12 @@ def compute_segment_key(user_id: int, media_id: str, spec: dict[str, Any]) -> st
         "ar": str(spec.get("aspect_ratio") or "16:9"),
         "fm": str(spec.get("fill_mode") or "blur"),
         "q": str(spec.get("quality") or "standard"),
+        "res": str(spec.get("resolution") or "auto"),
+        "rot": int(spec.get("rotate") or 0) % 360,
+        "fh": bool(spec.get("flip_h")),
+        "fv": bool(spec.get("flip_v")),
+        "crop": spec.get("crop") if isinstance(spec.get("crop"), dict) else None,
+        "mv": str(spec.get("media_version") or ""),
     }
     raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(raw).hexdigest()[:24]
@@ -179,6 +191,8 @@ class StudioWarmupCache:
         self._entries: dict[int, OrderedDict[str, WarmupEntry]] = {}
         self._inflight: set[tuple[int, str]] = set()
         self._segments: dict[int, OrderedDict[str, tuple[Path, int, float]]] = {}
+        self._seg_media: dict[tuple[int, str], str] = {}
+        self._seg_version: dict[tuple[int, str], str] = {}
         self._seg_cancel: dict[tuple[int, str], threading.Event] = {}
         # Dedicated isolated Studio pre-render executor (separate from download/ingest/proxy/thumb pools)
         self._prerender_pool = concurrent.futures.ThreadPoolExecutor(
@@ -261,7 +275,7 @@ class StudioWarmupCache:
             except Exception:
                 logger.debug("studio warmup sweep error", exc_info=True)
 
-    def get(self, user_id: int, media_id: str) -> Optional[WarmupEntry]:
+    def get(self, user_id: int, media_id: str, expected_version: str = "") -> Optional[WarmupEntry]:
         now = time.monotonic()
         with self._lock:
             user_map = self._entries.get(user_id)
@@ -270,7 +284,11 @@ class StudioWarmupCache:
             entry = user_map.get(media_id)
             if entry is None:
                 return None
-            if now - entry.last_used > self._idle_ttl or not entry.path.exists():
+            if (
+                now - entry.last_used > self._idle_ttl
+                or not entry.path.exists()
+                or (expected_version and entry.media_version and entry.media_version != expected_version)
+            ):
                 user_map.pop(media_id, None)
                 self._unlink_safe(entry.path)
                 return None
@@ -291,7 +309,13 @@ class StudioWarmupCache:
             for row in rows[: self._max_items]:
                 mid = str(row["id"])
                 existing = user_map.get(mid)
-                if existing and existing.path.exists() and (now - existing.last_used <= self._idle_ttl):
+                row_ver = media_version_token(row)
+                if (
+                    existing
+                    and existing.path.exists()
+                    and (now - existing.last_used <= self._idle_ttl)
+                    and (not existing.media_version or not row_ver or existing.media_version == row_ver)
+                ):
                     existing.last_used = now
                     user_map.move_to_end(mid)
                     cached.append(mid)
@@ -414,6 +438,7 @@ class StudioWarmupCache:
                 probe=probe,
                 size_bytes=size_bytes,
                 last_used=time.monotonic(),
+                media_version=media_version_token(row),
             )
             with self._lock:
                 if (
@@ -449,8 +474,21 @@ class StudioWarmupCache:
             total += sum(sz for _, sz, _ in smap.values())
         return total
 
+    def _combined_all_users_bytes_locked(self) -> int:
+        total = 0
+        for user_map in self._entries.values():
+            total += sum(e.size_bytes for e in user_map.values())
+        for smap in self._segments.values():
+            total += sum(sz for _, sz, _ in smap.values())
+        return total
+
+    def total_cached_bytes(self) -> int:
+        """Total bytes currently held across all users (warmed sources + segments)."""
+        with self._lock:
+            return self._combined_all_users_bytes_locked()
+
     def _evict_user_locked(self, user_id: int) -> None:
-        """Evict LRU items across warmed sources and pre-rendered segments together."""
+        """Enforce per-user item caps AND global cross-user byte budget via LRU eviction."""
         user_map = self._entries.get(user_id)
         smap = self._segments.get(user_id)
         if user_map:
@@ -459,39 +497,79 @@ class StudioWarmupCache:
                 self._unlink_safe(oldest.path)
         if smap:
             while len(smap) > self._max_items:
-                _, (old_p, _, _) = smap.popitem(last=False)
+                old_sk, (old_p, _, _) = smap.popitem(last=False)
+                self._seg_media.pop((user_id, old_sk), None)
                 self._unlink_safe(old_p)
-        while self._combined_bytes_locked(user_id) > self._max_bytes:
-            candidates: list[tuple[float, str, str]] = []
-            if user_map:
-                for mid, e in user_map.items():
-                    candidates.append((e.last_used, "entry", mid))
-            if smap:
-                for sk, (_p, _sz, ts) in smap.items():
-                    candidates.append((ts, "seg", sk))
+        # Global cross-user byte cap (e.g. 32 GiB Studio RAM budget shared across all users)
+        while self._combined_all_users_bytes_locked() > self._max_bytes:
+            candidates: list[tuple[float, str, int, str]] = []
+            for uid, umap in self._entries.items():
+                for mid, e in umap.items():
+                    candidates.append((e.last_used, "entry", uid, mid))
+            for uid, sm in self._segments.items():
+                for sk, (_p, _sz, ts) in sm.items():
+                    candidates.append((ts, "seg", uid, sk))
             if not candidates:
                 break
             candidates.sort(key=lambda item: item[0])
-            _, kind, key = candidates[0]
-            if kind == "entry" and user_map is not None:
-                oldest = user_map.pop(key, None)
+            _, kind, ev_uid, ev_key = candidates[0]
+            if kind == "entry":
+                umap = self._entries.get(ev_uid)
+                oldest = umap.pop(ev_key, None) if umap is not None else None
                 if oldest is not None:
                     self._unlink_safe(oldest.path)
-            elif smap is not None:
-                old = smap.pop(key, None)
+            else:
+                sm = self._segments.get(ev_uid)
+                old = sm.pop(ev_key, None) if sm is not None else None
+                self._seg_media.pop((ev_uid, ev_key), None)
                 if old is not None:
                     self._unlink_safe(old[0])
 
+    def invalidate_media(self, media_id: str, user_id: Optional[int] = None) -> int:
+        """Invalidate warmed source & pre-rendered segments when a media item changes or is deleted."""
+        mid = str(media_id)
+        removed = 0
+        with self._lock:
+            target_uids = [user_id] if user_id is not None else list(
+                set(self._entries.keys()) | set(self._segments.keys()) | {u for u, _ in self._seg_cancel.keys()}
+            )
+            for uid in target_uids:
+                ev = self._seg_cancel.pop((uid, mid), None)
+                if ev is not None:
+                    ev.set()
+                umap = self._entries.get(uid)
+                if umap and mid in umap:
+                    old_e = umap.pop(mid)
+                    self._unlink_safe(old_e.path)
+                    removed += 1
+                smap = self._segments.get(uid)
+                if smap:
+                    stale_keys = [sk for sk in list(smap.keys()) if self._seg_media.get((uid, sk)) == mid]
+                    for sk in stale_keys:
+                        old_seg = smap.pop(sk, None)
+                        self._seg_media.pop((uid, sk), None)
+                        if old_seg is not None:
+                            self._unlink_safe(old_seg[0])
+                            removed += 1
+        return removed
 
-    def get_segment(self, user_id: int, seg_key: str) -> Optional[Path]:
+
+    def get_segment(self, user_id: int, seg_key: str, expected_version: str = "") -> Optional[Path]:
         now = time.monotonic()
         with self._lock:
             smap = self._segments.get(user_id)
             if not smap or seg_key not in smap:
                 return None
             p, sz, ts = smap[seg_key]
-            if now - ts > self._idle_ttl or not p.exists():
+            seg_ver = self._seg_version.get((user_id, seg_key), "")
+            if (
+                now - ts > self._idle_ttl
+                or not p.exists()
+                or (expected_version and seg_ver and seg_ver != expected_version)
+            ):
                 smap.pop(seg_key, None)
+                self._seg_media.pop((user_id, seg_key), None)
+                self._seg_version.pop((user_id, seg_key), None)
                 self._unlink_safe(p)
                 return None
             smap[seg_key] = (p, sz, now)
@@ -502,7 +580,7 @@ class StudioWarmupCache:
         """Supersede any previous pre-render for this user and render 1 clip segment in background."""
         mid = str(row["id"])
         seg_key = compute_segment_key(user_id, mid, spec)
-        if self.get_segment(user_id, seg_key) is not None:
+        if self.get_segment(user_id, seg_key, expected_version=media_version_token(row)) is not None:
             return {"key": seg_key, "cached": True}
         slot = (user_id, mid)
         with self._lock:
@@ -554,7 +632,7 @@ class StudioWarmupCache:
             with self._lock:
                 if not self._gen_matches(user_id, gen):
                     return
-            entry = self.get(user_id, mid) or self.warm_sync(user_id, row)
+            entry = self.get(user_id, mid, expected_version=media_version_token(row)) or self.warm_sync(user_id, row)
             if entry is None or cancel_ev.is_set() or self._stop_event.is_set():
                 return
             # Yield to final Studio 저장 render & fair multi-user soft-cap (solo uses all 3 slots!)
@@ -607,6 +685,10 @@ class StudioWarmupCache:
                 "transition_duration": 0.0,
                 "subtitle": spec.get("subtitle"),
                 "cut_ranges": spec.get("cut_ranges") or [],
+                "rotate": int(spec.get("rotate") or 0),
+                "flip_h": bool(spec.get("flip_h")),
+                "flip_v": bool(spec.get("flip_v")),
+                "crop": spec.get("crop"),
             }
             render_studio_project(
                 clips=[clip_dict],
@@ -617,6 +699,7 @@ class StudioWarmupCache:
                 original_volume=1.0,
                 bgm_volume=0.8,
                 quality=str(spec.get("quality") or "standard"),
+                resolution=str(spec.get("resolution") or "original"),
                 work_dir=seg_work,
                 out_path=part_out,
                 threads=dyn_threads,
@@ -644,6 +727,8 @@ class StudioWarmupCache:
                     return
                 smap = self._segments.setdefault(user_id, OrderedDict())
                 smap[seg_key] = (dst, sz, time.monotonic())
+                self._seg_media[(user_id, seg_key)] = mid
+                self._seg_version[(user_id, seg_key)] = media_version_token(row)
                 smap.move_to_end(seg_key)
                 self._evict_user_locked(user_id)
         except Exception:
@@ -707,6 +792,8 @@ class StudioWarmupCache:
                 ev = self._seg_cancel.pop(k, None)
                 if ev is not None:
                     ev.set()
+            for k in [k for k in self._seg_media if k[0] == user_id]:
+                self._seg_media.pop(k, None)
             smap = self._segments.pop(user_id, None)
             if smap:
                 for p, _, _ in smap.values():
@@ -733,6 +820,8 @@ class StudioWarmupCache:
                 for p, _, _ in smap.values():
                     self._unlink_safe(p)
             self._segments.clear()
+            self._seg_media.clear()
+            self._seg_version.clear()
             for user_map in self._entries.values():
                 for e in user_map.values():
                     self._unlink_safe(e.path)

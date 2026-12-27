@@ -5145,3 +5145,152 @@ html[data-theme="dark"] .dl-fmt-badge.is-audio { color: #fbbf24; }
 .app-shell.sidebar-collapsed .nav-badge {
   display: none !important;
 }
+
+
+/* ===== KeepPlay v1.2.1: Studio Header/Sidebar, Collapsed Sidebar, Performance, QuickView Similar ===== */
+.media-card {
+  content-visibility: auto;
+  contain-intrinsic-size: 240px 210px;
+}
+.app-shell.studio-mode .topbar {
+  display: none !important;
+}
+@media (max-width: 860px) {
+  .app-shell.studio-mode .topbar {
+    display: flex !important;
+    background: #111318;
+    border-bottom-color: rgba(255, 255, 255, 0.08);
+    height: 44px;
+    padding: 0 10px;
+  }
+  .app-shell.studio-mode .topbar .search-pill,
+  .app-shell.studio-mode .topbar .topbar-actions {
+    display: none !important;
+  }
+}
+.app-shell.studio-mode .sidebar {
+  background: #12141a;
+  border-right-color: rgba(255, 255, 255, 0.08);
+  color: #e5e7eb;
+}
+.app-shell.studio-mode .sidebar .brand-name { color: #f9fafb; }
+.app-shell.studio-mode .sidebar .nav-item { color: #9ca3af; }
+.app-shell.studio-mode .sidebar .nav-item:hover { background: rgba(255, 255, 255, 0.08); color: #f3f4f6; }
+.app-shell.studio-mode .sidebar .nav-item.active { background: rgba(255, 255, 255, 0.14); color: #ffffff; }
+.app-shell.studio-mode .sidebar .icon-btn { color: #d1d5db; }
+.app-shell.studio-mode .sidebar .sidebar-quota,
+.app-shell.studio-mode .sidebar .sidebar-collections-label,
+.app-shell.studio-mode .sidebar .sidebar-version-pill { color: #9ca3af; border-color: rgba(255, 255, 255, 0.12); }
+
+.app-shell.sidebar-collapsed .sidebar-quota,
+.app-shell.sidebar-collapsed .sidebar-version-row { display: none !important; }
+.app-shell.sidebar-collapsed .nav-item { justify-content: center; padding: 7px 0; gap: 0; }
+
+.ql-overlay.editing-mode .ql-bottom-center { z-index: 25; }
+.ql-overlay.editing-mode .ql-bottom-dock:not([hidden]) { display: flex !important; opacity: 1 !important; pointer-events: auto !important; }
+
+.chip.keyword-more-btn { border-style: dashed; color: var(--fg-muted); font-weight: 600; }
+
+.ql-similar-popover {
+  position: absolute;
+  left: 50%;
+  bottom: 84px;
+  transform: translateX(-50%);
+  width: min(760px, calc(100% - 32px));
+  background: rgba(16, 19, 27, 0.92);
+  backdrop-filter: blur(22px) saturate(150%);
+  -webkit-backdrop-filter: blur(22px) saturate(150%);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 16px;
+  padding: 10px 12px 12px;
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.55);
+  z-index: 30;
+  color: #f3f4f6;
+}
+.ql-overlay.floating-mode .ql-similar-popover { bottom: 58px; width: calc(100% - 16px); padding: 8px; }
+.ql-similar-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.ql-similar-title { font-size: 12.5px; font-weight: 650; color: #f3f4f6; }
+.ql-similar-strip { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 2px; scrollbar-width: thin; }
+.ql-similar-card {
+  flex: 0 0 116px; display: flex; flex-direction: column; gap: 5px;
+  background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 10px; padding: 4px; cursor: pointer; text-align: left; color: #e5e7eb;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+.ql-similar-card:hover { background: rgba(255, 255, 255, 0.13); border-color: rgba(255, 255, 255, 0.25); }
+.ql-similar-card img, .ql-similar-ph {
+  width: 100%; height: 66px; object-fit: cover; border-radius: 7px; background: #0b0d12;
+  display: flex; align-items: center; justify-content: center; font-size: 20px;
+}
+.ql-similar-card-title { font-size: 11px; font-weight: 500; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #e5e7eb; }
+.ql-similar-empty { padding: 14px 8px; font-size: 12px; color: #9ca3af; text-align: center; width: 100%; }
+
+/* v1.2.1 Find Similar Library Result Banner */
+.similar-result-banner {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 12px 0;
+  padding: 6px 12px 6px 14px;
+  border-radius: 999px;
+  background: rgba(79, 70, 229, 0.12);
+  border: 1px solid rgba(79, 70, 229, 0.35);
+  color: var(--text, #111827);
+  font-size: 13px;
+  font-weight: 600;
+}
+.similar-result-banner[hidden] { display: none !important; }
+.similar-result-clear {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 0;
+  background: rgba(79, 70, 229, 0.18);
+  color: inherit;
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.similar-result-clear:hover { background: rgba(79, 70, 229, 0.32); }
+
+/* v1.2.1 Studio full-bleed dark viewport + cohesive dark sidebar controls */
+.app-shell.studio-mode {
+  background: #0d0f14 !important;
+}
+.app-shell.studio-mode .main-content,
+.app-shell.studio-mode .content-scroll,
+.app-shell.studio-mode #viewStudio {
+  background: #0d0f14 !important;
+  min-height: 100vh !important;
+  height: 100vh !important;
+  padding: 0 !important;
+  overflow: hidden !important;
+}
+.app-shell.studio-mode .sidebar-quota {
+  background: rgba(255, 255, 255, 0.06) !important;
+  border-color: rgba(255, 255, 255, 0.12) !important;
+  color: #e5e7eb !important;
+}
+.app-shell.studio-mode .sidebar-quota .quota-label,
+.app-shell.studio-mode .sidebar-quota .quota-meta,
+.app-shell.studio-mode .sidebar-quota span {
+  color: #d1d5db !important;
+}
+.app-shell.studio-mode .sidebar-version,
+.app-shell.studio-mode #sidebarVersionBtn {
+  background: rgba(255, 255, 255, 0.08) !important;
+  color: #d1d5db !important;
+  border-color: rgba(255, 255, 255, 0.14) !important;
+}
+.app-shell.studio-mode .sidebar-col-item,
+.app-shell.studio-mode .sidebar-section-title,
+.app-shell.studio-mode .sidebar-footer button {
+  color: #cbd5e1 !important;
+}
+.app-shell.studio-mode .sidebar-col-item:hover {
+  background: rgba(255, 255, 255, 0.08) !important;
+  color: #ffffff !important;
+}

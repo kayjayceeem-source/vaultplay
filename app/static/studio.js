@@ -18,6 +18,11 @@
   var dragState = null;
   var saveTimer = null;
   var activePopover = null;
+  var studioSubView = "projects"; // "projects" | "editor"
+  var cachedProjectsList = [];
+  var projectsListLoading = false;
+  var activeExportJobsByProject = {};
+  var selectedOverlayUid = null;
   var activeModal = null;
   var activeWaveSurfer = null;
   var stageMode = "video"; // "video" | "audio" — which editor the main Stage shows
@@ -435,11 +440,13 @@
       title: "새 편집 프로젝트",
       aspectRatio: "16:9",
       fillMode: "blur",
+      resolution: "original",
       bgmDucking: false,
       originalVolume: 1.0,
       bgmVolume: 0.8,
       clips: [],
       audioClips: [],
+      overlays: [],
     };
   }
 
@@ -645,8 +652,15 @@
     var merged = Object.assign(defaultProject(), parsed || {});
     if (!Array.isArray(merged.clips)) merged.clips = [];
     if (!Array.isArray(merged.audioClips)) merged.audioClips = [];
+    if (!Array.isArray(merged.overlays)) merged.overlays = [];
+    if (!merged.resolution) merged.resolution = "original";
     merged.clips.forEach(function (c) {
-      if (c && !Array.isArray(c.cut_ranges)) c.cut_ranges = [];
+      if (!c) return;
+      if (!Array.isArray(c.cut_ranges)) c.cut_ranges = [];
+      if (c.rotate === undefined) c.rotate = 0;
+      if (c.flip_h === undefined) c.flip_h = false;
+      if (c.flip_v === undefined) c.flip_v = false;
+      if (c.transition === "fade") c.transition = "crossfade";
     });
     delete merged._projectId;
     return merged;
@@ -977,6 +991,7 @@
   }
 
   function appendItems(items) {
+    studioSubView = "editor";
     var valid = (items || []).filter(function (it) { return it && it.id && !it.deleted_at; });
     if (!valid.length) return;
     pushUndo();
@@ -1205,7 +1220,8 @@
   function openMediaPickerModal(opts) {
     closeModal();
     closePopover();
-    var mode = (opts && opts.mode) || "audio"; // "audio" | "video"
+    var mode = (opts && opts.mode)
+      || (opts && opts.filter === "visual" ? "video" : (opts && opts.filter === "image" ? "image" : "audio"));
     var initialTab = (opts && opts.tab) || "library"; // "library" | "youtube"
 
     var backdrop = document.createElement("div");
@@ -1218,12 +1234,13 @@
     var card = document.createElement("div");
     card.className = "st-modal-card";
     card.setAttribute("role", "dialog");
-    card.setAttribute("aria-label", mode === "audio" ? "오디오 추가" : "영상·사진 추가");
+    var modalLabel = mode === "audio" ? "오디오 추가" : (mode === "image" ? "이미지 오버레이 추가" : "영상 · 사진 추가");
+    card.setAttribute("aria-label", modalLabel);
 
     var head = document.createElement("div");
     head.className = "st-modal-head";
     var h3 = document.createElement("h3");
-    h3.textContent = mode === "audio" ? "오디오 추가" : "영상 · 사진 추가";
+    h3.textContent = modalLabel;
     var closeBtn = document.createElement("button");
     closeBtn.type = "button";
     closeBtn.className = "st-pill-btn small icon-only";
@@ -1245,7 +1262,65 @@
     tabYt.className = "st-modal-tab" + (initialTab === "youtube" ? " active" : "");
     tabYt.textContent = "유튜브 링크 붙여넣기";
     tabs.appendChild(tabLib);
-    tabs.appendChild(tabYt);
+    if (mode !== "image") tabs.appendChild(tabYt);
+
+    // Item #10: Seamless local file upload -> encrypt to Library -> immediately append to Studio timeline!
+    var upInput = document.createElement("input");
+    upInput.type = "file";
+    upInput.multiple = true;
+    upInput.hidden = true;
+    upInput.id = "stPickerUploadInput";
+    upInput.accept = mode === "audio"
+      ? "audio/*,.mp3,.m4a,.wav,.flac,.ogg,.opus"
+      : (mode === "image"
+        ? "image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+        : "video/*,image/jpeg,image/png,image/webp,.mp4,.mkv,.webm,.mov,.m4v,.jpg,.jpeg,.png,.webp");
+    var upBtn = document.createElement("button");
+    upBtn.type = "button";
+    upBtn.id = "stPickerUploadBtn";
+    upBtn.className = "st-pill-btn primary small st-picker-upload-btn";
+    upBtn.textContent = "⬆ 파일 업로드";
+    upBtn.addEventListener("click", function () { upInput.click(); });
+    upInput.addEventListener("change", function () {
+      var files = Array.prototype.slice.call(upInput.files || []);
+      upInput.value = "";
+      if (!files.length || !window.VP_API || typeof window.VP_API.uploadMedia !== "function") return;
+      upBtn.disabled = true;
+      var uploaded = [];
+      (async function () {
+        try {
+          for (var fi = 0; fi < files.length; fi++) {
+            upBtn.textContent = "업로드 중 (" + (fi + 1) + "/" + files.length + ")...";
+            var upReq = window.VP_API.uploadMedia(files[fi], function (pct) {
+              upBtn.textContent = "업로드 " + Math.round(pct) + "%";
+            });
+            var res = await (upReq && upReq.promise ? upReq.promise : upReq);
+            var item = (res && (res.item || res.media || res)) || null;
+            if (item && item.id) uploaded.push(item);
+          }
+          if (uploaded.length) {
+            closeModal();
+            if (hooks && typeof hooks.onMediaCreated === "function") hooks.onMediaCreated();
+            if (mode === "image") {
+              addImageOverlayItem(uploaded[0]);
+            } else if (mode === "audio") {
+              uploaded.forEach(function (it) { addAudioClipAndEdit(it); });
+            } else {
+              appendItems(uploaded);
+              showVideoStage();
+            }
+            toast(uploaded.length + "개 파일을 보관함에 저장하고 타임라인에 추가했습니다");
+          }
+        } catch (err) {
+          toast((err && err.message) || "파일 업로드 실패", true);
+        } finally {
+          upBtn.disabled = false;
+          upBtn.textContent = "⬆ 파일 업로드";
+        }
+      })();
+    });
+    tabs.appendChild(upBtn);
+    tabs.appendChild(upInput);
     card.appendChild(tabs);
 
     var body = document.createElement("div");
@@ -1259,7 +1334,9 @@
     // Audio picked here lands on the track right away and opens in the inline Stage editor.
     function addPickedItem(item) {
       closeModal();
-      if (mode === "audio") {
+      if (mode === "image") {
+        addImageOverlayItem(item);
+      } else if (mode === "audio") {
         addAudioClipAndEdit(item);
       } else {
         appendItems([item]);
@@ -1873,6 +1950,199 @@
   }
 
   // ===== Export Modal =====
+
+  // ===== v1.2.1 Overlay Layers (Text + Image, freely movable & resizable on preview) =====
+  function addTextOverlay(initialText) {
+    pushUndo();
+    var totalDur = Math.max(3.0, totalTimelineDuration());
+    var st = Math.max(0, Math.min(playheadSec, Math.max(0, totalDur - 0.5)));
+    var en = Math.min(totalDur, st + 3.0);
+    if (en <= st + 0.1) en = st + 3.0;
+    var ov = {
+      uid: "ov_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6),
+      kind: "text",
+      text: (initialText || "텍스트 오버레이").trim(),
+      start_sec: Number(st.toFixed(2)),
+      end_sec: Number(en.toFixed(2)),
+      x: 0.5,
+      y: 0.25,
+      scale: 1.0,
+    };
+    project.overlays.push(ov);
+    selectedOverlayUid = ov.uid;
+    persistDraft();
+    render();
+    return ov;
+  }
+
+  function addImageOverlayItem(item) {
+    if (!item || !item.id) return;
+    pushUndo();
+    var totalDur = Math.max(3.0, totalTimelineDuration());
+    var st = Math.max(0, Math.min(playheadSec, Math.max(0, totalDur - 0.5)));
+    var en = Math.min(totalDur, st + 3.0);
+    if (en <= st + 0.1) en = st + 3.0;
+    var ov = {
+      uid: "ov_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6),
+      kind: "image",
+      media_id: item.id,
+      title: item.title || "이미지",
+      thumb_url: item.thumb_url || ("/api/media/" + encodeURIComponent(item.id) + "/thumb"),
+      stream_url: item.stream_url || ("/api/media/" + encodeURIComponent(item.id) + "/stream"),
+      start_sec: Number(st.toFixed(2)),
+      end_sec: Number(en.toFixed(2)),
+      x: 0.78,
+      y: 0.22,
+      scale: 1.0,
+    };
+    project.overlays.push(ov);
+    selectedOverlayUid = ov.uid;
+    persistDraft();
+    render();
+    return ov;
+  }
+
+  function ensurePlayheadOnClip(clip) {
+    if (!clip || !project || !Array.isArray(project.clips)) return;
+    var cur = 0;
+    for (var i = 0; i < project.clips.length; i++) {
+      var c = project.clips[i];
+      var d = clipDuration(c);
+      if (c === clip) {
+        if (playheadSec < cur || playheadSec >= cur + d) {
+          playheadSec = cur + Math.min(0.05, d * 0.1);
+        }
+        return;
+      }
+      cur += d;
+    }
+  }
+  function applyClipTransformLive(clip, frameEl) {
+    if (!frameEl || !clip) return;
+    var mediaEl = frameEl.querySelector("video, img.st-preview-photo");
+    if (!mediaEl) return;
+    var parts = [];
+    var rot = ((Number(clip.rotate) || 0) % 360 + 360) % 360;
+    if (rot) parts.push("rotate(" + rot + "deg)");
+    if (clip.flip_h || clip.flip_v) {
+      parts.push("scale(" + (clip.flip_h ? -1 : 1) + "," + (clip.flip_v ? -1 : 1) + ")");
+    }
+    mediaEl.style.transform = parts.join(" ");
+    if (clip.crop && typeof clip.crop === "object") {
+      var top = (Number(clip.crop.y) || 0) * 100;
+      var left = (Number(clip.crop.x) || 0) * 100;
+      var right = Math.max(0, 100 - left - (Number(clip.crop.w) || 1) * 100);
+      var bottom = Math.max(0, 100 - top - (Number(clip.crop.h) || 1) * 100);
+      mediaEl.style.clipPath = "inset(" + top.toFixed(2) + "% " + right.toFixed(2) + "% " + bottom.toFixed(2) + "% " + left.toFixed(2) + "%)";
+    } else {
+      mediaEl.style.clipPath = "";
+    }
+  }
+
+  function renderOverlayStageLayer(frameEl) {
+    if (!frameEl) return;
+    var existing = frameEl.querySelector(".st-overlay-stage-layer");
+    if (existing) existing.remove();
+    var ovs = Array.isArray(project.overlays) ? project.overlays : [];
+    if (!ovs.length) return;
+
+    var layer = document.createElement("div");
+    layer.className = "st-overlay-stage-layer";
+    layer.id = "stOverlayStageLayer";
+
+    ovs.forEach(function (ov) {
+      var visible = playheadSec >= (Number(ov.start_sec) || 0) - 0.05 && playheadSec <= (Number(ov.end_sec) || 9999) + 0.05;
+      var box = document.createElement("div");
+      box.className = "st-ov-item" + (ov.kind === "text" ? " is-text" : " is-image") + (selectedOverlayUid === ov.uid ? " selected" : "");
+      box.setAttribute("data-overlay-uid", ov.uid);
+      box.style.left = ((ov.x !== undefined ? ov.x : 0.5) * 100).toFixed(2) + "%";
+      box.style.top = ((ov.y !== undefined ? ov.y : 0.5) * 100).toFixed(2) + "%";
+      box.hidden = !visible && selectedOverlayUid !== ov.uid;
+
+      if (ov.kind === "text") {
+        var span = document.createElement("span");
+        span.className = "st-ov-text-pill";
+        span.style.fontSize = Math.round(18 * Math.max(0.3, Math.min(3.5, Number(ov.scale) || 1))) + "px";
+        span.textContent = ov.text || "텍스트";
+        box.appendChild(span);
+      } else {
+        var img = document.createElement("img");
+        img.className = "st-ov-img";
+        img.src = ov.stream_url || ov.thumb_url || "";
+        img.alt = ov.title || "오버레이";
+        img.draggable = false;
+        img.style.width = Math.round(120 * Math.max(0.25, Math.min(3.0, Number(ov.scale) || 1))) + "px";
+        box.appendChild(img);
+      }
+
+      // Corner drag handle for smooth resizing!
+      var rHandle = document.createElement("span");
+      rHandle.className = "st-ov-resize-handle";
+      rHandle.title = "드래그하여 크기 조절";
+      rHandle.setAttribute("aria-label", "크기 조절");
+      rHandle.addEventListener("pointerdown", function (ev) {
+        ev.stopPropagation();
+        ev.preventDefault();
+        selectedOverlayUid = ov.uid;
+        var startX = ev.clientX;
+        var startY = ev.clientY;
+        var startScale = Number(ov.scale) || 1.0;
+        pushUndo();
+        function onRMove(me) {
+          var delta = ((me.clientX - startX) + (me.clientY - startY)) / 140;
+          ov.scale = Number(Math.max(0.3, Math.min(3.0, startScale + delta)).toFixed(2));
+          if (ov.kind === "text") {
+            var sp = box.querySelector(".st-ov-text-pill");
+            if (sp) sp.style.fontSize = Math.round(18 * ov.scale) + "px";
+          } else {
+            var im = box.querySelector(".st-ov-img");
+            if (im) im.style.width = Math.round(120 * ov.scale) + "px";
+          }
+        }
+        function onRUp() {
+          window.removeEventListener("pointermove", onRMove);
+          window.removeEventListener("pointerup", onRUp);
+          persistDraft();
+        }
+        window.addEventListener("pointermove", onRMove);
+        window.addEventListener("pointerup", onRUp);
+      });
+      box.appendChild(rHandle);
+
+      // Drag anywhere inside video frame to move (x, y normalized 0..1)
+      box.addEventListener("pointerdown", function (ev) {
+        if (ev.target === rHandle) return;
+        ev.stopPropagation();
+        ev.preventDefault();
+        selectedOverlayUid = ov.uid;
+        var rect = frameEl.getBoundingClientRect();
+        var startX = ev.clientX;
+        var startY = ev.clientY;
+        var origX = ov.x !== undefined ? Number(ov.x) : 0.5;
+        var origY = ov.y !== undefined ? Number(ov.y) : 0.5;
+        pushUndo();
+        function onMove(me) {
+          if (rect.width <= 0 || rect.height <= 0) return;
+          ov.x = Number(Math.max(0.05, Math.min(0.95, origX + (me.clientX - startX) / rect.width)).toFixed(4));
+          ov.y = Number(Math.max(0.05, Math.min(0.95, origY + (me.clientY - startY) / rect.height)).toFixed(4));
+          box.style.left = (ov.x * 100).toFixed(2) + "%";
+          box.style.top = (ov.y * 100).toFixed(2) + "%";
+        }
+        function onUp() {
+          window.removeEventListener("pointermove", onMove);
+          window.removeEventListener("pointerup", onUp);
+          persistDraft();
+        }
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", onUp);
+      });
+      box.addEventListener("click", function (ev) { ev.stopPropagation(); });
+
+      layer.appendChild(box);
+    });
+    frameEl.appendChild(layer);
+  }
+
   function startExport(mode) {
     if (!project.clips.length) {
       toast("영상이나 사진을 1개 이상 추가해 주세요", true);
@@ -1884,6 +2154,8 @@
     var payload = {
       title: (project.title || "편집실 프로젝트").trim() || "편집실 프로젝트",
       clips: project.clips.map(function (c) {
+        var tr = c.transition || "cut";
+        if (tr === "fade") tr = "crossfade";
         return {
           media_id: c.media_id,
           in_sec: c.is_photo ? 0 : Number((c.in_sec || 0).toFixed(3)),
@@ -1893,8 +2165,8 @@
           muted: !!c.muted,
           photo_duration: Number((c.photo_duration || 3).toFixed(2)),
           gentle_zoom: !!c.gentle_zoom,
-          transition: c.transition || "cut",
-          transition_duration: Number((c.transition_duration || 0).toFixed(2)),
+          transition: tr,
+          transition_duration: tr === "cut" ? 0 : Number((c.transition_duration || 0.6).toFixed(2)),
           subtitle: c.subtitle && c.subtitle.text && c.subtitle.text.trim()
             ? {
                 text: c.subtitle.text.trim().slice(0, 120),
@@ -1905,6 +2177,31 @@
           cut_ranges: c.is_photo ? [] : normalizeCutRanges(c).map(function (r) {
             return { start: Number(r.start.toFixed(3)), end: Number(r.end.toFixed(3)) };
           }),
+          rotate: (((Number(c.rotate) || 0) % 360) + 360) % 360,
+          flip_h: !!c.flip_h,
+          flip_v: !!c.flip_v,
+          crop: c.crop && typeof c.crop === "object"
+            ? {
+                x: Number((c.crop.x || 0).toFixed(4)),
+                y: Number((c.crop.y || 0).toFixed(4)),
+                w: Number((c.crop.w || 1).toFixed(4)),
+                h: Number((c.crop.h || 1).toFixed(4)),
+              }
+            : null,
+        };
+      }),
+      overlays: (project.overlays || []).filter(function (o) {
+        return o && (o.kind === "image" ? !!o.media_id : !!(o.text && o.text.trim()));
+      }).map(function (o) {
+        return {
+          kind: o.kind === "image" ? "image" : "text",
+          text: o.kind === "image" ? "" : String(o.text || "").trim().slice(0, 160),
+          media_id: o.kind === "image" ? o.media_id : null,
+          start_sec: Number(Math.max(0, Number(o.start_sec) || 0).toFixed(2)),
+          end_sec: Number(Math.max((Number(o.start_sec) || 0) + 0.1, Number(o.end_sec) || 3).toFixed(2)),
+          x: Number(Math.max(0, Math.min(1, o.x !== undefined ? Number(o.x) : 0.5)).toFixed(4)),
+          y: Number(Math.max(0, Math.min(1, o.y !== undefined ? Number(o.y) : 0.5)).toFixed(4)),
+          scale: Number(Math.max(0.15, Math.min(3.5, Number(o.scale) || 1)).toFixed(2)),
         };
       }),
       audio_clips: project.audioClips.map(function (a) {
@@ -1926,26 +2223,34 @@
       original_volume: Number((project.originalVolume !== undefined ? project.originalVolume : 1).toFixed(2)),
       bgm_volume: Number((project.bgmVolume !== undefined ? project.bgmVolume : 0.8).toFixed(2)),
       quality: "standard",
+      resolution: project.resolution || "original",
       mode: mode === "download" ? "download" : (mode === "preview" ? "preview" : "save"),
+      project_id: activeProjectId || null,
       // Exact editor state at export time, kept with the job for 작업 > 다시 편집.
       project_snapshot: cloneProject(project),
     };
     delete payload.project_snapshot._projectId;
 
-    // v1.2.0: Seamless background worker save — ZERO blocking modal!
+        // v1.2.1: Save project -> enqueue background export into 편집본 -> toast -> return to Studio Project List!
     if (mode === "save") {
-      if (window.VP_UI && window.VP_UI.toast) {
-        window.VP_UI.toast("백그라운드에서 저장 중입니다...");
-      }
+      toast("저장 및 백그라운드 렌더링을 시작했습니다");
       var bgGen = window.VP_API.getSessionGen ? window.VP_API.getSessionGen() : 0;
+      var pidForJob = activeProjectId || "";
+      stopPlayback();
       (async function runBgSave() {
         try {
-          if (typeof flushSaveNow === "function") {
-            await flushSaveNow().catch(function () {});
+          await flushActiveNow().catch(function () {});
+          if (activeProjectId) {
+            payload.project_id = activeProjectId;
+            pidForJob = activeProjectId;
           }
-          if (project && project._projectId) payload.project_id = project._projectId;
           var res = await window.VP_API.startStudioRender(payload);
           var jid = res && (res.job_id || (res.job && res.job.id));
+          if (pidForJob && jid) {
+            activeExportJobsByProject[pidForJob] = { job_id: jid, status: "running", progress: 5 };
+          }
+          studioSubView = "projects";
+          openProjectsListView();
           if (window.VP_TASKBAR && window.VP_TASKBAR.refresh) window.VP_TASKBAR.refresh();
           if (!jid) return;
           for (var poll = 0; poll < 600; poll++) {
@@ -1953,24 +2258,28 @@
             if (window.VP_API.getSessionGen && window.VP_API.getSessionGen() !== bgGen) return;
             var j = await window.VP_API.getStudioJob(jid);
             var stVal = j && (j.status || (j.job && j.job.status));
+            var pctVal = j && typeof j.progress === "number" ? j.progress : 0;
+            if (pidForJob) {
+              activeExportJobsByProject[pidForJob] = { job_id: jid, status: stVal || "running", progress: pctVal, error: (j && j.error) || "" };
+              if (studioSubView === "projects") renderProjectsListDom();
+            }
             if (stVal === "done" || stVal === "completed") {
               if (window.VP_TASKBAR && window.VP_TASKBAR.refresh) window.VP_TASKBAR.refresh();
-              if (window.VP_UI && window.VP_UI.toast) window.VP_UI.toast("보관함에 저장했습니다");
+              toast("편집본에 저장했습니다");
               if (hooks && typeof hooks.onSaved === "function") hooks.onSaved(j);
+              if (studioSubView === "projects") openProjectsListView();
               return;
             }
             if (stVal === "failed" || stVal === "error" || stVal === "canceled") {
               if (window.VP_TASKBAR && window.VP_TASKBAR.refresh) window.VP_TASKBAR.refresh();
-              if (stVal !== "canceled" && window.VP_UI && window.VP_UI.toast) {
-                window.VP_UI.toast("저장에 실패했습니다: " + ((j && j.error) || "알 수 없는 오류"));
+              if (stVal !== "canceled") {
+                toast("저장에 실패했습니다: " + ((j && j.error) || "알 수 없는 오류"), true);
               }
               return;
             }
           }
         } catch (err) {
-          if (window.VP_UI && window.VP_UI.toast) {
-            window.VP_UI.toast("저장을 시작할 수 없습니다: " + (err && err.message || err));
-          }
+          toast("저장 요청 실패: " + ((err && err.message) || "오류"), true);
         }
       })();
       return;
@@ -2166,7 +2475,197 @@
     activePopKind = kind;
   }
 
+
+  // ===== v1.2.1 Dedicated Studio Project List View =====
+  function openProjectsListView() {
+    studioSubView = "projects";
+    projectsListLoading = true;
+    renderProjectsListDom();
+    if (!window.VP_API || typeof window.VP_API.listStudioProjects !== "function") {
+      projectsListLoading = false;
+      renderProjectsListDom();
+      return;
+    }
+    window.VP_API.listStudioProjects().then(function (res) {
+      cachedProjectsList = (res && res.items) || [];
+      projectsListLoading = false;
+      if (studioSubView === "projects") renderProjectsListDom();
+    }).catch(function () {
+      projectsListLoading = false;
+      if (studioSubView === "projects") renderProjectsListDom();
+    });
+  }
+
+  function renderProjectsListDom() {
+    if (!containerEl) return;
+    stopPlayback();
+    destroyWaveSurfer();
+    containerEl.textContent = "";
+
+    var wrap = document.createElement("div");
+    wrap.className = "st-proj-list-view";
+    wrap.id = "stProjectsListView";
+
+    var head = document.createElement("div");
+    head.className = "st-proj-list-head";
+    var hLeft = document.createElement("div");
+    var title = document.createElement("h2");
+    title.className = "st-proj-list-title";
+    title.textContent = "편집실 프로젝트";
+    var sub = document.createElement("p");
+    sub.className = "st-proj-list-sub";
+    sub.textContent = "진행 중인 편집을 이어서 작업하거나 새 프로젝트를 시작하세요";
+    hLeft.appendChild(title);
+    hLeft.appendChild(sub);
+
+    var newBtn = document.createElement("button");
+    newBtn.type = "button";
+    newBtn.id = "stProjListNewBtn";
+    newBtn.className = "st-primary-btn";
+    newBtn.textContent = "+ 새 프로젝트";
+    newBtn.addEventListener("click", function () {
+      studioSubView = "editor";
+      startNewProject();
+    });
+    head.appendChild(hLeft);
+    head.appendChild(newBtn);
+    wrap.appendChild(head);
+
+    if (projectsListLoading && !cachedProjectsList.length) {
+      var ld = document.createElement("div");
+      ld.className = "st-proj-empty";
+      ld.textContent = "프로젝트 목록을 불러오는 중...";
+      wrap.appendChild(ld);
+      containerEl.appendChild(wrap);
+      return;
+    }
+
+    if (!cachedProjectsList.length) {
+      var emp = document.createElement("div");
+      emp.className = "st-proj-empty";
+      emp.textContent = "아직 저장된 프로젝트가 없습니다. '+ 새 프로젝트'를 눌러 시작하세요.";
+      wrap.appendChild(emp);
+      containerEl.appendChild(wrap);
+      return;
+    }
+
+    var grid = document.createElement("div");
+    grid.className = "st-proj-grid";
+    cachedProjectsList.forEach(function (p) {
+      var card = document.createElement("div");
+      card.className = "st-proj-card" + (p.id === activeProjectId ? " active" : "");
+      card.setAttribute("data-project-id", p.id);
+
+      var thumb = document.createElement("div");
+      thumb.className = "st-proj-thumb";
+      if (p.thumb_url) {
+        var img = document.createElement("img");
+        img.src = p.thumb_url;
+        img.alt = p.title || "";
+        img.loading = "lazy";
+        thumb.appendChild(img);
+      } else {
+        var ph = document.createElement("div");
+        ph.className = "st-proj-thumb-ph";
+        ph.textContent = "🎬";
+        thumb.appendChild(ph);
+      }
+
+      var liveJob = activeExportJobsByProject[p.id] || p.latest_job || null;
+      if (liveJob && liveJob.status) {
+        var badge = document.createElement("span");
+        badge.className = "st-proj-job-badge st-job-" + liveJob.status;
+        if (liveJob.status === "queued" || liveJob.status === "running") {
+          badge.textContent = "렌더링 중 " + (liveJob.progress || 0) + "%";
+        } else if (liveJob.status === "done" || liveJob.status === "completed") {
+          badge.textContent = "편집본 저장 완료";
+        } else if (liveJob.status === "failed" || liveJob.status === "error") {
+          badge.textContent = "렌더링 실패";
+        }
+        if (badge.textContent) thumb.appendChild(badge);
+      }
+      card.appendChild(thumb);
+
+      var info = document.createElement("div");
+      info.className = "st-proj-info";
+      var nameEl = document.createElement("div");
+      nameEl.className = "st-proj-name";
+      nameEl.textContent = p.title || "새 편집 프로젝트";
+      var metaEl = document.createElement("div");
+      metaEl.className = "st-proj-meta";
+      var metaParts = [
+        "클립 " + (p.clip_count || 0) + "개",
+        p.duration_sec ? fmtTime(p.duration_sec) : "0:00",
+        fmtProjectTime(p.updated_at),
+      ].filter(Boolean);
+      metaEl.textContent = metaParts.join(" · ");
+      info.appendChild(nameEl);
+      info.appendChild(metaEl);
+
+      var acts = document.createElement("div");
+      acts.className = "st-proj-actions";
+      var openB = document.createElement("button");
+      openB.type = "button";
+      openB.className = "st-proj-act-btn primary";
+      openB.textContent = "열기";
+      openB.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        studioSubView = "editor";
+        switchToProject(p.id);
+      });
+
+      var renB = document.createElement("button");
+      renB.type = "button";
+      renB.className = "st-proj-act-btn";
+      renB.textContent = "이름";
+      renB.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        var nextName = window.prompt("새 프로젝트 이름", p.title || "새 편집 프로젝트");
+        if (!nextName || !nextName.trim()) return;
+        if (!window.VP_API || !window.VP_API.renameStudioProject) return;
+        window.VP_API.renameStudioProject(p.id, nextName.trim()).then(function () {
+          if (p.id === activeProjectId) project.title = nextName.trim();
+          toast("프로젝트 이름을 변경했습니다");
+          openProjectsListView();
+        }).catch(function (err) {
+          toast((err && err.message) || "이름 변경 실패", true);
+        });
+      });
+
+      var delB = document.createElement("button");
+      delB.type = "button";
+      delB.className = "st-proj-act-btn danger";
+      delB.textContent = "삭제";
+      delB.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        if (!window.VP_API || !window.VP_API.deleteStudioProject) return;
+        window.VP_API.deleteStudioProject(p.id).then(function () {
+          toast("프로젝트를 삭제했습니다");
+          openProjectsListView();
+        }).catch(function (err) {
+          toast((err && err.message) || "삭제 실패", true);
+        });
+      });
+
+      acts.appendChild(openB);
+      acts.appendChild(renB);
+      acts.appendChild(delB);
+      info.appendChild(acts);
+      card.appendChild(info);
+
+      card.addEventListener("click", function () {
+        studioSubView = "editor";
+        switchToProject(p.id);
+      });
+      grid.appendChild(card);
+    });
+    wrap.appendChild(grid);
+    containerEl.appendChild(wrap);
+  }
+
   function render() {
+    closePopover();
+    if (studioSubView === "projects") { renderProjectsListDom(); return; }
     if (!containerEl) return;
     ensureValidSelection();
     destroyWaveSurfer();
@@ -2191,6 +2690,16 @@
 
     var tLeft = document.createElement("div");
     tLeft.className = "st-topbar-left";
+    var backProjBtn = document.createElement("button");
+    backProjBtn.type = "button";
+    backProjBtn.id = "stBackToProjectsBtn";
+    backProjBtn.className = "st-ghost-btn";
+    backProjBtn.textContent = "← 프로젝트";
+    backProjBtn.addEventListener("click", function () {
+      flushActiveNow().catch(function () {});
+      openProjectsListView();
+    });
+    tLeft.appendChild(backProjBtn);
     var titleIn = document.createElement("input");
     titleIn.type = "text";
     titleIn.className = "st-title-input";
@@ -2329,6 +2838,8 @@
         subOv.hidden = true;
         nleRefs.subtitleEl = subOv;
         frame.appendChild(subOv);
+        applyClipTransformLive(activeVisual, frame);
+        renderOverlayStageLayer(frame);
         stage.appendChild(frame);
       } else {
         var emp = document.createElement("div");
@@ -2412,7 +2923,11 @@
     var hAud = document.createElement("div");
     hAud.className = "st-nle-h-row audio";
     hAud.textContent = "오디오";
+    var hOv = document.createElement("div");
+    hOv.className = "st-nle-h-row overlay";
+    hOv.textContent = "오버레이";
     headers.appendChild(hCorner);
+    headers.appendChild(hOv);
     headers.appendChild(hVid);
     headers.appendChild(hAud);
     body.appendChild(headers);
@@ -2627,24 +3142,47 @@
         seam.type = "button";
         seam.className = "st-nle-seam" + (nextClip.transition && nextClip.transition !== "cut" ? " active" : "");
         seam.style.left = (it.end * pxPerSec - 9).toFixed(1) + "px";
-        seam.title = nextClip.transition === "fade" ? "전환: 부드럽게 (클릭해 해제)" : "전환 효과 (클릭해 페이드 토글)";
+        seam.title = "전환 효과 선택";
         seam.textContent = "◐";
         seam.addEventListener("click", function (ev) {
           ev.stopPropagation();
-          pushUndo();
-          if (nextClip.transition === "fade") {
-            nextClip.transition = "cut";
-            nextClip.transition_duration = 0;
-          } else {
-            nextClip.transition = "fade";
-            nextClip.transition_duration = 0.5;
-          }
-          persistDraft();
-          render();
+          openTransitionPopover(seam, "video", i);
         });
         vLane.appendChild(seam);
       }
     });
+    // v1.2.1 Overlay Track Lane (Text & Image overlays)
+    var ovLane = document.createElement("div");
+    ovLane.className = "st-nle-lane overlay";
+    ovLane.id = "stOverlayTrackLane";
+    (project.overlays || []).forEach(function (ov) {
+      var stS = Math.max(0, Number(ov.start_sec) || 0);
+      var enS = Math.max(stS + 0.5, Number(ov.end_sec) || (stS + 3));
+      var ob = document.createElement("div");
+      ob.className = "st-nle-ov-clip" + (selectedOverlayUid === ov.uid ? " selected" : "");
+      ob.setAttribute("data-overlay-uid", ov.uid);
+      ob.style.left = (stS * pxPerSec).toFixed(1) + "px";
+      ob.style.width = Math.max(42, (enS - stS) * pxPerSec).toFixed(1) + "px";
+      ob.textContent = (ov.kind === "image" ? "🖼 " : "T ") + (ov.kind === "image" ? (ov.title || "이미지") : (ov.text || "텍스트"));
+      ob.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        selectedOverlayUid = ov.uid;
+        playheadSec = stS;
+        render();
+        seekTimeline(playheadSec, { play: false });
+      });
+      ovLane.appendChild(ob);
+    });
+    if (!project.overlays || !project.overlays.length) {
+      var ovEmpty = document.createElement("button");
+      ovEmpty.type = "button";
+      ovEmpty.className = "st-nle-ov-empty";
+      ovEmpty.textContent = "+ 오버레이 추가 (텍스트 · 이미지)";
+      ovEmpty.addEventListener("click", function () { addTextOverlay("텍스트 오버레이"); });
+      ovLane.appendChild(ovEmpty);
+    }
+    canvas.appendChild(ovLane);
+
     canvas.appendChild(vLane);
 
     // Audio Track aligned underneath Video Track
@@ -2674,7 +3212,7 @@
       aEmpty.type = "button";
       aEmpty.className = "st-nle-audio-empty";
       aEmpty.textContent = "+ 배경 음악 추가";
-      aEmpty.addEventListener("click", function () { openMediaPickerModal({ filter: "audio" }); });
+      aEmpty.addEventListener("click", function () { openMediaPickerModal({ mode: "audio" }); });
       aLane.appendChild(aEmpty);
     }
     canvas.appendChild(aLane);
@@ -2943,6 +3481,261 @@
     });
     left.appendChild(subBtn);
 
+    // Item #4: FullQuickEdit Transform Popover inside Studio (Rotate, Flip H/V, Crop Presets)
+    var xfBtn = document.createElement("button");
+    xfBtn.type = "button";
+    xfBtn.id = "stTransformPopBtn";
+    var hasXf = selClip && (selClip.rotate || selClip.flip_h || selClip.flip_v || selClip.crop);
+    xfBtn.className = "st-nle-tb-btn" + (hasXf ? " active" : "");
+    xfBtn.textContent = "⟳ 변형";
+    xfBtn.title = "회전 · 반전 · 크롭 (FullQuickEdit)";
+    xfBtn.disabled = !selClip;
+    xfBtn.addEventListener("click", function (ev) {
+      ev.stopPropagation();
+      if (!selClip) return;
+      openAbovePopover(xfBtn, "transform", function (pop) {
+        pop.id = "stNlePopover";
+        var hdr = document.createElement("div");
+        hdr.className = "st-pop-head";
+        var t = document.createElement("span");
+        t.textContent = "변형 (회전 · 반전 · 크롭)";
+        var rst = document.createElement("button");
+        rst.type = "button";
+        rst.className = "st-pop-clear-btn";
+        rst.textContent = "초기화";
+        rst.addEventListener("click", function () {
+          pushUndo();
+          selClip.rotate = 0;
+          selClip.flip_h = false;
+          selClip.flip_v = false;
+          selClip.crop = null;
+          persistDraft();
+          schedulePrerenderSelected();
+          render();
+        });
+        hdr.appendChild(t);
+        hdr.appendChild(rst);
+        pop.appendChild(hdr);
+
+        var row1 = document.createElement("div");
+        row1.className = "st-pop-presets";
+        var rotB = document.createElement("button");
+        rotB.type = "button";
+        rotB.id = "stXfRotateBtn";
+        rotB.className = "st-pop-chip" + (selClip.rotate ? " active" : "");
+        rotB.textContent = "90° 회전 (" + (selClip.rotate || 0) + "°)";
+        rotB.addEventListener("click", function () {
+          pushUndo();
+          selClip.rotate = ((Number(selClip.rotate) || 0) + 90) % 360;
+          ensurePlayheadOnClip(selClip);
+          persistDraft();
+          schedulePrerenderSelected();
+          render();
+        });
+        var fhB = document.createElement("button");
+        fhB.type = "button";
+        fhB.id = "stXfFlipHBtn";
+        fhB.className = "st-pop-chip" + (selClip.flip_h ? " active" : "");
+        fhB.textContent = "좌우 반전";
+        fhB.addEventListener("click", function () {
+          pushUndo();
+          selClip.flip_h = !selClip.flip_h;
+          ensurePlayheadOnClip(selClip);
+          persistDraft();
+          schedulePrerenderSelected();
+          render();
+        });
+        var fvB = document.createElement("button");
+        fvB.type = "button";
+        fvB.id = "stXfFlipVBtn";
+        fvB.className = "st-pop-chip" + (selClip.flip_v ? " active" : "");
+        fvB.textContent = "상하 반전";
+        fvB.addEventListener("click", function () {
+          pushUndo();
+          selClip.flip_v = !selClip.flip_v;
+          ensurePlayheadOnClip(selClip);
+          persistDraft();
+          schedulePrerenderSelected();
+          render();
+        });
+        row1.appendChild(rotB);
+        row1.appendChild(fhB);
+        row1.appendChild(fvB);
+        pop.appendChild(row1);
+
+        var cLbl = document.createElement("div");
+        cLbl.className = "st-pop-opt-lbl";
+        cLbl.style.marginTop = "8px";
+        cLbl.textContent = "크롭 비율";
+        pop.appendChild(cLbl);
+
+        var row2 = document.createElement("div");
+        row2.className = "st-pop-presets";
+        [
+          { id: "orig", label: "원본", crop: null },
+          { id: "16:9", label: "16:9", crop: { x: 0, y: 0.125, w: 1, h: 0.75 } },
+          { id: "9:16", label: "9:16", crop: { x: 0.34, y: 0, w: 0.32, h: 1 } },
+          { id: "1:1", label: "1:1", crop: { x: 0.22, y: 0, w: 0.56, h: 1 } },
+          { id: "4:3", label: "4:3", crop: { x: 0.125, y: 0, w: 0.75, h: 1 } },
+        ].forEach(function (pr) {
+          var cb = document.createElement("button");
+          cb.type = "button";
+          cb.className = "st-pop-chip" + ((pr.crop === null && !selClip.crop) || (selClip.crop && selClip.cropPreset === pr.id) ? " active" : "");
+          cb.textContent = pr.label;
+          cb.addEventListener("click", function () {
+            pushUndo();
+            selClip.crop = pr.crop ? Object.assign({}, pr.crop) : null;
+            selClip.cropPreset = pr.id;
+            ensurePlayheadOnClip(selClip);
+            persistDraft();
+            schedulePrerenderSelected();
+            render();
+          });
+          row2.appendChild(cb);
+        });
+        pop.appendChild(row2);
+      });
+    });
+    left.appendChild(xfBtn);
+
+    // Item #5: Dedicated clickable 전환 (Transitions) button!
+    var transBtn = document.createElement("button");
+    transBtn.type = "button";
+    transBtn.id = "stTransPopBtn";
+    transBtn.className = "st-nle-tb-btn" + (selClip && selClip.transition && selClip.transition !== "cut" ? " active" : "");
+    transBtn.textContent = "◐ 전환";
+    transBtn.title = "클립 전환 효과";
+    transBtn.disabled = !project.clips.length;
+    transBtn.addEventListener("click", function (ev) {
+      ev.stopPropagation();
+      var idx = selClip ? project.clips.indexOf(selClip) : 0;
+      if (idx < 0) idx = 0;
+      var targetClip = project.clips[idx];
+      if (!targetClip) return;
+      openAbovePopover(transBtn, "transition", function (pop) {
+        pop.id = "stNlePopover";
+        var hdr = document.createElement("div");
+        hdr.className = "st-pop-head";
+        hdr.textContent = "전환 효과";
+        pop.appendChild(hdr);
+        if (project.clips.length < 2) {
+          var note = document.createElement("div");
+          note.className = "st-pop-note";
+          note.textContent = "클립이 2개 이상일 때 클립 사이에 전환 효과가 적용됩니다.";
+          pop.appendChild(note);
+        }
+        [
+          { id: "cut", title: "바로 전환", sub: "끊김 없이 바로 다음으로" },
+          { id: "crossfade", title: "부드럽게 이어짐", sub: "0.6초 동안 겹쳐서 전환" },
+          { id: "fade_black", title: "서서히 페이드", sub: "어두워졌다가 다시 나타남" },
+        ].forEach(function (opt) {
+          var ob = document.createElement("button");
+          ob.type = "button";
+          ob.className = "st-trans-opt" + ((targetClip.transition || "cut") === opt.id ? " active" : "");
+          var st = document.createElement("strong");
+          st.textContent = opt.title;
+          var sp = document.createElement("span");
+          sp.textContent = opt.sub;
+          ob.appendChild(st);
+          ob.appendChild(sp);
+          ob.addEventListener("click", function () {
+            pushUndo();
+            targetClip.transition = opt.id;
+            targetClip.transition_duration = opt.id === "cut" ? 0 : 0.6;
+            closePopover();
+            persistDraft();
+            render();
+          });
+          pop.appendChild(ob);
+        });
+      });
+    });
+    left.appendChild(transBtn);
+
+    // Item #6 & #7: Overlay Layers button (+ 오버레이)
+    var ovBtn = document.createElement("button");
+    ovBtn.type = "button";
+    ovBtn.id = "stOverlayPopBtn";
+    ovBtn.className = "st-nle-tb-btn" + (project.overlays && project.overlays.length ? " active" : "");
+    ovBtn.textContent = "⧉ 오버레이";
+    ovBtn.title = "텍스트 · 이미지 오버레이 레이어";
+    ovBtn.disabled = !project.clips.length;
+    ovBtn.addEventListener("click", function (ev) {
+      ev.stopPropagation();
+      openAbovePopover(ovBtn, "overlay", function (pop) {
+        pop.id = "stNlePopover";
+        var hdr = document.createElement("div");
+        hdr.className = "st-pop-head";
+        hdr.textContent = "오버레이 레이어";
+        pop.appendChild(hdr);
+
+        var row = document.createElement("div");
+        row.className = "st-pop-presets";
+        var addTxtB = document.createElement("button");
+        addTxtB.type = "button";
+        addTxtB.id = "stAddTextOverlayBtn";
+        addTxtB.className = "st-pop-chip active";
+        addTxtB.textContent = "+ 텍스트 오버레이";
+        addTxtB.addEventListener("click", function () {
+          closePopover();
+          addTextOverlay("텍스트 오버레이");
+        });
+        var addImgB = document.createElement("button");
+        addImgB.type = "button";
+        addImgB.id = "stAddImgOverlayBtn";
+        addImgB.className = "st-pop-chip";
+        addImgB.textContent = "+ 이미지 오버레이";
+        addImgB.addEventListener("click", function () {
+          closePopover();
+          openMediaPickerModal({ mode: "image", tab: "library" });
+        });
+        row.appendChild(addTxtB);
+        row.appendChild(addImgB);
+        pop.appendChild(row);
+
+        var selOv = (project.overlays || []).find(function (x) { return x.uid === selectedOverlayUid; }) || (project.overlays || [])[0];
+        if (selOv) {
+          var sep = document.createElement("div");
+          sep.style.cssText = "height:1px;background:rgba(255,255,255,0.1);margin:8px 0;";
+          pop.appendChild(sep);
+          if (selOv.kind === "text") {
+            var tin = document.createElement("input");
+            tin.type = "text";
+            tin.id = "stOverlayLayerTextInput";
+            tin.className = "st-pop-text";
+            tin.value = selOv.text || "";
+            tin.placeholder = "오버레이 텍스트 (화면에서 드래그 이동 · 모서리 크기 조절)";
+            tin.addEventListener("input", function () {
+              selOv.text = tin.value;
+              persistDraft();
+              if (nleRefs.stageFrame) renderOverlayStageLayer(nleRefs.stageFrame);
+            });
+            pop.appendChild(tin);
+          }
+          var hint = document.createElement("div");
+          hint.className = "st-pop-note";
+          hint.textContent = "미리보기 화면에서 드래그해 이동하고 우하단 핸들로 크기를 조절하세요.";
+          pop.appendChild(hint);
+
+          var delOvB = document.createElement("button");
+          delOvB.type = "button";
+          delOvB.className = "st-pop-clear-btn";
+          delOvB.style.marginTop = "6px";
+          delOvB.textContent = "선택 오버레이 삭제";
+          delOvB.addEventListener("click", function () {
+            pushUndo();
+            project.overlays = (project.overlays || []).filter(function (x) { return x.uid !== selOv.uid; });
+            selectedOverlayUid = null;
+            closePopover();
+            persistDraft();
+            render();
+          });
+          pop.appendChild(delOvB);
+        }
+      });
+    });
+    left.appendChild(ovBtn);
+
     // Duplicate & Delete
     var dupBtn = document.createElement("button");
     dupBtn.type = "button";
@@ -2982,12 +3775,12 @@
         b1.type = "button";
         b1.className = "st-pop-menu-item";
         b1.textContent = "영상 / 사진 추가";
-        b1.addEventListener("click", function () { closePopover(); openMediaPickerModal({ filter: "visual" }); });
+        b1.addEventListener("click", function () { closePopover(); openMediaPickerModal({ mode: "video", tab: "library" }); });
         var b2 = document.createElement("button");
         b2.type = "button";
         b2.className = "st-pop-menu-item";
         b2.textContent = "배경 음악 추가";
-        b2.addEventListener("click", function () { closePopover(); openMediaPickerModal({ filter: "audio" }); });
+        b2.addEventListener("click", function () { closePopover(); openMediaPickerModal({ mode: "audio", tab: "library" }); });
         pop.appendChild(b1);
         pop.appendChild(b2);
       });
@@ -3028,6 +3821,47 @@
       });
     });
     right.appendChild(aspBtn);
+
+    var resBtn = document.createElement("button");
+    resBtn.type = "button";
+    resBtn.id = "stResPopBtn";
+    resBtn.className = "st-nle-tb-btn";
+    var curRes = project.resolution || "original";
+    resBtn.textContent = curRes === "original" ? "원본 유지" : curRes.toUpperCase();
+    resBtn.title = "출력 해상도";
+    resBtn.addEventListener("click", function (ev) {
+      ev.stopPropagation();
+      openAbovePopover(resBtn, "resolution", function (pop) {
+        pop.id = "stNlePopover";
+        var hdr = document.createElement("div");
+        hdr.className = "st-pop-head";
+        hdr.textContent = "출력 해상도";
+        pop.appendChild(hdr);
+        var row = document.createElement("div");
+        row.className = "st-pop-presets";
+        [
+          { id: "original", label: "원본 유지" },
+          { id: "720p", label: "720p" },
+          { id: "1080p", label: "1080p" },
+          { id: "4k", label: "4K" },
+        ].forEach(function (rp) {
+          var rb = document.createElement("button");
+          rb.type = "button";
+          rb.className = "st-pop-chip" + ((project.resolution || "original") === rp.id ? " active" : "");
+          rb.textContent = rp.label;
+          rb.addEventListener("click", function () {
+            pushUndo();
+            project.resolution = rp.id;
+            persistDraft();
+            closePopover();
+            render();
+          });
+          row.appendChild(rb);
+        });
+        pop.appendChild(row);
+      });
+    });
+    right.appendChild(resBtn);
 
     var zoomWrap = document.createElement("label");
     zoomWrap.className = "st-nle-zoom";
@@ -3162,10 +3996,10 @@
   function mount(el, h) {
     containerEl = el;
     hooks = h || {};
-    var uid = hooks.getUserId ? hooks.getUserId() : null;
+    var uid = hooks.getUserId ? hooks.getUserId() : (hooks.user ? hooks.user.id : null);
     if (uid !== currentUserId) {
       currentUserId = uid;
-      loadDraftForUser();
+      project = loadDraftForUser();
     }
     if (!keyHandlerBound) {
       keyHandlerBound = true;
@@ -3179,10 +4013,23 @@
     if (pendingSnapshot) {
       var snap = pendingSnapshot;
       pendingSnapshot = null;
+      studioSubView = "editor";
       restoreJobSnapshot(snap.snapshot, snap.skippedCount);
       return;
     }
-    render();
+    var pendingItems = (hooks && typeof hooks.consumePendingAppend === "function")
+      ? hooks.consumePendingAppend()
+      : [];
+    if (pendingItems && pendingItems.length) {
+      studioSubView = "editor";
+      appendItems(pendingItems);
+      return;
+    }
+    if (studioSubView === "projects") {
+      openProjectsListView();
+    } else {
+      render();
+    }
   }
 
   function clearSession() {

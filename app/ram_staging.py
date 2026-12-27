@@ -160,6 +160,37 @@ def _download_ram_usage_bytes() -> int:
     return _dir_bytes(ram_root() / "downloads")
 
 
+def _studio_ram_usage_bytes() -> int:
+    root = ram_root()
+    return _dir_bytes(root / "studio") + _dir_bytes(root / "studio-exports")
+
+
+def make_studio_export_staging_dir(settings: Settings, prefix: str = "vp-studio-") -> Path:
+    """Create a 0700 Studio export temp dir, preferring /dev/shm RAM when headroom allows.
+
+    Falls back cleanly to settings.tmp_dir (0700) on macOS/Windows or low-memory hosts.
+    """
+    import tempfile
+
+    disk = settings.tmp_dir
+    disk.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if shm_is_usable() and ram_headroom_ok() and _studio_ram_usage_bytes() < studio_ram_cap_bytes():
+        try:
+            root = ensure_private_dir(ram_root())
+            exports = ensure_private_dir(root / "studio-exports")
+            path = Path(tempfile.mkdtemp(prefix=prefix, dir=str(exports)))
+            os.chmod(path, 0o700)
+            return path
+        except OSError:
+            pass
+    path = Path(tempfile.mkdtemp(prefix=prefix, dir=str(disk)))
+    try:
+        os.chmod(path, 0o700)
+    except OSError:
+        pass
+    return path
+
+
 def make_download_staging_dir(settings: Settings, prefix: str = "vp-dl-") -> Path:
     """Create a 0700 download staging dir, preferring RAM when the smart guard allows."""
     import tempfile

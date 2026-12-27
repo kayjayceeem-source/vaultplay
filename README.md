@@ -79,3 +79,14 @@ for f in app/static/*.js; do node --check "$f"; done
 - **인증:** Argon2id 비밀번호 해시(미존재 계정 더미 검증 포함), SHA-256 해시 세션 토큰(`HttpOnly`, `SameSite=Lax`), 자동 HTTPS `__Host-` 세션 쿠키, 세션별 `X-CSRF-Token`, 로그인 실패 5회/15분 잠금(429).
 - **권한 & 격리:** 모든 보호 API·썸네일·미리보기·스트림은 미인증 시 `401`. 사용자별 미디어·컬렉션·쿠키·의미 검색 벡터는 `owner_user_id` 기준 완전 격리.
 - **다운로더 안전:** `yt-dlp` 추가 플래그 엄격 허용목록 검증(`--exec`, `--paths`, `--output`, `--cookies`, `--proxy` 등 즉시 400 차단), 사용자 `cookies.txt` LFME2 암호화 보관 및 작업 종료 즉시 임시 파일 `unlink`.
+
+
+## Smart RAM Staging (Linux systemd)
+
+On Linux hosts with >= 32 GiB RAM, KeepPlay automatically stages Studio warm-up, pre-renders, exports, and downloads in a private `0700` directory under `/dev/shm` (falling back cleanly to disk on macOS, Windows, or low-memory hosts). If your systemd unit isolates `/dev/shm`, install the optional drop-in template:
+
+```bash
+sudo mkdir -p /etc/systemd/system/vaultplay.service.d
+sudo cp deploy/systemd/40-keepplay-ram-staging.conf /etc/systemd/system/vaultplay.service.d/
+sudo systemctl daemon-reload && sudo systemctl restart vaultplay.service
+```

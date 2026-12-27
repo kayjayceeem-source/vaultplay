@@ -14,6 +14,7 @@ from .naming import build_content_disposition
 from .quotas import enforce_user_quota
 from .routes_media import NO_STORE_HEADERS
 from .studio import (
+    ClipCrop,
     CutRange,
     StudioQueueFull,
     StudioRenderRequest,
@@ -33,6 +34,7 @@ from .studio_projects import (
     list_projects,
     load_job_snapshot,
     open_project,
+    rename_project,
 )
 from .studio_youtube import (
     StudioYouTubeError,
@@ -250,6 +252,27 @@ def open_studio_project(
     return project
 
 
+class StudioProjectRenameRequest(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False, extra="forbid")
+
+    title: str = Field(min_length=1, max_length=120)
+
+
+@router.patch("/api/v1/studio/projects/{project_id}")
+def rename_studio_project(
+    project_id: str,
+    payload: StudioProjectRenameRequest,
+    request: Request,
+    response: Response,
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict[str, Any]:
+    updated = rename_project(_db(request), user.id, project_id, payload.title)
+    if updated is None:
+        raise HTTPException(status_code=404, detail="편집 프로젝트를 찾을 수 없습니다.")
+    response.headers.update(NO_STORE_HEADERS)
+    return updated
+
+
 @router.delete("/api/v1/studio/projects/{project_id}")
 def delete_studio_project(
     project_id: str,
@@ -364,7 +387,7 @@ def api_studio_warmup(
     with db_conn(settings.db_path) as conn:
         rows = conn.execute(
             f"""
-            SELECT id, owner_id, source_name, mime_type, video_asset_id
+            SELECT id, owner_id, source_name, mime_type, video_asset_id, plain_size, edited_at
             FROM media_items
             WHERE id IN ({placeholders}) AND owner_id = ? AND deleted_at IS NULL
             """,
@@ -411,6 +434,11 @@ class StudioPrerenderSegmentRequest(BaseModel):
     aspect_ratio: Literal["16:9", "9:16", "1:1", "source", "auto", "original"] = "16:9"
     fill_mode: Literal["blur", "letterbox"] = "blur"
     quality: Literal["standard", "high"] = "standard"
+    resolution: Literal["auto", "original", "720p", "1080p", "4k"] = "auto"
+    rotate: Literal[0, 90, 180, 270] = 0
+    flip_h: bool = False
+    flip_v: bool = False
+    crop: ClipCrop | None = None
 
     @model_validator(mode="after")
     def _check_bounds(self) -> "StudioPrerenderSegmentRequest":
@@ -422,6 +450,9 @@ class StudioPrerenderSegmentRequest(BaseModel):
             if self.out_sec > 0 and cr.end > self.out_sec + 1e-3:
                 raise ValueError("잘라낼 구간은 클립의 시작~종료 범위 안에 있어야 합니다.")
         return self
+
+
+StudioPrerenderSegmentRequest.model_rebuild()
 
 
 @router.post("/api/studio/prerender-segment")
@@ -440,7 +471,7 @@ def api_studio_prerender_segment(
     with db_conn(settings.db_path) as conn:
         row = conn.execute(
             """
-            SELECT id, owner_id, source_name, mime_type, video_asset_id
+            SELECT id, owner_id, source_name, mime_type, video_asset_id, plain_size, edited_at
             FROM media_items
             WHERE id = ? AND owner_id = ? AND deleted_at IS NULL
             """,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import threading
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
@@ -279,17 +280,37 @@ def _restrict_db_permissions(db_path: Path) -> None:
             os.chmod(target, 0o600)
 
 
+_INIT_DB_LOCK = threading.Lock()
+_INITIALIZED_DB_PATHS: set[str] = set()
+
+
 def open_connection(db_path: Path) -> sqlite3.Connection:
-    """Open a configured SQLite connection (caller must close in finally)."""
-    db_path.parent.mkdir(parents=True, exist_ok=True)
-    os.chmod(db_path.parent, 0o700)
-    con = sqlite3.connect(str(db_path), timeout=15.0, check_same_thread=False)
+    """Open a configured SQLite connection (caller must close in finally).
+
+    One-time WAL mode + directory/sidecar chmod run once per resolved db_path
+    instead of acquiring a WAL lock + 4 chmod syscalls on every thumbnail/API read.
+    """
+    key = str(db_path)
+    needs_init = key not in _INITIALIZED_DB_PATHS or not db_path.exists()
+    if needs_init:
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(db_path.parent, 0o700)
+        except OSError:
+            pass
+    con = sqlite3.connect(key, timeout=15.0, check_same_thread=False)
     con.row_factory = sqlite3.Row
-    con.execute("PRAGMA journal_mode=WAL")
+    if needs_init:
+        con.execute("PRAGMA journal_mode=WAL")
+    con.execute("PRAGMA synchronous=NORMAL")
     con.execute("PRAGMA foreign_keys=ON")
     con.execute("PRAGMA busy_timeout=15000")
-    # WAL sidecar files are created by the pragma above; lock them down too.
-    _restrict_db_permissions(db_path)
+    con.execute("PRAGMA temp_store=MEMORY")
+    con.execute("PRAGMA cache_size=-32000")
+    if needs_init:
+        _restrict_db_permissions(db_path)
+        with _INIT_DB_LOCK:
+            _INITIALIZED_DB_PATHS.add(key)
     return con
 
 
@@ -635,6 +656,23 @@ def init_db(db_path: Path) -> None:
         _migrate_schema(con)
         _ensure_download_dedup_key(con)
         _ensure_source_sha256_unique_index(con)
+        # v1.2.1: composite performance indexes for fast 3k+ library listing & counts
+        con.execute(
+            "CREATE INDEX IF NOT EXISTS idx_media_owner_del_ingested "
+            "ON media_items(owner_id, deleted_at, ingested_at DESC)"
+        )
+        con.execute(
+            "CREATE INDEX IF NOT EXISTS idx_media_owner_del_edited "
+            "ON media_items(owner_id, deleted_at, edited_at)"
+        )
+        con.execute(
+            "CREATE INDEX IF NOT EXISTS idx_watch_progress_user_media "
+            "ON watch_progress(user_id, media_id)"
+        )
+        con.execute(
+            "CREATE INDEX IF NOT EXISTS idx_media_tags_media_id "
+            "ON media_tags(media_id)"
+        )
         # v0.2.6: one-time backfill of existing direct uploads into "업로드".
         from .upload_collections import backfill_uploads_collection_once
 

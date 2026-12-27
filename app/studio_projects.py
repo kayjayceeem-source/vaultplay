@@ -228,6 +228,23 @@ def clear_active_draft(db_path: Path, user_id: int) -> None:
 
 # ===== Project list / switch / create / delete =====
 
+def _estimate_duration(state: Optional[dict[str, Any]]) -> float:
+    if not state or not isinstance(state.get("clips"), list):
+        return 0.0
+    total = 0.0
+    for c in state["clips"]:
+        if not isinstance(c, dict):
+            continue
+        if c.get("is_photo"):
+            total += max(0.5, float(c.get("photo_duration") or 3.0))
+        else:
+            in_s = float(c.get("in_sec") or 0.0)
+            out_s = float(c.get("out_sec") or c.get("duration_sec") or 0.0)
+            spd = max(0.2, float(c.get("speed") or 1.0))
+            total += max(0.0, (out_s - in_s) / spd)
+    return round(total, 1)
+
+
 def list_projects(db_path: Path, user_id: int) -> list[dict[str, Any]]:
     with db_conn(db_path) as con:
         con.execute("BEGIN IMMEDIATE")
@@ -236,7 +253,62 @@ def list_projects(db_path: Path, user_id: int) -> list[dict[str, Any]]:
             "SELECT * FROM studio_projects WHERE user_id = ? ORDER BY updated_at DESC, created_at DESC",
             (user_id,),
         ).fetchall()
-    return [_summary(r) for r in rows]
+        job_rows = con.execute(
+            "SELECT job_id, project_id, mode, status, progress, error, output_media_id, updated_at "
+            "FROM studio_jobs WHERE user_id = ? AND project_id IS NOT NULL "
+            "ORDER BY updated_at DESC, created_at DESC LIMIT 60",
+            (user_id,),
+        ).fetchall()
+    latest_by_pid: dict[str, dict[str, Any]] = {}
+    for jr in job_rows:
+        pid = str(jr["project_id"] or "")
+        if pid and pid not in latest_by_pid:
+            latest_by_pid[pid] = {
+                "job_id": str(jr["job_id"]),
+                "mode": str(jr["mode"]),
+                "status": str(jr["status"]),
+                "progress": int(jr["progress"] or 0),
+                "error": str(jr["error"] or ""),
+                "output_media_id": jr["output_media_id"],
+                "updated_at": str(jr["updated_at"]),
+            }
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        item = _summary(r)
+        st_data = _decode_state(str(r["state_json"] or ""))
+        item["duration_sec"] = _estimate_duration(st_data)
+        first_thumb = ""
+        if st_data and isinstance(st_data.get("clips"), list) and st_data["clips"]:
+            c0 = st_data["clips"][0]
+            if isinstance(c0, dict) and c0.get("media_id"):
+                first_thumb = f"/api/media/{c0['media_id']}/thumb"
+        item["thumb_url"] = first_thumb
+        item["latest_job"] = latest_by_pid.get(str(r["id"]))
+        out.append(item)
+    return out
+
+
+def rename_project(db_path: Path, user_id: int, project_id: str, title: str) -> Optional[dict[str, Any]]:
+    clean = str(title or "").strip()[:120] or DEFAULT_PROJECT_TITLE
+    now = utc_now_iso()
+    with db_conn(db_path) as con:
+        con.execute("BEGIN IMMEDIATE")
+        row = con.execute(
+            "SELECT * FROM studio_projects WHERE id = ? AND user_id = ?", (project_id, user_id)
+        ).fetchone()
+        if row is None:
+            return None
+        state = _decode_state(str(row["state_json"])) or default_project_state()
+        state["title"] = clean
+        encoded = _encode_state(state)
+        con.execute(
+            "UPDATE studio_projects SET title = ?, state_json = ?, updated_at = ? WHERE id = ? AND user_id = ?",
+            (clean, encoded, now, project_id, user_id),
+        )
+        if int(row["is_active"]):
+            _mirror_legacy(con, user_id, encoded, now)
+        updated = con.execute("SELECT * FROM studio_projects WHERE id = ?", (project_id,)).fetchone()
+    return _summary(updated)
 
 
 def create_blank_project(db_path: Path, user_id: int) -> dict[str, Any]:

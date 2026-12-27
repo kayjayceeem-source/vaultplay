@@ -196,6 +196,9 @@
     listMedia: function (params, options) {
       return request("/api/v1/media" + qs(params), options);
     },
+    listSimilarMedia: function (id, limit) {
+      return request("/api/media/" + encodeURIComponent(id) + "/similar" + qs({ limit: limit || 12 }));
+    },
     getMedia: function (id) {
       return request("/api/media/" + encodeURIComponent(id));
     },

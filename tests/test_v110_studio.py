@@ -194,7 +194,7 @@ def test_i4_session_gen_guard_present_in_static_js():
 def test_v110_version_and_zero_initial_studio_assets(client):
     h = client.get("/healthz")
     assert h.status_code == 200
-    assert h.json()["version"] == "1.2.0"
+    assert h.json()["version"] == "1.2.1"
 
     html = client.get("/").text
     assert "studio.js" not in html
