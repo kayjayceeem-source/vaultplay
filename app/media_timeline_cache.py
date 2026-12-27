@@ -23,7 +23,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from .crypto import decrypt_range, read_header
+from .crypto import VaultCryptoError, decrypt_all, decrypt_range, encrypt_file, read_header
 
 
 def _decrypt_asset_to_file(
@@ -52,6 +52,15 @@ WAVEFORM_BUCKETS = 200
 MAX_KEYFRAMES = 5000
 
 _LOCKS_GUARD = threading.Lock()
+
+# Global cap on concurrent filmstrip builds (decrypt + FFmpeg) so many simultaneous
+# timeline loads cannot spawn an unbounded number of FFmpeg processes.
+FILMSTRIP_BUILD_CONCURRENCY = 2
+_FILMSTRIP_BUILD_SLOTS = threading.BoundedSemaphore(FILMSTRIP_BUILD_CONCURRENCY)
+
+# Filmstrips are stored LFMEv2-encrypted (same helper as face crops / hover previews).
+FILMSTRIP_ENC_NAME = "filmstrip.jpg.enc"
+LEGACY_FILMSTRIP_PLAIN_NAME = "filmstrip.jpg"
 _ITEM_LOCKS: dict[tuple[int, str], threading.Lock] = {}
 
 
@@ -171,6 +180,52 @@ def _probe_duration_sec(src_path: Path) -> float:
         return 0.0
 
 
+def _filmstrip_asset_id(clean_id: str) -> str:
+    """Distinct LFMEv2 context so a filmstrip blob cannot be swapped with another asset."""
+    return f"filmstrip_{clean_id}"
+
+
+def _remove_legacy_plaintext_filmstrip(mdir: Path) -> None:
+    """Delete any pre-fix plaintext filmstrip.jpg left by earlier builds."""
+    try:
+        (mdir / LEGACY_FILMSTRIP_PLAIN_NAME).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _write_encrypted_filmstrip(
+    enc_target: Path,
+    jpeg_bytes: bytes,
+    work: Path,
+    master_key: bytes,
+    owner_id: int,
+    clean_id: str,
+) -> None:
+    """Encrypt filmstrip JPEG bytes with LFMEv2 and store them atomically (0600).
+
+    The plaintext staging file lives only in the private 0700 work dir, which the
+    caller removes in its finally block, so no plaintext JPEG reaches the cache.
+    """
+    enc_target.parent.mkdir(parents=True, exist_ok=True)
+    for d in (enc_target.parent.parent, enc_target.parent):
+        try:
+            os.chmod(d, 0o700)
+        except OSError:
+            pass
+    plain_tmp = work / "strip.stage.jpg"
+    fd = os.open(plain_tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(jpeg_bytes)
+        encrypt_file(plain_tmp, enc_target, master_key, int(owner_id), _filmstrip_asset_id(clean_id))
+    finally:
+        plain_tmp.unlink(missing_ok=True)
+    try:
+        os.chmod(enc_target, 0o600)
+    except OSError:
+        pass
+
+
 def get_or_build_filmstrip(
     *,
     vault_dir: Path,
@@ -186,14 +241,15 @@ def get_or_build_filmstrip(
     clean_id = validate_media_id_strict(media_id)
     root = timeline_cache_root(vault_dir)
     mdir = _media_cache_dir(root, owner_id, clean_id)
-    jpg_path = mdir / "filmstrip.jpg"
+    enc_path_fs = mdir / FILMSTRIP_ENC_NAME
     meta_path = mdir / "filmstrip.json"
 
     with _item_lock(owner_id, clean_id):
-        if jpg_path.is_file() and meta_path.is_file():
+        _remove_legacy_plaintext_filmstrip(mdir)
+        if enc_path_fs.is_file() and meta_path.is_file():
             try:
                 meta = json.loads(meta_path.read_text(encoding="utf-8"))
-                data = jpg_path.read_bytes()
+                data = decrypt_all(enc_path_fs, master_key, int(owner_id), _filmstrip_asset_id(clean_id))
                 if data:
                     return (
                         data,
@@ -201,57 +257,90 @@ def get_or_build_filmstrip(
                         int(meta.get("tile_w", FILMSTRIP_TILE_W)),
                         int(meta.get("tile_h", FILMSTRIP_TILE_H)),
                     )
-            except Exception:
-                pass
+            except (VaultCryptoError, OSError, ValueError):
+                enc_path_fs.unlink(missing_ok=True)
 
-        work = Path(tempfile.mkdtemp(prefix="kp_fs_", dir=str(tmp_base) if tmp_base and tmp_base.is_dir() else None))
-        try:
-            os.chmod(work, 0o700)
-            src = work / "src.mp4"
-            _decrypt_asset_to_file(enc_path, src, master_key, owner_id, asset_id)
-            dur = float(duration_sec or 0.0)
-            if dur <= 0.05:
-                dur = _probe_duration_sec(src)
-            frames = FILMSTRIP_FRAMES if dur >= 1.5 else max(1, min(6, int(round(max(1.0, dur * 2)))))
-            fps_rate = max(0.05, frames / max(0.5, dur)) if dur > 0 else 1.0
-            out_jpg = work / "strip.jpg"
-            vf = (
-                f"fps={fps_rate:.5f},"
-                f"scale={FILMSTRIP_TILE_W}:{FILMSTRIP_TILE_H}:force_original_aspect_ratio=increase,"
-                f"crop={FILMSTRIP_TILE_W}:{FILMSTRIP_TILE_H},"
-                f"tile={frames}x1"
+        # Cache miss: bound concurrent decrypt + FFmpeg work across all items.
+        with _FILMSTRIP_BUILD_SLOTS:
+            return _build_filmstrip_locked(
+                root=root,
+                mdir=mdir,
+                enc_path_fs=enc_path_fs,
+                meta_path=meta_path,
+                clean_id=clean_id,
+                owner_id=owner_id,
+                enc_path=enc_path,
+                asset_id=asset_id,
+                master_key=master_key,
+                duration_sec=duration_sec,
+                tmp_base=tmp_base,
             )
-            cmd = [
+
+
+def _build_filmstrip_locked(
+    *,
+    root: Path,
+    mdir: Path,
+    enc_path_fs: Path,
+    meta_path: Path,
+    clean_id: str,
+    owner_id: int,
+    enc_path: Path,
+    asset_id: str,
+    master_key: bytes,
+    duration_sec: float | None,
+    tmp_base: Path | None,
+) -> tuple[bytes, int, int, int]:
+    """Build, encrypt, and cache one filmstrip. Caller holds the item lock and a build slot."""
+    work = Path(tempfile.mkdtemp(prefix="kp_fs_", dir=str(tmp_base) if tmp_base and tmp_base.is_dir() else None))
+    try:
+        os.chmod(work, 0o700)
+        src = work / "src.mp4"
+        _decrypt_asset_to_file(enc_path, src, master_key, owner_id, asset_id)
+        dur = float(duration_sec or 0.0)
+        if dur <= 0.05:
+            dur = _probe_duration_sec(src)
+        frames = FILMSTRIP_FRAMES if dur >= 1.5 else max(1, min(6, int(round(max(1.0, dur * 2)))))
+        fps_rate = max(0.05, frames / max(0.5, dur)) if dur > 0 else 1.0
+        out_jpg = work / "strip.jpg"
+        vf = (
+            f"fps={fps_rate:.5f},"
+            f"scale={FILMSTRIP_TILE_W}:{FILMSTRIP_TILE_H}:force_original_aspect_ratio=increase,"
+            f"crop={FILMSTRIP_TILE_W}:{FILMSTRIP_TILE_H},"
+            f"tile={frames}x1"
+        )
+        cmd = [
+            "ffmpeg", "-hide_banner", "-v", "error", "-y",
+            "-i", str(src),
+            "-frames:v", "1",
+            "-vf", vf,
+            "-q:v", "5",
+            str(out_jpg),
+        ]
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30, check=False)
+        if proc.returncode != 0 or not out_jpg.is_file() or out_jpg.stat().st_size == 0:
+            # Fallback: single frame thumbnail
+            cmd_fb = [
                 "ffmpeg", "-hide_banner", "-v", "error", "-y",
                 "-i", str(src),
                 "-frames:v", "1",
-                "-vf", vf,
+                "-vf", f"scale={FILMSTRIP_TILE_W}:{FILMSTRIP_TILE_H}:force_original_aspect_ratio=increase,crop={FILMSTRIP_TILE_W}:{FILMSTRIP_TILE_H}",
                 "-q:v", "5",
                 str(out_jpg),
             ]
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30, check=False)
-            if proc.returncode != 0 or not out_jpg.is_file() or out_jpg.stat().st_size == 0:
-                # Fallback: single frame thumbnail
-                cmd_fb = [
-                    "ffmpeg", "-hide_banner", "-v", "error", "-y",
-                    "-i", str(src),
-                    "-frames:v", "1",
-                    "-vf", f"scale={FILMSTRIP_TILE_W}:{FILMSTRIP_TILE_H}:force_original_aspect_ratio=increase,crop={FILMSTRIP_TILE_W}:{FILMSTRIP_TILE_H}",
-                    "-q:v", "5",
-                    str(out_jpg),
-                ]
-                proc2 = subprocess.run(cmd_fb, capture_output=True, text=True, timeout=20, check=False)
-                if proc2.returncode != 0 or not out_jpg.is_file() or out_jpg.stat().st_size == 0:
-                    raise RuntimeError("필름스트립 생성에 실패했습니다.")
-                frames = 1
+            proc2 = subprocess.run(cmd_fb, capture_output=True, text=True, timeout=20, check=False)
+            if proc2.returncode != 0 or not out_jpg.is_file() or out_jpg.stat().st_size == 0:
+                raise RuntimeError("필름스트립 생성에 실패했습니다.")
+            frames = 1
 
-            data = out_jpg.read_bytes()
-            meta = {"frames": frames, "tile_w": FILMSTRIP_TILE_W, "tile_h": FILMSTRIP_TILE_H}
-            _atomic_write_bytes(jpg_path, data, root)
-            _atomic_write_bytes(meta_path, json.dumps(meta).encode("utf-8"), root)
-            return data, frames, FILMSTRIP_TILE_W, FILMSTRIP_TILE_H
-        finally:
-            shutil.rmtree(work, ignore_errors=True)
+        data = out_jpg.read_bytes()
+        meta = {"frames": frames, "tile_w": FILMSTRIP_TILE_W, "tile_h": FILMSTRIP_TILE_H}
+        _write_encrypted_filmstrip(enc_path_fs, data, work, master_key, owner_id, clean_id)
+        _atomic_write_bytes(meta_path, json.dumps(meta).encode("utf-8"), root)
+        _remove_legacy_plaintext_filmstrip(mdir)
+        return data, frames, FILMSTRIP_TILE_W, FILMSTRIP_TILE_H
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
 
 
 def get_or_build_waveform(

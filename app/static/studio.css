@@ -3168,6 +3168,10 @@
 }
 .st-shortcuts-popover {
   width: 290px;
+  color: #f8fafc;
+}
+.st-shortcuts-popover .st-pop-head {
+  color: #f8fafc;
 }
 .st-sc-grid {
   display: flex;
@@ -3180,19 +3184,20 @@
   justify-content: space-between;
   gap: 10px;
   font-size: 12px;
+  color: #e5e7eb;
 }
 .st-sc-key {
   padding: 2px 7px;
   border-radius: 6px;
   background: rgba(255, 255, 255, 0.12);
   border: 1px solid rgba(255, 255, 255, 0.18);
-  color: #fff;
+  color: #f8fafc;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 11px;
   white-space: nowrap;
 }
 .st-sc-desc {
-  color: rgba(255, 255, 255, 0.82);
+  color: #e5e7eb;
   text-align: right;
 }
 .st-export-opts-popover {

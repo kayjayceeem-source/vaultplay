@@ -20,6 +20,7 @@ import base64
 import json
 import logging
 import math
+import sqlite3
 import struct
 import threading
 import time
@@ -406,8 +407,21 @@ class SemanticSearchService:
             self._wake.set()
 
     def remove_media(self, owner_id: int, media_id: str) -> None:
-        """Remove a trashed or deleted media item from owner_id's in-memory vector bucket."""
+        """Remove a media item from owner_id's vector bucket and its SQLite embedding row.
+
+        Deleting the SQLite row matters for overwrite edits: the background indexer
+        skips items that already have an embedding, so a stale pre-edit CLIP vector
+        would otherwise survive. Missing DB/table is tolerated.
+        """
         self.vector_index.remove(owner_id, media_id)
+        try:
+            with db_conn(self.settings.db_path) as con:
+                con.execute(
+                    "DELETE FROM media_embeddings WHERE media_id = ? AND owner_user_id = ?",
+                    (str(media_id), int(owner_id)),
+                )
+        except (sqlite3.Error, OSError):
+            logger.debug("media_embeddings cleanup skipped for %s", media_id, exc_info=True)
 
     def invalidate_owner(self, owner_id: int) -> None:
         """Drop owner_id's cached vector bucket so the next search reloads from SQLite."""

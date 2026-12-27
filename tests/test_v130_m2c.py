@@ -381,9 +381,10 @@ def test_filmstrip_waveform_keyframes_security_and_invalidation(vp_env):
     with db_conn(cfg.db_path) as con:
         owner_id = int(con.execute("SELECT owner_id FROM media_items WHERE id = ?", (mid,)).fetchone()["owner_id"])
     cdir = timeline_cache_root(cfg.vault_dir) / str(owner_id) / mid.lower()
-    assert (cdir / "filmstrip.jpg").is_file()
+    assert (cdir / "filmstrip.jpg.enc").is_file()
+    assert not (cdir / "filmstrip.jpg").exists()
     assert (cdir / "waveform.json").is_file()
-    assert stat.S_IMODE((cdir / "filmstrip.jpg").stat().st_mode) == 0o600
+    assert stat.S_IMODE((cdir / "filmstrip.jpg.enc").stat().st_mode) == 0o600
     assert stat.S_IMODE((cdir / "waveform.json").stat().st_mode) == 0o600
 
     saved_key = app.state.master_key
