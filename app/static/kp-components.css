@@ -705,3 +705,150 @@ input[type="range"].st-pop-slider::-moz-range-thumb {
   border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: 20px;
   padding: 12px;
+}
+
+/* ===== v1.3.0 milestone 1 visual polish ===== */
+
+/* P1-3: search clear (filled circle, inside) vs 취소 (text, outside). */
+.search-cluster {
+  flex: 1;
+  max-width: 540px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.search-cluster .search-pill {
+  max-width: none;
+}
+.search-pill input[type="search"]::-webkit-search-cancel-button,
+.search-pill input[type="search"]::-webkit-search-decoration {
+  -webkit-appearance: none;
+  appearance: none;
+  display: none;
+}
+.search-clear-btn {
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  color: var(--fg-muted);
+}
+.search-clear-btn[hidden],
+.search-cancel-btn[hidden] {
+  display: none !important;
+}
+.search-clear-btn svg {
+  width: 17px;
+  height: 17px;
+}
+.search-clear-disc {
+  fill: currentColor;
+  stroke: none;
+  opacity: 0.55;
+}
+.search-clear-x {
+  fill: none;
+  stroke: var(--bg);
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+.search-clear-btn:hover .search-clear-disc {
+  opacity: 0.8;
+}
+.search-cancel-btn {
+  flex: 0 0 auto;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 0;
+  background: transparent;
+  color: var(--theme);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.search-cancel-btn:hover {
+  background: var(--bg-soft);
+}
+
+/* P1-4: separator only when keyword chips follow it. */
+.chip-sep:has(+ #keywordChips:empty) {
+  display: none;
+}
+
+/* P1-5: disabled / busy buttons stay readable (>= 4.5:1); disabled look comes from desaturation. */
+.kp-btn:disabled,
+.kp-btn[aria-busy="true"] {
+  opacity: 1;
+  cursor: progress;
+  filter: saturate(0.7);
+}
+.kp-btn-primary:disabled,
+.kp-btn-primary[aria-busy="true"] {
+  background: #1d4ed8;
+  border-color: #1e40af;
+  color: #ffffff;
+  box-shadow: none;
+}
+html[data-theme="dark"] .kp-btn-primary:disabled,
+html[data-theme="dark"] .kp-btn-primary[aria-busy="true"] {
+  background: #1e40af;
+  border-color: #1e3a8a;
+  color: #f8fbff;
+}
+.kp-btn:disabled:not(.kp-btn-primary) {
+  color: var(--fg);
+  opacity: 0.78;
+  cursor: not-allowed;
+}
+
+/* P2-3: placeholder contrast in dark mode. */
+.kp-input::placeholder,
+input::placeholder,
+textarea::placeholder {
+  color: #6b7280;
+  opacity: 1;
+}
+html[data-theme="dark"] .kp-input::placeholder,
+html[data-theme="dark"] input::placeholder,
+html[data-theme="dark"] textarea::placeholder,
+.kp-surface-dark .kp-input::placeholder {
+  color: #aeb8c6;
+  opacity: 1;
+}
+
+/* P2-2: collection picker rows read as macOS list rows. */
+.col-pick-list {
+  gap: 0;
+}
+.col-pick-row {
+  border: 0;
+  border-bottom: 0.75px solid var(--line);
+  border-radius: 8px;
+  background: transparent;
+  padding: 10px 10px;
+}
+.col-pick-row:last-child {
+  border-bottom-color: transparent;
+}
+.col-pick-row:hover {
+  background: var(--bg-hover);
+}
+.col-pick-tail {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.col-pick-chev {
+  color: var(--fg-subtle);
+  font-size: 16px;
+  line-height: 1;
+}

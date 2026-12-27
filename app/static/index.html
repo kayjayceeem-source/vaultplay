@@ -223,12 +223,15 @@
           <svg><use href="#i-sidebar"/></svg>
         </button>
 
-        <div class="search-pill">
-          <svg class="search-ico"><use href="#i-search"/></svg>
-          <input id="searchInput" type="search" placeholder="제목, #해시태그, 키워드 검색" autocomplete="off" />
-          <button id="searchClearBtn" type="button" class="icon-btn tiny" hidden aria-label="검색 지우기">
-            <svg><use href="#i-x"/></svg>
-          </button>
+        <div class="search-cluster">
+          <div class="search-pill">
+            <svg class="search-ico"><use href="#i-search"/></svg>
+            <input id="searchInput" type="search" placeholder="제목, #해시태그, 키워드 검색" autocomplete="off" />
+            <button id="searchClearBtn" type="button" class="search-clear-btn" hidden aria-label="검색어 지우기" title="검색어 지우기">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.5" class="search-clear-disc"/><path d="m8.8 8.8 6.4 6.4M15.2 8.8l-6.4 6.4" class="search-clear-x"/></svg>
+            </button>
+          </div>
+          <button id="searchCloseBtn" type="button" class="search-cancel-btn" hidden aria-label="검색 닫기">취소</button>
         </div>
 
         <div class="topbar-actions">
@@ -838,11 +841,14 @@
           <button id="qlPhotoEditBtn" type="button" class="glass-circle photo-view-only" hidden title="사진 편집" aria-label="사진 편집">
             <svg><use href="#i-edited"/></svg>
           </button>
-          <button id="photoEdMinBtn" type="button" class="glass-circle photo-edit-only" hidden title="최소화 (작업표시줄)" aria-label="최소화">
-            <svg><use href="#i-min"/></svg>
+          <button id="photoEdMinBtn" type="button" class="glass-pill ql-txt-btn ql-min-btn photo-edit-only" hidden title="최소화 (작업표시줄)" aria-label="최소화 (작업표시줄)">
+            <svg><use href="#i-min"/></svg><span>최소화</span>
           </button>
           <button id="qlPhotoMoreBtn" type="button" class="glass-circle photo-view-only" title="더보기" aria-label="더보기">
             <svg><use href="#i-more"/></svg>
+          </button>
+          <button id="qlPhotoCloseBtn" type="button" class="glass-circle photo-view-only" title="닫기 (Esc)" aria-label="닫기 (Esc)">
+            <svg><use href="#i-x"/></svg>
           </button>
         </div>
 
@@ -1031,8 +1037,8 @@
             <button id="edMoreBtn" type="button" class="glass-circle" data-tip="더보기" aria-label="더보기">
               <svg><use href="#i-more"/></svg>
             </button>
-            <button id="edMinBtn" type="button" class="glass-circle" data-tip="최소화 (작업표시줄)" aria-label="최소화">
-              <svg><use href="#i-min"/></svg>
+            <button id="edMinBtn" type="button" class="glass-pill ql-txt-btn ql-min-btn" data-tip="최소화 (작업표시줄)" aria-label="최소화 (작업표시줄)">
+              <svg><use href="#i-min"/></svg><span>최소화</span>
             </button>
           </div>
         </div>
@@ -1087,6 +1093,7 @@
                 <button id="edVideoAudioSaveBtn" type="button" class="ed-audio-action-btn primary">보관함에 저장</button>
                 <button id="edVideoAudioDlBtn" type="button" class="ed-audio-action-btn">바로 다운로드</button>
               </div>
+              <p class="ed-audio-panel-hint">구간 오디오 추출 · 아래 타임라인에서 구간을 고르면 그 구간만 추출합니다</p>
             </div>
             <div id="edCropAspectBar" class="ed-crop-aspect-pill video-only-tool" hidden>
               <button type="button" class="crop-ar-btn active" data-crop-aspect="free">자유</button>
@@ -1174,12 +1181,12 @@
 
       <!-- v0.2.6 Shorts-style previous/next navigation (full player only) -->
       <div id="qlShortsNav" class="ql-shorts-nav ql-shorts-bar glass-pill" hidden role="group" aria-label="세로 영상 넘기기">
-        <button id="qlShortsPrev" type="button" class="ql-shorts-btn" title="이전 (↑ / 휠 위)" aria-label="이전 (↑ / 휠 위)">
-          <svg><use href="#i-chev-up"/></svg>
+        <button id="qlShortsPrev" type="button" class="ql-shorts-btn" title="이전 영상 (↑ / 휠 위)" aria-label="이전 영상">
+          <svg><use href="#i-prev"/></svg>
         </button>
         <span class="ql-shorts-sep" aria-hidden="true"></span>
-        <button id="qlShortsNext" type="button" class="ql-shorts-btn" title="다음 (↓ / 휠 아래)" aria-label="다음 (↓ / 휠 아래)">
-          <svg><use href="#i-chev-down"/></svg>
+        <button id="qlShortsNext" type="button" class="ql-shorts-btn" title="다음 영상 (↓ / 휠 아래)" aria-label="다음 영상">
+          <svg><use href="#i-next"/></svg>
         </button>
       </div>
 

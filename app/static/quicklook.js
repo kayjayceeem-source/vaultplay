@@ -1119,7 +1119,8 @@
       if (!qualityBtn || !currentMedia) return;
       qualityBtn.textContent = useProxy ? "720p" : "원본";
       qualityBtn.disabled = !currentMedia.has_proxy;
-      qualityBtn.style.opacity = currentMedia.has_proxy ? "1" : "0.55";
+      // Disabled state stays readable (P1-9); styles.css handles #qlQualityBtn:disabled.
+      qualityBtn.style.opacity = "";
     }
 
     function closeCompletely() {
@@ -2012,6 +2013,8 @@
     }
     if (photoEdMinBtn) {
       photoEdMinBtn.addEventListener("click", minimizeCurrentEdit);
+      var photoCloseBtn = document.getElementById("qlPhotoCloseBtn");
+      if (photoCloseBtn) photoCloseBtn.addEventListener("click", closeCompletely);
     }
     if (edMinBtn) edMinBtn.addEventListener("click", minimizeCurrentEdit);
 

@@ -24,6 +24,7 @@
 
   var searchInput = document.getElementById("searchInput");
   var searchClearBtn = document.getElementById("searchClearBtn");
+  var searchCloseBtn = document.getElementById("searchCloseBtn");
   var sortSelect = document.getElementById("sortSelect");
   var uploadBtn = document.getElementById("uploadBtn");
   var uploadFileInput = document.getElementById("uploadFileInput");
@@ -102,19 +103,32 @@
   };
 
   // ===== TOASTS =====
-  function showToast(text, isError) {
+  function showToast(text, isError, key) {
     // Folder drops finish many files together; keep one toast per identical message.
+    // A key groups related messages (e.g. repeated "added to studio") into one updated toast.
     var existing = toastStack.querySelectorAll(".toast");
     for (var i = 0; i < existing.length; i++) {
-      if (existing[i].textContent === text && existing[i].classList.contains("error") === Boolean(isError)) {
-        return;
+      var sameKey = key && existing[i].dataset.toastKey === key;
+      var sameText = existing[i].textContent === text && existing[i].classList.contains("error") === Boolean(isError);
+      if (!sameKey && !sameText) continue;
+      if (sameKey) {
+        existing[i].textContent = text;
+        existing[i].classList.toggle("error", Boolean(isError));
+        scheduleToastRemoval(existing[i], isError);
       }
+      return;
     }
     var el = document.createElement("div");
     el.className = "toast" + (isError ? " error" : "");
+    if (key) el.dataset.toastKey = key;
     el.textContent = text;
     toastStack.appendChild(el);
-    setTimeout(function () { el.remove(); }, isError ? 3600 : 2400);
+    scheduleToastRemoval(el, isError);
+  }
+
+  function scheduleToastRemoval(el, isError) {
+    if (el._toastTimer) clearTimeout(el._toastTimer);
+    el._toastTimer = setTimeout(function () { el.remove(); }, isError ? 3600 : 2400);
   }
 
   function showCaptureToast(text, thumbUrl) {
@@ -318,6 +332,9 @@
       if (e.target === modalLayer) closeModal();
     });
   }
+  document.addEventListener("keydown", function (ev) {
+    if (ev.key === "Escape" && modalLayer && !modalLayer.hidden) closeModal();
+  });
 
   // ===== SIDEBAR TASKBAR & MULTI-TOGGLE FILTER DROPDOWN =====
   var taskbar = window.VP_TASKBAR.create({
@@ -495,6 +512,7 @@
       state.search = "";
       state.keywordQuery = "";
       if (searchInput) searchInput.value = "";
+      syncSearchButtons();
       if (state.view !== "library") {
         switchView("library");
       } else {
@@ -730,7 +748,7 @@
     valid.forEach(function (it) { q.push(it); });
     savePendingStudioAppend(q);
     updateStudioNavBadge();
-    showToast("영상·사진 " + valid.length + "개를 편집실에 추가했습니다");
+    showToast("영상·사진 " + valid.length + "개를 편집실에 추가했습니다", false, "studio-add");
   }
 
   function studioMountHooks() {
@@ -1082,7 +1100,15 @@
         countSpan.className = "col-pick-count";
         countSpan.textContent = String(col.item_count || 0) + "개";
         row.appendChild(nameSpan);
-        row.appendChild(countSpan);
+        var tail = document.createElement("span");
+        tail.className = "col-pick-tail";
+        var chev = document.createElement("span");
+        chev.className = "col-pick-chev";
+        chev.setAttribute("aria-hidden", "true");
+        chev.textContent = "›";
+        tail.appendChild(countSpan);
+        tail.appendChild(chev);
+        row.appendChild(tail);
         row.addEventListener("click", function () {
           var gen = userSessionGen;
           var prevCount = col.item_count || 0;
@@ -2130,19 +2156,53 @@
     searchInput.addEventListener("input", function () {
       state.search = searchInput.value.trim();
       if (state.search && state.similarSource) clearSimilarSource(false);
-      searchClearBtn.hidden = !state.search;
+      syncSearchButtons();
       clearTimeout(searchTimer);
       searchTimer = setTimeout(function () {
         if (isMediaListView()) loadMediaView({ force: true });
       }, 180);
     });
   }
+  // Clear (inside the field) only empties the text; 취소 (outside) leaves search entirely.
+  function syncSearchButtons() {
+    var hasText = Boolean(searchInput && searchInput.value);
+    var engaged = hasText || Boolean(state.search) || document.activeElement === searchInput;
+    if (searchClearBtn) searchClearBtn.hidden = !hasText;
+    if (searchCloseBtn) searchCloseBtn.hidden = !engaged;
+  }
+  function clearSearchText() {
+    searchInput.value = "";
+    state.search = "";
+    clearTimeout(searchTimer);
+    syncSearchButtons();
+    if (isMediaListView()) loadMediaView({ force: true });
+  }
+  if (searchInput) {
+    searchInput.addEventListener("focus", syncSearchButtons);
+    searchInput.addEventListener("blur", function () {
+      setTimeout(syncSearchButtons, 120);
+    });
+    searchInput.addEventListener("keydown", function (ev) {
+      if (ev.key !== "Escape") return;
+      ev.preventDefault();
+      clearSearchText();
+      searchInput.blur();
+      syncSearchButtons();
+    });
+  }
   if (searchClearBtn) {
     searchClearBtn.addEventListener("click", function () {
-      searchInput.value = "";
-      state.search = "";
-      searchClearBtn.hidden = true;
-      loadMediaView();
+      clearSearchText();
+      searchInput.focus();
+    });
+  }
+  if (searchCloseBtn) {
+    // Keep focus in the field until the click lands, so blur cannot hide the button first.
+    searchCloseBtn.addEventListener("mousedown", function (ev) { ev.preventDefault(); });
+    searchCloseBtn.addEventListener("click", function () {
+      clearSearchText();
+      searchInput.blur();
+      syncSearchButtons();
     });
   }
   if (sortSelect) {
@@ -2155,8 +2215,7 @@
   }
   if (collectionBackBtn) collectionBackBtn.addEventListener("click", loadCollectionsView);
   if (newCollectionBtn) newCollectionBtn.addEventListener("click", openNewCollectionModal);
-  if (emptyTrashBtn) {
-    emptyTrashBtn.addEventListener("click", function () {
+  function emptyTrashNow() {
       var prev = state.trashItems.slice();
       state.trashItems = [];
       renderTrashGrid();
@@ -2167,7 +2226,37 @@
         renderTrashGrid();
         showToast(err.message || "휴지통 비우기 실패", true);
       });
+  }
+  function confirmEmptyTrash() {
+    var count = state.trashItems.length;
+    if (!count) return;
+    modalCard.textContent = "";
+    var h = document.createElement("h2");
+    h.className = "modal-title";
+    h.textContent = "휴지통을 비울까요?";
+    var p = document.createElement("p");
+    p.className = "modal-sub";
+    p.textContent = count + "개 항목이 영구 삭제되며 되돌릴 수 없습니다.";
+    var actions = document.createElement("div");
+    actions.className = "modal-actions";
+    var ok = document.createElement("button");
+    ok.type = "button";
+    ok.id = "emptyTrashConfirmBtn";
+    ok.className = "kp-btn kp-btn-danger";
+    ok.textContent = "영구 삭제";
+    ok.addEventListener("click", function () {
+      closeModal();
+      emptyTrashNow();
     });
+    actions.appendChild(ok);
+    modalCard.appendChild(h);
+    modalCard.appendChild(p);
+    modalCard.appendChild(actions);
+    modalLayer.hidden = false;
+    ok.focus();
+  }
+  if (emptyTrashBtn) {
+    emptyTrashBtn.addEventListener("click", confirmEmptyTrash);
   }
 
   // The collection currently opened in the collections view, or null.

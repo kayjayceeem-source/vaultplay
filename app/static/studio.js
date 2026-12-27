@@ -990,8 +990,8 @@
     toast("다시 실행했습니다");
   }
 
-  function toast(msg, isErr) {
-    if (hooks && typeof hooks.onToast === "function") hooks.onToast(msg, !!isErr);
+  function toast(msg, isErr, key) {
+    if (hooks && typeof hooks.onToast === "function") hooks.onToast(msg, !!isErr, key);
   }
 
   function ensureValidSelection() {
@@ -1117,7 +1117,7 @@
     var parts = [];
     if (vAdded > 0) parts.push("영상·사진 " + vAdded + "개");
     if (aAdded > 0) parts.push("오디오 " + aAdded + "개");
-    toast(parts.join(" · ") + "를 편집실에 추가했습니다");
+    toast(parts.join(" · ") + "를 편집실에 추가했습니다", false, "studio-add");
   }
 
   function splitSelectedClip() {
@@ -1439,7 +1439,7 @@
               appendItems(uploaded);
               showVideoStage();
             }
-            toast(uploaded.length + "개 파일을 보관함에 저장하고 타임라인에 추가했습니다");
+            toast(uploaded.length + "개 파일을 보관함에 저장하고 타임라인에 추가했습니다", false, "studio-add");
           }
         } catch (err) {
           toast((err && err.message) || "파일 업로드 실패", true);
@@ -1449,9 +1449,14 @@
         }
       })();
     });
-    tabs.appendChild(upBtn);
     tabs.appendChild(upInput);
     card.appendChild(tabs);
+    // Upload is an action, not a tab: it sits on its own row under the tab strip.
+    var uploadRow = document.createElement("div");
+    uploadRow.className = "st-picker-upload-row";
+    upBtn.className = "st-pill-btn small st-picker-upload-btn";
+    uploadRow.appendChild(upBtn);
+    card.appendChild(uploadRow);
 
     var body = document.createElement("div");
     body.style.display = "flex";
@@ -3288,8 +3293,17 @@
     delProjBtn.textContent = "프로젝트 삭제";
     delProjBtn.title = "지금 열린 프로젝트 삭제";
     delProjBtn.hidden = !activeProjectId;
-    delProjBtn.addEventListener("click", function () {
+    // Deleting asks once inside the menu so a stray click cannot remove a project.
+    var delArmed = false;
+    delProjBtn.addEventListener("click", function (ev) {
+      ev.stopPropagation();
       if (!activeProjectId || !window.VP_API || !window.VP_API.deleteStudioProject) return;
+      if (!delArmed) {
+        delArmed = true;
+        delProjBtn.textContent = "정말 삭제할까요? 한 번 더 누르기";
+        delProjBtn.classList.add("armed");
+        return;
+      }
       var pid = activeProjectId;
       settleSavesBeforeDelete().then(function () {
         return window.VP_API.deleteStudioProject(pid);
@@ -3306,7 +3320,6 @@
         toast((err && err.message) || "삭제 실패", true);
       });
     });
-    tLeft.appendChild(delProjBtn);
     var titleIn = document.createElement("input");
     titleIn.type = "text";
     titleIn.className = "st-title-input";
@@ -3398,6 +3411,48 @@
     saveBtn.disabled = project.clips.length === 0;
     saveBtn.addEventListener("click", function () { startExport("save"); });
 
+    var moreWrap = document.createElement("div");
+    moreWrap.className = "st-more-wrap";
+    var moreBtn = document.createElement("button");
+    moreBtn.type = "button";
+    moreBtn.id = "stProjectMoreBtn";
+    moreBtn.className = "st-ghost-btn icon";
+    moreBtn.textContent = "•••";
+    moreBtn.title = "프로젝트 더보기";
+    moreBtn.setAttribute("aria-label", "프로젝트 더보기");
+    moreBtn.setAttribute("aria-haspopup", "menu");
+    moreBtn.setAttribute("aria-expanded", "false");
+    moreBtn.hidden = !activeProjectId;
+    var moreMenu = document.createElement("div");
+    moreMenu.className = "st-more-menu";
+    moreMenu.id = "stProjectMoreMenu";
+    moreMenu.setAttribute("role", "menu");
+    moreMenu.hidden = true;
+    delProjBtn.setAttribute("role", "menuitem");
+    moreMenu.appendChild(delProjBtn);
+    function closeMoreMenu() {
+      moreMenu.hidden = true;
+      moreBtn.setAttribute("aria-expanded", "false");
+      delArmed = false;
+      delProjBtn.textContent = "프로젝트 삭제";
+      delProjBtn.classList.remove("armed");
+    }
+    moreBtn.addEventListener("click", function (ev) {
+      ev.stopPropagation();
+      var open = moreMenu.hidden;
+      closeMoreMenu();
+      moreMenu.hidden = !open;
+      moreBtn.setAttribute("aria-expanded", open ? "true" : "false");
+    });
+    document.addEventListener("pointerdown", function (ev) {
+      if (!moreMenu.hidden && !moreWrap.contains(ev.target)) closeMoreMenu();
+    });
+    document.addEventListener("keydown", function (ev) {
+      if (ev.key === "Escape" && !moreMenu.hidden) closeMoreMenu();
+    });
+    moreWrap.appendChild(moreBtn);
+    moreWrap.appendChild(moreMenu);
+    tRight.appendChild(moreWrap);
     tRight.appendChild(recentWrap);
     tRight.appendChild(newBtn);
     tRight.appendChild(undoBtn);

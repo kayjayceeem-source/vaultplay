@@ -455,3 +455,23 @@
   padding: 0 14px;
   border-radius: 999px;
 }
+
+/* P1-10: helper text lives inside the extract-audio popup; its hover tooltip is hidden while open. */
+.ed-audio-extract-panel {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.ed-audio-extract-panel .ed-audio-panel-controls {
+  justify-content: flex-end;
+}
+.ed-audio-panel-hint {
+  margin: 0;
+  font-size: 11.5px;
+  color: rgba(255, 255, 255, 0.82);
+  text-align: right;
+}
+#qlEditDock:has(#edAudioExtractPanel:not([hidden])) #edToolExtractAudio::after {
+  display: none;
+}

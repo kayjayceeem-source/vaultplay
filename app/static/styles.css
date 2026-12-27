@@ -94,6 +94,9 @@ html, body {
   background: var(--bg);
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
+  /* Korean breaks between words, never mid-word; long URLs still wrap. */
+  word-break: keep-all;
+  overflow-wrap: anywhere;
 }
 
 svg {
@@ -4945,8 +4948,17 @@ html[data-theme="dark"] .dl-fmt-badge.is-audio { color: #fbbf24; }
   font-size: 11.5px;
   font-weight: 700;
 }
+.patch-note-ver-row > strong {
+  flex: 1 1 auto;
+  min-width: 0;
+}
 .patch-date {
   margin-left: auto;
+  width: 6.5em;
+  flex-shrink: 0;
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
   font-size: 11.5px;
   color: var(--fg-muted);
 }
@@ -5362,4 +5374,107 @@ html[data-theme="dark"] .dl-fmt-badge.is-audio { color: #fbbf24; }
   html.sidebar-collapsed-init .sidebar .nav-item > svg {
     margin: 0;
   }
+}
+
+/* ===== v1.3.0 milestone 1 visual polish ===== */
+
+/* P1-6: download rows read left to right, title beside the icon. */
+.dl-job-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  text-align: left;
+}
+.dl-job-acts {
+  flex: 0 0 auto;
+  margin-left: auto;
+}
+
+/* P1-7: minimize-to-taskbar is labelled, so it is not mistaken for close. */
+.ql-min-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 34px;
+  padding: 0 12px;
+  color: rgba(255, 255, 255, 0.92);
+}
+.ql-min-btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+/* P1-9: player controls readable over bright video. */
+.ql-video-controls.glass-pill {
+  background: rgba(14, 16, 22, 0.78);
+  border-color: rgba(255, 255, 255, 0.18);
+}
+.ql-video-controls .ql-time,
+.ql-video-controls .ql-counter,
+.ql-video-controls .ql-txt-btn,
+.ql-overlay .ql-video-controls .ql-time {
+  color: rgba(255, 255, 255, 0.94);
+}
+.ql-top-right .ql-txt-btn,
+#qlQualityBtn {
+  color: rgba(255, 255, 255, 0.94);
+  background: rgba(14, 16, 22, 0.72);
+}
+
+/* P2-4: empty trash is a clear destructive pill. */
+#emptyTrashBtn.btn-danger-ghost {
+  height: 32px;
+  padding: 0 14px;
+  border: 1px solid color-mix(in srgb, var(--danger) 42%, transparent);
+  background: var(--danger-soft);
+  font-weight: 650;
+}
+
+/* P2-5: sidebar minimized-edit previews fill the tile uniformly. */
+.jobs-min-preview .tb-media-frame,
+.tb-tile-stage > .tb-media-frame {
+  left: 0 !important;
+  top: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
+}
+.jobs-min-preview .tb-tile-thumb,
+.tb-tile-stage > .tb-media-frame > .tb-tile-thumb {
+  width: 100% !important;
+  height: 100% !important;
+  object-fit: cover;
+}
+
+/* P2-8: smaller hover tools so the thumbnail stays visible. */
+.card-hover-actions {
+  gap: 3px;
+  top: 6px;
+  right: 6px;
+}
+.card-act-btn {
+  width: 22px;
+  height: 22px;
+}
+.card-act-btn svg {
+  width: 12px;
+  height: 12px;
+}
+
+/* P2-6: breathing room between edit tool groups. */
+.dock-tools-row {
+  gap: 6px;
+  padding-top: 6px;
+  padding-bottom: 6px;
+}
+.dock-tools-row .glass-sep {
+  margin: 0 4px;
+}
+
+/* P1-9: a disabled quality toggle (no 720p proxy) must stay readable, not UA-dimmed. */
+#qlQualityBtn:disabled {
+  opacity: 1;
+  color: rgba(255, 255, 255, 0.9);
 }
