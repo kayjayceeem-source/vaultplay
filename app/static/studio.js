@@ -23,6 +23,7 @@
   var projectsListLoading = false;
   var activeExportJobsByProject = {};
   var selectedOverlayUid = null;
+  var pendingOverlayLane = null;
   var activeModal = null;
   var activeWaveSurfer = null;
   var stageMode = "video"; // "video" | "audio" — which editor the main Stage shows
@@ -648,6 +649,53 @@
     return currentUserId !== null ? ("kp_studio_draft:" + String(currentUserId)) : null;
   }
 
+  // v1.2.1.3: older projects stored "T 텍스트" as a fixed per-clip subtitle that could not
+  // be moved or shown on the overlay track. Convert each one into a normal text overlay
+  // spanning that clip, so every text item lives on the overlay layer.
+  function migrateClipSubtitlesToOverlays(proj) {
+    var lay = computeTimelineLayoutFor(proj.clips);
+    proj.clips.forEach(function (c, i) {
+      if (!c || !c.subtitle || !String(c.subtitle.text || "").trim()) return;
+      var it = lay[i];
+      var pos = c.subtitle.position || "bottom";
+      var size = c.subtitle.size || "medium";
+      proj.overlays.push({
+        uid: "ov_sub_" + Date.now() + "_" + i + "_" + Math.random().toString(36).slice(2, 5),
+        kind: "text",
+        text: String(c.subtitle.text).trim().slice(0, 160),
+        start_sec: Number(it.start.toFixed(2)),
+        end_sec: Number(Math.max(it.start + 0.2, it.end).toFixed(2)),
+        x: 0.5,
+        y: pos === "top" ? 0.12 : (pos === "center" ? 0.5 : 0.86),
+        scale: size === "small" ? 0.72 : (size === "large" ? 1.32 : 1),
+        color: "#ffffff",
+        opacity: 1,
+      });
+      c.subtitle = null;
+    });
+  }
+
+  // Timeline spans for a clip list (same overlap rules as computeTimelineLayout).
+  function computeTimelineLayoutFor(clips) {
+    var items = [];
+    var cursor = 0;
+    for (var i = 0; i < clips.length; i++) {
+      var c = clips[i];
+      var dur = clipDuration(c);
+      var overlap = 0;
+      if (i > 0) {
+        var prev = clips[i - 1];
+        if (prev && prev.transition && prev.transition !== "cut") {
+          overlap = Math.min(Number(prev.transition_duration) || 0.6, clipDuration(prev) / 2, dur / 2);
+        }
+      }
+      var start = Math.max(0, cursor - overlap);
+      items.push({ start: start, end: start + dur });
+      cursor = start + dur;
+    }
+    return items;
+  }
+
   function normalizeProject(parsed) {
     var merged = Object.assign(defaultProject(), parsed || {});
     if (!Array.isArray(merged.clips)) merged.clips = [];
@@ -662,6 +710,13 @@
       if (c.flip_v === undefined) c.flip_v = false;
       if (c.transition === "fade") c.transition = "crossfade";
     });
+    merged.overlays.forEach(function (o) {
+      if (!o) return;
+      if (!o.uid) o.uid = "ov_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6);
+      if (!o.color) o.color = "#ffffff";
+      if (o.opacity === undefined || o.opacity === null) o.opacity = 1;
+    });
+    migrateClipSubtitlesToOverlays(merged);
     delete merged._projectId;
     return merged;
   }
@@ -914,6 +969,9 @@
   }
 
   function ensureValidSelection() {
+    if (selectedOverlayUid && !(project.overlays || []).some(function (o) { return o.uid === selectedOverlayUid; })) {
+      selectedOverlayUid = null;
+    }
     if (selected.track === "video") {
       if (!project.clips.some(function (c) { return c.uid === selected.uid; })) {
         selected.uid = project.clips.length ? project.clips[0].uid : null;
@@ -933,6 +991,21 @@
   function getSelectedVideoClip() {
     if (selected.track !== "video" || !selected.uid) return null;
     return project.clips.find(function (c) { return c.uid === selected.uid; }) || null;
+  }
+
+  function getSelectedOverlay() {
+    if (!selectedOverlayUid || !project || !Array.isArray(project.overlays)) return null;
+    return project.overlays.find(function (o) { return o && o.uid === selectedOverlayUid; }) || null;
+  }
+
+  // v1.2.1.3: one selection across every timeline layer (video clip, audio, overlay).
+  function selectOverlay(uid) {
+    selectedOverlayUid = uid;
+  }
+
+  function selectClipItem(track, uid) {
+    selectedOverlayUid = null;
+    selected = { track: track, uid: uid };
   }
 
   function getSelectedAudioClip() {
@@ -1088,6 +1161,19 @@
   }
 
   function duplicateSelectedClip() {
+    var selOv = getSelectedOverlay();
+    if (selOv) {
+      pushUndo();
+      var ovDup = cloneProject(selOv);
+      ovDup.uid = "ov_" + Date.now() + "_" + Math.random().toString(36).slice(2, 6);
+      ovDup.x = Math.min(0.95, (Number(ovDup.x) || 0.5) + 0.04);
+      ovDup.y = Math.min(0.95, (Number(ovDup.y) || 0.5) + 0.06);
+      project.overlays.push(ovDup);
+      selectedOverlayUid = ovDup.uid;
+      persistDraft();
+      render();
+      return;
+    }
     if (selected.track === "video") {
       var idx = project.clips.findIndex(function (x) { return x.uid === selected.uid; });
       if (idx < 0) return;
@@ -1107,6 +1193,24 @@
     }
     persistDraft();
     render();
+  }
+
+  function deleteSelectedOverlay() {
+    var ov = getSelectedOverlay();
+    if (!ov) return;
+    pushUndo();
+    project.overlays = project.overlays.filter(function (x) { return x.uid !== ov.uid; });
+    selectedOverlayUid = null;
+    persistDraft();
+    render();
+  }
+
+  function deleteSelectedItem() {
+    if (getSelectedOverlay()) {
+      deleteSelectedOverlay();
+      return;
+    }
+    deleteSelectedClip();
   }
 
   function deleteSelectedClip() {
@@ -1967,6 +2071,8 @@
       x: 0.5,
       y: 0.25,
       scale: 1.0,
+      color: "#ffffff",
+      opacity: 1,
     };
     project.overlays.push(ov);
     selectedOverlayUid = ov.uid;
@@ -1994,6 +2100,7 @@
       x: 0.78,
       y: 0.22,
       scale: 1.0,
+      opacity: 1,
     };
     project.overlays.push(ov);
     selectedOverlayUid = ov.uid;
@@ -2039,6 +2146,414 @@
     }
   }
 
+  // Preview grid snap lines: safe margins (10%, 90%), thirds (33.3%, 66.7%), center (50%).
+  var GRID_SNAP_LINES = [0.1, 1 / 3, 0.5, 2 / 3, 0.9];
+
+  function snapToGrid(value, sizePx) {
+    var threshold = Math.max(0.02, sizePx > 0 ? 8 / sizePx : 0.02);
+    var best = null;
+    GRID_SNAP_LINES.forEach(function (line) {
+      var d = Math.abs(value - line);
+      if (d <= threshold && (best === null || d < Math.abs(value - best))) best = line;
+    });
+    if (best === null) return { value: value, guide: null };
+    return { value: best, guide: best };
+  }
+
+  function safeOverlayColor(color) {
+    return /^#[0-9a-fA-F]{6}$/.test(String(color || "")) ? String(color) : "#ffffff";
+  }
+
+  function overlayOpacity(ov) {
+    var op = Number(ov && ov.opacity);
+    if (!isFinite(op)) return 1;
+    return Math.max(0.05, Math.min(1, op));
+  }
+
+
+  // ===== v1.2.1.3 timeline snapping for overlay blocks =====
+  function timelineSnapTargets() {
+    var targets = [playheadSec, 0];
+    computeTimelineLayout().items.forEach(function (it) {
+      targets.push(it.start);
+      targets.push(it.end);
+    });
+    return targets;
+  }
+
+  // Snap a time to the nearest clip boundary / playhead within ~9px. Alt disables snapping.
+  function snapTimelineTime(t, altKey) {
+    if (altKey) return { t: t, guide: null };
+    var threshold = 9 / Math.max(1, pxPerSec);
+    var best = null;
+    timelineSnapTargets().forEach(function (target) {
+      var d = Math.abs(t - target);
+      if (d <= threshold && (best === null || d < Math.abs(t - best))) best = target;
+    });
+    if (best === null) return { t: t, guide: null };
+    return { t: best, guide: best };
+  }
+
+  function showTimelineSnapGuide(canvas, guide) {
+    var line = canvas.querySelector(".st-timeline-snap-guide");
+    if (!line) {
+      line = document.createElement("div");
+      line.className = "st-timeline-snap-guide";
+      canvas.appendChild(line);
+    }
+    if (guide === null || guide === undefined) {
+      line.hidden = true;
+      return;
+    }
+    line.hidden = false;
+    line.style.left = (guide * pxPerSec).toFixed(1) + "px";
+  }
+
+  function bindOverlayBlockDrag(ob, ov, stS, enS, canvas) {
+    ob.addEventListener("pointerdown", function (ev) {
+      if (ev.target && ev.target.classList && ev.target.classList.contains("st-ov-trim")) return;
+      if (ev.button !== 0) return;
+      ev.stopPropagation();
+      ev.preventDefault();
+      var startX = ev.clientX;
+      var dur = enS - stS;
+      var moved = false;
+      pushUndo();
+      function onMove(me) {
+        var dx = me.clientX - startX;
+        if (Math.abs(dx) > 2) moved = true;
+        if (!moved) return;
+        var rawStart = Math.max(0, stS + dx / pxPerSec);
+        var snapStart = snapTimelineTime(rawStart, me.altKey);
+        var snapEnd = snapTimelineTime(rawStart + dur, me.altKey);
+        var guide = null;
+        var newStart = rawStart;
+        var dStart = snapStart.guide === null ? Infinity : Math.abs(snapStart.t - rawStart);
+        var dEnd = snapEnd.guide === null ? Infinity : Math.abs(snapEnd.t - (rawStart + dur));
+        if (dStart <= dEnd && snapStart.guide !== null) {
+          newStart = snapStart.t;
+          guide = snapStart.guide;
+        } else if (snapEnd.guide !== null) {
+          newStart = Math.max(0, snapEnd.t - dur);
+          guide = snapEnd.guide;
+        }
+        ov.start_sec = Number(newStart.toFixed(2));
+        ov.end_sec = Number((newStart + dur).toFixed(2));
+        ob.style.left = (newStart * pxPerSec).toFixed(1) + "px";
+        showTimelineSnapGuide(canvas, guide);
+      }
+      function onUp() {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        showTimelineSnapGuide(canvas, null);
+        selectedOverlayUid = ov.uid;
+        persistDraft();
+        render();
+        seekTimeline(playheadSec, { play: false });
+        if (!moved) {
+          undoStack.pop(); // click without movement is not an edit
+          var anchor = document.getElementById("stOverlayPopBtn");
+          if (anchor) openOverlayInspectorPopover(anchor, ov.uid, false);
+        }
+      }
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+    });
+    ob.addEventListener("click", function (ev) { ev.stopPropagation(); });
+  }
+
+  function bindOverlayBlockTrim(handle, ob, ov, stS, enS, edge, canvas) {
+    handle.addEventListener("pointerdown", function (ev) {
+      if (ev.button !== 0) return;
+      ev.stopPropagation();
+      ev.preventDefault();
+      var startX = ev.clientX;
+      selectedOverlayUid = ov.uid;
+      pushUndo();
+      function onMove(me) {
+        var dt = (me.clientX - startX) / pxPerSec;
+        var guide = null;
+        if (edge === "left") {
+          var ns = Math.max(0, Math.min(enS - 0.2, stS + dt));
+          var sn = snapTimelineTime(ns, me.altKey);
+          if (sn.guide !== null && sn.t <= enS - 0.2) { ns = sn.t; guide = sn.guide; }
+          ov.start_sec = Number(ns.toFixed(2));
+          ob.style.left = (ns * pxPerSec).toFixed(1) + "px";
+          ob.style.width = Math.max(12, (enS - ns) * pxPerSec).toFixed(1) + "px";
+        } else {
+          var ne = Math.max(stS + 0.2, enS + dt);
+          var se = snapTimelineTime(ne, me.altKey);
+          if (se.guide !== null && se.t >= stS + 0.2) { ne = se.t; guide = se.guide; }
+          ov.end_sec = Number(ne.toFixed(2));
+          ob.style.width = Math.max(12, (ne - stS) * pxPerSec).toFixed(1) + "px";
+        }
+        showTimelineSnapGuide(canvas, guide);
+      }
+      function onUp() {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        showTimelineSnapGuide(canvas, null);
+        persistDraft();
+        render();
+      }
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+    });
+  }
+
+
+  var OVERLAY_COLORS = ["#ffffff", "#fde047", "#fb7185", "#60a5fa", "#4ade80", "#111827"];
+
+  // Editor popover for one overlay: text, position presets, size, color, opacity, timing, delete.
+  function openOverlayInspectorPopover(anchorEl, uid, focusText) {
+    var ov = (project.overlays || []).find(function (o) { return o.uid === uid; });
+    if (!ov || !anchorEl) return;
+    selectedOverlayUid = uid;
+    openAbovePopover(anchorEl, "overlay-inspector", function (pop) {
+      pop.id = "stNlePopover";
+      pop.classList.add("st-ov-inspector");
+      var hdr = document.createElement("div");
+      hdr.className = "st-pop-head";
+      var hTitle = document.createElement("span");
+      hTitle.textContent = ov.kind === "image" ? "이미지 오버레이" : "텍스트 오버레이";
+      var delB = document.createElement("button");
+      delB.type = "button";
+      delB.id = "stOverlayInspectorDelete";
+      delB.className = "st-pop-clear-btn";
+      delB.textContent = "삭제";
+      delB.addEventListener("click", function () {
+        closePopover();
+        deleteSelectedOverlay();
+      });
+      hdr.appendChild(hTitle);
+      hdr.appendChild(delB);
+      pop.appendChild(hdr);
+
+      function refreshLayer() {
+        persistDraft();
+        if (nleRefs.stageFrame && nleRefs.stageFrame.isConnected) renderOverlayStageLayer(nleRefs.stageFrame);
+      }
+
+      if (ov.kind === "text") {
+        var inp = document.createElement("input");
+        inp.type = "text";
+        inp.id = "stOverlayTextInput";
+        inp.className = "st-pop-text";
+        inp.maxLength = 160;
+        inp.placeholder = "영상 위에 표시할 텍스트 입력...";
+        inp.value = ov.text || "";
+        inp.addEventListener("focus", function () {
+          if (inp.value === "텍스트 오버레이") inp.select();
+        });
+        inp.addEventListener("input", function () {
+          ov.text = inp.value;
+          refreshLayer();
+          var laneItem = document.querySelector('#stOverlayTrackLane .st-nle-ov-clip[data-overlay-uid="' + ov.uid + '"]');
+          if (laneItem && laneItem.firstChild) laneItem.firstChild.nodeValue = "T " + (ov.text || "텍스트");
+        });
+        pop.appendChild(inp);
+        if (focusText) {
+          setTimeout(function () {
+            if (inp.isConnected) { inp.focus(); inp.select(); }
+          }, 0);
+        }
+
+        var colorRow = document.createElement("div");
+        colorRow.className = "st-pop-opt-row";
+        var colorLbl = document.createElement("span");
+        colorLbl.className = "st-pop-opt-lbl";
+        colorLbl.textContent = "색";
+        colorRow.appendChild(colorLbl);
+        OVERLAY_COLORS.forEach(function (hex) {
+          var cb = document.createElement("button");
+          cb.type = "button";
+          cb.className = "st-ov-color-chip" + (safeOverlayColor(ov.color).toLowerCase() === hex ? " active" : "");
+          cb.style.background = hex;
+          cb.title = "글자 색 " + hex;
+          cb.setAttribute("aria-label", "글자 색 " + hex);
+          cb.setAttribute("data-color", hex);
+          cb.addEventListener("click", function () {
+            pushUndo();
+            ov.color = hex;
+            colorRow.querySelectorAll(".st-ov-color-chip").forEach(function (x) { x.classList.remove("active"); });
+            cb.classList.add("active");
+            refreshLayer();
+          });
+          colorRow.appendChild(cb);
+        });
+        pop.appendChild(colorRow);
+      }
+
+      pop.appendChild(makeRangeRow("크기", "stOvScaleRange", 0.3, 3.0, 0.05, Number(ov.scale) || 1, function (v) {
+        ov.scale = Number(v.toFixed(2));
+        refreshLayer();
+      }));
+      pop.appendChild(makeRangeRow("투명도", "stOvOpacityRange", 0.1, 1, 0.05, overlayOpacity(ov), function (v) {
+        ov.opacity = Number(v.toFixed(2));
+        refreshLayer();
+      }));
+
+      var posRow = document.createElement("div");
+      posRow.className = "st-pop-opt-row";
+      var posLbl = document.createElement("span");
+      posLbl.className = "st-pop-opt-lbl";
+      posLbl.textContent = "위치";
+      posRow.appendChild(posLbl);
+      [["위", 0.15], ["중앙", 0.5], ["아래", 0.85]].forEach(function (pair) {
+        var b = document.createElement("button");
+        b.type = "button";
+        b.className = "st-pop-chip";
+        b.textContent = pair[0];
+        b.addEventListener("click", function () {
+          pushUndo();
+          ov.x = 0.5;
+          ov.y = pair[1];
+          refreshLayer();
+        });
+        posRow.appendChild(b);
+      });
+      pop.appendChild(posRow);
+
+      var timeRow = document.createElement("div");
+      timeRow.className = "st-pop-opt-row";
+      [["시작", "start_sec", "stOvStartInput"], ["끝", "end_sec", "stOvEndInput"]].forEach(function (spec) {
+        var lbl = document.createElement("span");
+        lbl.className = "st-pop-opt-lbl";
+        lbl.textContent = spec[0];
+        var num = document.createElement("input");
+        num.type = "number";
+        num.step = "0.1";
+        num.min = "0";
+        num.id = spec[2];
+        num.className = "st-ov-time-input";
+        num.value = String(Number(Number(ov[spec[1]] || 0).toFixed(2)));
+        num.addEventListener("change", function () {
+          var v = Math.max(0, Number(num.value) || 0);
+          pushUndo();
+          if (spec[1] === "start_sec") {
+            ov.start_sec = Number(v.toFixed(2));
+            if ((Number(ov.end_sec) || 0) <= ov.start_sec + 0.1) ov.end_sec = Number((ov.start_sec + 0.5).toFixed(2));
+          } else {
+            ov.end_sec = Number(Math.max(v, (Number(ov.start_sec) || 0) + 0.2).toFixed(2));
+          }
+          persistDraft();
+          render();
+        });
+        timeRow.appendChild(lbl);
+        timeRow.appendChild(num);
+      });
+      pop.appendChild(timeRow);
+
+      var hint = document.createElement("div");
+      hint.className = "st-pop-note";
+      hint.textContent = "미리보기에서 드래그하면 이동해요 · 가운데·3분할·여백 선에 자석처럼 붙고, Alt를 누르면 자유롭게 움직여요.";
+      pop.appendChild(hint);
+    });
+  }
+
+  function makeRangeRow(label, id, min, max, step, value, onInput) {
+    var row = document.createElement("div");
+    row.className = "st-pop-opt-row";
+    var lbl = document.createElement("span");
+    lbl.className = "st-pop-opt-lbl";
+    lbl.textContent = label;
+    var range = document.createElement("input");
+    range.type = "range";
+    range.id = id;
+    range.min = String(min);
+    range.max = String(max);
+    range.step = String(step);
+    range.value = String(value);
+    range.addEventListener("input", function () { onInput(Number(range.value)); });
+    row.appendChild(lbl);
+    row.appendChild(range);
+    return row;
+  }
+
+
+  // v1.2.1.3: inspector for whatever is selected on any timeline layer.
+  function buildLayerInspector() {
+    var box = document.createElement("div");
+    box.className = "st-layer-inspector";
+    box.id = "stLayerInspector";
+    var label = document.createElement("span");
+    label.className = "st-layer-inspector-label";
+    label.id = "stLayerInspectorLabel";
+    box.appendChild(label);
+
+    var ov = getSelectedOverlay();
+    var editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.id = "stLayerInspectorEdit";
+    editBtn.className = "st-nle-tb-btn";
+    editBtn.textContent = "편집";
+    var delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.id = "stLayerInspectorDelete";
+    delBtn.className = "st-nle-tb-btn danger";
+    delBtn.textContent = "삭제";
+
+    if (ov) {
+      box.setAttribute("data-selected-kind", ov.kind === "image" ? "image" : "text");
+      label.textContent = ov.kind === "image" ? ("이미지 오버레이 · " + (ov.title || "이미지")) : "텍스트 오버레이";
+      if (ov.kind === "text") {
+        var tin = document.createElement("input");
+        tin.type = "text";
+        tin.id = "stLayerInspectorText";
+        tin.className = "st-pop-text st-layer-inspector-text";
+        tin.value = ov.text || "";
+        tin.maxLength = 160;
+        tin.setAttribute("aria-label", "텍스트 내용");
+        tin.addEventListener("input", function () {
+          ov.text = tin.value;
+          persistDraft();
+          if (nleRefs.stageFrame && nleRefs.stageFrame.isConnected) renderOverlayStageLayer(nleRefs.stageFrame);
+        });
+        box.appendChild(tin);
+      }
+      editBtn.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        openOverlayInspectorPopover(editBtn, ov.uid, ov.kind === "text");
+      });
+    } else if (selected.track === "audio" && getSelectedAudioClip()) {
+      var a = getSelectedAudioClip();
+      box.setAttribute("data-selected-kind", "audio");
+      label.textContent = "오디오 · " + (a.title || "오디오");
+      var vol = document.createElement("input");
+      vol.type = "range";
+      vol.id = "stLayerInspectorVolume";
+      vol.min = "0";
+      vol.max = "1";
+      vol.step = "0.05";
+      vol.value = String(a.volume !== undefined ? a.volume : 0.8);
+      vol.setAttribute("aria-label", "오디오 볼륨");
+      vol.addEventListener("input", function () {
+        a.volume = Number(vol.value);
+        persistDraft();
+      });
+      box.appendChild(vol);
+      editBtn.addEventListener("click", function () {
+        stageMode = "audio";
+        render();
+      });
+    } else {
+      var c = getSelectedVideoClip();
+      box.setAttribute("data-selected-kind", c ? "video" : "none");
+      label.textContent = c ? ("영상 클립 · " + (c.title || "클립")) : "선택된 항목 없음";
+      editBtn.disabled = !c;
+      editBtn.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        var tb = document.getElementById("stTransformPopBtn");
+        if (tb) tb.click();
+      });
+    }
+    delBtn.disabled = !ov && !getSelectedVideoClip() && !getSelectedAudioClip();
+    delBtn.addEventListener("click", function () { deleteSelectedItem(); });
+    box.appendChild(editBtn);
+    box.appendChild(delBtn);
+    return box;
+  }
+
   function renderOverlayStageLayer(frameEl) {
     if (!frameEl) return;
     var existing = frameEl.querySelector(".st-overlay-stage-layer");
@@ -2049,6 +2564,16 @@
     var layer = document.createElement("div");
     layer.className = "st-overlay-stage-layer";
     layer.id = "stOverlayStageLayer";
+
+    // Snap guide lines (shown only while dragging an overlay onto a grid line).
+    var guideV = document.createElement("div");
+    guideV.className = "st-snap-guide vertical";
+    guideV.hidden = true;
+    var guideH = document.createElement("div");
+    guideH.className = "st-snap-guide horizontal";
+    guideH.hidden = true;
+    layer.appendChild(guideV);
+    layer.appendChild(guideH);
 
     ovs.forEach(function (ov) {
       var visible = playheadSec >= (Number(ov.start_sec) || 0) - 0.05 && playheadSec <= (Number(ov.end_sec) || 9999) + 0.05;
@@ -2064,6 +2589,7 @@
         span.className = "st-ov-text-pill";
         span.style.fontSize = Math.round(18 * Math.max(0.3, Math.min(3.5, Number(ov.scale) || 1))) + "px";
         span.textContent = ov.text || "텍스트";
+        span.style.color = safeOverlayColor(ov.color);
         box.appendChild(span);
       } else {
         var img = document.createElement("img");
@@ -2074,6 +2600,7 @@
         img.style.width = Math.round(120 * Math.max(0.25, Math.min(3.0, Number(ov.scale) || 1))) + "px";
         box.appendChild(img);
       }
+      box.style.opacity = String(overlayOpacity(ov));
 
       // Corner drag handle for smooth resizing!
       var rHandle = document.createElement("span");
@@ -2115,6 +2642,7 @@
         ev.stopPropagation();
         ev.preventDefault();
         selectedOverlayUid = ov.uid;
+        box.classList.add("selected");
         var rect = frameEl.getBoundingClientRect();
         var startX = ev.clientX;
         var startY = ev.clientY;
@@ -2123,15 +2651,32 @@
         pushUndo();
         function onMove(me) {
           if (rect.width <= 0 || rect.height <= 0) return;
-          ov.x = Number(Math.max(0.05, Math.min(0.95, origX + (me.clientX - startX) / rect.width)).toFixed(4));
-          ov.y = Number(Math.max(0.05, Math.min(0.95, origY + (me.clientY - startY) / rect.height)).toFixed(4));
+          var rawX = Math.max(0.02, Math.min(0.98, origX + (me.clientX - startX) / rect.width));
+          var rawY = Math.max(0.02, Math.min(0.98, origY + (me.clientY - startY) / rect.height));
+          // Alt = free placement (temporarily disable magnetic grid snap).
+          var sx = me.altKey ? { value: rawX, guide: null } : snapToGrid(rawX, rect.width);
+          var sy = me.altKey ? { value: rawY, guide: null } : snapToGrid(rawY, rect.height);
+          ov.x = Number(sx.value.toFixed(4));
+          ov.y = Number(sy.value.toFixed(4));
           box.style.left = (ov.x * 100).toFixed(2) + "%";
           box.style.top = (ov.y * 100).toFixed(2) + "%";
+          guideV.hidden = sx.guide === null;
+          if (sx.guide !== null) guideV.style.left = (sx.guide * 100).toFixed(2) + "%";
+          guideH.hidden = sy.guide === null;
+          if (sy.guide !== null) guideH.style.top = (sy.guide * 100).toFixed(2) + "%";
         }
-        function onUp() {
+        function onUp(ue) {
           window.removeEventListener("pointermove", onMove);
           window.removeEventListener("pointerup", onUp);
+          guideV.hidden = true;
+          guideH.hidden = true;
           persistDraft();
+          render();
+          var movedPx = ue ? Math.hypot(ue.clientX - startX, ue.clientY - startY) : 0;
+          if (movedPx <= 3) {
+            var anchor = document.getElementById("stOverlayPopBtn");
+            if (anchor) openOverlayInspectorPopover(anchor, ov.uid, false);
+          }
         }
         window.addEventListener("pointermove", onMove);
         window.addEventListener("pointerup", onUp);
@@ -2202,6 +2747,8 @@
           x: Number(Math.max(0, Math.min(1, o.x !== undefined ? Number(o.x) : 0.5)).toFixed(4)),
           y: Number(Math.max(0, Math.min(1, o.y !== undefined ? Number(o.y) : 0.5)).toFixed(4)),
           scale: Number(Math.max(0.15, Math.min(3.5, Number(o.scale) || 1)).toFixed(2)),
+          color: safeOverlayColor(o.color),
+          opacity: Number(overlayOpacity(o).toFixed(2)),
         };
       }),
       audio_clips: project.audioClips.map(function (a) {
@@ -2639,7 +3186,14 @@
       delB.addEventListener("click", function (ev) {
         ev.stopPropagation();
         if (!window.VP_API || !window.VP_API.deleteStudioProject) return;
+        if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
         window.VP_API.deleteStudioProject(p.id).then(function () {
+          if (p.id === activeProjectId) {
+            activeProjectId = null;
+            project = defaultProject();
+            var key = draftStorageKey();
+            if (key) { try { localStorage.removeItem(key); } catch (_e) {} }
+          }
           toast("프로젝트를 삭제했습니다");
           openProjectsListView();
         }).catch(function (err) {
@@ -2700,6 +3254,31 @@
       openProjectsListView();
     });
     tLeft.appendChild(backProjBtn);
+    var delProjBtn = document.createElement("button");
+    delProjBtn.type = "button";
+    delProjBtn.id = "stDeleteProjectBtn";
+    delProjBtn.className = "st-ghost-btn danger";
+    delProjBtn.textContent = "프로젝트 삭제";
+    delProjBtn.title = "지금 열린 프로젝트 삭제";
+    delProjBtn.hidden = !activeProjectId;
+    delProjBtn.addEventListener("click", function () {
+      if (!activeProjectId || !window.VP_API || !window.VP_API.deleteStudioProject) return;
+      var pid = activeProjectId;
+      if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+      window.VP_API.deleteStudioProject(pid).then(function () {
+        if (activeProjectId === pid) {
+          activeProjectId = null;
+          project = defaultProject();
+          var key = draftStorageKey();
+          if (key) { try { localStorage.removeItem(key); } catch (_e) {} }
+        }
+        toast("프로젝트를 삭제했습니다");
+        openProjectsListView();
+      }).catch(function (err) {
+        toast((err && err.message) || "삭제 실패", true);
+      });
+    });
+    tLeft.appendChild(delProjBtn);
     var titleIn = document.createElement("input");
     titleIn.type = "text";
     titleIn.className = "st-title-input";
@@ -2927,9 +3506,9 @@
     hOv.className = "st-nle-h-row overlay";
     hOv.textContent = "오버레이";
     headers.appendChild(hCorner);
-    headers.appendChild(hOv);
     headers.appendChild(hVid);
     headers.appendChild(hAud);
+    headers.appendChild(hOv);
     body.appendChild(headers);
 
     // Horizontally scrollable tracks area
@@ -3089,7 +3668,7 @@
 
       block.addEventListener("click", function (ev) {
         ev.stopPropagation();
-        selected = { track: "video", uid: c.uid };
+        selectClipItem("video", c.uid);
         if (playheadSec < it.start || playheadSec > it.end) {
           playheadSec = it.start;
         }
@@ -3140,8 +3719,10 @@
         var nextClip = lay.items[i + 1].clip;
         var seam = document.createElement("button");
         seam.type = "button";
-        seam.className = "st-nle-seam" + (nextClip.transition && nextClip.transition !== "cut" ? " active" : "");
-        seam.style.left = (it.end * pxPerSec - 9).toFixed(1) + "px";
+        var seamFx = !!(c.transition && c.transition !== "cut");
+        seam.className = "st-nle-seam" + (seamFx ? " active" : "");
+        seam.style.left = (it.end * pxPerSec).toFixed(1) + "px";
+        seam.setAttribute("aria-label", "전환 효과 선택");
         seam.title = "전환 효과 선택";
         seam.textContent = "◐";
         seam.addEventListener("click", function (ev) {
@@ -3151,7 +3732,8 @@
         vLane.appendChild(seam);
       }
     });
-    // v1.2.1 Overlay Track Lane (Text & Image overlays)
+    // v1.2.1 Overlay Track Lane (Text & Image overlays). v1.2.1.3: blocks can be dragged
+    // and trimmed, and their edges snap to every video clip boundary and the playhead.
     var ovLane = document.createElement("div");
     ovLane.className = "st-nle-lane overlay";
     ovLane.id = "stOverlayTrackLane";
@@ -3164,12 +3746,14 @@
       ob.style.left = (stS * pxPerSec).toFixed(1) + "px";
       ob.style.width = Math.max(42, (enS - stS) * pxPerSec).toFixed(1) + "px";
       ob.textContent = (ov.kind === "image" ? "🖼 " : "T ") + (ov.kind === "image" ? (ov.title || "이미지") : (ov.text || "텍스트"));
-      ob.addEventListener("click", function (ev) {
-        ev.stopPropagation();
-        selectedOverlayUid = ov.uid;
-        playheadSec = stS;
-        render();
-        seekTimeline(playheadSec, { play: false });
+      bindOverlayBlockDrag(ob, ov, stS, enS, canvas);
+      ["left", "right"].forEach(function (edge) {
+        var h = document.createElement("span");
+        h.className = "st-ov-trim " + edge;
+        h.setAttribute("data-ov-trim", edge);
+        h.title = edge === "left" ? "드래그해 시작 시간 조절" : "드래그해 끝 시간 조절";
+        bindOverlayBlockTrim(h, ob, ov, stS, enS, edge, canvas);
+        ob.appendChild(h);
       });
       ovLane.appendChild(ob);
     });
@@ -3181,7 +3765,7 @@
       ovEmpty.addEventListener("click", function () { addTextOverlay("텍스트 오버레이"); });
       ovLane.appendChild(ovEmpty);
     }
-    canvas.appendChild(ovLane);
+    pendingOverlayLane = ovLane;
 
     canvas.appendChild(vLane);
 
@@ -3201,7 +3785,7 @@
       ab.textContent = "♪ " + (a.title || "오디오") + " (" + ad.toFixed(1) + "s)";
       ab.addEventListener("click", function (ev) {
         ev.stopPropagation();
-        selected = { track: "audio", uid: a.uid };
+        selectClipItem("audio", a.uid);
         render();
       });
       aLane.appendChild(ab);
@@ -3216,11 +3800,15 @@
       aLane.appendChild(aEmpty);
     }
     canvas.appendChild(aLane);
+    if (pendingOverlayLane) canvas.appendChild(pendingOverlayLane);
+    pendingOverlayLane = null;
 
     scroll.appendChild(canvas);
     body.appendChild(scroll);
     nle.appendChild(body);
     shell.appendChild(nle);
+
+    shell.appendChild(buildLayerInspector());
 
     // 4. Sleek Bottom Icon Toolbar with floating macOS/iOS 2026 popovers opening ABOVE each button
     var bar = document.createElement("div");
@@ -3368,116 +3956,22 @@
     });
     left.appendChild(muteBtn);
 
-    // Overlay Text popover (T 텍스트: text input, 위/중앙/아래, 소/중/대, 지우기, live preview)
+    // v1.2.1.3 "T 텍스트": adds a real text overlay on the overlay layer (preview + overlay
+    // track), selects it, and opens its editor so the text can be typed and dragged right away.
     var subBtn = document.createElement("button");
     subBtn.type = "button";
     subBtn.id = "stSubPopBtn";
-    subBtn.className = "st-nle-tb-btn" + (selClip && selClip.subtitle && selClip.subtitle.text ? " active" : "");
+    subBtn.className = "st-nle-tb-btn" + ((project.overlays || []).some(function (o) { return o.kind === "text"; }) ? " active" : "");
     subBtn.textContent = "T 텍스트";
-    subBtn.title = "오버레이 텍스트 추가";
-    subBtn.disabled = !selClip;
+    subBtn.title = "텍스트 오버레이 추가";
+    subBtn.disabled = !project.clips.length;
     subBtn.addEventListener("click", function (ev) {
       ev.stopPropagation();
-      if (!selClip) return;
-      openAbovePopover(subBtn, "subtitle", function (pop) {
-        pop.id = "stNlePopover";
-        var curSub = selClip.subtitle || { text: "", position: "bottom", size: "medium" };
-        var posVal = curSub.position || "bottom";
-        var sizeVal = curSub.size || "medium";
-
-        var hdr = document.createElement("div");
-        hdr.className = "st-pop-head";
-        var hTitle = document.createElement("span");
-        hTitle.textContent = "오버레이 텍스트";
-        var clrBtn = document.createElement("button");
-        clrBtn.type = "button";
-        clrBtn.id = "stOverlayTextClearBtn";
-        clrBtn.className = "st-pop-clear-btn";
-        clrBtn.textContent = "지우기";
-        clrBtn.addEventListener("click", function () {
-          pushUndo();
-          selClip.subtitle = null;
-          inp.value = "";
-          subBtn.classList.remove("active");
-          persistDraft();
-          schedulePrerenderSelected();
-          applySubtitleLive(selClip);
-        });
-        hdr.appendChild(hTitle);
-        hdr.appendChild(clrBtn);
-        pop.appendChild(hdr);
-
-        var inp = document.createElement("input");
-        inp.type = "text";
-        inp.id = "stOverlayTextInput";
-        inp.className = "st-pop-text";
-        inp.placeholder = "영상 위에 표시할 텍스트 입력...";
-        inp.value = curSub.text || "";
-
-        function applyOverlay() {
-          var t = inp.value;
-          if (!t.trim()) {
-            selClip.subtitle = null;
-            subBtn.classList.remove("active");
-          } else {
-            selClip.subtitle = { text: t, position: posVal, size: sizeVal };
-            subBtn.classList.add("active");
-          }
-          persistDraft();
-          schedulePrerenderSelected();
-          applySubtitleLive(selClip);
-        }
-        inp.addEventListener("input", applyOverlay);
-        pop.appendChild(inp);
-
-        var posRow = document.createElement("div");
-        posRow.className = "st-pop-opt-row";
-        var posLbl = document.createElement("span");
-        posLbl.className = "st-pop-opt-lbl";
-        posLbl.textContent = "위치";
-        var posPills = document.createElement("div");
-        posPills.className = "st-pop-presets";
-        [["top", "위"], ["center", "중앙"], ["bottom", "아래"]].forEach(function (pair) {
-          var b = document.createElement("button");
-          b.type = "button";
-          b.className = "st-pop-chip" + (posVal === pair[0] ? " active" : "");
-          b.textContent = pair[1];
-          b.addEventListener("click", function () {
-            posVal = pair[0];
-            posPills.querySelectorAll(".st-pop-chip").forEach(function (x) { x.classList.remove("active"); });
-            b.classList.add("active");
-            applyOverlay();
-          });
-          posPills.appendChild(b);
-        });
-        posRow.appendChild(posLbl);
-        posRow.appendChild(posPills);
-        pop.appendChild(posRow);
-
-        var sizeRow = document.createElement("div");
-        sizeRow.className = "st-pop-opt-row";
-        var sizeLbl = document.createElement("span");
-        sizeLbl.className = "st-pop-opt-lbl";
-        sizeLbl.textContent = "크기";
-        var sizePills = document.createElement("div");
-        sizePills.className = "st-pop-presets";
-        [["small", "소"], ["medium", "중"], ["large", "대"]].forEach(function (pair) {
-          var b = document.createElement("button");
-          b.type = "button";
-          b.className = "st-pop-chip" + (sizeVal === pair[0] ? " active" : "");
-          b.textContent = pair[1];
-          b.addEventListener("click", function () {
-            sizeVal = pair[0];
-            sizePills.querySelectorAll(".st-pop-chip").forEach(function (x) { x.classList.remove("active"); });
-            b.classList.add("active");
-            applyOverlay();
-          });
-          sizePills.appendChild(b);
-        });
-        sizeRow.appendChild(sizeLbl);
-        sizeRow.appendChild(sizePills);
-        pop.appendChild(sizeRow);
-      });
+      if (!project.clips.length) return;
+      closePopover();
+      var ov = addTextOverlay("텍스트 오버레이");
+      var anchor = document.getElementById("stSubPopBtn") || subBtn;
+      openOverlayInspectorPopover(anchor, ov.uid, true);
     });
     left.appendChild(subBtn);
 
@@ -3753,8 +4247,8 @@
     delBtn.className = "st-nle-tb-btn danger";
     delBtn.title = "선택 클립 삭제 (Delete)";
     delBtn.textContent = "삭제";
-    delBtn.disabled = !selClip && !getSelectedAudioClip();
-    delBtn.addEventListener("click", function () { closePopover(); deleteSelectedClip(); });
+    delBtn.disabled = !selClip && !getSelectedAudioClip() && !getSelectedOverlay();
+    delBtn.addEventListener("click", function () { closePopover(); deleteSelectedItem(); });
     left.appendChild(delBtn);
     bar.appendChild(left);
 
@@ -3981,7 +4475,7 @@
       schedulePrerenderSelected();
     } else if (ev.key === "Delete" || ev.key === "Backspace") {
       ev.preventDefault();
-      deleteSelectedClip();
+      deleteSelectedItem();
     } else if (ev.key === "ArrowLeft") {
       ev.preventDefault();
       seekTimeline(Math.max(0, playheadSec - (ev.shiftKey ? 5 : 1)), { play: false });

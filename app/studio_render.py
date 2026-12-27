@@ -253,6 +253,16 @@ def render_subtitle_png(
     return out_path
 
 
+def _parse_hex_color(color: str) -> tuple[int, int, int]:
+    raw = str(color or "").strip()
+    if len(raw) == 7 and raw[0] == "#":
+        try:
+            return (int(raw[1:3], 16), int(raw[3:5], 16), int(raw[5:7], 16))
+        except ValueError:
+            pass
+    return (255, 255, 255)
+
+
 def render_text_overlay_png(
     *,
     text: str,
@@ -262,6 +272,8 @@ def render_text_overlay_png(
     y: float,
     scale: float,
     out_path: Path,
+    color: str = "#ffffff",
+    opacity: float = 1.0,
 ) -> Path:
     """Render a freely positioned & scaled text overlay onto a transparent RGBA canvas."""
     clean = " ".join((text or "").splitlines()).strip()[:160]
@@ -317,8 +329,14 @@ def render_text_overlay_png(
     )
     text_x = pill_x + (pill_w - tw) // 2 - bbox[0]
     text_y = pill_y + (pill_h - th) // 2 - bbox[1]
+    rgb = _parse_hex_color(color)
     draw.text((text_x, text_y + 2), clean, font=font, fill=(0, 0, 0, 150))
-    draw.text((text_x, text_y), clean, font=font, fill=(255, 255, 255, 255))
+    draw.text((text_x, text_y), clean, font=font, fill=rgb + (255,))
+
+    op = max(0.05, min(1.0, float(opacity if opacity is not None else 1.0)))
+    if op < 0.999:
+        alpha = img.getchannel("A").point(lambda a: int(round(a * op)))
+        img.putalpha(alpha)
 
     img.save(out_path, format="PNG")
     return out_path
@@ -1197,6 +1215,8 @@ def render_studio_project(
                 y=oy,
                 scale=oscale,
                 out_path=ov_png,
+                color=str(ov.get("color") or "#ffffff"),
+                opacity=float(ov.get("opacity") if ov.get("opacity") is not None else 1.0),
             )
             inputs.extend(["-i", str(ov_png)])
             overlay_entries.append({
@@ -1222,6 +1242,7 @@ def render_studio_project(
                 "x": ox,
                 "y": oy,
                 "scale": oscale,
+                "opacity": max(0.05, min(1.0, float(ov.get("opacity") if ov.get("opacity") is not None else 1.0))),
             })
             input_idx += 1
 
@@ -1363,7 +1384,9 @@ def render_studio_project(
             target_w = _even(max(32, min(W, int(round(W * 0.28 * float(oe["scale"]))))))
             ox_px = int(round(float(oe["x"]) * W))
             oy_px = int(round(float(oe["y"]) * H))
-            graph.append(f"[{oi}:v]scale={target_w}:-2:force_original_aspect_ratio=decrease,format=rgba[ovimg_{ov_k}]")
+            img_op = max(0.05, min(1.0, float(oe.get("opacity", 1.0))))
+            op_filter = f",colorchannelmixer=aa={img_op:.3f}" if img_op < 0.999 else ""
+            graph.append(f"[{oi}:v]scale={target_w}:-2:force_original_aspect_ratio=decrease,format=rgba{op_filter}[ovimg_{ov_k}]")
             graph.append(
                 f"{cur_v}[ovimg_{ov_k}]overlay=x='{ox_px}-w/2':y='{oy_px}-h/2':format=auto:eof_action=repeat:"
                 f"enable='between(t,{st_s:.3f},{en_s:.3f})',fps={fps},format=yuv420p,settb=AVTB{nv}"

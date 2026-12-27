@@ -1524,9 +1524,33 @@
         });
         card.appendChild(del);
         card.addEventListener("click", function () {
-          openPhoto(currentFrames.map(function (f) {
-            return { url: f.url || f.image_url, title: currentMedia.title, at_sec: f.at_sec, id: f.id, media_id: currentMedia.id };
-          }), idx);
+          // v1.2.1.3: open frames as Library photos (promoting legacy frames) so Edit is available.
+          var framesSnapshot = currentFrames.slice();
+          var openLegacy = function () {
+            openPhoto(framesSnapshot.map(function (f) {
+              return { url: f.url || f.image_url, title: currentMedia.title, at_sec: f.at_sec, id: f.id, media_id: currentMedia.id };
+            }), idx);
+          };
+          var openLinked = function (libId) {
+            window.VP_API.getMedia(libId).then(function (m) {
+              if (m && !m.deleted_at) openVaultPhoto(m);
+              else openLegacy();
+            }).catch(openLegacy);
+          };
+          if (fr.library_media_id) {
+            openLinked(fr.library_media_id);
+          } else if (fr.id && window.VP_API.promoteFrame) {
+            window.VP_API.promoteFrame(fr.id).then(function (res) {
+              if (res && res.library_media_id) {
+                fr.library_media_id = res.library_media_id;
+                openLinked(res.library_media_id);
+              } else {
+                openLegacy();
+              }
+            }).catch(openLegacy);
+          } else {
+            openLegacy();
+          }
         });
         framesList.appendChild(card);
       });

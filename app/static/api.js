@@ -341,6 +341,9 @@
     listAllFrames: function () {
       return request("/api/frames");
     },
+    promoteFrame: function (frameId) {
+      return request("/api/videos/frames/" + encodeURIComponent(frameId) + "/promote", { method: "POST", body: {} });
+    },
     extractFrame: function (mediaId, atSec) {
       return request("/api/videos/" + encodeURIComponent(mediaId) + "/frames/extract", {
         method: "POST",

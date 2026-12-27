@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import math
 import shutil
+import tempfile
 import subprocess
 import uuid
 from pathlib import Path
@@ -632,6 +633,131 @@ def delete_frame(
         pass
     response.headers.update(NO_STORE_HEADERS)
     return {"ok": True, "id": frame_id}
+
+
+
+@router.post("/api/videos/frames/{frame_id}/promote")
+@router.post("/api/v1/frames/{frame_id}/promote")
+def promote_frame_to_library(
+    frame_id: str,
+    request: Request,
+    response: Response,
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict[str, Any]:
+    """Turn a legacy captured frame (no live Library photo) into an editable Library photo.
+
+    Idempotent: if the frame is already linked to a live Library photo, that photo is
+    returned and nothing is written. Owner-scoped (other users get 404). The new photo
+    gets its own encrypted copy, and quota check + INSERTs run under the per-user lock
+    with BEGIN IMMEDIATE.
+    """
+    settings = request.app.state.settings
+    master_key: bytes = request.app.state.master_key
+    with db_conn(settings.db_path) as con:
+        row = con.execute(
+            "SELECT vf.*, m.title AS media_title, "
+            "(lm.id IS NOT NULL AND lm.deleted_at IS NULL) AS library_alive "
+            "FROM video_frames vf JOIN media_items m ON m.id = vf.media_id "
+            "LEFT JOIN media_items lm ON lm.id = vf.library_media_id AND lm.owner_id = vf.owner_id "
+            "WHERE vf.id = ? AND vf.owner_id = ? AND m.owner_id = ?",
+            (frame_id, user.id, user.id),
+        ).fetchone()
+        linked = _linked_library_id(row) if row is not None else None
+        if linked:
+            lib_row = con.execute(
+                "SELECT m.*, NULL AS position_sec, NULL AS progress_updated_at FROM media_items m WHERE m.id = ?",
+                (linked,),
+            ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="프레임을 찾을 수 없습니다.")
+    response.headers.update(NO_STORE_HEADERS)
+    if linked:
+        return {"library_media_id": linked, "media_item": _serialize_media(lib_row, [], []), "promoted": False}
+
+    aid = str(row["asset_id"])
+    try:
+        png_bytes = decrypt_all(asset_path(settings.vault_dir, aid), master_key, user.id, aid)
+    except VaultCryptoError as exc:
+        raise HTTPException(status_code=404, detail="암호화된 프레임 파일을 열 수 없습니다.") from exc
+
+    written: list[Path] = []
+    library_media_id = uuid.uuid4().hex
+    tmpdir = make_private_tempdir(settings, "vp-frame-promote-")
+    try:
+        png_tmp = Path(tmpdir) / "frame.png"
+        png_tmp.write_bytes(png_bytes)
+        w, h = _png_dimensions(png_tmp)
+        lib_asset_id = f"vid_{uuid.uuid4().hex}"
+        lib_dst = asset_path(settings.vault_dir, lib_asset_id)
+        written.append(lib_dst)
+        encrypt_file(png_tmp, lib_dst, master_key, user.id, lib_asset_id)
+        lib_size = len(png_bytes)
+        lib_thumb_id = ""
+        thumb_tmp = _make_library_thumb(png_tmp, Path(tmpdir))
+        if thumb_tmp is not None:
+            lib_thumb_id = f"thb_{uuid.uuid4().hex}"
+            thumb_dst = asset_path(settings.vault_dir, lib_thumb_id)
+            written.append(thumb_dst)
+            encrypt_file(thumb_tmp, thumb_dst, master_key, user.id, lib_thumb_id)
+            lib_size += thumb_tmp.stat().st_size
+    except HTTPException:
+        _unlink_all(written)
+        raise
+    except Exception as exc:
+        _unlink_all(written)
+        raise HTTPException(status_code=500, detail="프레임을 보관함 사진으로 저장하지 못했습니다.") from exc
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+    at_sec = float(row["at_sec"] or 0.0)
+    stamp = _format_mmss(at_sec)
+    title = f"{str(row['media_title'] or '영상')} · {stamp}"
+    now = utc_now_iso()
+    try:
+        with serialized_quota_write(settings.db_path, user.id, lib_size) as con:
+            current = con.execute(
+                "SELECT vf.library_media_id, (lm.id IS NOT NULL AND lm.deleted_at IS NULL) AS library_alive "
+                "FROM video_frames vf LEFT JOIN media_items lm "
+                "ON lm.id = vf.library_media_id AND lm.owner_id = vf.owner_id "
+                "WHERE vf.id = ? AND vf.owner_id = ?",
+                (frame_id, user.id),
+            ).fetchone()
+            if current is None:
+                raise HTTPException(status_code=404, detail="프레임을 찾을 수 없습니다.")
+            existing = _linked_library_id(current)
+            if existing:
+                # Lost a concurrent promote race: reuse the winner's photo.
+                _unlink_all(written)
+                library_media_id = existing
+            else:
+                con.execute(
+                    "INSERT INTO media_items "
+                    "(id, owner_id, title, channel, description, duration_sec, width, height, "
+                    " fps, codec, mime_type, plain_size, video_asset_id, thumb_asset_id, "
+                    " preview_asset_id, source_name, source_sha256, parent_media_id, deleted_at, "
+                    " favorite, created_at, ingested_at, preview_summary) "
+                    "VALUES (?, ?, ?, '프레임 캡처', '', 0.0, ?, ?, 0.0, 'png', 'image/png', ?, ?, ?, '', ?, NULL, NULL, NULL, 0, ?, ?, 0)",
+                    (
+                        library_media_id, user.id, title, w, h, len(png_bytes), lib_asset_id, lib_thumb_id,
+                        f"frame-{str(row['media_id'])[:8]}-{stamp.replace(':', '-')}.png", now, now,
+                    ),
+                )
+                con.execute(
+                    "UPDATE video_frames SET library_media_id = ? WHERE id = ? AND owner_id = ?",
+                    (library_media_id, frame_id, user.id),
+                )
+            lib_row = con.execute(
+                "SELECT m.*, NULL AS position_sec, NULL AS progress_updated_at FROM media_items m WHERE m.id = ?",
+                (library_media_id,),
+            ).fetchone()
+    except BaseException:
+        _unlink_all(written)
+        raise
+    return {
+        "library_media_id": library_media_id,
+        "media_item": _serialize_media(lib_row, [], []),
+        "promoted": not existing,
+    }
 
 
 @router.get("/api/frames")

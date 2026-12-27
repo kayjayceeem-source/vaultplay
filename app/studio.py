@@ -108,6 +108,8 @@ class StudioOverlay(BaseModel):
     x: float = Field(default=0.5, ge=0.0, le=1.0, allow_inf_nan=False)
     y: float = Field(default=0.5, ge=0.0, le=1.0, allow_inf_nan=False)
     scale: float = Field(default=1.0, ge=0.15, le=3.5, allow_inf_nan=False)
+    color: str = Field(default="#ffffff", pattern=r"^#[0-9a-fA-F]{6}$")
+    opacity: float = Field(default=1.0, ge=0.05, le=1.0, allow_inf_nan=False)
 
     @model_validator(mode="after")
     def _check_overlay(self) -> "StudioOverlay":
@@ -868,6 +870,8 @@ class StudioWorker:
                     "x": ov.x,
                     "y": ov.y,
                     "scale": ov.scale,
+                    "color": ov.color,
+                    "opacity": ov.opacity,
                 }
                 if ov.kind == "image" and ov.media_id and ov.media_id in decrypted:
                     item["path"] = str(decrypted[ov.media_id])

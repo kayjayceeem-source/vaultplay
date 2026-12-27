@@ -1615,7 +1615,22 @@
       }), idx);
     };
     if (!fr.library_media_id) {
-      legacy();
+      // v1.2.1.3: legacy frames (captured before v1.2.1.2) are promoted to a Library
+      // photo on open, so they get the same photo viewer with the Edit button.
+      if (fr.id && window.VP_API.promoteFrame) {
+        window.VP_API.promoteFrame(fr.id).then(function (res) {
+          var item = res && res.media_item;
+          if (item && quickLook.openVaultPhoto) {
+            fr.library_media_id = res.library_media_id;
+            quickLook.openVaultPhoto(item);
+            markMediaCacheDirty();
+          } else {
+            legacy();
+          }
+        }).catch(legacy);
+      } else {
+        legacy();
+      }
       return;
     }
     window.VP_API.getMedia(fr.library_media_id).then(function (m) {

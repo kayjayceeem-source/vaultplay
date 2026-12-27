@@ -354,11 +354,19 @@ def delete_project(db_path: Path, user_id: int, project_id: str) -> Optional[dic
         if row is None:
             return None
         con.execute("DELETE FROM studio_projects WHERE id = ? AND user_id = ?", (project_id, user_id))
-        active = _ensure_active(con, user_id)
-        if active is None:
+        remaining = con.execute(
+            "SELECT COUNT(*) FROM studio_projects WHERE user_id = ?", (user_id,)
+        ).fetchone()[0]
+        if int(remaining) == 0:
+            # v1.2.1.3: the legacy studio_drafts mirror still holds this project's state.
+            # Drop it BEFORE _ensure_active(), otherwise _migrate_legacy_draft() would
+            # resurrect the deleted project as a brand-new row.
             con.execute("DELETE FROM studio_drafts WHERE owner_id = ?", (user_id,))
+            active = None
         else:
-            _mirror_legacy(con, user_id, str(active["state_json"]), str(active["updated_at"]))
+            active = _ensure_active(con, user_id)
+            if active is not None:
+                _mirror_legacy(con, user_id, str(active["state_json"]), str(active["updated_at"]))
     return _summary(active) if active is not None else {}
 
 
