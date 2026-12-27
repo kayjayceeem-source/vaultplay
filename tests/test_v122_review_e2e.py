@@ -77,10 +77,28 @@ def _draw_blur_over_marker(page, box) -> None:
     page.click("#photoToolBlur")
     page.wait_for_selector("#photoBlurPopup:not([hidden])", timeout=5000)
     page.click('#photoBlurPopup [data-blur-mode="rect"]')
-    page.mouse.move(sx0, sy0)
-    page.mouse.down()
-    page.mouse.move(sx1, sy1, steps=8)
-    page.mouse.up()
+    on_canvas = page.evaluate(
+        """([pts]) => pts.every(([x, y]) => { const e = document.elementFromPoint(x, y); return !!e && e.id === 'photoBlurCanvas'; })""",
+        [[[sx0, sy0], [sx1, sy1]]],
+    )
+    if on_canvas:
+        page.mouse.move(sx0, sy0)
+        page.mouse.down()
+        page.mouse.move(sx1, sy1, steps=8)
+        page.mouse.up()
+    else:
+        # After the B1 order fix the marker can sit where a screen-AABB corner is
+        # off the photo; dispatch the same pointer gesture directly on the canvas.
+        page.evaluate(
+            """([x0, y0, x1, y1]) => {
+              const c = document.getElementById('photoBlurCanvas');
+              const mk = (type, x, y) => new PointerEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, pointerId: 1, isPrimary: true, button: 0, buttons: type === 'pointerup' ? 0 : 1 });
+              c.dispatchEvent(mk('pointerdown', x0, y0));
+              for (let i = 1; i <= 8; i++) c.dispatchEvent(mk('pointermove', x0 + (x1 - x0) * i / 8, y0 + (y1 - y0) * i / 8));
+              c.dispatchEvent(mk('pointerup', x1, y1));
+            }""",
+            [sx0, sy0, sx1, sy1],
+        )
     assert page.locator("#photoBlurRectsLayer .photo-blur-rect").count() == 1
 
 

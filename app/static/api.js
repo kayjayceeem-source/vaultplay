@@ -75,11 +75,13 @@
   async function downloadZip(payload) {
     const headers = { "Content-Type": "application/json" };
     if (csrfToken) headers["X-CSRF-Token"] = csrfToken;
+    // Accept either { media_ids: [...] } or a raw id array (bulk bar used to pass the array -> 422).
+    const body = Array.isArray(payload) ? { media_ids: payload } : (payload || {});
     const resp = await fetch("/api/v1/export/zip", {
       method: "POST",
       credentials: "same-origin",
       headers: headers,
-      body: JSON.stringify(payload || {}),
+      body: JSON.stringify(body),
     });
     if (resp.status === 401 && typeof onUnauthorized === "function") {
       csrfToken = "";

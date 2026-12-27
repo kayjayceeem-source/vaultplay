@@ -89,7 +89,7 @@
       projectPoint3d(w, h, cx, cy, focal, st, hz, vt),
       projectPoint3d(0, h, cx, cy, focal, st, hz, vt),
     ];
-    var lo = 0.05, hi = 1.0;
+    var lo = 0.0, hi = 1.0;
     for (var it = 0; it < 24; it++) {
       var mid = 0.5 * (lo + hi);
       var hw = 0.5 * w * mid, hh = 0.5 * h * mid;
@@ -99,7 +99,8 @@
         && pointInQuad(cx - hw, cy + hh, quad, cx, cy);
       if (ok) lo = mid; else hi = mid;
     }
-    return Math.max(0.05, lo * 0.996);
+    // Same floor as server compute_inscribed_scale (thin images must not be floored).
+    return Math.max(1e-6, lo * 0.996);
   }
 
   function fmtDeg(val) {

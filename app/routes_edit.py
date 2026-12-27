@@ -296,7 +296,10 @@ class BlurRectPayload(BaseModel):
                     if any(isinstance(c, bool) for c in pt):
                         raise ValueError("블러 좌표에는 불리언을 사용할 수 없습니다.")
                     for c in pt:
-                        if isinstance(c, (int, float)) and not (-0.1 <= float(c) <= 1.1):
+                        # Info: require real JSON numbers (reject "5", null, nested lists).
+                        if not isinstance(c, (int, float)):
+                            raise ValueError("블러 사각형 꼭짓점은 숫자여야 합니다.")
+                        if not (-0.1 <= float(c) <= 1.1):
                             raise ValueError("블러 사각형 꼭짓점이 범위를 벗어났습니다.")
         return v
 

@@ -835,7 +835,7 @@
   if (bulkDownloadBtn) bulkDownloadBtn.addEventListener("click", function () {
     var ids = Array.from(state.selectedIds);
     if (!ids.length) return;
-    window.VP_API.downloadZip(ids).catch(function (err) { showToast(err.message || "다운로드 실패", true); });
+    window.VP_API.downloadZip({ media_ids: ids }).catch(function (err) { showToast(err.message || "다운로드 실패", true); });
   });
   if (bulkTrashBtn) bulkTrashBtn.addEventListener("click", function () {
     var ids = Array.from(state.selectedIds);
@@ -2116,11 +2116,27 @@
     });
   }
 
-  // Coalesce refreshes when many uploads finish close together (debounced partial grid refresh).
+  // Live per-file grid refresh (Immich-style): every finished upload schedules a
+  // partial grid refresh. Throttled (not debounced) to one refresh per
+  // UPLOAD_REFRESH_MS, so a burst of tiny files neither stampedes /api/media nor
+  // postpones the refresh until the whole batch is done.
+  var UPLOAD_REFRESH_MS = 150;
   var uploadRefreshTimer = 0;
+  var uploadRefreshTrailing = false;
   function scheduleUploadRefresh() {
-    clearTimeout(uploadRefreshTimer);
-    uploadRefreshTimer = setTimeout(refreshAfterUploads, 180);
+    if (uploadRefreshTimer) {
+      uploadRefreshTrailing = true;
+      return;
+    }
+    runUploadRefresh();
+  }
+  function runUploadRefresh() {
+    uploadRefreshTrailing = false;
+    refreshAfterUploads();
+    uploadRefreshTimer = setTimeout(function () {
+      uploadRefreshTimer = 0;
+      if (uploadRefreshTrailing) runUploadRefresh();
+    }, UPLOAD_REFRESH_MS);
   }
 
   function refreshGridPartial() {

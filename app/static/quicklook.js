@@ -853,16 +853,23 @@
       var parts = [];
       var t = photoEditState.tilt || {};
       var hasTilt = Math.abs(Number(t.straighten) || 0) > 0.01 || Math.abs(Number(t.horizontal) || 0) > 0.01 || Math.abs(Number(t.vertical) || 0) > 0.01;
+      // CSS applies transform functions right-to-left, so the list is written in
+      // reverse of the server order (app/photo_edit.py: rotate -> flip -> tilt).
+      // Written order: perspective, tilt, flip(scale), rotate.
       if (hasTilt) {
-        parts.push("perspective(1100px)");
-        if (Math.abs(Number(t.vertical) || 0) > 0.01) parts.push("rotateX(" + (-Number(t.vertical)).toFixed(2) + "deg)");
+        // B2: same focal length as app/photo_transforms.py (1.65 * max edge), in
+        // the displayed image's own layout pixels (pre-transform box).
+        var lw = photoImg.offsetWidth || photoImg.clientWidth || 1;
+        var lh = photoImg.offsetHeight || photoImg.clientHeight || 1;
+        parts.push("perspective(" + (1.65 * Math.max(lw, lh)).toFixed(2) + "px)");
+        if (Math.abs(Number(t.vertical) || 0) > 0.01) parts.push("rotateX(" + Number(t.vertical).toFixed(2) + "deg)");
         if (Math.abs(Number(t.horizontal) || 0) > 0.01) parts.push("rotateY(" + Number(t.horizontal).toFixed(2) + "deg)");
         if (Math.abs(Number(t.straighten) || 0) > 0.01) parts.push("rotateZ(" + Number(t.straighten).toFixed(2) + "deg)");
       }
-      if (photoEditState.rotate % 360) parts.push("rotate(" + (photoEditState.rotate % 360) + "deg)");
       if (photoEditState.flipH || photoEditState.flipV) {
         parts.push("scale(" + (photoEditState.flipH ? -1 : 1) + ", " + (photoEditState.flipV ? -1 : 1) + ")");
       }
+      if (photoEditState.rotate % 360) parts.push("rotate(" + (photoEditState.rotate % 360) + "deg)");
       return parts.join(" ");
     }
 
