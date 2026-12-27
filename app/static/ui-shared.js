@@ -195,6 +195,75 @@
     return wrap;
   }
 
+  /**
+   * Anchor a floating panel (macOS popover) to a trigger.
+   * anchor: Element or DOMRect-like {left,right,top,bottom}. Falls back to upper-center of the viewport.
+   * opts: width, maxHeight, prefer ("below"|"above"), align ("left"|"center"|"right"), gap.
+   * Flips to the side with more room when the preferred side cannot fit the panel.
+   * Returns the chosen placement ("below"|"above").
+   */
+  function anchorFloating(panelEl, anchor, opts) {
+    if (!panelEl) return null;
+    opts = opts || {};
+    var gap = opts.gap == null ? 8 : opts.gap;
+    var margin = 12;
+    var vw = Math.min(window.innerWidth, document.documentElement.clientWidth || window.innerWidth);
+    var vh = Math.min(window.innerHeight, document.documentElement.clientHeight || window.innerHeight);
+    var vv = window.visualViewport;
+    if (vv && vv.scale === 1) {
+      vw = Math.min(vw, vv.width);
+      vh = Math.min(vh, vv.height);
+    }
+    var r = null;
+    if (anchor && typeof anchor.getBoundingClientRect === "function") {
+      if (anchor.isConnected !== false) r = anchor.getBoundingClientRect();
+    } else if (anchor && typeof anchor.left === "number") {
+      r = anchor;
+    }
+    if (!r || (r.width === 0 && r.height === 0 && !r.bottom)) {
+      r = { left: vw / 2 - 160, right: vw / 2 + 160, top: vh * 0.18, bottom: vh * 0.18, width: 320, height: 0 };
+    }
+    panelEl.style.position = "fixed";
+    panelEl.style.margin = "0";
+    if (opts.width) panelEl.style.width = Math.min(opts.width, vw - margin * 2) + "px";
+    panelEl.style.maxWidth = (vw - margin * 2) + "px";
+    var pw = panelEl.offsetWidth || opts.width || 340;
+    var roomBelow = vh - r.bottom - gap - margin;
+    var roomAbove = r.top - gap - margin;
+    var prefer = opts.prefer || "below";
+    var naturalH = panelEl.scrollHeight || panelEl.offsetHeight || 200;
+    var cap = opts.maxHeight || 560;
+    var place = prefer;
+    if (prefer === "below" && naturalH > roomBelow && roomAbove > roomBelow) place = "above";
+    if (prefer === "above" && naturalH > roomAbove && roomBelow > roomAbove) place = "below";
+    var room = place === "below" ? roomBelow : roomAbove;
+    var maxH = Math.max(160, Math.min(cap, room));
+    panelEl.style.maxHeight = maxH + "px";
+    var ph = Math.min(panelEl.offsetHeight || naturalH, maxH);
+    var top = place === "below" ? r.bottom + gap : r.top - gap - ph;
+    top = Math.max(margin, Math.min(top, vh - ph - margin));
+    var align = opts.align || "left";
+    var left;
+    if (align === "right") left = r.right - pw;
+    else if (align === "center") left = (r.left + r.right) / 2 - pw / 2;
+    else left = r.left;
+    left = Math.max(margin, Math.min(left, vw - pw - margin));
+    panelEl.style.left = Math.round(left) + "px";
+    panelEl.style.top = Math.round(top) + "px";
+    panelEl.setAttribute("data-placement", place);
+    return place;
+  }
+
+  /** Keep an anchored panel attached while the window resizes; returns detach(). */
+  function keepAnchored(panelEl, getAnchor, opts) {
+    function reposition() {
+      if (!panelEl.isConnected) return;
+      anchorFloating(panelEl, typeof getAnchor === "function" ? getAnchor() : getAnchor, opts);
+    }
+    window.addEventListener("resize", reposition);
+    return function () { window.removeEventListener("resize", reposition); };
+  }
+
   window.VP_UI = {
     createButton: createButton,
     createSegmented: createSegmented,
@@ -203,5 +272,7 @@
     isSupportedMediaFile: isSupportedMediaFile,
     bindDismissable: bindDismissable,
     positionPopover: positionPopover,
+    anchorFloating: anchorFloating,
+    keepAnchored: keepAnchored,
   };
 })();

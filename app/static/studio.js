@@ -1274,12 +1274,20 @@
     }
   }
 
+  document.addEventListener('keydown', function (ev) {
+    if (ev.key === 'Escape' && activeModal && activeModal.classList.contains('st-anchored')) {
+      ev.stopPropagation();
+      closeModal();
+    }
+  }, true);
+
   function closeModal() {
     if (activeWaveSurfer) {
       try { activeWaveSurfer.destroy(); } catch (_err) {}
       activeWaveSurfer = null;
     }
     if (activeModal) {
+      if (activeModal._detachAnchor) activeModal._detachAnchor();
       activeModal.remove();
       activeModal = null;
     }
@@ -1347,7 +1355,55 @@
   }
 
   // ===== Library / YouTube Picker (adding media only; trimming happens inline on the Stage) =====
-  function openMediaPickerModal(opts) {
+
+  // Anchor for studio action popovers: explicit trigger, else the last activated control.
+  var lastStudioAnchor = null;
+  document.addEventListener("pointerdown", function (ev) {
+    var t = ev.target;
+    var ctl = t && t.closest ? t.closest("button") : null;
+    if (ctl) lastStudioAnchor = ctl;
+  }, true);
+
+  /**
+   * Turn a studio action dialog into a compact anchored popover (no dimming backdrop).
+   * Keeps the .st-modal-backdrop / data-st-modal hooks so existing flows and tests still find it.
+   */
+  function anchorStudioDialog(backdrop, card, anchorEl, opts) {
+    var anchor = anchorEl && anchorEl.nodeType === 1 ? anchorEl : null;
+    if (!anchor && anchorEl && anchorEl.currentTarget) anchor = anchorEl.currentTarget;
+    if (!anchor && lastStudioAnchor && lastStudioAnchor.isConnected) anchor = lastStudioAnchor;
+    backdrop.classList.add("st-anchored");
+    card.classList.add("st-anchored-card");
+    var o = opts || {};
+    function place() {
+      if (window.VP_UI && window.VP_UI.anchorFloating) window.VP_UI.anchorFloating(card, anchor, o);
+    }
+    place();
+    requestAnimationFrame(place);
+    // Picker lists load asynchronously; re-anchor (and flip above) when content size changes.
+    var ro = typeof ResizeObserver === 'function' ? new ResizeObserver(function () { place(); }) : null;
+    if (ro) ro.observe(card);
+    var detach = window.VP_UI && window.VP_UI.keepAnchored
+      ? window.VP_UI.keepAnchored(card, function () { return anchor && anchor.isConnected ? anchor : null; }, o)
+      : function () {};
+    backdrop._detachAnchor = detach;
+    // Backdrop no longer covers the workspace, so dismiss on outside pointerdown instead.
+    function onOutside(ev) {
+      if (!backdrop.isConnected) { document.removeEventListener('pointerdown', onOutside, true); return; }
+      if (card.contains(ev.target)) return;
+      if (anchor && anchor.nodeType === 1 && anchor.contains(ev.target)) return;
+      closeModal();
+    }
+    setTimeout(function () { document.addEventListener('pointerdown', onOutside, true); }, 0);
+    var prevDetach = detach;
+    backdrop._detachAnchor = function () {
+      prevDetach();
+      if (ro) ro.disconnect();
+      document.removeEventListener('pointerdown', onOutside, true);
+    };
+  }
+
+  function openMediaPickerModal(opts, anchorEl) {
     closeModal();
     closePopover();
     var mode = (opts && opts.mode)
@@ -1609,6 +1665,8 @@
     backdrop.appendChild(hint);
     document.body.appendChild(backdrop);
     activeModal = backdrop;
+    hint.textContent = "바깥을 누르거나 Esc를 누르면 닫혀요";
+    anchorStudioDialog(backdrop, card, anchorEl, { width: 420, maxHeight: 560, prefer: mode === "audio" ? "above" : "below" });
   }
 
   // ===== Inline Stage modes: Video Preview <-> Audio Waveform Editor =====
@@ -2719,7 +2777,7 @@
     frameEl.appendChild(layer);
   }
 
-  function startExport(mode) {
+  function startExport(mode, anchorEl) {
     if (!project.clips.length) {
       toast("영상이나 사진을 1개 이상 추가해 주세요", true);
       return;
@@ -2895,6 +2953,7 @@
     backdrop.appendChild(card);
     document.body.appendChild(backdrop);
     activeModal = backdrop;
+    anchorStudioDialog(backdrop, card, anchorEl, { width: 380, maxHeight: 520, prefer: 'below', align: 'right' });
 
     var startGen = window.VP_API.getSessionGen ? window.VP_API.getSessionGen() : 0;
     var currentJobId = null;
@@ -3401,7 +3460,7 @@
     dlBtn.id = "stExportDownloadBtn";
     dlBtn.textContent = "다운로드";
     dlBtn.disabled = project.clips.length === 0;
-    dlBtn.addEventListener("click", function () { startExport("download"); });
+    dlBtn.addEventListener("click", function () { startExport("download", dlBtn); });
 
     var saveBtn = document.createElement("button");
     saveBtn.type = "button";
@@ -3409,7 +3468,7 @@
     saveBtn.id = "stExportSaveBtn";
     saveBtn.textContent = "저장";
     saveBtn.disabled = project.clips.length === 0;
-    saveBtn.addEventListener("click", function () { startExport("save"); });
+    saveBtn.addEventListener("click", function () { startExport("save", saveBtn); });
 
     var moreWrap = document.createElement("div");
     moreWrap.className = "st-more-wrap";
@@ -3512,7 +3571,7 @@
         ebtn.type = "button";
         ebtn.className = "st-primary-btn";
         ebtn.textContent = "+ 미디어 추가";
-        ebtn.addEventListener("click", function () { openMediaPickerModal({ mode: "video", tab: "library" }); });
+        ebtn.addEventListener("click", function () { openMediaPickerModal({ mode: "video", tab: "library" }, ebtn); });
         emp.appendChild(ep);
         emp.appendChild(ebtn);
         stage.appendChild(emp);
@@ -3879,7 +3938,7 @@
       aEmpty.type = "button";
       aEmpty.className = "st-nle-audio-empty";
       aEmpty.textContent = "+ 배경 음악 추가";
-      aEmpty.addEventListener("click", function () { openMediaPickerModal({ mode: "audio" }); });
+      aEmpty.addEventListener("click", function () { openMediaPickerModal({ mode: "audio" }, aEmpty); });
       aLane.appendChild(aEmpty);
     }
     canvas.appendChild(aLane);
@@ -4264,7 +4323,7 @@
         addImgB.textContent = "+ 이미지 오버레이";
         addImgB.addEventListener("click", function () {
           closePopover();
-          openMediaPickerModal({ mode: "image", tab: "library" });
+          openMediaPickerModal({ mode: "image", tab: "library" }, addImgB);
         });
         row.appendChild(addTxtB);
         row.appendChild(addImgB);
@@ -4352,12 +4411,12 @@
         b1.type = "button";
         b1.className = "st-pop-menu-item";
         b1.textContent = "영상 / 사진 추가";
-        b1.addEventListener("click", function () { closePopover(); openMediaPickerModal({ mode: "video", tab: "library" }); });
+        b1.addEventListener("click", function () { closePopover(); openMediaPickerModal({ mode: "video", tab: "library" }, addBtn); });
         var b2 = document.createElement("button");
         b2.type = "button";
         b2.className = "st-pop-menu-item";
         b2.textContent = "배경 음악 추가";
-        b2.addEventListener("click", function () { closePopover(); openMediaPickerModal({ mode: "audio", tab: "library" }); });
+        b2.addEventListener("click", function () { closePopover(); openMediaPickerModal({ mode: "audio", tab: "library" }, addBtn); });
         pop.appendChild(b1);
         pop.appendChild(b2);
       });

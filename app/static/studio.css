@@ -2990,3 +2990,30 @@
 .st-picker-upload-btn {
   margin-left: 0;
 }
+
+/* ===== v1.3.0: studio action dialogs as anchored floating popovers ===== */
+.st-modal-backdrop.st-anchored {
+  display: block;
+  padding: 0;
+  background: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  pointer-events: none;
+}
+.st-modal-backdrop.st-anchored .st-modal-card {
+  position: fixed;
+  pointer-events: auto;
+  width: 420px;
+  max-width: calc(100vw - 24px);
+  padding: 16px;
+  border-radius: 16px;
+  overflow-y: auto;
+  animation: st-pop-in 0.14s cubic-bezier(0.2, 0.8, 0.3, 1);
+}
+.st-modal-backdrop.st-anchored .st-modal-hint {
+  display: none;
+}
+@keyframes st-pop-in {
+  from { opacity: 0; transform: scale(0.97); }
+  to { opacity: 1; transform: none; }
+}

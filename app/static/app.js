@@ -322,10 +322,51 @@
   if (mobileMenuBtn) mobileMenuBtn.addEventListener("click", openMobileSidebar);
   if (sidebarBackdrop) sidebarBackdrop.addEventListener("click", closeMobileSidebar);
 
+
+  // Last activated control (or pointer point) — anchor for compact floating popovers.
+  var lastAnchorEl = null;
+  var lastPointerRect = null;
+  document.addEventListener("pointerdown", function (ev) {
+    var t = ev.target;
+    var ctl = t && t.closest ? t.closest("button, [role=menuitem], a, .media-card") : null;
+    lastAnchorEl = ctl || null;
+    lastPointerRect = { left: ev.clientX, right: ev.clientX, top: ev.clientY, bottom: ev.clientY, width: 0, height: 0 };
+  }, true);
+  document.addEventListener("keydown", function (ev) {
+    if (ev.key !== "Enter" && ev.key !== " ") return;
+    var a = document.activeElement;
+    if (a && a !== document.body) lastAnchorEl = a;
+  }, true);
+
+  var anchoredDetach = null;
+  /** Show #modalCard as a compact popover anchored to anchorEl (falls back to last activation). */
+  function presentAnchoredModal(anchorEl, opts) {
+    if (anchoredDetach) { anchoredDetach(); anchoredDetach = null; }
+    var anchor = anchorEl && anchorEl.isConnected ? anchorEl : null;
+    if (!anchor && lastAnchorEl && lastAnchorEl.isConnected) anchor = lastAnchorEl;
+    if (!anchor) anchor = lastPointerRect;
+    modalLayer.classList.add("anchored");
+    modalLayer.hidden = false;
+    var o = opts || {};
+    function place() {
+      if (window.VP_UI && window.VP_UI.anchorFloating) window.VP_UI.anchorFloating(modalCard, anchor, o);
+    }
+    place();
+    anchoredDetach = window.VP_UI && window.VP_UI.keepAnchored
+      ? window.VP_UI.keepAnchored(modalCard, function () { return anchor; }, o)
+      : function () {};
+  }
+
+  function clearAnchoredModal() {
+    if (anchoredDetach) { anchoredDetach(); anchoredDetach = null; }
+    if (modalLayer) modalLayer.classList.remove("anchored");
+  }
+
   // ===== CLICK-OUTSIDE MODAL HELPER =====
   function closeModal() {
     modalLayer.hidden = true;
     modalCard.textContent = "";
+    clearAnchoredModal();
   }
   if (modalLayer) {
     modalLayer.addEventListener("click", function (e) {
@@ -898,7 +939,7 @@
 
   if (bulkClearBtn) bulkClearBtn.addEventListener("click", clearSelection);
   if (bulkCollectionBtn) bulkCollectionBtn.addEventListener("click", function () {
-    openCollectionPickerModal(Array.from(state.selectedIds));
+    openCollectionPickerModal(Array.from(state.selectedIds), bulkCollectionBtn);
   });
   if (bulkDownloadBtn) bulkDownloadBtn.addEventListener("click", function () {
     var ids = Array.from(state.selectedIds);
@@ -1073,7 +1114,7 @@
     titleIn.focus();
   }
 
-  function openCollectionPickerModal(mediaIds) {
+  function openCollectionPickerModal(mediaIds, anchorEl) {
     if (!mediaIds || !mediaIds.length) return;
     function renderPicker(cols) {
       modalCard.textContent = "";
@@ -1140,7 +1181,7 @@
         list.appendChild(row);
       });
       modalCard.appendChild(list);
-      modalLayer.hidden = false;
+      presentAnchoredModal(anchorEl, { width: 320, maxHeight: 440 });
     }
 
     // Open instantly from cached state.collections (0ms!); silently refresh in background
@@ -1157,7 +1198,7 @@
     }
   }
 
-  function openNewCollectionModal() {
+  function openNewCollectionModal(anchorEl) {
     modalCard.textContent = "";
     var h = document.createElement("h2");
     h.className = "modal-title";
@@ -1211,7 +1252,7 @@
       });
     });
 
-    modalLayer.hidden = false;
+    presentAnchoredModal(anchorEl, { width: 320, maxHeight: 360 });
     nameIn.focus();
   }
 
@@ -2214,7 +2255,7 @@
     });
   }
   if (collectionBackBtn) collectionBackBtn.addEventListener("click", loadCollectionsView);
-  if (newCollectionBtn) newCollectionBtn.addEventListener("click", openNewCollectionModal);
+  if (newCollectionBtn) newCollectionBtn.addEventListener("click", function () { openNewCollectionModal(newCollectionBtn); });
   function emptyTrashNow() {
       var prev = state.trashItems.slice();
       state.trashItems = [];
