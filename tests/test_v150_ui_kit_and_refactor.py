@@ -285,9 +285,221 @@ def test_v150_people_merge_compare_dialog_markup():
     assert "api.getPersonDetail(personId)" in js
     assert ".kp-compare-dialog" in css
     assert "width: 112px; height: 112px;" in css
-    # Stored face crops are 192x192; the large portrait must not upscale past that.
-    assert "width: 192px; height: 192px;" in css
+    # Desktop real-estate rule: the compare dialog fills ~88% of the viewport with 240px portraits.
+    assert "width: min(88vw, 1520px);" in css
+    assert "width: 240px; height: 240px;" in css
     app_js = (STATIC / "app.js").read_text(encoding="utf-8")
     assert 'prevView === "people" && nextView !== "people"' in app_js
     notes = " ".join(PATCH_NOTES[0]["items"])
     assert "기존·신규 누락 항목 이벤트 기반 자동 AI·인물 스캔 이어달리기" in notes
+
+
+# ===== v1.5.0 review fixes: M1 QuickView idle fade, L1 stale OCR/face writes =====
+from app.face_engine import DetectedFace
+from app.ingest import asset_path
+from app.smart_ocr import SmartOcrResult
+
+
+def _face_crop_files(vault_dir):
+    return sorted(p for p in Path(vault_dir).rglob("fc_*") if p.is_file())
+
+
+def _change_media_midflight(db_path, media_id, change):
+    with db_conn(db_path) as con:
+        if change == "overwrite":
+            con.execute("UPDATE media_items SET video_asset_id = ? WHERE id = ?", ("asset_after_overwrite", media_id))
+        else:
+            con.execute("UPDATE media_items SET deleted_at = ? WHERE id = ?", ("2026-12-28T00:00:00Z", media_id))
+
+
+class _OneFaceBackend:
+    """Returns one face; optionally simulates an overwrite/trash while detection runs."""
+
+    def __init__(self, db_path=None, media_id=None, change=None):
+        self.db_path, self.media_id, self.change = db_path, media_id, change
+
+    def detect_and_embed(self, _im, *, min_score=0.7):
+        if self.change:
+            _change_media_midflight(self.db_path, self.media_id, self.change)
+        import numpy as np
+        emb = np.zeros(4, dtype="float32")
+        emb[0] = 1.0
+        return [DetectedFace(bbox_x=0.3, bbox_y=0.2, bbox_w=0.4, bbox_h=0.5, score=0.95, embedding=emb)]
+
+    def unload(self):
+        pass
+
+
+def _count(db_path, sql, args=()):
+    with db_conn(db_path) as con:
+        return int(con.execute(sql, args).fetchone()[0])
+
+
+def test_v150_l1_fresh_face_scan_still_stores_faces(vp_env, tmp_path):
+    _, ids = _upload_photos(vp_env, tmp_path, 1)
+    engine = vp_env["app"].state.ai_engine
+    engine.set_face_backend(_OneFaceBackend())
+    faces = engine.run_faces_for_media(vp_env["user_id"], ids[0], auto_cluster=False)
+    assert len(faces) == 1
+    assert _count(vp_env["settings"].db_path, "SELECT COUNT(*) FROM media_faces WHERE media_id = ?", (ids[0],)) == 1
+    assert len(_face_crop_files(vp_env["settings"].vault_dir)) == 1
+
+
+@pytest.mark.parametrize("change", ["overwrite", "trash"])
+def test_v150_l1_stale_face_write_discarded_after_overwrite_or_trash(vp_env, tmp_path, change):
+    _, ids = _upload_photos(vp_env, tmp_path, 1)
+    db_path = vp_env["settings"].db_path
+    engine = vp_env["app"].state.ai_engine
+    engine.set_face_backend(_OneFaceBackend(db_path, ids[0], change))
+    faces = engine.run_faces_for_media(vp_env["user_id"], ids[0], auto_cluster=False)
+    assert faces == []
+    assert _count(db_path, "SELECT COUNT(*) FROM media_faces WHERE media_id = ?", (ids[0],)) == 0
+    assert _face_crop_files(vp_env["settings"].vault_dir) == [], "stale encrypted face crops must be deleted"
+
+
+def _patch_ocr(monkeypatch, db_path, media_id, change):
+    def fake_ocr(_img, _backend, **_kw):
+        if change:
+            _change_media_midflight(db_path, media_id, change)
+        return SmartOcrResult(text="이전 원본의 비밀 글자", box_count=1, status="done")
+    monkeypatch.setattr(ai_search, "run_smart_ocr_on_image_bytes", fake_ocr)
+
+
+def test_v150_l1_fresh_ocr_still_stored(vp_env, tmp_path, monkeypatch):
+    _, ids = _upload_photos(vp_env, tmp_path, 1)
+    db_path = vp_env["settings"].db_path
+    engine = vp_env["app"].state.ai_engine
+    engine.set_ocr_backend(_EmptyOcrBackend())
+    _patch_ocr(monkeypatch, db_path, ids[0], None)
+    res = engine.run_ocr_for_media(vp_env["user_id"], ids[0], force=True)
+    assert res["status"] == "done"
+    assert _count(db_path, "SELECT COUNT(*) FROM media_ocr WHERE media_id = ?", (ids[0],)) == 1
+
+
+@pytest.mark.parametrize("change", ["overwrite", "trash"])
+def test_v150_l1_stale_ocr_write_discarded_after_overwrite_or_trash(vp_env, tmp_path, monkeypatch, change):
+    _, ids = _upload_photos(vp_env, tmp_path, 1)
+    db_path = vp_env["settings"].db_path
+    engine = vp_env["app"].state.ai_engine
+    engine.set_ocr_backend(_EmptyOcrBackend())
+    _patch_ocr(monkeypatch, db_path, ids[0], change)
+    res = engine.run_ocr_for_media(vp_env["user_id"], ids[0], force=True)
+    assert res["status"] == "stale" and res["text"] == ""
+    assert _count(db_path, "SELECT COUNT(*) FROM media_ocr WHERE media_id = ?", (ids[0],)) == 0
+    assert _count(db_path, "SELECT COUNT(*) FROM media_ocr_fts WHERE media_id = ?", (ids[0],)) == 0
+
+
+def test_v150_i3_no_duplicate_uk_button_class():
+    for path in STATIC.rglob("*"):
+        if path.is_file() and path.suffix in (".js", ".html", ".css"):
+            assert "uk-uk-btn" not in path.read_text(encoding="utf-8"), path
+
+
+def test_v150_m1_quickview_idle_hide_fades_controls_in_place(tmp_path):
+    """Computed opacity: idle hides all QuickView bars (0); bottom reveal shows only the bottom bar (1)."""
+    import socket
+    import threading
+
+    import uvicorn
+    from playwright.sync_api import sync_playwright
+
+    from app.auth import create_user
+    from app.config import Settings
+    from app.crypto import generate_master_key
+    from app.db import init_db
+    from app.main import create_app
+    from tests.test_v140_workflow_ux import _make_video
+
+    settings = Settings(
+        db_path=tmp_path / "vaultplay.db",
+        inbox_dir=tmp_path / "inbox",
+        vault_dir=tmp_path / "vault",
+        poll_interval_sec=60.0,
+        stable_checks=2,
+        cookie_secure=False,
+        enable_worker=False,
+    )
+    init_db(settings.db_path)
+    create_user(settings.db_path, "kayjaycee", "VaultPass123!", is_admin=True)
+    app = create_app(settings=settings, master_key=generate_master_key())
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = int(sock.getsockname()[1])
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error"))
+    threading.Thread(target=server.run, daemon=True).start()
+    try:
+        for _ in range(80):
+            try:
+                with socket.create_connection(("127.0.0.1", port), timeout=0.2):
+                    break
+            except OSError:
+                time.sleep(0.1)
+        video = _make_video(tmp_path / "idle.mp4", duration=3.0, fps=24, gop=24)
+        with sync_playwright() as p:
+            chrome = Path("/usr/bin/google-chrome")
+            browser = p.chromium.launch(headless=True, executable_path=str(chrome) if chrome.exists() else None)
+            page = browser.new_page(viewport={"width": 1440, "height": 900})
+            page.goto(f"http://127.0.0.1:{port}", wait_until="domcontentloaded")
+            page.fill("#loginUsername", "kayjaycee")
+            page.fill("#loginPassword", "VaultPass123!")
+            page.click("#loginForm button[type='submit']")
+            page.wait_for_selector("#appShell:not([hidden])", timeout=15000)
+            page.set_input_files("#uploadFileInput", str(video))
+            page.wait_for_selector("#mediaGrid .media-card", timeout=20000)
+            page.locator("#mediaGrid .media-card").first.click()
+            page.wait_for_selector("#qlVideoStage:not([hidden])", timeout=10000)
+            # Let playback start first: the play event calls setIdleAutoFade(), which clears ql-idle-hide.
+            page.evaluate("() => { const v = document.getElementById('qlVideoEl'); v.muted = true; return v.play().catch(() => {}); }")
+            page.wait_for_function("() => !document.getElementById('qlVideoEl').paused", timeout=10000)
+            page.wait_for_timeout(300)
+
+            def opacities(reveal=None):
+                # Transitions take 0.35s; wait for them to settle before reading.
+                # The playback idle timer (2s) may clear reveal classes meanwhile; re-assert the state under test,
+                # then read the settled opacity with transitions disabled so a re-assert never catches a mid-fade.
+                page.wait_for_timeout(600)
+                page.evaluate("""(reveal) => {
+                    const st = document.getElementById('qlVideoStage');
+                    st.classList.add('ql-idle-hide');
+                    st.classList.toggle('ql-bottom-reveal', reveal === 'bottom');
+                    st.classList.toggle('ql-top-reveal', reveal === 'top');
+                    document.querySelectorAll('.ql-auto-fade').forEach((el) => { el.style.transition = 'none'; });
+                }""", reveal)
+                return page.evaluate("""() => {
+                    const o = (sel) => getComputedStyle(document.querySelector(sel)).opacity;
+                    const stage = document.getElementById('qlVideoStage');
+                    return {
+                        bottom: o('.ql-bottom-center.ql-auto-fade'),
+                        topLeft: o('.ql-top-left.ql-auto-fade'),
+                        topRight: o('.ql-top-right.ql-auto-fade'),
+                        transform: getComputedStyle(document.querySelector('.ql-bottom-center.ql-auto-fade')).transform,
+                        idle: stage.classList.contains('ql-idle-hide'),
+                    };
+                }""")
+
+            page.evaluate("""() => {
+                const st = document.getElementById('qlVideoStage');
+                st.classList.add('ql-idle-hide');
+                st.classList.remove('ql-bottom-reveal', 'ql-top-reveal');
+            }""")
+            idle = opacities()
+            assert idle["bottom"] == "0" and idle["topLeft"] == "0" and idle["topRight"] == "0", idle
+
+            page.evaluate("() => document.getElementById('qlVideoStage').classList.add('ql-bottom-reveal')")
+            bottom = opacities("bottom")
+            assert bottom["bottom"] == "1", bottom
+            assert bottom["topLeft"] == "0" and bottom["topRight"] == "0", bottom
+            assert bottom["transform"] == idle["transform"], "controls must fade in place, never slide"
+
+            page.evaluate("""() => {
+                const st = document.getElementById('qlVideoStage');
+                st.classList.remove('ql-bottom-reveal');
+                st.classList.add('ql-top-reveal');
+            }""")
+            top = opacities("top")
+            assert top["topLeft"] == "1" and top["topRight"] == "1", top
+            assert top["bottom"] == "0", top
+
+            browser.close()
+    finally:
+        server.should_exit = True

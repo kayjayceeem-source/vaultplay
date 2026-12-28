@@ -254,12 +254,23 @@ def upsert_ocr_result(
     box_count: int = 0,
     status: str = "done",
     lang: str = "ko",
-) -> None:
-    """Atomically store OCR text + Korean 2-char bigrams in media_ocr and media_ocr_fts."""
+    expected_asset_id: str | None = None,
+) -> bool:
+    """Atomically store OCR text + Korean 2-char bigrams in media_ocr and media_ocr_fts.
+
+    When expected_asset_id is given, the media row is re-checked inside the same
+    write transaction (BEGIN IMMEDIATE). If the item was trashed, deleted, or
+    overwritten (video_asset_id changed) while OCR was running, nothing is written
+    and False is returned, so stale pre-overwrite text can never come back.
+    """
     clean_text = (text or "").strip()[:32768]
     bg = korean_bigrams(clean_text)
     now = utc_now_iso()
     with db_conn(db_path) as con:
+        if expected_asset_id is not None:
+            con.execute("BEGIN IMMEDIATE")
+            if not media_source_is_current(con, owner_id, media_id, expected_asset_id):
+                return False
         con.execute(
             "INSERT INTO media_ocr(media_id, owner_id, text, bigrams, lang, status, box_count, updated_at) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
@@ -274,6 +285,21 @@ def upsert_ocr_result(
                 "INSERT INTO media_ocr_fts(media_id, owner_id, text, bigrams) VALUES (?, ?, ?, ?)",
                 (media_id, int(owner_id), clean_text, bg),
             )
+    return True
+
+
+def media_source_is_current(con: Any, owner_id: int, media_id: str, expected_asset_id: str) -> bool:
+    """True when media_id still belongs to owner_id, is not trashed, and still points at expected_asset_id.
+
+    Call inside the write transaction that stores derived AI data (OCR, faces).
+    """
+    row = con.execute(
+        "SELECT video_asset_id, deleted_at FROM media_items WHERE id = ? AND owner_id = ?",
+        (media_id, int(owner_id)),
+    ).fetchone()
+    if row is None or row["deleted_at"] is not None:
+        return False
+    return str(row["video_asset_id"] or "") == str(expected_asset_id or "")
 
 
 def search_ocr(

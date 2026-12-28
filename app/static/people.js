@@ -191,7 +191,19 @@
     }
 
     // ===== v1.5.0: side-by-side "같은 사람인가요?" comparison (Floating Glass dialog) =====
+    // The observer watches #modalLayer[hidden] so outside-click / Esc closes clean up too.
+    var compareObserver = null;
+
+    function disconnectCompareObserver() {
+      if (compareObserver) {
+        compareObserver.disconnect();
+        compareObserver = null;
+      }
+    }
+
     function closeCompareDialog() {
+      // Disconnect first: the observer callback checks compareOpen, so clearing it first would skip cleanup.
+      disconnectCompareObserver();
       if (!state.compareOpen) return;
       state.compareOpen = false;
       var layer = document.getElementById("modalLayer");
@@ -380,14 +392,15 @@
 
       layer.hidden = false;
       // Outside click / Esc are handled by the shared modal layer; drop our class afterwards.
-      var observer = new MutationObserver(function () {
+      disconnectCompareObserver();
+      compareObserver = new MutationObserver(function () {
         if (layer.hidden && state.compareOpen) {
           state.compareOpen = false;
           cardEl.classList.remove("kp-compare-dialog");
-          observer.disconnect();
+          disconnectCompareObserver();
         }
       });
-      observer.observe(layer, { attributes: true, attributeFilter: ["hidden"] });
+      compareObserver.observe(layer, { attributes: true, attributeFilter: ["hidden"] });
       sameBtn.focus();
     }
 

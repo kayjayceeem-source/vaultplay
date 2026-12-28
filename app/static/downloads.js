@@ -923,7 +923,7 @@
       if (job.status === "queued" || job.status === "downloading" || job.status === "sleeping") {
         var pBtn = document.createElement("button");
         pBtn.type = "button";
-        pBtn.className = "uk-btn uk-uk-btn uk-btn-ghost uk-btn-xs dl-pause-btn";
+        pBtn.className = "uk-btn uk-btn-ghost uk-btn-xs dl-pause-btn";
         pBtn.textContent = "일시정지";
         pBtn.addEventListener("click", function () { pauseJob(job.id); });
         acts.appendChild(pBtn);
@@ -939,7 +939,7 @@
       if (isActive(job.status) || job.status === "paused" || job.status === "sleeping") {
         var cBtn = document.createElement("button");
         cBtn.type = "button";
-        cBtn.className = "uk-btn uk-uk-btn uk-btn-ghost uk-btn-xs";
+        cBtn.className = "uk-btn uk-btn-ghost uk-btn-xs";
         cBtn.textContent = "취소";
         cBtn.addEventListener("click", function () { cancelJob(job.id); });
         acts.appendChild(cBtn);
@@ -947,7 +947,7 @@
         if (job.status === "done" && job.media_ids && job.media_ids.length) {
           var openBtn = document.createElement("button");
           openBtn.type = "button";
-          openBtn.className = "uk-btn uk-uk-btn uk-btn-ghost uk-btn-xs";
+          openBtn.className = "uk-btn uk-btn-ghost uk-btn-xs";
           openBtn.textContent = "열기";
           openBtn.addEventListener("click", function () {
             onOpenQuickLook(job.media_ids[0]);
@@ -957,7 +957,7 @@
         if (job.status === "failed" || job.status === "canceled") {
           var rBtn = document.createElement("button");
           rBtn.type = "button";
-          rBtn.className = "uk-btn uk-uk-btn uk-btn-ghost uk-btn-xs";
+          rBtn.className = "uk-btn uk-btn-ghost uk-btn-xs";
           rBtn.textContent = "재시도";
           rBtn.addEventListener("click", function () { retryJob(job.id); });
           acts.appendChild(rBtn);

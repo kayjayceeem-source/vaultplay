@@ -198,6 +198,16 @@ def save_ai_settings(db_path: Path, owner_id: int, updates: dict[str, Any]) -> d
     return cur
 
 
+
+def _missing_scan_limit(max_items: int, tried: set[str]) -> int:
+    """Rows to read for one drain batch.
+
+    Already-tried items can only hide inside the newest len(tried) missing rows,
+    so reading max_items + len(tried) rows always yields up to max_items untried ones.
+    """
+    return max(0, int(max_items)) + len(tried)
+
+
 class OcrDisabledError(RuntimeError):
     """Raised when manual OCR is requested while ocr_mode is 'off' (maps to HTTP 409)."""
 
@@ -405,6 +415,8 @@ class AISearchEngine:
             ).fetchone()
         if row is None:
             raise LookupError("미디어를 찾을 수 없습니다.")
+        # Remember which source file we are about to read; the write is dropped if it changes.
+        expected_asset_id = str(row["video_asset_id"] or "")
 
         media_type = self._mime_to_kind(row["mime_type"])
         if str(ai_cfg.get("ocr_mode") or "smart").lower() == "off":
@@ -425,6 +437,7 @@ class AISearchEngine:
                 "",
                 box_count=0,
                 status="skipped",
+                expected_asset_id=expected_asset_id,
             )
             return {
                 "media_id": media_id,
@@ -447,14 +460,18 @@ class AISearchEngine:
                 min_recognition_score=float(ai_cfg["ocr_min_recognition_score"]),
                 max_resolution=int(ai_cfg["ocr_max_resolution"]),
             )
-        upsert_ocr_result(
+        stored = upsert_ocr_result(
             self.settings.db_path,
             owner_id,
             media_id,
             res.text,
             box_count=res.box_count,
             status=res.status,
+            expected_asset_id=expected_asset_id,
         )
+        if not stored:
+            # Overwritten or trashed while OCR ran: the result describes the old file.
+            return {"media_id": media_id, "status": "stale", "text": "", "box_count": 0, "recognition_skipped": True}
         return {
             "media_id": media_id,
             "status": res.status,
@@ -477,6 +494,7 @@ class AISearchEngine:
             ).fetchone()
         if row is None:
             raise LookupError("미디어를 찾을 수 없습니다.")
+        expected_asset_id = str(row["video_asset_id"] or "")
 
         img_bytes = self._decrypt_media_preview(owner_id, row)
         if not img_bytes:
@@ -494,6 +512,7 @@ class AISearchEngine:
                 img_bytes,
                 self.face_backend,
                 min_score=float(ai_cfg["face_min_score"]),
+                expected_asset_id=expected_asset_id,
             )
 
         if auto_cluster and faces:
@@ -538,8 +557,8 @@ class AISearchEngine:
                     "SELECT m.id, m.mime_type FROM media_items m "
                     "LEFT JOIN media_ocr o ON o.media_id = m.id "
                     "WHERE m.owner_id = ? AND m.deleted_at IS NULL AND o.media_id IS NULL "
-                    "ORDER BY m.ingested_at DESC",
-                    (oid,),
+                    "ORDER BY m.ingested_at DESC LIMIT ?",
+                    (oid, _missing_scan_limit(max_items, tried_ocr)),
                 ).fetchall()
             missing_ocr = [r for r in rows if str(r["id"]) not in tried_ocr][: int(max_items)]
 
@@ -569,8 +588,8 @@ class AISearchEngine:
                     "WHERE m.owner_id = ? AND m.deleted_at IS NULL "
                     "  AND (m.mime_type LIKE 'image/%' OR m.mime_type LIKE 'video/%') "
                     "  AND m.id NOT IN (SELECT DISTINCT media_id FROM media_faces WHERE owner_id = ?) "
-                    "ORDER BY m.ingested_at DESC",
-                    (oid, oid),
+                    "ORDER BY m.ingested_at DESC LIMIT ?",
+                    (oid, oid, _missing_scan_limit(max_items, tried_faces)),
                 ).fetchall()
             # Photos with no detectable face never get a media_faces row, so exclude
             # items already tried in this drain.

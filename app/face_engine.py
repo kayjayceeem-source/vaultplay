@@ -264,6 +264,14 @@ def read_encrypted_face_crop(
         return None
 
 
+def _unlink_face_crops(vault_dir: Path, asset_ids: list[str]) -> None:
+    for aid in asset_ids:
+        try:
+            asset_path(vault_dir, aid).unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def detect_and_store_faces_for_image(
     db_path: Path,
     vault_dir: Path,
@@ -275,8 +283,25 @@ def detect_and_store_faces_for_image(
     backend: FaceBackend,
     *,
     min_score: float = 0.7,
+    expected_asset_id: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Detect faces in image_bytes, encrypt crops into vault_dir, and store media_faces rows."""
+    """Detect faces in image_bytes, encrypt crops into vault_dir, and store media_faces rows.
+
+    expected_asset_id is the media_items.video_asset_id captured before the source was
+    read. Right before committing, the media row is re-checked in the same write
+    transaction; if it was trashed, deleted, or overwritten meanwhile, nothing is
+    stored and the newly written encrypted crops are deleted (stale faces never return).
+    """
+    if expected_asset_id is None:
+        with db_conn(db_path) as con:
+            src = con.execute(
+                "SELECT video_asset_id FROM media_items WHERE id = ? AND owner_id = ? AND deleted_at IS NULL",
+                (media_id, int(owner_id)),
+            ).fetchone()
+        if src is None:
+            return []
+        expected_asset_id = str(src["video_asset_id"] or "")
+
     try:
         with Image.open(io.BytesIO(image_bytes)) as im:
             w, h = im.size
@@ -290,28 +315,9 @@ def detect_and_store_faces_for_image(
     kept = [d for d in detected if d.score >= min_score]
     now = utc_now_iso()
 
-    # Remove old auto-detected (non-manual) faces for this media before inserting fresh detections
-    old_assets: list[str] = []
-    with db_conn(db_path) as con:
-        old_rows = con.execute(
-            "SELECT id, thumb_asset_id FROM media_faces WHERE media_id = ? AND owner_id = ? AND is_manual = 0",
-            (media_id, int(owner_id)),
-        ).fetchall()
-        for r in old_rows:
-            if r["thumb_asset_id"]:
-                old_assets.append(str(r["thumb_asset_id"]))
-        con.execute(
-            "DELETE FROM media_faces WHERE media_id = ? AND owner_id = ? AND is_manual = 0",
-            (media_id, int(owner_id)),
-        )
-
-    for aid in old_assets:
-        try:
-            asset_path(vault_dir, aid).unlink(missing_ok=True)
-        except OSError:
-            pass
-
-    stored: list[dict[str, Any]] = []
+    # Encrypt new crops first; they are only referenced by DB rows after the guarded commit.
+    prepared: list[dict[str, Any]] = []
+    new_assets: list[str] = []
     for det in kept[:32]:  # hard cap per image
         bx = max(0.0, min(1.0, float(det.bbox_x)))
         by = max(0.0, min(1.0, float(det.bbox_y)))
@@ -319,31 +325,9 @@ def detect_and_store_faces_for_image(
         bh = max(0.01, min(1.0 - by, float(det.bbox_h)))
         crop_jpeg = _crop_face_jpeg(rgb, bx, by, bw, bh)
         thumb_asset_id = store_encrypted_face_crop(vault_dir, tmp_dir, master_key, owner_id, crop_jpeg)
-        face_id = uuid.uuid4().hex
-        emb_blob = pack_embedding(det.embedding)
-        with db_conn(db_path) as con:
-            con.execute(
-                "INSERT INTO media_faces("
-                "  id, media_id, owner_id, person_id, bbox_x, bbox_y, bbox_w, bbox_h, "
-                "  score, embedding, thumb_asset_id, is_manual, created_at, updated_at"
-                ") VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)",
-                (
-                    face_id,
-                    media_id,
-                    int(owner_id),
-                    bx,
-                    by,
-                    bw,
-                    bh,
-                    float(det.score),
-                    emb_blob,
-                    thumb_asset_id,
-                    now,
-                    now,
-                ),
-            )
-        stored.append({
-            "id": face_id,
+        new_assets.append(thumb_asset_id)
+        prepared.append({
+            "id": uuid.uuid4().hex,
             "media_id": media_id,
             "bbox_x": bx,
             "bbox_y": by,
@@ -351,8 +335,57 @@ def detect_and_store_faces_for_image(
             "bbox_h": bh,
             "score": float(det.score),
             "thumb_asset_id": thumb_asset_id,
+            "embedding": pack_embedding(det.embedding),
         })
-    return stored
+
+    old_assets: list[str] = []
+    committed = False
+    ready = False
+    try:
+        with db_conn(db_path) as con:
+            con.execute("BEGIN IMMEDIATE")
+            current = con.execute(
+                "SELECT video_asset_id, deleted_at FROM media_items WHERE id = ? AND owner_id = ?",
+                (media_id, int(owner_id)),
+            ).fetchone()
+            stale = (
+                current is None
+                or current["deleted_at"] is not None
+                or str(current["video_asset_id"] or "") != str(expected_asset_id or "")
+            )
+            if not stale:
+                # Replace old auto-detected (non-manual) faces for this media with fresh detections.
+                old_rows = con.execute(
+                    "SELECT id, thumb_asset_id FROM media_faces WHERE media_id = ? AND owner_id = ? AND is_manual = 0",
+                    (media_id, int(owner_id)),
+                ).fetchall()
+                old_assets = [str(r["thumb_asset_id"]) for r in old_rows if r["thumb_asset_id"]]
+                con.execute(
+                    "DELETE FROM media_faces WHERE media_id = ? AND owner_id = ? AND is_manual = 0",
+                    (media_id, int(owner_id)),
+                )
+                for f in prepared:
+                    con.execute(
+                        "INSERT INTO media_faces("
+                        "  id, media_id, owner_id, person_id, bbox_x, bbox_y, bbox_w, bbox_h, "
+                        "  score, embedding, thumb_asset_id, is_manual, created_at, updated_at"
+                        ") VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)",
+                        (
+                            f["id"], media_id, int(owner_id),
+                            f["bbox_x"], f["bbox_y"], f["bbox_w"], f["bbox_h"],
+                            f["score"], f["embedding"], f["thumb_asset_id"], now, now,
+                        ),
+                    )
+                ready = True
+        committed = ready
+    finally:
+        if not committed:
+            _unlink_face_crops(vault_dir, new_assets)
+
+    if not committed:
+        return []
+    _unlink_face_crops(vault_dir, old_assets)
+    return [{k: v for k, v in f.items() if k != "embedding"} for f in prepared]
 
 
 def cluster_owner_faces(

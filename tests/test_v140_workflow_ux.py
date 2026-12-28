@@ -798,3 +798,30 @@ def test_l2_pointercancel_cleans_scrub_and_trim() -> None:
     assert 'window.removeEventListener("pointercancel", onUp);' in studio
     assert 'window.addEventListener("pointercancel", onUp);' in quick
     assert 'window.removeEventListener("pointercancel", onUp);' in quick
+
+
+def test_i2_private_dir_rejects_foreign_owner(tmp_path: Path, monkeypatch) -> None:
+    from app.ram_staging import ensure_private_dir
+
+    target = tmp_path / 'stage'
+    ensure_private_dir(target)
+    if os.name != 'posix':
+        return
+    monkeypatch.setattr(os, 'geteuid', lambda: os.stat(target).st_uid + 1)
+    raised = False
+    try:
+        ensure_private_dir(target)
+    except OSError:
+        raised = True
+    assert raised
+
+
+def test_i3_client_edit_error_hides_internal_paths() -> None:
+    from app.editor import _client_safe_edit_error
+
+    leaked = RuntimeError('ffmpeg 편집 실패: /dev/shm/keepplay-ram-1000/vp-edit-x/in.mp4: Invalid data')
+    msg = _client_safe_edit_error(leaked)
+    assert '/dev/shm' not in msg
+    assert 'ffmpeg' not in msg.lower()
+    assert msg == '편집에 실패했습니다.'
+    assert _client_safe_edit_error(RuntimeError('원본 영상을 찾을 수 없습니다.')) == '원본 영상을 찾을 수 없습니다.'

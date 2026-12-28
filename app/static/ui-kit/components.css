@@ -604,3 +604,35 @@ html[data-theme="dark"] .uk-btn.active,
 
 .uk-input:focus,
 .uk-select:focus,
+.uk-textarea:focus {
+  outline: none;
+  border-color: var(--uk-accent, var(--theme));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--uk-accent, var(--theme)) 24%, transparent);
+}
+
+/* ===== QuickView in-place opacity control fade (restored in v1.5.0 review fix, M1) =====
+   Controls fade in place (opacity only, never slide). While playing and idle, all
+   .ql-auto-fade bars hide; moving near the bottom/top edge reveals only that bar. */
+.ql-auto-fade {
+  transition: opacity 0.35s ease;
+}
+.ql-video-stage.ql-idle-hide .ql-auto-fade {
+  opacity: 0;
+  pointer-events: none;
+}
+.ql-video-stage.ql-idle-hide.ql-bottom-reveal .ql-bottom-center.ql-auto-fade {
+  opacity: 1;
+  pointer-events: auto;
+}
+.ql-video-stage.ql-idle-hide.ql-top-reveal .ql-top-left.ql-auto-fade,
+.ql-video-stage.ql-idle-hide.ql-top-reveal .ql-top-center.ql-auto-fade,
+.ql-video-stage.ql-idle-hide.ql-top-reveal .ql-top-right.ql-auto-fade {
+  opacity: 1;
+  pointer-events: auto;
+}
+/* Drawers, edit mode and the mini player always keep their controls visible. */
+.ql-overlay.editing-mode .ql-video-stage.ql-idle-hide .ql-auto-fade,
+.ql-overlay.floating-mode .ql-video-stage.ql-idle-hide .ql-auto-fade {
+  opacity: 1;
+  pointer-events: auto;
+}
