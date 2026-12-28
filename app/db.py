@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import os
+import random
 import sqlite3
 import threading
+import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Iterator
+from typing import Callable, Iterator, TypeVar
+
+T = TypeVar("T")
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS users (
@@ -436,13 +440,13 @@ def open_connection(db_path: Path) -> sqlite3.Connection:
             os.chmod(db_path.parent, 0o700)
         except OSError:
             pass
-    con = sqlite3.connect(key, timeout=15.0, check_same_thread=False)
+    con = sqlite3.connect(key, timeout=30.0, check_same_thread=False)
     con.row_factory = sqlite3.Row
     if needs_init:
         con.execute("PRAGMA journal_mode=WAL")
     con.execute("PRAGMA synchronous=NORMAL")
     con.execute("PRAGMA foreign_keys=ON")
-    con.execute("PRAGMA busy_timeout=15000")
+    con.execute("PRAGMA busy_timeout=30000")
     con.execute("PRAGMA temp_store=MEMORY")
     con.execute("PRAGMA cache_size=-32000")
     if needs_init:
@@ -468,6 +472,66 @@ def db_conn(db_path: Path) -> Iterator[sqlite3.Connection]:
         con.commit()
     except Exception:
         con.rollback()
+        raise
+    finally:
+        con.close()
+
+
+def is_locked_error(exc: BaseException) -> bool:
+    """True for sqlite3.OperationalError caused by a locked/busy database."""
+    if not isinstance(exc, sqlite3.OperationalError):
+        return False
+    msg = str(exc).lower()
+    return "locked" in msg or "busy" in msg
+
+
+def db_write_retry(fn: Callable[[], T], *, attempts: int = 5, base_delay: float = 0.05, max_delay: float = 0.4) -> T:
+    """Run a whole write operation, retrying on 'database is locked/busy' with jittered backoff.
+
+    fn must be idempotent-safe to re-run (it opens and closes its own connection).
+    Delays grow 50ms -> 400ms with +/-25% jitter.
+    """
+    last: BaseException | None = None
+    for attempt in range(max(1, attempts)):
+        try:
+            return fn()
+        except sqlite3.OperationalError as exc:
+            if not is_locked_error(exc) or attempt == attempts - 1:
+                raise
+            last = exc
+            delay = min(max_delay, base_delay * (2 ** attempt))
+            time.sleep(delay * random.uniform(0.75, 1.25))
+    assert last is not None
+    raise last
+
+
+@contextmanager
+def db_write_conn(db_path: Path, *, attempts: int = 5) -> Iterator[sqlite3.Connection]:
+    """Write transaction that takes the RESERVED lock up front (BEGIN IMMEDIATE).
+
+    Unlike a deferred transaction (SELECT then UPDATE), BEGIN IMMEDIATE waits up to
+    busy_timeout for other writers instead of failing at once with
+    SQLITE_BUSY_SNAPSHOT. Acquiring the lock is retried with jittered backoff.
+    Commits on success, rolls back on error, always closes.
+    """
+    def _begin() -> sqlite3.Connection:
+        con = open_connection(db_path)
+        try:
+            con.execute("BEGIN IMMEDIATE")
+        except BaseException:
+            con.close()
+            raise
+        return con
+
+    con = db_write_retry(_begin, attempts=attempts)
+    try:
+        yield con
+        con.commit()
+    except BaseException:
+        try:
+            con.rollback()
+        except sqlite3.Error:
+            pass
         raise
     finally:
         con.close()
@@ -833,6 +897,9 @@ def _ensure_ai_schema(con: sqlite3.Connection) -> None:
     ai_cols = {str(r["name"]) for r in con.execute("PRAGMA table_info(ai_settings)").fetchall()}
     if ai_cols and "face_min_area_ratio" not in ai_cols:
         con.execute("ALTER TABLE ai_settings ADD COLUMN face_min_area_ratio REAL NOT NULL DEFAULT 0.005")
+    if ai_cols and "face_reset_gen" not in ai_cols:
+        # L1: per-owner monotonic face-reset generation (bumped by POST /api/ai/faces/reset).
+        con.execute("ALTER TABLE ai_settings ADD COLUMN face_reset_gen INTEGER NOT NULL DEFAULT 0")
     con.execute("CREATE INDEX IF NOT EXISTS idx_media_ocr_owner ON media_ocr(owner_id)")
     con.execute("CREATE INDEX IF NOT EXISTS idx_people_owner ON people(owner_id, is_hidden, name)")
     con.execute("CREATE INDEX IF NOT EXISTS idx_media_faces_owner_media ON media_faces(owner_id, media_id)")

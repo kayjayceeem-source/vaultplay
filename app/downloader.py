@@ -35,7 +35,7 @@ from fastapi import HTTPException
 from .auth import utc_now_iso
 from .config import Settings, auto_worker_defaults, make_private_tempdir
 from .ram_staging import cleanup_stale_ram_roots, make_download_staging_dir
-from .db import db_conn
+from .db import db_conn, db_write_conn
 from .duplicates import extract_url_video_id, get_owner_library_video_ids
 from .download_batches import (
     expand_collection_url,
@@ -458,7 +458,7 @@ class DownloadWorker:
         if url_info["kind"] in ("channel", "playlist") and "allow_playlist" not in (options or {}):
             opts["allow_playlist"] = True
 
-        with db_conn(self.settings.db_path) as con:
+        with db_write_conn(self.settings.db_path) as con:
             enforce_user_quota(con, owner_id, incoming_bytes=0)
             if collection_id:
                 owned = find_owned_collection(con, owner_id, collection_id)
@@ -512,52 +512,51 @@ class DownloadWorker:
         collection_id: str | None,
         url_info: dict[str, Any],
     ) -> dict[str, Any]:
-        with db_conn(self.settings.db_path) as con:
-            with self._lock:
-                user_queued = self._queued_by_user.setdefault(owner_id, set())
-                job_id = uuid.uuid4().hex
-                user_queued.add(job_id)
-                if url_info["is_youtube"]:
-                    self._active_yt_jobs.add(job_id)
+        with self._lock:
+            user_queued = self._queued_by_user.setdefault(owner_id, set())
+            job_id = uuid.uuid4().hex
+            user_queued.add(job_id)
+            if url_info["is_youtube"]:
+                self._active_yt_jobs.add(job_id)
 
-            now = utc_now_iso()
-            fmt_label = format_label_for(preset, opts)
-            # Strip derived extra_flags_list when persisting JSON
-            persisted_opts = {k: v for k, v in opts.items() if k != "extra_flags_list"}
+        now = utc_now_iso()
+        fmt_label = format_label_for(preset, opts)
+        # Strip derived extra_flags_list when persisting JSON
+        persisted_opts = {k: v for k, v in opts.items() if k != "extra_flags_list"}
+        with self._lock:
+            start_paused = owner_id in self._paused_users
+            if start_paused:
+                self._paused_jobs.add(job_id)
+        initial_status = "paused" if start_paused else "queued"
+        try:
+            con.execute(
+                "INSERT INTO download_jobs "
+                "(id, owner_id, url, preset, options_json, collection_id, status, "
+                " progress_pct, speed_text, eta_text, title, format_label, media_ids_json, "
+                " error_message, dedup_key, pause_reason, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, 0, '', '', '', ?, '[]', '', ?, ?, ?, ?)",
+                (
+                    job_id,
+                    owner_id,
+                    clean_url,
+                    preset,
+                    json.dumps(persisted_opts),
+                    collection_id,
+                    initial_status,
+                    fmt_label,
+                    make_dedup_key(clean_url, preset, opts),
+                    "manual" if start_paused else None,
+                    now,
+                    now,
+                ),
+            )
+            row = con.execute("SELECT * FROM download_jobs WHERE id = ?", (job_id,)).fetchone()
+        except Exception:
             with self._lock:
-                start_paused = owner_id in self._paused_users
-                if start_paused:
-                    self._paused_jobs.add(job_id)
-            initial_status = "paused" if start_paused else "queued"
-            try:
-                con.execute(
-                    "INSERT INTO download_jobs "
-                    "(id, owner_id, url, preset, options_json, collection_id, status, "
-                    " progress_pct, speed_text, eta_text, title, format_label, media_ids_json, "
-                    " error_message, dedup_key, pause_reason, created_at, updated_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, 0, '', '', '', ?, '[]', '', ?, ?, ?, ?)",
-                    (
-                        job_id,
-                        owner_id,
-                        clean_url,
-                        preset,
-                        json.dumps(persisted_opts),
-                        collection_id,
-                        initial_status,
-                        fmt_label,
-                        make_dedup_key(clean_url, preset, opts),
-                        "manual" if start_paused else None,
-                        now,
-                        now,
-                    ),
-                )
-                row = con.execute("SELECT * FROM download_jobs WHERE id = ?", (job_id,)).fetchone()
-            except Exception:
-                with self._lock:
-                    self._queued_by_user.get(owner_id, set()).discard(job_id)
-                    self._active_yt_jobs.discard(job_id)
-                    self._paused_jobs.discard(job_id)
-                raise
+                self._queued_by_user.get(owner_id, set()).discard(job_id)
+                self._active_yt_jobs.discard(job_id)
+                self._paused_jobs.discard(job_id)
+            raise
 
         if not start_paused:
             self._schedule_job( job_id, owner_id, clean_url, preset, opts, collection_id, url_info)
@@ -629,7 +628,7 @@ class DownloadWorker:
                 batch_title, raw_entries = self._batch_expander(source_url, opts)
             else:
                 batch_title, raw_entries = expand_collection_url(
-                    self.engine.ytdlp_path,
+                    self.settings,
                     source_url,
                     max_items=opts.get("max_items"),
                     cookie_path=cookie_path,
@@ -655,13 +654,19 @@ class DownloadWorker:
                     clean_u = validate_download_url(u, resolver=self._url_resolver, host_cache=hcache)
                 except URLValidationError:
                     continue
-                valid_entries.append({"url": clean_u, "title": str(ent.get("title") or clean_u)})
+                valid_entries.append({
+                    "url": clean_u,
+                    "title": str(ent.get("title") or clean_u),
+                    # I2: keep yt-dlp's entry id so pre-download [video_id] dedup also
+                    # works for URLs that do not embed the id.
+                    "video_id": str(ent.get("video_id") or "").strip(),
+                })
 
             if not valid_entries:
-                with db_conn(self.settings.db_path) as con:
+                with db_write_conn(self.settings.db_path) as con:
                     con.execute(
                         "UPDATE download_batches SET status = 'failed', error_message = ?, updated_at = ? "
-                        "WHERE id = ? AND owner_id = ?",
+                        "WHERE id = ? AND owner_id = ? AND status != 'canceled'",
                         ("이 링크에서 다운로드할 영상을 찾지 못했습니다.", utc_now_iso(), batch_id, owner_id),
                     )
                 return
@@ -670,8 +675,16 @@ class DownloadWorker:
                 start_paused = owner_id in self._paused_users
 
             # Insert ALL child download_jobs in ONE single SQLite transaction
-            with db_conn(self.settings.db_path) as con:
-                con.execute("BEGIN IMMEDIATE")
+            with db_write_conn(self.settings.db_path) as con:
+                # L2: re-check inside the write transaction so a cancel that landed
+                # during child URL validation can never be resurrected to 'ready'.
+                brow = con.execute(
+                    "SELECT status FROM download_batches WHERE id = ? AND owner_id = ?",
+                    (batch_id, owner_id),
+                ).fetchone()
+                if brow is None or str(brow["status"]) == "canceled":
+                    con.execute("ROLLBACK")
+                    return
                 inserted = insert_batch_children_atomic(
                     con,
                     owner_id=owner_id,
@@ -684,7 +697,7 @@ class DownloadWorker:
                 )
                 con.execute(
                     "UPDATE download_batches SET title = ?, status = 'ready', total_expected = ?, updated_at = ? "
-                    "WHERE id = ? AND owner_id = ?",
+                    "WHERE id = ? AND owner_id = ? AND status != 'canceled'",
                     (batch_title or source_url, len(inserted), utc_now_iso(), batch_id, owner_id),
                 )
 
@@ -709,10 +722,10 @@ class DownloadWorker:
         except Exception as exc:
             msg = str(exc) if isinstance(exc, RuntimeError) else "채널/목록을 불러오는 중 오류가 발생했습니다."
             try:
-                with db_conn(self.settings.db_path) as con:
+                with db_write_conn(self.settings.db_path) as con:
                     con.execute(
                         "UPDATE download_batches SET status = 'failed', error_message = ?, updated_at = ? "
-                        "WHERE id = ? AND owner_id = ?",
+                        "WHERE id = ? AND owner_id = ? AND status != 'canceled'",
                         (msg[:300], utc_now_iso(), batch_id, owner_id),
                     )
             except Exception:
@@ -744,7 +757,7 @@ class DownloadWorker:
             return list_batch_jobs_paginated(con, owner_id, batch_id, status=status, limit=limit, offset=offset)
 
     def pause_batch(self, owner_id: int, batch_id: str) -> dict[str, Any]:
-        with db_conn(self.settings.db_path) as con:
+        with db_write_conn(self.settings.db_path) as con:
             brow = con.execute(
                 "SELECT id FROM download_batches WHERE id = ? AND owner_id = ?",
                 (batch_id, int(owner_id)),
@@ -787,7 +800,7 @@ class DownloadWorker:
         return {"ok": True, "batch_id": batch_id, "paused": len(jids)}
 
     def resume_batch(self, owner_id: int, batch_id: str) -> dict[str, Any]:
-        with db_conn(self.settings.db_path) as con:
+        with db_write_conn(self.settings.db_path) as con:
             brow = con.execute(
                 "SELECT id FROM download_batches WHERE id = ? AND owner_id = ?",
                 (batch_id, int(owner_id)),
@@ -827,7 +840,7 @@ class DownloadWorker:
         return {"ok": True, "batch_id": batch_id, "resumed": resumed}
 
     def cancel_batch(self, owner_id: int, batch_id: str) -> dict[str, Any]:
-        with db_conn(self.settings.db_path) as con:
+        with db_write_conn(self.settings.db_path) as con:
             brow = con.execute(
                 "SELECT id FROM download_batches WHERE id = ? AND owner_id = ?",
                 (batch_id, int(owner_id)),
@@ -876,7 +889,7 @@ class DownloadWorker:
         return {"ok": True, "batch_id": batch_id, "canceled": len(jids)}
 
     def retry_failed_batch(self, owner_id: int, batch_id: str) -> dict[str, Any]:
-        with db_conn(self.settings.db_path) as con:
+        with db_write_conn(self.settings.db_path) as con:
             brow = con.execute(
                 "SELECT id FROM download_batches WHERE id = ? AND owner_id = ?",
                 (batch_id, int(owner_id)),
@@ -924,8 +937,7 @@ class DownloadWorker:
 
     def prioritize_job(self, owner_id: int, job_id: str) -> dict[str, Any]:
         """Promote a queued/paused/sleeping job to the very front of owner_id's download queue ('먼저 받기')."""
-        with db_conn(self.settings.db_path) as con:
-            con.execute("BEGIN IMMEDIATE")
+        with db_write_conn(self.settings.db_path) as con:
             row = con.execute(
                 "SELECT * FROM download_jobs WHERE id = ? AND owner_id = ?",
                 (job_id, int(owner_id)),
@@ -1056,7 +1068,7 @@ class DownloadWorker:
 
     def clear_by_status(self, owner_id: int, statuses: tuple[str, ...]) -> int:
         placeholders = ",".join("?" for _ in statuses)
-        with db_conn(self.settings.db_path) as con:
+        with db_write_conn(self.settings.db_path) as con:
             cur = con.execute(
                 f"DELETE FROM download_jobs WHERE owner_id = ? AND status IN ({placeholders})",
                 (owner_id, *statuses),
@@ -1097,7 +1109,7 @@ class DownloadWorker:
         retry_after: float | None = None,
     ) -> None:
         """Put a job into 'sleeping' (잠시 휴식) after YouTube 429. Never touches manual 'paused'."""
-        with db_conn(self.settings.db_path) as con:
+        with db_write_conn(self.settings.db_path) as con:
             row = con.execute(
                 "SELECT status, pause_reason, sleep_attempts FROM download_jobs WHERE id = ?", (job_id,)
             ).fetchone()
@@ -1162,7 +1174,7 @@ class DownloadWorker:
             if self._canary_job_id is not None:
                 return None
         now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
-        with db_conn(self.settings.db_path) as con:
+        with db_write_conn(self.settings.db_path) as con:
             row = con.execute(
                 "SELECT id, owner_id, url, preset, options_json, collection_id FROM download_jobs "
                 "WHERE status = 'sleeping' AND (wake_at IS NULL OR wake_at <= ?) "
@@ -1214,7 +1226,7 @@ class DownloadWorker:
             self._wake_remaining_sleeping(reset_backoff=True)
 
     def _wake_remaining_sleeping(self, reset_backoff: bool = False) -> None:
-        with db_conn(self.settings.db_path) as con:
+        with db_write_conn(self.settings.db_path) as con:
             rows = con.execute(
                 "SELECT id, owner_id, url, preset, options_json, collection_id FROM download_jobs "
                 "WHERE status = 'sleeping' ORDER BY created_at ASC"
@@ -1280,7 +1292,7 @@ class DownloadWorker:
     def pause_all(self, owner_id: int) -> dict[str, Any]:
         """Pause all queued/downloading jobs for owner_id and block new dispatches."""
         now = utc_now_iso()
-        with db_conn(self.settings.db_path) as con:
+        with db_write_conn(self.settings.db_path) as con:
             rows = con.execute(
                 "SELECT id FROM download_jobs WHERE owner_id = ? "
                 "AND status IN ('queued','downloading','paused','sleeping')",
@@ -1317,7 +1329,7 @@ class DownloadWorker:
         """Resume all paused jobs for owner_id and re-dispatch to worker pool."""
         now = utc_now_iso()
         to_submit: list[tuple[str, str, str, dict[str, Any], str | None, dict[str, Any]]] = []
-        with db_conn(self.settings.db_path) as con:
+        with db_write_conn(self.settings.db_path) as con:
             rows = con.execute(
                 "SELECT id, url, preset, options_json, collection_id "
                 "FROM download_jobs WHERE owner_id = ? AND status IN ('paused', 'sleeping') "
@@ -1366,8 +1378,7 @@ class DownloadWorker:
     def pause_job(self, owner_id: int, job_id: str) -> dict[str, Any]:
         """Atomically pause a single download job, kill its process group, and delete temp cookies."""
         now = utc_now_iso()
-        with db_conn(self.settings.db_path) as con:
-            con.execute("BEGIN IMMEDIATE")
+        with db_write_conn(self.settings.db_path) as con:
             row = con.execute(
                 "SELECT * FROM download_jobs WHERE id = ? AND owner_id = ?",
                 (job_id, owner_id),
@@ -1405,8 +1416,7 @@ class DownloadWorker:
     def resume_job(self, owner_id: int, job_id: str) -> dict[str, Any]:
         """Atomically resume a single paused/sleeping download job and re-dispatch it."""
         now = utc_now_iso()
-        with db_conn(self.settings.db_path) as con:
-            con.execute("BEGIN IMMEDIATE")
+        with db_write_conn(self.settings.db_path) as con:
             row = con.execute(
                 "SELECT * FROM download_jobs WHERE id = ? AND owner_id = ?",
                 (job_id, owner_id),
@@ -1482,7 +1492,7 @@ class DownloadWorker:
         return created
 
     def cancel(self, owner_id: int, job_id: str) -> dict[str, Any]:
-        with db_conn(self.settings.db_path) as con:
+        with db_write_conn(self.settings.db_path) as con:
             row = con.execute(
                 "SELECT * FROM download_jobs WHERE id = ? AND owner_id = ?",
                 (job_id, owner_id),
@@ -1534,7 +1544,7 @@ class DownloadWorker:
         )
 
     def delete(self, owner_id: int, job_id: str) -> None:
-        with db_conn(self.settings.db_path) as con:
+        with db_write_conn(self.settings.db_path) as con:
             row = con.execute(
                 "SELECT status FROM download_jobs WHERE id = ? AND owner_id = ?",
                 (job_id, owner_id),
@@ -1572,7 +1582,7 @@ class DownloadWorker:
         fields["updated_at"] = utc_now_iso()
         cols = ", ".join(f"{k} = ?" for k in fields)
         vals = list(fields.values()) + [job_id]
-        with db_conn(self.settings.db_path) as con:
+        with db_write_conn(self.settings.db_path) as con:
             con.execute(f"UPDATE download_jobs SET {cols} WHERE id = ?", vals)
 
     def _is_canceled(self, job_id: str) -> bool:
@@ -1936,7 +1946,7 @@ self, owner_id: int, job_id: str) -> bool:
 
             if self._is_paused(job_id) or self._is_canceled(job_id):
                 return
-            with db_conn(self.settings.db_path) as con:
+            with db_write_conn(self.settings.db_path) as con:
                 cur = con.execute(
                     "UPDATE download_jobs SET status = 'downloading', progress_pct = 1.0, updated_at = ? "
                     "WHERE id = ? AND status NOT IN ('paused', 'canceled')",
@@ -2041,7 +2051,7 @@ self, owner_id: int, job_id: str) -> bool:
                     except Exception:
                         pass
 
-                with db_conn(self.settings.db_path) as con:
+                with db_write_conn(self.settings.db_path) as con:
                     trashed = con.execute(
                         "SELECT 1 FROM media_items WHERE id = ? AND owner_id = ? AND deleted_at IS NOT NULL",
                         (mid, owner_id),

@@ -20,6 +20,7 @@ from __future__ import annotations
 import gc
 import hashlib
 import os
+import shutil
 import signal
 import subprocess
 import tempfile
@@ -40,10 +41,12 @@ from .face_engine import (
     FaceBackend,
     OnnxFaceBackend,
     cluster_owner_faces,
+    bump_face_reset_gen,
     detect_and_store_faces_for_frames,
     detect_and_store_faces_for_image,
     purge_media_faces,
     purge_owner_faces,
+    read_face_reset_gen,
 )
 from .ingest import asset_path
 from .smart_ocr import (
@@ -220,6 +223,70 @@ def _missing_scan_limit(max_items: int, tried: set[str]) -> int:
 
 class OcrDisabledError(RuntimeError):
     """Raised when manual OCR is requested while ocr_mode is 'off' (maps to HTTP 409)."""
+
+
+# M2: plaintext video face-scan temps. Prefix starts with "vp-" so startup cleanup removes leftovers.
+VFACE_TEMP_PREFIX = "vp-vface-"
+VFACE_DISK_MAX_BYTES = 4 * 1024 ** 3
+VFACE_DISK_MIN_FREE_BYTES = 5 * 1024 ** 3
+
+
+def _disk_fallback_allowed(work_dir: Path, plain_size: int) -> bool:
+    """Disk fallback guard: cap the plaintext size and keep a free-space reserve."""
+    if plain_size > VFACE_DISK_MAX_BYTES:
+        return False
+    try:
+        free = shutil.disk_usage(work_dir).free
+    except OSError:
+        return False
+    return free >= plain_size + VFACE_DISK_MIN_FREE_BYTES
+
+
+def _ffmpeg_single_frame(src: Path, ts: float) -> bytes | None:
+    """Decode one frame at ts as JPEG bytes through a pipe (no output file)."""
+    cmd = [
+        "ffmpeg",
+        "-nostdin",
+        "-loglevel",
+        "error",
+        "-ss",
+        f"{ts:.3f}",
+        "-i",
+        str(src),
+        "-frames:v",
+        "1",
+        "-f",
+        "image2pipe",
+        "-vcodec",
+        "mjpeg",
+        "-q:v",
+        "2",
+        "-",
+    ]
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    try:
+        out, _ = proc.communicate(timeout=12.0)
+        if proc.returncode == 0 and out and len(out) > 256:
+            return out
+    except Exception:
+        # Covers timeouts and decode errors: always kill the whole process group.
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+        try:
+            proc.communicate(timeout=2.0)
+        except Exception:
+            pass
+    return None
 
 
 class AISearchEngine:
@@ -491,7 +558,13 @@ class AISearchEngine:
         }
 
     def _extract_video_face_frames(self, owner_id: int, row: Any) -> list[bytes]:
-        """Decrypt original video to RAM tmp and extract 5-6 evenly spaced full-res frames via ffmpeg pipe."""
+        """Decrypt original video to a private temp and extract 5-6 evenly spaced full-res frames via ffmpeg pipe.
+
+        M2: the plaintext video goes to RAM staging (/dev/shm) when the shared RAM
+        budget allows; otherwise to a disk vp-vface-* dir only if it is within the
+        disk size cap and leaves enough free space. The temp dir is removed in
+        finally, and startup cleanup removes leftovers after a crash.
+        """
         key = self.master_key
         if key is None:
             return []
@@ -510,70 +583,44 @@ class AISearchEngine:
         else:
             ratios = (0.0,)
 
-        tmp_root = ensure_tmp_dir(self.settings)
-        fd, tmp_name = tempfile.mkstemp(prefix=".vface-", suffix=".mp4", dir=str(tmp_root))
-        os.close(fd)
-        tmp_path = Path(tmp_name)
+        try:
+            plain_size = int(read_header(enc_path).plain_size)
+        except (VaultCryptoError, OSError):
+            return []
+
+        from .staging import prepare_staging_workdir, release_staging_workdir
+
+        try:
+            work_dir, token = prepare_staging_workdir(
+                ensure_tmp_dir(self.settings), plain_size, VFACE_TEMP_PREFIX
+            )
+        except OSError:
+            return []
         frames: list[bytes] = []
         try:
-            try:
-                os.chmod(tmp_path, 0o600)
-            except OSError:
-                pass
-            hdr = read_header(enc_path)
-            with open(tmp_path, "wb") as out_fh:
-                if hdr.plain_size > 0:
-                    for chunk in decrypt_range(enc_path, 0, hdr.plain_size - 1, key, int(owner_id), vid_aid):
+            in_ram = bool(token and token[0])
+            if not in_ram and not _disk_fallback_allowed(work_dir, plain_size):
+                return []
+            tmp_path = work_dir / "source.mp4"
+            fd = os.open(str(tmp_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            written = 0
+            with os.fdopen(fd, "wb") as out_fh:
+                if plain_size > 0:
+                    for chunk in decrypt_range(enc_path, 0, plain_size - 1, key, int(owner_id), vid_aid):
+                        written += len(chunk)
+                        if not in_ram and written > VFACE_DISK_MAX_BYTES:
+                            return []
                         out_fh.write(chunk)
             timestamps = [max(0.0, dur * r) for r in ratios] if dur > 0.5 else [0.0]
             for ts in timestamps:
-                cmd = [
-                    "ffmpeg",
-                    "-nostdin",
-                    "-loglevel",
-                    "error",
-                    "-ss",
-                    f"{ts:.3f}",
-                    "-i",
-                    str(tmp_path),
-                    "-frames:v",
-                    "1",
-                    "-f",
-                    "image2pipe",
-                    "-vcodec",
-                    "mjpeg",
-                    "-q:v",
-                    "2",
-                    "-",
-                ]
-                proc = subprocess.Popen(
-                    cmd,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.DEVNULL,
-                    start_new_session=True,
-                )
-                try:
-                    out, _ = proc.communicate(timeout=12.0)
-                    if proc.returncode == 0 and out and len(out) > 256:
-                        frames.append(out)
-                except subprocess.TimeoutExpired:
-                    try:
-                        os.killpg(proc.pid, signal.SIGKILL)
-                    except OSError:
-                        proc.kill()
-                    try:
-                        proc.communicate(timeout=2.0)
-                    except Exception:
-                        pass
-                except Exception:
-                    try:
-                        proc.kill()
-                    except OSError:
-                        pass
+                frame = _ffmpeg_single_frame(tmp_path, ts)
+                if frame:
+                    frames.append(frame)
         except (VaultCryptoError, OSError):
             return []
         finally:
-            tmp_path.unlink(missing_ok=True)
+            shutil.rmtree(work_dir, ignore_errors=True)
+            release_staging_workdir(token)
         return frames
 
     def run_faces_for_media(self, owner_id: int, media_id: str, *, auto_cluster: bool = True) -> list[dict[str, Any]]:
@@ -592,6 +639,9 @@ class AISearchEngine:
             raise LookupError("미디어를 찾을 수 없습니다.")
         expected_asset_id = str(row["video_asset_id"] or "")
         media_type = self._mime_to_kind(row["mime_type"])
+        # L1: remember the reset generation before any decoding/detection starts.
+        with db_conn(self.settings.db_path) as con:
+            captured_reset_gen = read_face_reset_gen(con, int(owner_id))
 
         frames: list[bytes] = []
         if media_type == "video":
@@ -619,6 +669,7 @@ class AISearchEngine:
                 min_area_ratio=float(ai_cfg.get("face_min_area_ratio", DEFAULT_FACE_MIN_AREA_RATIO)),
                 dedup_max_distance=max_dist * 0.85,
                 expected_asset_id=expected_asset_id,
+                expected_reset_gen=captured_reset_gen,
             )
 
         if auto_cluster and faces:
@@ -942,6 +993,11 @@ class AISearchEngine:
     def reset_owner_faces(self, owner_id: int) -> dict[str, int]:
         """Strictly per-user reset: wipe ONLY owner_id's faces/people/crops, clear face_scanned_at, trigger rescan."""
         oid = int(owner_id)
+        # L1: bump the generation BEFORE purging, so any scan that started earlier
+        # sees a mismatch when it tries to commit its faces.
+        with db_conn(self.settings.db_path) as con:
+            con.execute("BEGIN IMMEDIATE")
+            bump_face_reset_gen(con, oid)
         purged_crops = purge_owner_faces(self.settings.db_path, self.settings.vault_dir, oid)
         with db_conn(self.settings.db_path) as con:
             cur = con.execute(

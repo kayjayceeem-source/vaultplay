@@ -6,6 +6,8 @@ import json
 import os
 import signal
 import subprocess
+import threading
+import time
 import urllib.parse
 import uuid
 from pathlib import Path
@@ -45,52 +47,154 @@ def _reconstruct_entry_url(entry: dict[str, Any], source_url: str) -> str:
     return ""
 
 
-def expand_collection_url(
-    ytdlp_path: Path,
+BATCH_MAX_STDOUT_BYTES = 32 * 1024 * 1024
+BATCH_MAX_STDERR_BYTES = 1 * 1024 * 1024
+# I3: at most 2 collection expansions run yt-dlp at the same time (process-wide).
+BATCH_EXPAND_CONCURRENCY = 2
+_EXPAND_SEMAPHORE = threading.BoundedSemaphore(BATCH_EXPAND_CONCURRENCY)
+_YTDLP_GUARD_SCRIPT = Path(__file__).resolve().with_name("ytdlp_guard.py")
+
+
+class _OutputTooLarge(RuntimeError):
+    pass
+
+
+def _kill_process_group(proc: "subprocess.Popen[bytes]") -> None:
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except OSError:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+
+
+def _communicate_capped(
+    proc: "subprocess.Popen[bytes]",
+    timeout_sec: float,
+    *,
+    max_stdout: int = BATCH_MAX_STDOUT_BYTES,
+    max_stderr: int = BATCH_MAX_STDERR_BYTES,
+) -> tuple[bytes, bytes]:
+    """Read stdout/stderr with byte caps and a wall-clock timeout; kill the group on either breach."""
+    out_chunks: list[bytes] = []
+    err_chunks: list[bytes] = []
+    overflow = threading.Event()
+
+    def pump(stream: Any, sink: list[bytes], cap: int) -> None:
+        total = 0
+        try:
+            while True:
+                chunk = stream.read1(65536) if hasattr(stream, "read1") else stream.read(65536)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > cap:
+                    overflow.set()
+                    _kill_process_group(proc)
+                    break
+                sink.append(chunk)
+        except (OSError, ValueError):
+            pass
+        finally:
+            try:
+                stream.close()
+            except OSError:
+                pass
+
+    readers = [
+        threading.Thread(target=pump, args=(proc.stdout, out_chunks, max_stdout), daemon=True),
+        threading.Thread(target=pump, args=(proc.stderr, err_chunks, max_stderr), daemon=True),
+    ]
+    for t in readers:
+        t.start()
+    deadline = time.monotonic() + max(1.0, float(timeout_sec))
+    timed_out = False
+    try:
+        proc.wait(timeout=max(0.1, deadline - time.monotonic()))
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        _kill_process_group(proc)
+        try:
+            proc.wait(timeout=3.0)
+        except subprocess.TimeoutExpired:
+            pass
+    for t in readers:
+        t.join(timeout=3.0)
+    if timed_out:
+        raise subprocess.TimeoutExpired(proc.args, timeout_sec)
+    if overflow.is_set():
+        raise _OutputTooLarge("목록 응답이 너무 커서 중단했습니다.")
+    return b"".join(out_chunks), b"".join(err_chunks)
+
+
+def build_expand_command(
+    settings: Any,
     source_url: str,
     *,
-    max_items: int | None = None,
+    cap: int,
     cookie_path: Path | None = None,
-    timeout_sec: float = BATCH_EXPAND_TIMEOUT_SEC,
-) -> tuple[str, list[dict[str, str]]]:
-    """Run yt-dlp --flat-playlist --dump-single-json safely and return (title, entries)."""
-    cap = BATCH_MAX_EXPAND_ITEMS
-    if max_items is not None and int(max_items) > 0:
-        cap = min(cap, int(max_items))
+) -> list[str]:
+    """Build the guarded argv: <ytdlp python> ytdlp_guard.py <yt-dlp flags> -- <url>.
 
+    Routing through ytdlp_guard.py applies the socket SSRF guard and the
+    http/https-only protocol guard to the expansion request and its redirects (M1).
+    """
+    from .downloader_engine import detect_js_runtime, resolve_ytdlp_python
+
+    py_path, _isolated = resolve_ytdlp_python(settings)
     cmd = [
-        str(ytdlp_path),
+        str(py_path),
+        str(_YTDLP_GUARD_SCRIPT),
         "--ignore-config",
         "--no-exec",
         "--no-warnings",
+        "--socket-timeout",
+        "30",
         "--flat-playlist",
         "--dump-single-json",
         "--yes-playlist",
         "--playlist-end",
         str(cap),
     ]
+    js_rt = detect_js_runtime()
+    if js_rt:
+        cmd.extend(["--js-runtimes", js_rt])
     if cookie_path is not None and cookie_path.is_file():
         cmd.extend(["--cookies", str(cookie_path)])
     cmd.extend(["--", source_url])
+    return cmd
 
-    proc = subprocess.Popen(
-        cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        start_new_session=True,
-    )
-    try:
-        out, _err = proc.communicate(timeout=timeout_sec)
-    except subprocess.TimeoutExpired:
+
+def expand_collection_url(
+    settings: Any,
+    source_url: str,
+    *,
+    max_items: int | None = None,
+    cookie_path: Path | None = None,
+    timeout_sec: float = BATCH_EXPAND_TIMEOUT_SEC,
+) -> tuple[str, list[dict[str, str]]]:
+    """Run guarded yt-dlp --flat-playlist --dump-single-json and return (title, entries)."""
+    cap = BATCH_MAX_EXPAND_ITEMS
+    if max_items is not None and int(max_items) > 0:
+        cap = min(cap, int(max_items))
+
+    cmd = build_expand_command(settings, source_url, cap=cap, cookie_path=cookie_path)
+
+    with _EXPAND_SEMAPHORE:
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            stdin=subprocess.DEVNULL,
+            start_new_session=True,
+        )
         try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except OSError:
-            proc.kill()
-        try:
-            proc.communicate(timeout=3.0)
-        except Exception:
-            pass
-        raise RuntimeError("목록을 불러오는 데 시간이 너무 오래 걸려 중단되었습니다.")
+            out, _err = _communicate_capped(proc, timeout_sec)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError("목록을 불러오는 데 시간이 너무 오래 걸려 중단되었습니다.")
+        except _OutputTooLarge as exc:
+            raise RuntimeError(str(exc)) from exc
 
     if proc.returncode != 0 or not out:
         raise RuntimeError("채널/재생목록에서 영상 목록을 가져오지 못했습니다.")
@@ -120,7 +224,11 @@ def expand_collection_url(
                 break
     else:
         single_url = _reconstruct_entry_url(data, source_url) or source_url
-        entries.append({"url": single_url, "title": batch_title})
+        entries.append({
+            "url": single_url,
+            "title": batch_title,
+            "video_id": str(data.get("id") or "").strip(),
+        })
 
     return batch_title, entries
 

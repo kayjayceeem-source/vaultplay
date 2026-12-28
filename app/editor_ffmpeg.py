@@ -354,21 +354,20 @@ def resolve_video_encoder(preference: str) -> str:
     return "h264_nvenc" if detect_nvenc_available() else "libx264"
 
 
-def _build_ffmpeg_command(
-    src_file: Path,
-    out_file: Path,
-    params: EditParams,
-    existing_rotation_ccw: int,
-    ffmpeg_threads: int,
-    encoder: str = "libx264",
-    src_codec: str = "",
-) -> tuple[list[str], bool]:
-    """Construct the optimal 4K-safe ffmpeg command (returns (cmd, used_nvenc))."""
+
+def edit_needs_reencode(params: EditParams, *, force_reencode: bool = False) -> bool:
+    """True when the edit must re-encode video (so the output must be a safe .mp4).
+
+    force_reencode is set when a lossless stream-copy attempt failed and the job
+    retries through the safe re-encode path.
+    """
+    if force_reencode:
+        return True
     has_trim = params.trim_start is not None and params.trim_end is not None
     # Non-original quality always re-encodes so the chosen CRF is actually applied.
     has_color = params.color is not None and not is_neutral_color(params.color)
     has_blurs = bool(params.timed_blurs)
-    needs_reencode = (
+    return bool(
         params.flip_h
         or params.flip_v
         or params.crop is not None
@@ -378,6 +377,48 @@ def _build_ffmpeg_command(
         or params.quality != "original"
         or (params.rotate != 0 and params.quality != "original")
     )
+
+
+def segments_need_reencode(params: EditParams) -> bool:
+    """Multi-segment cuts stream-copy only when lossless and no visual effect is applied."""
+    if not params.segments:
+        return False
+    has_visual_fx = (
+        params.flip_h
+        or params.flip_v
+        or params.crop is not None
+        or params.rotate != 0
+        or (params.color is not None and not is_neutral_color(params.color))
+        or bool(params.timed_blurs)
+        or params.quality != "original"
+    )
+    return not (params.trim_mode == "lossless" and not has_visual_fx)
+
+
+def output_ext_for_edit(src_ext: str, params: EditParams, *, force_reencode: bool = False) -> str:
+    """Container safety: any re-encoded output is .mp4; lossless copies keep a compatible source container."""
+    if params.segments:
+        reencode = segments_need_reencode(params) or force_reencode
+    else:
+        reencode = edit_needs_reencode(params, force_reencode=force_reencode)
+    if reencode:
+        return ".mp4"
+    return ".mp4" if src_ext in (".mp4", ".m4v", ".mov") else src_ext
+
+
+def _build_ffmpeg_command(
+    src_file: Path,
+    out_file: Path,
+    params: EditParams,
+    existing_rotation_ccw: int,
+    ffmpeg_threads: int,
+    encoder: str = "libx264",
+    src_codec: str = "",
+    force_reencode: bool = False,
+) -> tuple[list[str], bool]:
+    """Construct the optimal 4K-safe ffmpeg command (returns (cmd, used_nvenc))."""
+    has_trim = params.trim_start is not None and params.trim_end is not None
+    needs_reencode = edit_needs_reencode(params, force_reencode=force_reencode)
 
     cmd = ["ffmpeg", "-y", "-v", "error", "-progress", "pipe:1", "-nostats"]
 
@@ -482,12 +523,15 @@ def _build_ffmpeg_command(
     cmd.extend(["-avoid_negative_ts", "make_zero", "-movflags", "+faststart"])
     if params.mute:
         cmd.append("-an")
-    elif has_trim:
-        # v1.4.0: re-encode audio cleanly on accurate trim so negative-PTS copied audio packets
-        # cannot shift video start forward by 0.3-0.9s (fixes <1s initial freeze).
-        cmd.extend(["-c:a", "aac", "-b:a", "192k", "-af", "asetpts=PTS-STARTPTS"])
     else:
-        cmd.extend(["-c:a", "copy"])
+        # Audio safety: a re-encode always writes .mp4, where copied Opus/Vorbis/FLAC/PCM
+        # streams are not allowed. Always encode AAC; videos without audio stay silent
+        # because no audio stream is mapped implicitly when none exists.
+        cmd.extend(["-c:a", "aac", "-b:a", "192k"])
+        if has_trim:
+            # v1.4.0: reset audio PTS on accurate trim so negative-PTS packets
+            # cannot shift video start forward by 0.3-0.9s (fixes <1s initial freeze).
+            cmd.extend(["-af", "asetpts=PTS-STARTPTS"])
     cmd.append(str(out_file))
     return cmd, use_nvenc
 

@@ -658,3 +658,571 @@ def test_v151_justified_row_portrait_and_landscape_cards():
         finally:
             server.should_exit = True
             th.join(timeout=3)
+
+
+# ===== 9. Security review fixes (M1, M2, L1-L4, I1-I3) =====
+
+def _ytdlp_python_for_tests() -> str | None:
+    import os
+    import sys
+    candidates = [
+        sys.executable,
+        os.environ.get("VAULTPLAY_YTDLP_PYTHON", ""),
+        "/tmp/kp-ytdlp-box/bin/python",
+        "/opt/vaultplay/ytdlp-venv/bin/python",
+    ]
+    for cand in candidates:
+        if cand and Path(cand).exists():
+            proc = subprocess.run([cand, "-c", "import yt_dlp"], capture_output=True, timeout=30)
+            if proc.returncode == 0:
+                return cand
+    return None
+
+
+def test_m1_unmocked_batch_expansion_uses_guard_and_blocks_private_ip(env, monkeypatch):
+    """M1: DownloadManager expands without _batch_expander, argv goes through ytdlp_guard.py,
+    and the guard's socket SSRF check rejects a private/loopback destination."""
+    import dataclasses
+    import app.download_batches as dbatch
+
+    ytpy = _ytdlp_python_for_tests()
+    if ytpy is None:
+        pytest.skip("no python with yt_dlp available")
+
+    worker = env["app"].state.download_worker
+    assert worker._batch_expander is None
+    worker.settings = dataclasses.replace(worker.settings, ytdlp_python=Path(ytpy))
+
+    captured: list[list[str]] = []
+    real_popen = subprocess.Popen
+
+    def spy_popen(cmd, *a, **kw):
+        if isinstance(cmd, (list, tuple)) and any(str(c).endswith("ytdlp_guard.py") for c in cmd):
+            captured.append([str(c) for c in cmd])
+        return real_popen(cmd, *a, **kw)
+
+    monkeypatch.setattr(dbatch.subprocess, "Popen", spy_popen)
+
+    # Direct call: private IP must be refused by the guard (never an AttributeError).
+    with pytest.raises(RuntimeError):
+        dbatch.expand_collection_url(worker.settings, "http://127.0.0.1:9/@creator", timeout_sec=60)
+    assert captured, "expansion did not launch yt-dlp through ytdlp_guard.py"
+    argv = captured[-1]
+    assert argv[0] == ytpy
+    assert argv[1].endswith("app/ytdlp_guard.py")
+    for flag in ("--ignore-config", "--no-exec", "--flat-playlist", "--dump-single-json", "--socket-timeout"):
+        assert flag in argv
+    assert argv[-2] == "--"
+
+    # Guard itself reports the SSRF block for the loopback target.
+    guard = subprocess.run(
+        argv, capture_output=True, text=True, timeout=90,
+    )
+    assert guard.returncode != 0
+    assert "SSRF blocked" in (guard.stderr or ""), guard.stderr[-500:]
+
+    # Worker path without a mocked expander: must not crash with AttributeError.
+    batch_id = uuid.uuid4().hex
+    now = utc_now_iso()
+    with db_conn(env["db_path"]) as con:
+        con.execute(
+            "INSERT INTO download_batches (id, owner_id, title, source_url, status, error_message, total_expected, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, 'expanding', '', 0, ?, ?)",
+            (batch_id, env["uid1"], "loop", "http://127.0.0.1:9/@creator", now, now),
+        )
+    worker._expand_batch_worker(batch_id, env["uid1"], "http://127.0.0.1:9/@creator", "best", {"allow_playlist": True}, None, None)
+    with db_conn(env["db_path"]) as con:
+        row = con.execute("SELECT status, error_message FROM download_batches WHERE id = ?", (batch_id,)).fetchone()
+        kids = con.execute("SELECT COUNT(*) AS c FROM download_jobs WHERE batch_id = ?", (batch_id,)).fetchone()["c"]
+    assert row["status"] == "failed"
+    assert kids == 0
+    assert len(captured) >= 3
+
+
+def test_m1_unmocked_batch_expansion_succeeds_with_real_guard_process(env, monkeypatch):
+    """M1: real expand_collection_url (guarded process) parses flat-playlist JSON into entries.
+
+    yt-dlp itself is exercised through the guard; only the network is replaced by a
+    stub yt_dlp module placed first on PYTHONPATH, so no external site is contacted.
+    """
+    import dataclasses
+    import os
+    import app.download_batches as dbatch
+
+    ytpy = _ytdlp_python_for_tests()
+    if ytpy is None:
+        pytest.skip("no python with yt_dlp available")
+    worker = env["app"].state.download_worker
+    worker.settings = dataclasses.replace(worker.settings, ytdlp_python=Path(ytpy))
+
+    stub_root = env["tmp_path"] / "stubmods"
+    pkg = stub_root / "yt_dlp"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "__main__.py").write_text(
+        "import json, sys\n"
+        "url = sys.argv[-1]\n"
+        "print(json.dumps({'title': 'Stub Channel', 'entries': ["
+        "{'id': 'vid00001', 'url': 'https://example.com/v/vid00001', 'title': 'One'},"
+        "{'id': 'vid00002', 'title': 'Two', 'ie_key': 'Youtube'}]}))\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("PYTHONPATH", str(stub_root))
+    title, entries = dbatch.expand_collection_url(worker.settings, "https://www.youtube.com/playlist?list=PLstub")
+    assert title == "Stub Channel"
+    assert [e["video_id"] for e in entries] == ["vid00001", "vid00002"]
+    assert entries[1]["url"] == "https://www.youtube.com/watch?v=vid00002"
+
+
+def test_m2_video_face_scan_uses_ram_staging_and_startup_cleans_vface(env, monkeypatch):
+    """M2: plaintext video for face scan is staged in RAM when budget allows, removed afterwards,
+    disk fallback uses vp-vface-*, and startup purge removes .vface-* and vp-vface-* leftovers."""
+    import app.ai_search as ais
+    import app.staging as staging
+    from app.config import purge_stale_face_ram_temp, purge_stale_temp
+    from app.ram_staging import shm_is_usable
+
+    vid_path = env["tmp_path"] / "clip.mp4"
+    subprocess.run(
+        ["ffmpeg", "-y", "-nostdin", "-loglevel", "error", "-f", "lavfi",
+         "-i", "testsrc2=size=320x240:rate=10:duration=2", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(vid_path)],
+        check=True,
+    )
+    mid = _insert_media(
+        env["db_path"], env["vault_dir"], env["mk"], env["uid1"],
+        title="V", source_name="v.mp4", mime_type="video/mp4", width=320, height=240,
+        duration_sec=2.0, raw_bytes=vid_path.read_bytes(), tmp_dir=env["tmp_path"],
+    )
+    engine = env["app"].state.ai_engine
+    engine.set_master_key(env["mk"]) if hasattr(engine, "set_master_key") else None
+    with db_conn(env["db_path"]) as con:
+        row = con.execute("SELECT * FROM media_items WHERE id = ?", (mid,)).fetchone()
+
+    seen_inputs: list[str] = []
+    real_frame = ais._ffmpeg_single_frame
+
+    def spy_frame(src, ts):
+        seen_inputs.append(str(src))
+        return real_frame(src, ts)
+
+    monkeypatch.setattr(ais, "_ffmpeg_single_frame", spy_frame)
+    frames = engine._extract_video_face_frames(env["uid1"], row)
+    assert frames, "expected frames from real video"
+    assert seen_inputs
+    tmp_dir = Path(env["settings"].tmp_dir)
+    if shm_is_usable():
+        assert all(p.startswith("/dev/shm/") for p in seen_inputs), seen_inputs
+    assert all("vp-vface-" in p for p in seen_inputs), seen_inputs
+    assert all(not Path(p).exists() for p in seen_inputs), "plaintext temp must be unlinked after scan"
+    leftovers = [p.name for p in tmp_dir.iterdir() if p.name.startswith(("vp-vface-", ".vface-"))] if tmp_dir.is_dir() else []
+    assert not leftovers
+
+    # Disk fallback guard: oversized plaintext is refused instead of written to disk.
+    monkeypatch.setattr(staging, "choose_staging_base", lambda tmp_fallback, need_bytes=0, **kw: (Path(tmp_fallback), False))
+    monkeypatch.setattr(ais, "VFACE_DISK_MAX_BYTES", 10)
+    seen_inputs.clear()
+    assert engine._extract_video_face_frames(env["uid1"], row) == []
+    assert not seen_inputs
+
+    # Startup cleanup removes legacy and new prefixes in tmp dir and RAM staging.
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    (tmp_dir / ".vface-crash.mp4").write_bytes(b"x")
+    (tmp_dir / "vp-vface-crash").mkdir()
+    (tmp_dir / "vp-vface-crash" / "source.mp4").write_bytes(b"x")
+    purge_stale_temp(env["settings"])
+    assert not (tmp_dir / ".vface-crash.mp4").exists()
+    assert not (tmp_dir / "vp-vface-crash").exists()
+    shm = Path("/dev/shm")
+    if shm.is_dir() and os_access_shm():
+        legacy = shm / ".vface-review-test.mp4"
+        legacy.write_bytes(b"x")
+        purge_stale_face_ram_temp()
+        assert not legacy.exists()
+
+
+def os_access_shm() -> bool:
+    import os
+    return os.access("/dev/shm", os.W_OK)
+
+
+def test_l1_face_reset_during_scan_discards_inflight_result(env):
+    """L1: a scan started before POST /api/ai/faces/reset cannot write faces or face_scanned_at after it."""
+    import threading as th
+
+    mid = _insert_media(
+        env["db_path"], env["vault_dir"], env["mk"], env["uid1"],
+        raw_bytes=_to_jpeg(_make_textured_face_image((640, 480))), tmp_dir=env["tmp_path"],
+        width=640, height=480,
+    )
+    started = th.Event()
+    release = th.Event()
+    emb = _unit(77)
+
+    class _BlockingBackend:
+        def detect_and_embed(self, image, *, min_score=0.7):
+            started.set()
+            release.wait(timeout=20)
+            return [DetectedFace(0.25, 0.2, 0.35, 0.4, 0.95, emb)]
+
+        def unload(self):
+            pass
+
+    engine = env["app"].state.ai_engine
+    engine.set_face_backend(_BlockingBackend())
+    result: dict = {}
+
+    def run():
+        result["faces"] = engine.run_faces_for_media(env["uid1"], mid, auto_cluster=False)
+
+    t = th.Thread(target=run)
+    t.start()
+    assert started.wait(timeout=20)
+    csrf = _login(env["client"], "alice", "AlicePass123!")
+    r = env["client"].post("/api/ai/faces/reset", headers={"X-CSRF-Token": csrf})
+    assert r.status_code == 200
+    release.set()
+    t.join(timeout=30)
+    assert not t.is_alive()
+    assert result["faces"] == []
+    with db_conn(env["db_path"]) as con:
+        faces = con.execute("SELECT COUNT(*) AS c FROM media_faces WHERE owner_id = ?", (env["uid1"],)).fetchone()["c"]
+        scanned = con.execute("SELECT face_scanned_at FROM media_items WHERE id = ?", (mid,)).fetchone()["face_scanned_at"]
+        gen = con.execute("SELECT face_reset_gen FROM ai_settings WHERE owner_id = ?", (env["uid1"],)).fetchone()
+    assert faces == 0
+    assert scanned is None
+    assert gen is not None and int(gen["face_reset_gen"]) >= 1
+    crops = list(Path(env["vault_dir"]).rglob("fc_*"))
+    assert not crops, crops
+
+
+def test_l2_batch_canceled_during_validation_stays_canceled(env):
+    """L2: canceling while child URLs are validated leaves the batch canceled with 0 children."""
+    import threading as th
+
+    worker = env["app"].state.download_worker
+    entered = th.Event()
+    release = th.Event()
+
+    def slow_resolver(host, port, *a, **kw):
+        if host.startswith("child"):
+            entered.set()
+            release.wait(timeout=20)
+        return [(2, 1, 6, "", ("93.184.216.34", port))]
+
+    worker._url_resolver = slow_resolver
+    worker._batch_expander = lambda url, opts: (
+        "chan",
+        [{"url": f"https://child{i}.example.com/v/{i}", "title": f"c{i}", "video_id": f"id{i}"} for i in range(5)],
+    )
+    csrf = _login(env["client"], "alice", "AlicePass123!")
+    r = env["client"].post(
+        "/api/downloads",
+        json={"url": "https://www.tiktok.com/@creator_demo", "preset": "best"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert r.status_code == 201, r.text
+    batch_id = r.json()["job"]["batch_id"]
+    assert entered.wait(timeout=20)
+    rc = env["client"].post(f"/api/downloads/batches/{batch_id}/cancel", headers={"X-CSRF-Token": csrf})
+    assert rc.status_code == 200, rc.text
+    release.set()
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        time.sleep(0.1)
+    with db_conn(env["db_path"]) as con:
+        status = con.execute("SELECT status FROM download_batches WHERE id = ?", (batch_id,)).fetchone()["status"]
+        kids = con.execute("SELECT COUNT(*) AS c FROM download_jobs WHERE batch_id = ?", (batch_id,)).fetchone()["c"]
+    assert status == "canceled"
+    assert kids == 0
+
+
+def test_i2_batch_entry_video_id_preserved_for_predownload_dedup(env):
+    worker = env["app"].state.download_worker
+    worker._url_resolver = lambda host, port, *a, **kw: [(2, 1, 6, "", ("93.184.216.34", port))]
+    _insert_media(
+        env["db_path"], env["vault_dir"], env["mk"], env["uid1"],
+        source_name="MeTube title [abc123XYZ_9].mp4", mime_type="video/mp4",
+    )
+    worker._batch_expander = lambda url, opts: (
+        "chan",
+        [
+            {"url": "https://example.com/watch/opaque-a", "title": "dup", "video_id": "abc123XYZ_9"},
+            {"url": "https://example.com/watch/opaque-b", "title": "new", "video_id": "zzz999YYY_1"},
+        ],
+    )
+    worker.pause_all(env["uid1"])
+    csrf = _login(env["client"], "alice", "AlicePass123!")
+    r = env["client"].post(
+        "/api/downloads",
+        json={"url": "https://www.tiktok.com/@creator_demo", "preset": "best"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    batch_id = r.json()["job"]["batch_id"]
+    deadline = time.monotonic() + 10
+    status = None
+    while time.monotonic() < deadline:
+        with db_conn(env["db_path"]) as con:
+            status = con.execute("SELECT status FROM download_batches WHERE id = ?", (batch_id,)).fetchone()["status"]
+        if status in ("ready", "failed"):
+            break
+        time.sleep(0.05)
+    assert status == "ready"
+    with db_conn(env["db_path"]) as con:
+        urls = [r["url"] for r in con.execute("SELECT url FROM download_jobs WHERE batch_id = ?", (batch_id,)).fetchall()]
+    assert urls == ["https://example.com/watch/opaque-b"], urls
+
+
+def test_i1_js_runtime_path_validation_and_i3_stdout_cap(monkeypatch):
+    import shutil
+    from app.ytdlp_guard import ProtocolBlockedError, check_cli_args
+    import app.download_batches as dbatch
+
+    node = shutil.which("node")
+    check_cli_args(["--js-runtimes", "node"])
+    if node:
+        check_cli_args(["--js-runtimes", f"node:{node}"])
+    for bad in (["--js-runtimes", "node:/tmp/evil-bin"], ["--js-runtimes=node:/tmp/evil"], ["--js-runtimes", "deno:file:///x"]):
+        with pytest.raises(ProtocolBlockedError):
+            check_cli_args(bad)
+
+    proc = subprocess.Popen(
+        ["/usr/bin/python3", "-c", "import sys; sys.stdout.write('x' * 200000)"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
+    )
+    with pytest.raises(dbatch._OutputTooLarge):
+        dbatch._communicate_capped(proc, 20, max_stdout=1000)
+    assert dbatch.BATCH_EXPAND_CONCURRENCY == 2
+
+
+def test_l3_l4_duplicates_overlay_lifecycle_and_all_trashed_guard():
+    app_js = (STATIC / "app.js").read_text(encoding="utf-8")
+    clear_body = app_js[app_js.index("function clearUserScopedState()"):]
+    clear_body = clear_body[:clear_body.index("\n  }")]
+    assert "duplicatesCtrl.close()" in clear_body
+    switch_body = app_js[app_js.index("function switchView(nextView)"):]
+    switch_body = switch_body[:switch_body.index("\n  }")]
+    assert "duplicatesCtrl.close()" in switch_body
+    dup = (STATIC / "duplicates.js").read_text(encoding="utf-8")
+    assert "이 그룹의 모든 항목이 휴지통으로 선택됨 — 최소 1개 보관 권장" in dup
+    assert "showAllTrashedConfirm" in dup
+
+
+# ===== 10. QuickEdit encoding hardening (t4302u-t4304u): re-encode always writes playable .mp4 =====
+
+def _upload_video(client, csrf: str, path: Path, mime: str) -> str:
+    with open(path, "rb") as f:
+        r = client.post(
+            "/api/media/upload",
+            files={"file": (path.name, f, mime)},
+            data={"title": path.stem},
+            headers={"X-CSRF-Token": csrf},
+        )
+    assert r.status_code in (200, 201), r.text
+    body = r.json()
+    item = body.get("item") or body.get("media") or body
+    return item["id"]
+
+
+def _wait_edit(client, job_id: str, timeout: float = 90.0) -> dict:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        jobs = client.get("/api/jobs/edit").json()
+        for j in jobs.get("jobs") or jobs.get("items") or []:
+            if j.get("id") == job_id and j.get("status") in ("done", "failed", "canceled"):
+                return j
+        time.sleep(0.2)
+    raise AssertionError("edit job timed out")
+
+
+def _probe_streams(path: Path) -> dict:
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "format=format_name:stream=codec_type,codec_name,pix_fmt,width,height",
+         "-of", "json", str(path)],
+        capture_output=True, text=True, check=True,
+    )
+    import json as _json
+    return _json.loads(out.stdout)
+
+
+def _download_plain(env, media_id: str, dest: Path) -> None:
+    from app.crypto import decrypt_all
+    with db_conn(env["db_path"]) as con:
+        row = con.execute("SELECT video_asset_id, owner_id FROM media_items WHERE id = ?", (media_id,)).fetchone()
+    dest.write_bytes(decrypt_all(asset_path(env["vault_dir"], row["video_asset_id"]), env["mk"], int(row["owner_id"]), row["video_asset_id"]))
+
+
+def _run_edit(env, csrf: str, mid: str, payload: dict) -> dict:
+    r = env["client"].post(f"/api/media/{mid}/edit", json=payload, headers={"X-CSRF-Token": csrf})
+    assert r.status_code == 202, r.text
+    job = _wait_edit(env["client"], r.json()["id"])
+    assert job["status"] == "done", job
+    return job
+
+
+def _assert_playable_mp4(env, media_id: str, dest: Path, *, expect_audio: bool) -> dict:
+    with db_conn(env["db_path"]) as con:
+        row = con.execute("SELECT source_name, mime_type, codec FROM media_items WHERE id = ?", (media_id,)).fetchone()
+    assert str(row["source_name"]).lower().endswith(".mp4"), dict(row)
+    assert row["mime_type"] == "video/mp4", dict(row)
+    _download_plain(env, media_id, dest)
+    info = _probe_streams(dest)
+    assert "mp4" in info["format"]["format_name"], info["format"]
+    video = [s for s in info["streams"] if s["codec_type"] == "video"]
+    audio = [s for s in info["streams"] if s["codec_type"] == "audio"]
+    assert video and video[0]["codec_name"] == "h264"
+    assert video[0]["pix_fmt"] == "yuv420p"
+    assert video[0]["width"] % 2 == 0 and video[0]["height"] % 2 == 0
+    if expect_audio:
+        assert audio and audio[0]["codec_name"] == "aac", audio
+    else:
+        assert not audio
+    # framemd5 decodes every frame without re-muxing (the null muxer warns on VFR VP9-derived timestamps).
+    dec = subprocess.run(["ffmpeg", "-v", "error", "-i", str(dest), "-f", "framemd5", "-"], capture_output=True, text=True)
+    assert dec.returncode == 0 and not dec.stderr.strip(), dec.stderr
+    assert sum(1 for line in dec.stdout.splitlines() if line[:1] in ("0", "1")) > 0
+    return video[0]
+
+
+@pytest.mark.parametrize("vcodec,acodec", [("libvpx", "libvorbis"), ("libvpx-vp9", "libopus")])
+def test_quickedit_webm_reencode_saves_playable_mp4(env, tmp_path: Path, vcodec: str, acodec: str):
+    src = tmp_path / f"src_{vcodec}.webm"
+    subprocess.run(
+        ["ffmpeg", "-y", "-nostdin", "-loglevel", "error",
+         "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24:duration=3",
+         "-f", "lavfi", "-i", "sine=frequency=440:duration=3",
+         "-c:v", vcodec, "-b:v", "400k", "-c:a", acodec, "-shortest", str(src)],
+        check=True,
+    )
+    csrf = _login(env["client"], "alice", "AlicePass123!")
+    mid = _upload_video(env["client"], csrf, src, "video/webm")
+    job = _run_edit(env, csrf, mid, {"trim_start": 0.5, "trim_end": 2.5, "trim_mode": "accurate", "save_mode": "copy"})
+    _assert_playable_mp4(env, job["result_media_id"], tmp_path / f"out_{vcodec}.mp4", expect_audio=True)
+
+    # Overwrite path: mime_type and source_name extension become mp4 as well.
+    job2 = _run_edit(env, csrf, mid, {"trim_start": 0.2, "trim_end": 2.0, "trim_mode": "accurate", "save_mode": "replace"})
+    _assert_playable_mp4(env, mid, tmp_path / f"ovr_{vcodec}.mp4", expect_audio=True)
+
+
+def test_quickedit_silent_video_reencode_succeeds_as_mp4(env, tmp_path: Path):
+    src = tmp_path / "silent.webm"
+    subprocess.run(
+        ["ffmpeg", "-y", "-nostdin", "-loglevel", "error",
+         "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24:duration=3",
+         "-c:v", "libvpx-vp9", "-b:v", "400k", "-an", str(src)],
+        check=True,
+    )
+    csrf = _login(env["client"], "alice", "AlicePass123!")
+    mid = _upload_video(env["client"], csrf, src, "video/webm")
+    job = _run_edit(env, csrf, mid, {"trim_start": 0.5, "trim_end": 2.0, "trim_mode": "accurate", "save_mode": "copy"})
+    _assert_playable_mp4(env, job["result_media_id"], tmp_path / "silent_out.mp4", expect_audio=False)
+
+
+def test_quickedit_odd_dimension_crop_and_10bit_source_become_even_yuv420p_mp4(env, tmp_path: Path):
+    src = tmp_path / "tenbit.mkv"
+    subprocess.run(
+        ["ffmpeg", "-y", "-nostdin", "-loglevel", "error",
+         "-f", "lavfi", "-i", "testsrc2=size=641x361:rate=24:duration=2",
+         "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+         "-c:v", "ffv1", "-pix_fmt", "yuv420p10le", "-c:a", "flac", "-shortest", str(src)],
+        check=True,
+    )
+    csrf = _login(env["client"], "alice", "AlicePass123!")
+    mid = _upload_video(env["client"], csrf, src, "video/x-matroska")
+    job = _run_edit(
+        env, csrf, mid,
+        {"crop": {"x": 0.1, "y": 0.1, "w": 0.53, "h": 0.47}, "save_mode": "copy"},
+    )
+    _assert_playable_mp4(env, job["result_media_id"], tmp_path / "crop_out.mp4", expect_audio=True)
+
+
+def test_quickedit_lossless_copy_failure_falls_back_to_mp4_reencode(env, tmp_path: Path, monkeypatch):
+    """Stream-copy fallback: a failing -c:v copy is retried through the safe MP4 re-encode path."""
+    import app.editor as editor_mod
+
+    src = tmp_path / "fallback.webm"
+    subprocess.run(
+        ["ffmpeg", "-y", "-nostdin", "-loglevel", "error",
+         "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24:duration=3",
+         "-f", "lavfi", "-i", "sine=frequency=440:duration=3",
+         "-c:v", "libvpx", "-b:v", "400k", "-c:a", "libopus", "-shortest", str(src)],
+        check=True,
+    )
+    csrf = _login(env["client"], "alice", "AlicePass123!")
+    mid = _upload_video(env["client"], csrf, src, "video/webm")
+
+    # Sabotage only the spawned process argv, so the editor still sees a "-c:v copy" command.
+    real_popen = editor_mod.subprocess.Popen
+    calls = {"copy": 0}
+
+    def sabotaged_popen(cmd, *args, **kwargs):
+        if isinstance(cmd, list) and "-c:v" in cmd and cmd[cmd.index("-c:v") + 1] == "copy" and "-progress" in cmd:
+            calls["copy"] += 1
+            cmd = list(cmd)
+            cmd[cmd.index("-c:v") + 1] = "definitely_not_a_codec"
+        return real_popen(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(editor_mod.subprocess, "Popen", sabotaged_popen)
+    job = _run_edit(env, csrf, mid, {"trim_start": 0.5, "trim_end": 2.5, "trim_mode": "lossless", "save_mode": "copy"})
+    assert calls["copy"] >= 1
+    _assert_playable_mp4(env, job["result_media_id"], tmp_path / "fallback_out.mp4", expect_audio=True)
+
+
+# ===== 11. SQLite write contention: no "database is locked" under concurrent download_jobs updates =====
+
+def test_concurrent_download_job_writes_never_hit_database_locked(env):
+    import threading as th
+    from app.db import db_write_conn, open_connection
+
+    con = open_connection(env["db_path"])
+    try:
+        assert int(con.execute("PRAGMA busy_timeout").fetchone()[0]) == 30000
+    finally:
+        con.close()
+
+    now = utc_now_iso()
+    job_ids = [uuid.uuid4().hex for _ in range(8)]
+    with db_conn(env["db_path"]) as con:
+        for jid in job_ids:
+            con.execute(
+                "INSERT INTO download_jobs (id, owner_id, url, preset, status, created_at, updated_at) "
+                "VALUES (?, ?, 'https://example.com/v.mp4', 'best', 'downloading', ?, ?)",
+                (jid, env["uid1"], now, now),
+            )
+
+    errors: list[str] = []
+    stop = time.monotonic() + 3.0
+
+    def progress_writer(idx: int) -> None:
+        n = 0
+        while time.monotonic() < stop:
+            jid = job_ids[(idx + n) % len(job_ids)]
+            try:
+                with db_write_conn(env["db_path"]) as con:
+                    # Read first, then write: the deferred-upgrade pattern that caused SQLITE_BUSY_SNAPSHOT.
+                    con.execute("SELECT progress_pct FROM download_jobs WHERE id = ?", (jid,)).fetchone()
+                    con.execute(
+                        "UPDATE download_jobs SET progress_pct = ?, updated_at = ? WHERE id = ?",
+                        (float(n % 100), utc_now_iso(), jid),
+                    )
+            except sqlite3.OperationalError as exc:
+                errors.append(f"writer{idx}: {exc}")
+            n += 1
+
+    def long_writer() -> None:
+        while time.monotonic() < stop:
+            try:
+                with db_write_conn(env["db_path"]) as con:
+                    con.execute(
+                        "UPDATE download_jobs SET speed_text = 'x' WHERE owner_id = ?",
+                        (env["uid1"],),
+                    )
+                    time.sleep(0.01)
+            except sqlite3.OperationalError as exc:
+                errors.append(f"long: {exc}")
+
+    threads = [th.Thread(target=progress_writer, args=(i,)) for i in range(6)] + [th.Thread(target=long_writer) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=60)
+    assert not errors, errors[:5]

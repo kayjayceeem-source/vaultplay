@@ -44,6 +44,7 @@ from .editor_ffmpeg import (  # noqa: F401 - public re-exports
     _nvenc_probe_cmd,
     detect_nvenc_available,
     extract_and_replace_poster,
+    output_ext_for_edit,
     resolve_video_encoder,
     serialize_edit_job,
     validate_edit_params,
@@ -450,7 +451,8 @@ class EditWorker:
             src_ext = Path(str(src["source_name"] or "video.mp4")).suffix.lower() or ".mp4"
             if src_ext not in (".mp4", ".mov", ".m4v", ".mkv", ".webm"):
                 src_ext = ".mp4"
-            out_ext = ".mp4" if src_ext in (".mp4", ".m4v", ".mov") else src_ext
+            # Container safety: re-encoded output is always .mp4 (H.264/AAC cannot go into .webm).
+            out_ext = output_ext_for_edit(src_ext, params)
 
             tmp_root = Path(tmpdir)
             plain_in = tmp_root / f"in{src_ext}"
@@ -495,6 +497,7 @@ class EditWorker:
                 seg_dir.mkdir(parents=True, exist_ok=True)
                 os.chmod(seg_dir, 0o700)
 
+                lossless_copy_failed = False
                 if params.trim_mode == "lossless" and not has_visual_fx:
                     seg_names: list[str] = []
                     for s_idx, (ss, ee) in enumerate(params.segments):
@@ -518,7 +521,8 @@ class EditWorker:
                         seg_cmd.extend(["-c:v", "copy", "-avoid_negative_ts", "make_zero", str(seg_path)])
                         proc_s = subprocess.run(seg_cmd, capture_output=True, text=True, timeout=120, check=False)
                         if proc_s.returncode != 0 or not seg_path.is_file() or seg_path.stat().st_size == 0:
-                            raise RuntimeError(f"무손실 구간 분할 실패: {(proc_s.stderr or '').strip()[:200]}")
+                            lossless_copy_failed = True
+                            break
                         seg_names.append(safe_name)
 
                     if len(seg_names) == 1:
@@ -541,9 +545,18 @@ class EditWorker:
                         ]
                         proc_c = subprocess.run(cat_cmd, cwd=str(seg_dir), capture_output=True, text=True, timeout=180, check=False)
                         if proc_c.returncode != 0 or not plain_out.is_file() or plain_out.stat().st_size == 0:
-                            raise RuntimeError(f"무손실 구간 병합 실패: {(proc_c.stderr or '').strip()[:200]}")
-                    multi_seg_done = True
-                else:
+                            lossless_copy_failed = True
+                    if not lossless_copy_failed:
+                        multi_seg_done = True
+                if lossless_copy_failed:
+                    logger.warning("Lossless multi-segment copy failed for job %s; falling back to MP4 re-encode", job_id)
+                    plain_out.unlink(missing_ok=True)
+                    out_ext = ".mp4"
+                    plain_out = tmp_root / "out.mp4"
+                    shutil.rmtree(seg_dir, ignore_errors=True)
+                    seg_dir.mkdir(parents=True, exist_ok=True)
+                    os.chmod(seg_dir, 0o700)
+                if not multi_seg_done:
                     seg_names_acc: list[str] = []
                     for s_idx, (ss, ee) in enumerate(params.segments):
                         if self._is_canceled(job_id):
@@ -599,6 +612,7 @@ class EditWorker:
                             raise RuntimeError(f"구간 병합 실패: {(proc_c.stderr or '').strip()[:200]}")
                     multi_seg_done = True
 
+            stream_copy_attempted = False
             if not multi_seg_done:
                 cmd, used_nvenc = _build_ffmpeg_command(
                     plain_in,
@@ -609,6 +623,7 @@ class EditWorker:
                     encoder=chosen_enc,
                     src_codec=src_probe.codec,
                 )
+                stream_copy_attempted = "-c:v" in cmd and cmd[cmd.index("-c:v") + 1] == "copy"
             else:
                 cmd, used_nvenc = [], False
 
@@ -680,6 +695,27 @@ class EditWorker:
                 rc, stderr_text = 0, ""
             else:
                 rc, stderr_text = _run_ffmpeg_once(cmd)
+            if (
+                rc != 0
+                and not multi_seg_done
+                and stream_copy_attempted
+                and not self._is_canceled(job_id)
+            ):
+                logger.warning("Lossless stream-copy failed for job %s; falling back to MP4 re-encode", job_id)
+                plain_out.unlink(missing_ok=True)
+                out_ext = ".mp4"
+                plain_out = tmp_root / "out.mp4"
+                fb_cmd, used_nvenc = _build_ffmpeg_command(
+                    plain_in,
+                    plain_out,
+                    params,
+                    src_probe.rotation,
+                    self.settings.ffmpeg_threads,
+                    encoder=chosen_enc,
+                    src_codec=src_probe.codec,
+                    force_reencode=True,
+                )
+                rc, stderr_text = _run_ffmpeg_once(fb_cmd)
             if rc != 0 and used_nvenc and not self._is_canceled(job_id):
                 logger.warning("NVENC encode failed for job %s; falling back to libx264", job_id)
                 plain_out.unlink(missing_ok=True)
@@ -739,7 +775,7 @@ class EditWorker:
             written_assets.append(prv_dst)
 
             now = utc_now_iso()
-            mime_type = "video/mp4" if out_ext == ".mp4" else str(src["mime_type"])
+            mime_type = "video/mp4" if out_ext == ".mp4" else ("video/webm" if out_ext == ".webm" else str(src["mime_type"]))
             old_assets_to_unlink: list[Path] = []
 
             if params.save_mode == "copy":
@@ -801,6 +837,7 @@ class EditWorker:
                         "duration_sec = ?, width = ?, height = ?, fps = ?, codec = ?, "
                         "mime_type = ?, plain_size = ?, video_asset_id = ?, "
                         "thumb_asset_id = ?, preview_asset_id = ?, edited_at = ?, "
+                        "source_name = ?, "
                         "proxy_relpath = NULL, proxy_size_bytes = NULL, preview_summary = 1 "
                         "WHERE id = ? AND owner_id = ? AND deleted_at IS NULL",
                         (
@@ -815,6 +852,7 @@ class EditWorker:
                             new_thumb_aid,
                             new_preview_aid,
                             now,
+                            f"{Path(str(src['source_name'] or 'video')).stem}{out_ext}",
                             source_media_id,
                             owner_id,
                         ),

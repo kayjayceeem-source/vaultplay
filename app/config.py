@@ -229,7 +229,7 @@ def make_private_tempdir(settings: Settings, prefix: str) -> str:
 
 
 def purge_stale_temp(settings: Settings) -> int:
-    """Remove leftover vp-* entries in settings.tmp_dir at startup; skip symlinks.
+    """Remove leftover vp-* (incl. vp-vface-*) and legacy .vface-* entries in settings.tmp_dir at startup; skip symlinks.
 
     Only called before workers start, so nothing live is deleted. Returns the
     number of removed entries.
@@ -239,7 +239,8 @@ def purge_stale_temp(settings: Settings) -> int:
         return 0
     removed = 0
     for child in tmp_dir.iterdir():
-        if not child.name.startswith("vp-") or child.is_symlink():
+        # M2: also drop legacy plaintext video face-scan temps (".vface-*").
+        if not child.name.startswith(("vp-", ".vface-")) or child.is_symlink():
             continue
         try:
             if child.is_dir():
@@ -250,3 +251,74 @@ def purge_stale_temp(settings: Settings) -> int:
         except OSError:
             continue
     return removed
+
+
+_FACE_TEMP_PREFIXES = ("vp-vface-", ".vface-")
+
+
+def purge_stale_face_ram_temp() -> int:
+    """M2: remove leftover plaintext face-scan temps (.vface-* / vp-vface-*) in RAM staging.
+
+    Sweeps /dev/shm itself, this process's keepplay RAM root, and keepplay RAM
+    roots whose owning pid is gone. Live roots of other running processes are
+    left alone. Only called at startup before workers run.
+    """
+    shm = Path("/dev/shm")
+    if not shm.is_dir() or shm.is_symlink():
+        return 0
+    uid = os.getuid() if hasattr(os, "getuid") else 0
+    roots: list[Path] = [shm]
+    try:
+        children = list(shm.iterdir())
+    except OSError:
+        return 0
+    own_root = f"keepplay-ram-{uid}-{os.getpid()}"
+    for child in children:
+        if child.is_symlink() or not child.is_dir():
+            continue
+        name = child.name
+        if not name.startswith((f"keepplay-ram-{uid}-", f"keepplay-warmup-{uid}-")):
+            continue
+        try:
+            if child.stat().st_uid != uid:
+                continue
+            pid = int(name.rsplit("-", 1)[-1])
+        except (OSError, ValueError):
+            continue
+        if name != own_root and _pid_is_alive(pid):
+            continue
+        roots.append(child)
+
+    removed = 0
+    for root in roots:
+        try:
+            candidates = list(root.rglob("*")) if root != shm else list(root.iterdir())
+        except OSError:
+            continue
+        # Delete deepest paths first so directories are empty when removed.
+        for cand in sorted(candidates, key=lambda c: len(c.parts), reverse=True):
+            if not cand.name.startswith(_FACE_TEMP_PREFIXES) or cand.is_symlink():
+                continue
+            try:
+                if cand.is_dir():
+                    shutil.rmtree(cand)
+                else:
+                    cand.unlink()
+                removed += 1
+            except OSError:
+                continue
+    return removed
+
+
+def _pid_is_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True

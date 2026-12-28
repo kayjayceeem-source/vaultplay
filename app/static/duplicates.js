@@ -26,6 +26,8 @@
     var escHandler = null;
     var trashSelection = {};
     var lastData = null;
+    var confirmEl = null;
+    var ALL_TRASHED_WARNING = "이 그룹의 모든 항목이 휴지통으로 선택됨 — 최소 1개 보관 권장";
 
     function close() {
       if (escHandler) {
@@ -36,7 +38,17 @@
         overlayEl.parentNode.removeChild(overlayEl);
       }
       overlayEl = null;
+      confirmEl = null;
       trashSelection = {};
+    }
+
+    // L4: groups where every item is currently marked for Trash.
+    function groupsWithNothingKept() {
+      if (!lastData || !Array.isArray(lastData.groups)) return [];
+      return lastData.groups.filter(function (g) {
+        var items = g.items || [];
+        return items.length > 0 && items.every(function (it) { return !!trashSelection[it.id]; });
+      });
     }
 
     function selectedTrashIds() {
@@ -110,7 +122,10 @@
         if (ev.target === backdrop) close();
       });
       escHandler = function (ev) {
-        if (ev.key === "Escape") close();
+        if (ev.key === "Escape") {
+          if (confirmEl) closeConfirm();
+          else close();
+        }
       };
       document.addEventListener("keydown", escHandler);
 
@@ -126,9 +141,7 @@
           : "휴지통으로 보낼 중복 항목을 선택해 주세요.";
       }
 
-      trashBtn.addEventListener("click", function () {
-        var ids = selectedTrashIds();
-        if (!ids.length) return;
+      function runTrash(ids) {
         trashBtn.disabled = true;
         var bytes = selectedReclaimBytes();
         var p = (typeof api.bulkTrash === "function")
@@ -142,6 +155,64 @@
           toast((err && err.message) || "휴지통 이동 실패", true);
           syncFooter();
         });
+      }
+
+      function closeConfirm() {
+        if (confirmEl && confirmEl.parentNode) confirmEl.parentNode.removeChild(confirmEl);
+        confirmEl = null;
+      }
+
+      // L4: Floating Glass confirm shown when at least one group would lose every copy.
+      function showAllTrashedConfirm(ids, groupCount) {
+        closeConfirm();
+        var layer = document.createElement("div");
+        layer.className = "kp-dup-confirm-layer";
+        var card = document.createElement("div");
+        card.className = "kp-dup-confirm uk-popover-dialog";
+        card.setAttribute("role", "alertdialog");
+        card.setAttribute("aria-modal", "true");
+        card.setAttribute("aria-label", "모든 사본 휴지통 이동 확인");
+        var h = document.createElement("h3");
+        h.className = "kp-dup-confirm-title";
+        h.textContent = "모든 사본을 휴지통으로 보낼까요?";
+        var msg = document.createElement("p");
+        msg.className = "kp-dup-confirm-msg";
+        msg.textContent = groupCount + "개 그룹에서 보관되는 항목이 하나도 없습니다. 그래도 진행하면 해당 그룹의 모든 사본이 휴지통으로 이동합니다 (휴지통에서 복원 가능).";
+        var actions = document.createElement("div");
+        actions.className = "kp-dup-confirm-actions";
+        var cancelBtn = document.createElement("button");
+        cancelBtn.type = "button";
+        cancelBtn.className = "uk-btn uk-btn-ghost";
+        cancelBtn.textContent = "돌아가서 1개 보관";
+        cancelBtn.addEventListener("click", closeConfirm);
+        var okBtn = document.createElement("button");
+        okBtn.type = "button";
+        okBtn.className = "uk-btn uk-btn-danger";
+        okBtn.textContent = "그래도 모두 휴지통으로";
+        okBtn.addEventListener("click", function () {
+          closeConfirm();
+          runTrash(ids);
+        });
+        actions.appendChild(cancelBtn);
+        actions.appendChild(okBtn);
+        card.appendChild(h);
+        card.appendChild(msg);
+        card.appendChild(actions);
+        layer.appendChild(card);
+        dialog.appendChild(layer);
+        confirmEl = layer;
+        cancelBtn.focus();
+      }
+
+      trashBtn.addEventListener("click", function () {
+        var ids = selectedTrashIds();
+        if (!ids.length) return;
+        var emptyGroups = groupsWithNothingKept();
+        if (emptyGroups.length) {
+          showAllTrashedConfirm(ids, emptyGroups.length);
+          return;
+        }
+        runTrash(ids);
       });
 
       function renderGroups(data) {
@@ -221,6 +292,7 @@
               itemCard.classList.toggle("is-keep", !nextTrash);
               toggleBtn.className = "uk-btn uk-btn-xs " + (nextTrash ? "uk-btn-danger-ghost" : "uk-btn-secondary");
               toggleBtn.textContent = nextTrash ? "휴지통 이동" : "보관";
+              refreshGroupWarnings();
               syncFooter();
             });
             info.appendChild(toggleBtn);
@@ -228,9 +300,27 @@
             row.appendChild(itemCard);
           });
           card.appendChild(row);
+          var warn = document.createElement("div");
+          warn.className = "kp-dup-group-warning";
+          warn.setAttribute("role", "alert");
+          warn.textContent = ALL_TRASHED_WARNING;
+          warn.hidden = true;
+          card.appendChild(warn);
+          card._kpDupItems = g.items || [];
+          card._kpDupWarn = warn;
           body.appendChild(card);
         });
+        refreshGroupWarnings();
         syncFooter();
+      }
+
+      function refreshGroupWarnings() {
+        body.querySelectorAll(".kp-dup-group").forEach(function (card) {
+          var items = card._kpDupItems || [];
+          var allTrashed = items.length > 0 && items.every(function (it) { return !!trashSelection[it.id]; });
+          if (card._kpDupWarn) card._kpDupWarn.hidden = !allTrashed;
+          card.classList.toggle("has-all-trashed", allTrashed);
+        });
       }
 
       function loadData() {

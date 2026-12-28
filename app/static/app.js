@@ -2544,6 +2544,8 @@
     var prevView = state.view;
     // v1.3.1 review L2: the project popover belongs to the Library view only.
     closeStudioTargetPopover();
+    // v1.5.1 review L3: the duplicate cleanup overlay lives on document.body.
+    if (duplicatesCtrl) duplicatesCtrl.close();
     // Picker mode lives in the Library (and Collections opened from it). Leaving those
     // views abandons the pick without adding anything. startStudioPicker sets studioPicker
     // before calling switchView("library"), so entering the Library keeps it.
@@ -3121,6 +3123,7 @@
     cancelMediaLoad();
     closeCollectionContextMenu(); // v0.2.6.1 (I3): drop any open collection menu on logout / 401
     clearStudioTransientUi(); // v1.3.1 review L2: picker banner + project popover live on document.body
+    if (duplicatesCtrl) duplicatesCtrl.close(); // v1.5.1 review L3: drop previous user's duplicate list on logout / 401
     if (window.VP_VIEWS.clearHoverPreviews) window.VP_VIEWS.clearHoverPreviews();
     if (window.VP_MEDIA_CACHE && window.VP_MEDIA_CACHE.clear) window.VP_MEDIA_CACHE.clear();
     clearFreshSavedMedia();

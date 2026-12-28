@@ -6279,3 +6279,22 @@ body.studio-picker-active .media-card {
   padding: 14px 24px; border-top: 1px solid var(--uk-border, rgba(255,255,255,0.1));
 }
 .kp-dup-foot-summary { font-size: 13px; color: var(--text-secondary); }
+
+/* v1.5.1 review L4: warn when every copy in a duplicate group is marked for Trash. */
+.kp-dup-group-warning {
+  margin-top: 10px; padding: 8px 12px; border-radius: 10px;
+  font-size: 13px; font-weight: 600; color: #ffb340;
+  background: rgba(255, 159, 10, 0.12); border: 1px solid rgba(255, 159, 10, 0.4);
+}
+.kp-dup-group-warning[hidden] { display: none; }
+.kp-dup-group.has-all-trashed { border-color: rgba(255, 159, 10, 0.55); }
+.kp-dup-dialog { position: relative; }
+.kp-dup-confirm-layer {
+  position: absolute; inset: 0; z-index: 5;
+  display: flex; align-items: center; justify-content: center; padding: 20px;
+  background: rgba(8, 10, 14, 0.45); backdrop-filter: blur(6px); border-radius: inherit;
+}
+.kp-dup-confirm { width: min(440px, 92%); padding: 20px 22px; }
+.kp-dup-confirm-title { margin: 0 0 8px; font-size: 17px; font-weight: 700; color: var(--text-primary); }
+.kp-dup-confirm-msg { margin: 0 0 16px; font-size: 13.5px; line-height: 1.5; color: var(--text-secondary); }
+.kp-dup-confirm-actions { display: flex; justify-content: flex-end; gap: 8px; }

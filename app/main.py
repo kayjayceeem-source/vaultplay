@@ -14,7 +14,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 
 from . import __version__
 from .auth import SecurityHeadersMiddleware, configure_verify_concurrency, read_session_token
-from .config import APP_NAME, Settings, ensure_tmp_dir, purge_stale_temp
+from .config import APP_NAME, Settings, ensure_tmp_dir, purge_stale_face_ram_temp, purge_stale_temp
 from .crypto import resolve_master_key
 from .db import init_db
 from .downloader import DownloadWorker
@@ -96,6 +96,7 @@ def create_app(
         purge_stale_temp(cfg)
         from .ram_staging import cleanup_stale_ram_roots
         cleanup_stale_ram_roots()
+        purge_stale_face_ram_temp()  # M2: legacy/plaintext face-scan temps in RAM staging
         from .media_timeline_cache import purge_legacy_plaintext_filmstrips
         purge_legacy_plaintext_filmstrips(cfg.vault_dir)
         edit_worker.start()

@@ -346,6 +346,28 @@ def evaluate_face_quality(
     return True, quality_score
 
 
+
+def read_face_reset_gen(con: Any, owner_id: int) -> int:
+    """Return owner_id's current face-reset generation (0 when the owner has no ai_settings row)."""
+    row = con.execute(
+        "SELECT face_reset_gen FROM ai_settings WHERE owner_id = ?",
+        (int(owner_id),),
+    ).fetchone()
+    if row is None or row["face_reset_gen"] is None:
+        return 0
+    return int(row["face_reset_gen"])
+
+
+def bump_face_reset_gen(con: Any, owner_id: int) -> int:
+    """Increment owner_id's face-reset generation inside the caller's transaction and return it."""
+    con.execute(
+        "INSERT INTO ai_settings (owner_id, face_reset_gen, updated_at) VALUES (?, 1, ?) "
+        "ON CONFLICT(owner_id) DO UPDATE SET face_reset_gen = ai_settings.face_reset_gen + 1, "
+        "updated_at = excluded.updated_at",
+        (int(owner_id), utc_now_iso()),
+    )
+    return read_face_reset_gen(con, int(owner_id))
+
 def detect_and_store_faces_for_frames(
     db_path: Path,
     vault_dir: Path,
@@ -362,6 +384,7 @@ def detect_and_store_faces_for_frames(
     min_sharpness: float = DEFAULT_FACE_MIN_SHARPNESS,
     dedup_max_distance: float = 0.425,
     expected_asset_id: str | None = None,
+    expected_reset_gen: int | None = None,
 ) -> list[dict[str, Any]]:
     """Detect faces across 1+ full-res frames, apply 3-gate quality filter, dedup same-person,
     encrypt crops into vault_dir, commit atomically with overwrite/trash recheck, and set face_scanned_at.
@@ -476,6 +499,10 @@ def detect_and_store_faces_for_frames(
                 or current["deleted_at"] is not None
                 or str(current["video_asset_id"] or "") != str(expected_asset_id or "")
             )
+            if not stale and expected_reset_gen is not None:
+                # L1: a face reset that happened after this scan started invalidates the result.
+                if read_face_reset_gen(con, int(owner_id)) != int(expected_reset_gen):
+                    stale = True
             if not stale:
                 old_rows = con.execute(
                     "SELECT id, thumb_asset_id FROM media_faces WHERE media_id = ? AND owner_id = ? AND is_manual = 0",

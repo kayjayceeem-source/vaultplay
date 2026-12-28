@@ -105,21 +105,57 @@ def is_blocked_scheme(scheme: str) -> bool:
 _ALLOWED_JS_RUNTIMES = frozenset({"deno", "node", "quickjs", "bun"})
 
 
+_JS_RUNTIME_PATH_META = frozenset(';|&$`<>(){}[]!*?~\'"\\ \t\r\n')
+
+
+def is_safe_js_runtime_value(value: str) -> bool:
+    """I1: accept "rt" or "rt:/abs/path" (comma lists allowed) only for known runtimes.
+
+    A ":path" must be an absolute path to an existing executable file and must not
+    contain shell metacharacters, so a runtime flag can never point at an
+    arbitrary program or URL.
+    """
+    value = (value or "").strip()
+    if not value:
+        return False
+    for part in value.split(","):
+        part = part.strip()
+        if not part:
+            return False
+        name, sep, path = part.partition(":")
+        if name.strip().lower() not in _ALLOWED_JS_RUNTIMES:
+            return False
+        if not sep:
+            continue
+        path = path.strip()
+        if not path or any(ch in _JS_RUNTIME_PATH_META for ch in path):
+            return False
+        if "://" in path or not os.path.isabs(path):
+            return False
+        if not (os.path.isfile(path) and os.access(path, os.X_OK)):
+            return False
+    return True
+
+
 def check_cli_args(args: list[str]) -> None:
     """Abort when yt-dlp is asked to enable file:// URLs or gets a non-http/https URL argument."""
     expect_js_runtime = False
     for arg in args:
         if expect_js_runtime:
             expect_js_runtime = False
-            rt_name = arg.split(":", 1)[0].strip().lower()
-            if rt_name in _ALLOWED_JS_RUNTIMES:
+            if is_safe_js_runtime_value(arg):
                 continue
+            raise ProtocolBlockedError("Protocol blocked: unsafe --js-runtimes value refused")
         if arg == "--":
             continue
         if arg.split("=", 1)[0] == "--enable-file-urls":
             raise ProtocolBlockedError("Protocol blocked: --enable-file-urls is not allowed")
         if arg == "--js-runtimes":
             expect_js_runtime = True
+            continue
+        if arg.startswith("--js-runtimes="):
+            if not is_safe_js_runtime_value(arg.split("=", 1)[1]):
+                raise ProtocolBlockedError("Protocol blocked: unsafe --js-runtimes value refused")
             continue
         if arg.startswith("-"):
             continue
