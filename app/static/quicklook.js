@@ -1331,6 +1331,14 @@
       if (videoDownload) videoDownload.href = media.download_url || ("/api/media/" + encodeURIComponent(media.id) + "/download");
       updateQualityBtn();
 
+      // v1.4.0 workflow-vibe: show already-cached grid thumbnail as instant poster (zero black flash on external networks).
+      if (!isAudio && media.thumb_url) {
+        var posterRev = media.thumb_rev ? ("?v=" + encodeURIComponent(media.thumb_rev)) : "";
+        videoEl.poster = media.thumb_url + posterRev;
+      } else {
+        videoEl.removeAttribute("poster");
+      }
+
       var srcUrl = media.stream_url + (useProxy ? "?quality=proxy" : "?quality=original");
       var cachedUrl = (!isAudio && window.VP_MEDIA_CACHE && typeof window.VP_MEDIA_CACHE.getUrl === "function")
         ? window.VP_MEDIA_CACHE.getUrl(media.id, srcUrl)
@@ -1339,14 +1347,31 @@
       if (videoEl.getAttribute("src") !== playSrc) {
         videoEl.src = playSrc;
       }
-      // v1.4.0: current-media-first preload — let current video secure bandwidth before warming cache & adjacent items.
+      // v1.4.0: current-media-first preload — let current video secure bandwidth before warming cache, filmstrip & next video.
       var myOpenGen = ++qlOpenGen;
       var adjPreloaded = false;
+      function warmNextVideoProxy() {
+        if (myOpenGen !== qlOpenGen || !window.VP_MEDIA_CACHE || !hooks || typeof hooks.getNavItems !== "function") return;
+        var list = hooks.getNavItems() || [];
+        var idx = list.findIndex(function (it) { return it && it.id === media.id; });
+        if (idx < 0 || idx + 1 >= list.length) return;
+        var nxt = list[idx + 1];
+        if (!nxt || !nxt.stream_url) return;
+        var nxtIsVideo = nxt.media_kind === "video" || String(nxt.mime_type || "").indexOf("video/") === 0;
+        if (!nxtIsVideo) return;
+        var nxtUrl = nxt.stream_url + (nxt.has_proxy ? "?quality=proxy" : "?quality=original");
+        window.VP_MEDIA_CACHE.warm(nxt.id, nxtUrl);
+      }
       function schedulePostReadyPreload() {
         if (adjPreloaded || myOpenGen !== qlOpenGen) return;
         adjPreloaded = true;
+        if (!isAudio) {
+          ensureQlFilmstripDims(media.id);
+        }
         if (!isAudio && !cachedUrl && window.VP_MEDIA_CACHE && typeof window.VP_MEDIA_CACHE.warm === "function") {
-          window.VP_MEDIA_CACHE.warm(media.id, srcUrl);
+          window.VP_MEDIA_CACHE.warm(media.id, srcUrl).then(warmNextVideoProxy);
+        } else if (!isAudio) {
+          warmNextVideoProxy();
         }
         preloadAdjacentGridMedia(media);
       }

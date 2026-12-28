@@ -185,16 +185,30 @@
     return (m < 10 ? "0" + m : String(m)) + ":" + (whole < 10 ? "0" + whole : String(whole)) + "." + tenths;
   }
 
-  // Compute flush magnetic timeline layout for all video clips
+  // Compute flush magnetic timeline layout for all video clips (memoized for 60fps playback/scrubbing)
+  var _cachedLayoutKey = "";
+  var _cachedLayoutVal = null;
   function computeTimelineLayout() {
+    var clips = project.clips || [];
+    var keyParts = new Array(clips.length);
+    for (var k = 0; k < clips.length; k++) {
+      var ck = clips[k];
+      keyParts[k] = [
+        ck.uid, ck.in_sec, ck.out_sec, ck.duration_sec, ck.speed,
+        ck.transition, ck.transition_duration,
+        ck.cut_ranges ? ck.cut_ranges.length : 0,
+      ].join(":");
+    }
+    var key = keyParts.join("|");
+    if (_cachedLayoutVal && _cachedLayoutKey === key) return _cachedLayoutVal;
     var items = [];
     var cursor = 0;
-    for (var i = 0; i < project.clips.length; i++) {
-      var c = project.clips[i];
+    for (var i = 0; i < clips.length; i++) {
+      var c = clips[i];
       var dur = clipDuration(c);
       var overlap = 0;
       if (i > 0) {
-        var prev = project.clips[i - 1];
+        var prev = clips[i - 1];
         if (prev.transition && prev.transition !== "cut") {
           overlap = Math.min(Number(prev.transition_duration) || 0.6, clipDuration(prev) / 2, dur / 2);
         }
@@ -204,7 +218,9 @@
       items.push({ clip: c, idx: i, start: start, end: end, dur: dur, overlap: overlap });
       cursor = end;
     }
-    return { items: items, total: cursor };
+    _cachedLayoutKey = key;
+    _cachedLayoutVal = { items: items, total: cursor };
+    return _cachedLayoutVal;
   }
 
   function clipAtTimelineTime(t) {
@@ -4487,8 +4503,9 @@
       scrubPendingTime = null;
       seekTimeline(targetT, { play: false, fromScrub: true });
     }
+    var activeScrubRect = null;
     function scrubFromPointer(ev, immediate) {
-      var rect = canvas.getBoundingClientRect();
+      var rect = activeScrubRect || canvas.getBoundingClientRect();
       var x = Math.max(0, ev.clientX - rect.left);
       var t = Math.max(0, Math.min(totalDur, x / pxPerSec));
       playheadSec = t;
@@ -4515,9 +4532,11 @@
     ruler.addEventListener("pointerdown", function (ev) {
       ev.preventDefault();
       if (isPlaying) stopPlayback();
+      activeScrubRect = canvas.getBoundingClientRect();
       scrubFromPointer(ev, true);
       function onMove(mv) { scrubFromPointer(mv, false); }
       function onUp() {
+        activeScrubRect = null;
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
         if (scrubRafId) { cancelAnimationFrame(scrubRafId); scrubRafId = 0; }
