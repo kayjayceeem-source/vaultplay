@@ -6228,3 +6228,13 @@ body.studio-picker-active .media-card {
   -webkit-user-drag: none;
   user-select: none;
 }
+
+/* v1.4.0: instant filmstrip tile preview while scrubbing unbuffered ranges in Quick Edit */
+.ql-scrub-preview {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  pointer-events: none;
+  background-repeat: no-repeat;
+  background-color: #000;
+}

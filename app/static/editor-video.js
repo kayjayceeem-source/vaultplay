@@ -116,7 +116,7 @@
         el.edKeyframeSnapBtn.setAttribute("aria-pressed", st.keyframeSnap ? "true" : "false");
       }
       if (el.edLosslessModeBtn) {
-        var isL = (st.trimMode || "lossless") === "lossless";
+        var isL = (st.trimMode || "accurate") === "lossless";
         el.edLosslessModeBtn.classList.toggle("active", isL);
         el.edLosslessModeBtn.setAttribute("aria-pressed", isL ? "true" : "false");
       }
@@ -604,7 +604,7 @@
     if (el.edLosslessModeBtn) {
       el.edLosslessModeBtn.addEventListener("click", function () {
         var st = ctx.getEditState();
-        st.trimMode = (st.trimMode || "lossless") === "lossless" ? "accurate" : "lossless";
+        st.trimMode = (st.trimMode || "accurate") === "lossless" ? "accurate" : "lossless";
         renderSegmentsUi();
       });
     }

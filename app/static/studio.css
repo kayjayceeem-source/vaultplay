@@ -3531,3 +3531,13 @@
     flex-wrap: wrap;
   }
 }
+
+/* v1.4.0: instant filmstrip tile preview while scrubbing unbuffered ranges */
+.st-scrub-preview {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  pointer-events: none;
+  background-repeat: no-repeat;
+  background-color: #000;
+}

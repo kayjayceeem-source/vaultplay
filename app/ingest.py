@@ -717,7 +717,7 @@ def encrypt_and_register_video(
             return raced_dup
         from .proxy import notify_proxy_workers  # lazy: proxy imports ingest
 
-        notify_proxy_workers()
+        notify_proxy_workers(media_id)
         return media_id
     except Exception:
         for p in written_assets:

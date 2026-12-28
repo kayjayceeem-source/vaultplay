@@ -84,6 +84,8 @@ def create_app(
     edit_worker.ai_engine = ai_engine
     edit_worker.semantic_service = semantic_service
     def _on_media_ingested(_mid, _uid):
+        from .proxy import notify_proxy_workers
+        notify_proxy_workers(str(_mid) if _mid else None)
         semantic_service.notify()
         if _uid is not None:
             ai_engine.notify_owner(int(_uid))
@@ -116,6 +118,8 @@ def create_app(
             studio_worker.stop()
             studio_warmup.stop()
             edit_worker.stop()
+            from .staging import get_media_stager
+            get_media_stager().cleanup_all()
 
     app = FastAPI(
         title=APP_NAME,

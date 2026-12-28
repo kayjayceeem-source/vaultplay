@@ -68,7 +68,7 @@
       cropAspect: "free",
       quality: "original",
       saveMode: "copy",
-      trimMode: "lossless",
+      trimMode: "accurate",
       keyframeSnap: false,
       segments: [],
       color: { brightness: 0, contrast: 0, saturation: 1, temperature: 0, preset: "original" },
@@ -815,6 +815,9 @@
       shortsIdx = -1;
       shortsPrefetch = null;
       shortsSeq += 1;
+      qlOpenGen += 1;
+      preloadCache.clear();
+      qlFilmstripDims = {};
     }
 
     function closePopovers() {
@@ -1007,6 +1010,61 @@
       videoStage.hidden = true;
       overlay.hidden = false;
       renderPhoto();
+    }
+
+    // v1.4.0: generation counter to cancel stale preloads on fast navigation + filmstrip scrub preview cache
+    var qlOpenGen = 0;
+    var qlFilmstripDims = {};
+    function ensureQlFilmstripDims(mediaId) {
+      var key = String(mediaId || "");
+      if (!key) return null;
+      if (qlFilmstripDims[key]) return qlFilmstripDims[key];
+      var url = "/api/media/" + encodeURIComponent(key) + "/filmstrip";
+      var rec = { url: url, frames: 12, loaded: false };
+      qlFilmstripDims[key] = rec;
+      var img = new Image();
+      img.decoding = "async";
+      img.onload = function () {
+        rec.loaded = true;
+        if (img.naturalWidth >= 160) {
+          rec.frames = Math.max(1, Math.round(img.naturalWidth / 160));
+        }
+      };
+      img.src = url;
+      return rec;
+    }
+    function isQlVideoBuffered(sec) {
+      if (!videoEl || !videoEl.buffered || videoEl.readyState < 2) return false;
+      for (var i = 0; i < videoEl.buffered.length; i++) {
+        if (sec >= videoEl.buffered.start(i) - 0.05 && sec <= videoEl.buffered.end(i) + 0.05) return true;
+      }
+      return false;
+    }
+    function showQlScrubPreview(sec, dur) {
+      if (!currentMedia || !videoEl || !videoEl.parentElement) return;
+      var rec = ensureQlFilmstripDims(currentMedia.id);
+      if (!rec || !rec.loaded) return;
+      var host = videoEl.parentElement;
+      var el = host.querySelector(".ql-scrub-preview");
+      if (!el) {
+        el = document.createElement("div");
+        el.className = "ql-scrub-preview";
+        host.appendChild(el);
+      }
+      var safeDur = Math.max(0.1, Number(dur) || Number(currentMedia.duration_sec) || 1);
+      var frac = Math.max(0, Math.min(0.9999, (Number(sec) || 0) / safeDur));
+      var frames = Math.max(1, rec.frames || 12);
+      var idx = Math.min(frames - 1, Math.floor(frac * frames));
+      var posPct = frames > 1 ? ((idx / (frames - 1)) * 100) : 0;
+      el.style.backgroundImage = 'url("' + rec.url + '")';
+      el.style.backgroundSize = (frames * 100) + "% 100%";
+      el.style.backgroundPosition = posPct.toFixed(2) + "% 50%";
+      el.hidden = false;
+    }
+    function hideQlScrubPreview() {
+      if (!videoEl || !videoEl.parentElement) return;
+      var el = videoEl.parentElement.querySelector(".ql-scrub-preview");
+      if (el) el.hidden = true;
     }
 
     // v1.3.0: bounded LRU image preloader for adjacent (±1, ±2) QuickLook items
@@ -1240,7 +1298,10 @@
       var isAudio = media.media_kind === "audio" || String(media.mime_type || "").indexOf("audio/") === 0;
       overlay.classList.toggle("audio-mode", isAudio);
       if (enterEditBtn) { var tip = isAudio ? "오디오 편집" : "영상 편집"; enterEditBtn.setAttribute("data-tip", tip); enterEditBtn.setAttribute("aria-label", tip); }
-      preloadAdjacentGridMedia(media);
+      // v1.4.0: cancel stale background fetches immediately so current video owns 100% of bandwidth.
+      if (window.VP_MEDIA_CACHE && typeof window.VP_MEDIA_CACHE.cancelExcept === "function") {
+        window.VP_MEDIA_CACHE.cancelExcept(media.id);
+      }
       if (isAudio && hooks && hooks.onAudioOpen) {
         hooks.onAudioOpen(videoEl);
       }
@@ -1271,8 +1332,30 @@
       updateQualityBtn();
 
       var srcUrl = media.stream_url + (useProxy ? "?quality=proxy" : "?quality=original");
-      if (videoEl.getAttribute("src") !== srcUrl) {
-        videoEl.src = srcUrl;
+      var cachedUrl = (!isAudio && window.VP_MEDIA_CACHE && typeof window.VP_MEDIA_CACHE.getUrl === "function")
+        ? window.VP_MEDIA_CACHE.getUrl(media.id, srcUrl)
+        : null;
+      var playSrc = cachedUrl || srcUrl;
+      if (videoEl.getAttribute("src") !== playSrc) {
+        videoEl.src = playSrc;
+      }
+      // v1.4.0: current-media-first preload — let current video secure bandwidth before warming cache & adjacent items.
+      var myOpenGen = ++qlOpenGen;
+      var adjPreloaded = false;
+      function schedulePostReadyPreload() {
+        if (adjPreloaded || myOpenGen !== qlOpenGen) return;
+        adjPreloaded = true;
+        if (!isAudio && !cachedUrl && window.VP_MEDIA_CACHE && typeof window.VP_MEDIA_CACHE.warm === "function") {
+          window.VP_MEDIA_CACHE.warm(media.id, srcUrl);
+        }
+        preloadAdjacentGridMedia(media);
+      }
+      if (cachedUrl || videoEl.readyState >= 2) {
+        schedulePostReadyPreload();
+      } else {
+        videoEl.addEventListener("loadeddata", schedulePostReadyPreload, { once: true });
+        videoEl.addEventListener("canplay", schedulePostReadyPreload, { once: true });
+        setTimeout(schedulePostReadyPreload, 1500);
       }
       videoEl.playbackRate = 1.0;
       if (speedBtn) speedBtn.textContent = "1.0x";
@@ -1640,27 +1723,60 @@
     // Video crop math, drag & export live in lazy editor-video.js
 
     (function bindTrimDrag() {
+      // v1.4.0: decouple 60fps trim handle UI from video seeking via RAF coalescing + filmstrip preview.
+      var trimSeekRaf = 0;
+      var pendingTrimSec = null;
+      function flushTrimSeek() {
+        trimSeekRaf = 0;
+        if (pendingTrimSec === null) return;
+        var target = pendingTrimSec;
+        pendingTrimSec = null;
+        if (!isQlVideoBuffered(target)) {
+          videoEl.addEventListener("seeked", hideQlScrubPreview, { once: true });
+        } else {
+          hideQlScrubPreview();
+        }
+        try { videoEl.currentTime = target; } catch (_e) {}
+      }
       function startHandle(which, e) {
         e.stopPropagation();
         e.preventDefault();
         pushUndo();
+        if (currentMedia) ensureQlFilmstripDims(currentMedia.id);
         var rect = edTrimTrack.getBoundingClientRect();
         var dur = videoEl.duration || (currentMedia && currentMedia.duration_sec) || 1;
         function onMove(ev) {
           var frac = clamp((ev.clientX - rect.left) / Math.max(1, rect.width), 0, 1);
           var sec = frac * dur;
+          var targetSec;
           if (which === "start") {
             editState.trimStart = clamp(sec, 0, Math.max(0, editState.trimEnd - 0.2));
-            videoEl.currentTime = editState.trimStart;
+            targetSec = editState.trimStart;
           } else {
             editState.trimEnd = clamp(sec, Math.min(dur, editState.trimStart + 0.2), dur);
-            videoEl.currentTime = editState.trimEnd;
+            targetSec = editState.trimEnd;
           }
           syncEditUi();
+          if (videoEl.seeking || !isQlVideoBuffered(targetSec)) {
+            showQlScrubPreview(targetSec, dur);
+          }
+          pendingTrimSec = targetSec;
+          if (!trimSeekRaf) {
+            trimSeekRaf = requestAnimationFrame(flushTrimSeek);
+          }
         }
         function onUp() {
           window.removeEventListener("pointermove", onMove);
           window.removeEventListener("pointerup", onUp);
+          if (trimSeekRaf) { cancelAnimationFrame(trimSeekRaf); trimSeekRaf = 0; }
+          if (pendingTrimSec !== null) {
+            var finalSec = pendingTrimSec;
+            pendingTrimSec = null;
+            videoEl.addEventListener("seeked", hideQlScrubPreview, { once: true });
+            try { videoEl.currentTime = finalSec; } catch (_e) {}
+          } else {
+            hideQlScrubPreview();
+          }
         }
         window.addEventListener("pointermove", onMove);
         window.addEventListener("pointerup", onUp);

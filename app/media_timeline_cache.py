@@ -1,16 +1,25 @@
-"""KeepPlay v1.3.0 M2C — Owner-scoped disk cache for Filmstrips, Audio Waveforms, and Keyframes.
+"""KeepPlay v1.4.0 — Owner-scoped encrypted disk cache for Filmstrips, Audio Waveforms, and Keyframes.
 
 Security invariants (해커-도로 P0):
 - Strict UUID/hex validation on media_id (blocks all path traversal).
 - Cache directory layout: <cache_root>/<owner_id>/<media_id_hex>/ (0700 dirs, 0600 files).
 - Every path resolved & verified with Path.resolve().is_relative_to(cache_root.resolve()).
+- Filmstrips are ALWAYS stored LFMEv2-encrypted (0600) bound to media_id — never plaintext on disk.
 - Atomic write via temp file -> chmod 0600 -> os.replace.
 - Invalidated synchronously on permanent delete, empty trash, and overwrite edits.
+
+v1.4.0 performance & workflow improvements:
+- Singleflight RAM staging via SharedMediaStager (concurrent filmstrip + waveform + keyframes
+  decrypt the source ONCE instead of 3x).
+- Proxy-first filmstrip generation (decodes small 720p proxy when available instead of 4K original).
+- Adaptive filmstrip frame count (12 frames for short clips up to 36 frames for long videos).
+- Supports pre-staged plaintext path (staged_src) for single-pass proactive preprocessing.
 """
 
 from __future__ import annotations
 
 import array
+import contextlib
 import json
 import logging
 import math
@@ -21,23 +30,10 @@ import subprocess
 import tempfile
 import threading
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
-from .crypto import VaultCryptoError, decrypt_all, decrypt_range, encrypt_file, read_header
-
-
-def _decrypt_asset_to_file(
-    enc_path: Path,
-    dst_path: Path,
-    master_key: bytes,
-    owner_id: int,
-    asset_id: str,
-) -> None:
-    hdr = read_header(enc_path)
-    with open(dst_path, "wb") as out:
-        if hdr.plain_size > 0:
-            for chunk in decrypt_range(enc_path, 0, hdr.plain_size - 1, master_key, owner_id, asset_id):
-                out.write(chunk)
+from .crypto import VaultCryptoError, decrypt_all, encrypt_file
+from .staging import choose_staging_base, get_media_stager
 
 logger = logging.getLogger("vaultplay.timeline_cache")
 
@@ -61,17 +57,47 @@ _FILMSTRIP_BUILD_SLOTS = threading.BoundedSemaphore(FILMSTRIP_BUILD_CONCURRENCY)
 # Filmstrips are stored LFMEv2-encrypted (same helper as face crops / hover previews).
 FILMSTRIP_ENC_NAME = "filmstrip.jpg.enc"
 LEGACY_FILMSTRIP_PLAIN_NAME = "filmstrip.jpg"
-_ITEM_LOCKS: dict[tuple[int, str], threading.Lock] = {}
+_ITEM_LOCKS: dict[tuple[int, str, str], threading.Lock] = {}
+_LOCK_KINDS = ("filmstrip", "keyframes", "waveform")
 
 
-def _item_lock(owner_id: int, media_id: str) -> threading.Lock:
-    key = (int(owner_id), str(media_id))
+def adaptive_filmstrip_frames(duration_sec: float) -> int:
+    """Return adaptive tile count: denser strips for longer videos so scrubbing stays sharp."""
+    dur = float(duration_sec or 0.0)
+    if dur < 1.5:
+        return max(1, min(6, int(round(max(1.0, dur * 2)))))
+    if dur <= 30.0:
+        return 12
+    if dur <= 120.0:
+        return 20
+    if dur <= 600.0:
+        return 28
+    return 36
+
+
+def _item_lock(owner_id: int, media_id: str, kind: str = "filmstrip") -> threading.Lock:
+    key = (int(owner_id), str(media_id), str(kind))
     with _LOCKS_GUARD:
         lk = _ITEM_LOCKS.get(key)
         if lk is None:
             lk = threading.Lock()
             _ITEM_LOCKS[key] = lk
         return lk
+
+
+@contextlib.contextmanager
+def _all_item_locks(owner_id: int, media_id: str) -> Iterator[None]:
+    """Acquire per-kind locks in fixed canonical order for atomic invalidation."""
+    locks = [_item_lock(owner_id, media_id, k) for k in _LOCK_KINDS]
+    acquired: list[threading.Lock] = []
+    try:
+        for lk in locks:
+            lk.acquire()
+            acquired.append(lk)
+        yield
+    finally:
+        for lk in reversed(acquired):
+            lk.release()
 
 
 def validate_media_id_strict(media_id: str) -> str:
@@ -108,6 +134,21 @@ def _media_cache_dir(cache_root: Path, owner_id: int, media_id: str) -> Path:
     return target
 
 
+def has_complete_timeline_cache(vault_dir: Path, owner_id: int, media_id: str) -> bool:
+    """Fast O(1) check whether filmstrip, waveform, and keyframes are already cached."""
+    try:
+        root = (Path(vault_dir).parent / ".timeline_cache").resolve()
+        mdir = _media_cache_dir(root, owner_id, media_id)
+    except (ValueError, OSError):
+        return False
+    return (
+        (mdir / FILMSTRIP_ENC_NAME).is_file()
+        and (mdir / "filmstrip.json").is_file()
+        and (mdir / "waveform.json").is_file()
+        and (mdir / "keyframes.json").is_file()
+    )
+
+
 def _atomic_write_bytes(target: Path, data: bytes, cache_root: Path) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -139,11 +180,12 @@ def _atomic_write_bytes(target: Path, data: bytes, cache_root: Path) -> None:
 def invalidate_media_timeline_cache(vault_dir: Path, owner_id: int, media_id: str) -> None:
     """Remove all cached filmstrip, waveform, and keyframe artifacts for one media item."""
     try:
+        clean_id = validate_media_id_strict(media_id)
         root = timeline_cache_root(vault_dir)
-        mdir = _media_cache_dir(root, owner_id, media_id)
+        mdir = _media_cache_dir(root, owner_id, clean_id)
     except ValueError:
         return
-    with _item_lock(owner_id, media_id):
+    with _all_item_locks(owner_id, clean_id):
         if mdir.exists():
             shutil.rmtree(mdir, ignore_errors=True)
 
@@ -192,11 +234,7 @@ def remove_legacy_plaintext_filmstrip_for_media(vault_dir: Path, owner_id: int, 
 
 
 def purge_legacy_plaintext_filmstrips(vault_dir: Path) -> int:
-    """Startup sweep: delete every legacy plaintext filmstrip.jpg under the timeline cache.
-
-    Only walks <vault parent>/.timeline_cache/<owner>/<media>/ and never follows symlinks.
-    Returns the number of files removed.
-    """
+    """Startup sweep: delete every legacy plaintext filmstrip.jpg under the timeline cache."""
     root = (Path(vault_dir).parent / ".timeline_cache")
     if not root.is_dir() or root.is_symlink():
         return 0
@@ -217,10 +255,7 @@ def purge_legacy_plaintext_filmstrips(vault_dir: Path) -> int:
                 continue
             legacy = mdir / LEGACY_FILMSTRIP_PLAIN_NAME
             try:
-                if legacy.is_file() and not legacy.is_symlink():
-                    legacy.unlink()
-                    removed += 1
-                elif legacy.is_symlink():
+                if legacy.is_file() or legacy.is_symlink():
                     legacy.unlink()
                     removed += 1
             except OSError:
@@ -249,11 +284,7 @@ def _write_encrypted_filmstrip(
     owner_id: int,
     clean_id: str,
 ) -> None:
-    """Encrypt filmstrip JPEG bytes with LFMEv2 and store them atomically (0600).
-
-    The plaintext staging file lives only in the private 0700 work dir, which the
-    caller removes in its finally block, so no plaintext JPEG reaches the cache.
-    """
+    """Encrypt filmstrip JPEG bytes with LFMEv2 and store them atomically (0600)."""
     enc_target.parent.mkdir(parents=True, exist_ok=True)
     for d in (enc_target.parent.parent, enc_target.parent):
         try:
@@ -274,6 +305,31 @@ def _write_encrypted_filmstrip(
         pass
 
 
+@contextlib.contextmanager
+def _resolve_staged_source(
+    *,
+    staged_src: Path | None,
+    enc_path: Path,
+    asset_id: str,
+    master_key: bytes,
+    owner_id: int,
+    tmp_base: Path | None,
+    suffix: str = ".mp4",
+) -> Iterator[Path]:
+    if staged_src is not None and staged_src.is_file():
+        yield staged_src
+        return
+    with get_media_stager().stage_asset(
+        enc_path=enc_path,
+        master_key=master_key,
+        owner_id=owner_id,
+        asset_id=asset_id,
+        tmp_fallback=tmp_base,
+        suffix=suffix,
+    ) as path:
+        yield path
+
+
 def get_or_build_filmstrip(
     *,
     vault_dir: Path,
@@ -284,6 +340,9 @@ def get_or_build_filmstrip(
     master_key: bytes,
     duration_sec: float | None = None,
     tmp_base: Path | None = None,
+    proxy_enc_path: Path | None = None,
+    proxy_asset_id: str | None = None,
+    staged_src: Path | None = None,
 ) -> tuple[bytes, int, int, int]:
     """Return (jpeg_bytes, frame_count, tile_w, tile_h) for a video's continuous filmstrip."""
     clean_id = validate_media_id_strict(media_id)
@@ -292,7 +351,7 @@ def get_or_build_filmstrip(
     enc_path_fs = mdir / FILMSTRIP_ENC_NAME
     meta_path = mdir / "filmstrip.json"
 
-    with _item_lock(owner_id, clean_id):
+    with _item_lock(owner_id, clean_id, "filmstrip"):
         _remove_legacy_plaintext_filmstrip(mdir)
         if enc_path_fs.is_file() and meta_path.is_file():
             try:
@@ -308,7 +367,13 @@ def get_or_build_filmstrip(
             except (VaultCryptoError, OSError, ValueError):
                 enc_path_fs.unlink(missing_ok=True)
 
-        # Cache miss: bound concurrent decrypt + FFmpeg work across all items.
+        # Prefer lightweight 720p proxy over multi-GB 4K original when not already staged.
+        use_enc = enc_path
+        use_aid = asset_id
+        if staged_src is None and proxy_enc_path is not None and proxy_asset_id and proxy_enc_path.is_file():
+            use_enc = proxy_enc_path
+            use_aid = proxy_asset_id
+
         with _FILMSTRIP_BUILD_SLOTS:
             return _build_filmstrip_locked(
                 root=root,
@@ -317,11 +382,12 @@ def get_or_build_filmstrip(
                 meta_path=meta_path,
                 clean_id=clean_id,
                 owner_id=owner_id,
-                enc_path=enc_path,
-                asset_id=asset_id,
+                enc_path=use_enc,
+                asset_id=use_aid,
                 master_key=master_key,
                 duration_sec=duration_sec,
                 tmp_base=tmp_base,
+                staged_src=staged_src,
             )
 
 
@@ -338,55 +404,66 @@ def _build_filmstrip_locked(
     master_key: bytes,
     duration_sec: float | None,
     tmp_base: Path | None,
+    staged_src: Path | None = None,
 ) -> tuple[bytes, int, int, int]:
     """Build, encrypt, and cache one filmstrip. Caller holds the item lock and a build slot."""
-    work = Path(tempfile.mkdtemp(prefix="kp_fs_", dir=str(tmp_base) if tmp_base and tmp_base.is_dir() else None))
+    work_parent, _ = choose_staging_base(tmp_base, 4 * 1024 * 1024)
+    work = Path(tempfile.mkdtemp(prefix="kp_fs_", dir=str(work_parent)))
     try:
-        os.chmod(work, 0o700)
-        src = work / "src.mp4"
-        _decrypt_asset_to_file(enc_path, src, master_key, owner_id, asset_id)
-        dur = float(duration_sec or 0.0)
-        if dur <= 0.05:
-            dur = _probe_duration_sec(src)
-        frames = FILMSTRIP_FRAMES if dur >= 1.5 else max(1, min(6, int(round(max(1.0, dur * 2)))))
-        fps_rate = max(0.05, frames / max(0.5, dur)) if dur > 0 else 1.0
-        out_jpg = work / "strip.jpg"
-        vf = (
-            f"fps={fps_rate:.5f},"
-            f"scale={FILMSTRIP_TILE_W}:{FILMSTRIP_TILE_H}:force_original_aspect_ratio=increase,"
-            f"crop={FILMSTRIP_TILE_W}:{FILMSTRIP_TILE_H},"
-            f"tile={frames}x1"
-        )
-        cmd = [
-            "ffmpeg", "-hide_banner", "-v", "error", "-y",
-            "-i", str(src),
-            "-frames:v", "1",
-            "-vf", vf,
-            "-q:v", "5",
-            str(out_jpg),
-        ]
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30, check=False)
-        if proc.returncode != 0 or not out_jpg.is_file() or out_jpg.stat().st_size == 0:
-            # Fallback: single frame thumbnail
-            cmd_fb = [
+        try:
+            os.chmod(work, 0o700)
+        except OSError:
+            pass
+        with _resolve_staged_source(
+            staged_src=staged_src,
+            enc_path=enc_path,
+            asset_id=asset_id,
+            master_key=master_key,
+            owner_id=owner_id,
+            tmp_base=tmp_base,
+            suffix=".mp4",
+        ) as src:
+            dur = float(duration_sec or 0.0)
+            if dur <= 0.05:
+                dur = _probe_duration_sec(src)
+            frames = adaptive_filmstrip_frames(dur)
+            fps_rate = max(0.02, frames / max(0.5, dur)) if dur > 0 else 1.0
+            out_jpg = work / "strip.jpg"
+            vf = (
+                f"fps={fps_rate:.5f},"
+                f"scale={FILMSTRIP_TILE_W}:{FILMSTRIP_TILE_H}:force_original_aspect_ratio=increase,"
+                f"crop={FILMSTRIP_TILE_W}:{FILMSTRIP_TILE_H},"
+                f"tile={frames}x1"
+            )
+            cmd = [
                 "ffmpeg", "-hide_banner", "-v", "error", "-y",
                 "-i", str(src),
                 "-frames:v", "1",
-                "-vf", f"scale={FILMSTRIP_TILE_W}:{FILMSTRIP_TILE_H}:force_original_aspect_ratio=increase,crop={FILMSTRIP_TILE_W}:{FILMSTRIP_TILE_H}",
+                "-vf", vf,
                 "-q:v", "5",
                 str(out_jpg),
             ]
-            proc2 = subprocess.run(cmd_fb, capture_output=True, text=True, timeout=20, check=False)
-            if proc2.returncode != 0 or not out_jpg.is_file() or out_jpg.stat().st_size == 0:
-                raise RuntimeError("필름스트립 생성에 실패했습니다.")
-            frames = 1
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=45, check=False)
+            if proc.returncode != 0 or not out_jpg.is_file() or out_jpg.stat().st_size == 0:
+                cmd_fb = [
+                    "ffmpeg", "-hide_banner", "-v", "error", "-y",
+                    "-i", str(src),
+                    "-frames:v", "1",
+                    "-vf", f"scale={FILMSTRIP_TILE_W}:{FILMSTRIP_TILE_H}:force_original_aspect_ratio=increase,crop={FILMSTRIP_TILE_W}:{FILMSTRIP_TILE_H}",
+                    "-q:v", "5",
+                    str(out_jpg),
+                ]
+                proc2 = subprocess.run(cmd_fb, capture_output=True, text=True, timeout=20, check=False)
+                if proc2.returncode != 0 or not out_jpg.is_file() or out_jpg.stat().st_size == 0:
+                    raise RuntimeError("필름스트립 생성에 실패했습니다.")
+                frames = 1
 
-        data = out_jpg.read_bytes()
-        meta = {"frames": frames, "tile_w": FILMSTRIP_TILE_W, "tile_h": FILMSTRIP_TILE_H}
-        _write_encrypted_filmstrip(enc_path_fs, data, work, master_key, owner_id, clean_id)
-        _atomic_write_bytes(meta_path, json.dumps(meta).encode("utf-8"), root)
-        _remove_legacy_plaintext_filmstrip(mdir)
-        return data, frames, FILMSTRIP_TILE_W, FILMSTRIP_TILE_H
+            data = out_jpg.read_bytes()
+            meta = {"frames": frames, "tile_w": FILMSTRIP_TILE_W, "tile_h": FILMSTRIP_TILE_H}
+            _write_encrypted_filmstrip(enc_path_fs, data, work, master_key, owner_id, clean_id)
+            _atomic_write_bytes(meta_path, json.dumps(meta).encode("utf-8"), root)
+            _remove_legacy_plaintext_filmstrip(mdir)
+            return data, frames, FILMSTRIP_TILE_W, FILMSTRIP_TILE_H
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
@@ -402,6 +479,7 @@ def get_or_build_waveform(
     duration_sec: float | None = None,
     buckets: int = WAVEFORM_BUCKETS,
     tmp_base: Path | None = None,
+    staged_src: Path | None = None,
 ) -> dict[str, Any]:
     """Return downsampled peak-amplitude waveform JSON for an audio or video item."""
     clean_id = validate_media_id_strict(media_id)
@@ -410,7 +488,7 @@ def get_or_build_waveform(
     mdir = _media_cache_dir(root, owner_id, clean_id)
     wf_path = mdir / "waveform.json"
 
-    with _item_lock(owner_id, clean_id):
+    with _item_lock(owner_id, clean_id, "waveform"):
         if wf_path.is_file():
             try:
                 cached = json.loads(wf_path.read_text(encoding="utf-8"))
@@ -419,16 +497,19 @@ def get_or_build_waveform(
             except Exception:
                 pass
 
-        work = Path(tempfile.mkdtemp(prefix="kp_wf_", dir=str(tmp_base) if tmp_base and tmp_base.is_dir() else None))
-        try:
-            os.chmod(work, 0o700)
-            src = work / "src.bin"
-            _decrypt_asset_to_file(enc_path, src, master_key, owner_id, asset_id)
+        with _resolve_staged_source(
+            staged_src=staged_src,
+            enc_path=enc_path,
+            asset_id=asset_id,
+            master_key=master_key,
+            owner_id=owner_id,
+            tmp_base=tmp_base,
+            suffix=".bin",
+        ) as src:
             dur = float(duration_sec or 0.0)
             if dur <= 0.05:
                 dur = _probe_duration_sec(src)
 
-            # Decode mono 4kHz 16-bit signed PCM directly to stdout (very fast & bounded)
             cmd = [
                 "ffmpeg", "-hide_banner", "-v", "error",
                 "-i", str(src),
@@ -459,30 +540,26 @@ def get_or_build_waveform(
                     max_peak = 1.0
                     raw_peaks: list[float] = []
                     for i in range(n_buckets):
-                        lo = int(i * step)
-                        hi = max(lo + 1, min(total, int((i + 1) * step)))
-                        # Stride for long clips to stay O(1) CPU
-                        stride = max(1, (hi - lo) // 64)
+                        s_idx = int(i * step)
+                        e_idx = min(total, max(s_idx + 1, int((i + 1) * step)))
                         pk = 0
-                        for idx in range(lo, hi, stride):
-                            v = abs(samples[idx])
+                        for j in range(s_idx, e_idx):
+                            v = abs(samples[j])
                             if v > pk:
                                 pk = v
                         raw_peaks.append(float(pk))
                         if pk > max_peak:
                             max_peak = float(pk)
-                    norm = max(max_peak, 1024.0)
-                    peaks = [round(min(1.0, p / norm), 4) for p in raw_peaks]
+                    peaks = [round(p / max_peak, 4) for p in raw_peaks]
                 result = {
                     "media_id": clean_id,
                     "duration_sec": round(dur, 3),
-                    "has_audio": True,
+                    "has_audio": any(p > 0.001 for p in peaks),
                     "peaks": peaks,
                 }
+
             _atomic_write_bytes(wf_path, json.dumps(result).encode("utf-8"), root)
             return result
-        finally:
-            shutil.rmtree(work, ignore_errors=True)
 
 
 def get_or_build_keyframes(
@@ -495,14 +572,15 @@ def get_or_build_keyframes(
     master_key: bytes,
     duration_sec: float | None = None,
     tmp_base: Path | None = None,
+    staged_src: Path | None = None,
 ) -> dict[str, Any]:
-    """Return sorted video keyframe timestamps (seconds) for LosslessCut-style keyframe snapping."""
+    """Return sorted keyframe timestamps (seconds) for lossless keyframe snapping."""
     clean_id = validate_media_id_strict(media_id)
     root = timeline_cache_root(vault_dir)
     mdir = _media_cache_dir(root, owner_id, clean_id)
     kf_path = mdir / "keyframes.json"
 
-    with _item_lock(owner_id, clean_id):
+    with _item_lock(owner_id, clean_id, "keyframes"):
         if kf_path.is_file():
             try:
                 cached = json.loads(kf_path.read_text(encoding="utf-8"))
@@ -511,11 +589,15 @@ def get_or_build_keyframes(
             except Exception:
                 pass
 
-        work = Path(tempfile.mkdtemp(prefix="kp_kf_", dir=str(tmp_base) if tmp_base and tmp_base.is_dir() else None))
-        try:
-            os.chmod(work, 0o700)
-            src = work / "src.mp4"
-            _decrypt_asset_to_file(enc_path, src, master_key, owner_id, asset_id)
+        with _resolve_staged_source(
+            staged_src=staged_src,
+            enc_path=enc_path,
+            asset_id=asset_id,
+            master_key=master_key,
+            owner_id=owner_id,
+            tmp_base=tmp_base,
+            suffix=".mp4",
+        ) as src:
             dur = float(duration_sec or 0.0)
             if dur <= 0.05:
                 dur = _probe_duration_sec(src)
@@ -556,5 +638,3 @@ def get_or_build_keyframes(
             }
             _atomic_write_bytes(kf_path, json.dumps(result).encode("utf-8"), root)
             return result
-        finally:
-            shutil.rmtree(work, ignore_errors=True)

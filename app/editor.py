@@ -15,6 +15,7 @@ import os
 import logging
 import shutil
 import subprocess
+import tempfile
 import threading
 import uuid
 from dataclasses import dataclass
@@ -37,6 +38,7 @@ from .crypto import decrypt_range, encrypt_file, read_header
 from .db import db_conn
 from .quotas import serialized_quota_write
 from .proxy import notify_proxy_workers, proxy_asset_id
+from .staging import choose_staging_base, get_media_stager
 from .ingest import (
     asset_path,
     av1_input_decoder_args,
@@ -417,6 +419,9 @@ def _build_ffmpeg_command(
     color_filters = build_ffmpeg_color_filters(params.color)
     if color_filters:
         vfilters.extend(color_filters)
+    if has_trim:
+        # v1.4.0: reset video PTS to 0.000s so accurate trims never start with a frozen/delayed frame.
+        vfilters.append("setpts=PTS-STARTPTS")
 
     if params.timed_blurs:
         p_probe = probe_video(src_file)
@@ -445,8 +450,6 @@ def _build_ffmpeg_command(
             "-preset", "p4",
             "-cq", str(QUALITY_CRF.get(params.quality, 16)),
             "-pix_fmt", "yuv420p",
-            "-avoid_negative_ts", "make_zero",
-            "-movflags", "+faststart",
         ])
     else:
         cmd.extend([
@@ -455,11 +458,17 @@ def _build_ffmpeg_command(
             "-crf", str(QUALITY_CRF.get(params.quality, 16)),
             "-pix_fmt", "yuv420p",
             "-threads", str(max(1, ffmpeg_threads)),
-            "-avoid_negative_ts", "make_zero",
-            "-movflags", "+faststart",
         ])
+    if has_trim:
+        # Zero B-frame reorder delay keeps first-frame PTS <= 0.05s and makes trimmed playback seek-instant.
+        cmd.extend(["-bf", "0"])
+    cmd.extend(["-avoid_negative_ts", "make_zero", "-movflags", "+faststart"])
     if params.mute:
         cmd.append("-an")
+    elif has_trim:
+        # v1.4.0: re-encode audio cleanly on accurate trim so negative-PTS copied audio packets
+        # cannot shift video start forward by 0.3-0.9s (fixes <1s initial freeze).
+        cmd.extend(["-c:a", "aac", "-b:a", "192k", "-af", "asetpts=PTS-STARTPTS"])
     else:
         cmd.extend(["-c:a", "copy"])
     cmd.append(str(out_file))
@@ -493,20 +502,31 @@ def extract_and_replace_poster(
     new_thumb_aid = f"thb_{uuid.uuid4().hex}"
     new_thumb_dst = asset_path(settings.vault_dir, new_thumb_aid)
 
-    tmpdir = make_private_tempdir(settings, "vp-poster-")
+    stage_parent, _ = choose_staging_base(settings.tmp_dir, 8 * 1024 * 1024)
+    tmpdir = tempfile.mkdtemp(prefix="vp-poster-", dir=str(stage_parent))
     try:
+        try:
+            os.chmod(tmpdir, 0o700)
+        except OSError:
+            pass
         tmp_root = Path(tmpdir)
-        plain_src = tmp_root / f"source{src_ext}"
         thumb_jpg = tmp_root / "poster.jpg"
-        _decrypt_to_file(enc_video, plain_src, master_key, owner_id, video_aid)
-        generate_thumb(
-            plain_src,
-            thumb_jpg,
-            duration_sec,
-            at_sec=max(0.0, _finite(at_sec, "대표 프레임 시간")),
-            threads=settings.ffmpeg_threads,
-            codec=str(row["codec"] or ""),
-        )
+        with get_media_stager().stage_asset(
+            enc_path=enc_video,
+            master_key=master_key,
+            owner_id=owner_id,
+            asset_id=video_aid,
+            tmp_fallback=settings.tmp_dir,
+            suffix=src_ext,
+        ) as plain_src:
+            generate_thumb(
+                plain_src,
+                thumb_jpg,
+                duration_sec,
+                at_sec=max(0.0, _finite(at_sec, "대표 프레임 시간")),
+                threads=settings.ffmpeg_threads,
+                codec=str(row["codec"] or ""),
+            )
         encrypt_file(thumb_jpg, new_thumb_dst, master_key, owner_id, new_thumb_aid)
     except Exception:
         new_thumb_dst.unlink(missing_ok=True)
@@ -951,7 +971,13 @@ class EditWorker:
         source_media_id: str,
         params: EditParams,
     ) -> None:
-        tmpdir = make_private_tempdir(self.settings, "vp-edit-")
+        # v1.4.0: prefer RAM staging for Quick Edit when headroom allows, falling back cleanly to tmp_dir.
+        _edit_parent, _ = choose_staging_base(self.settings.tmp_dir, 64 * 1024 * 1024)
+        tmpdir = tempfile.mkdtemp(prefix="vp-edit-", dir=str(_edit_parent))
+        try:
+            os.chmod(tmpdir, 0o700)
+        except OSError:
+            pass
         written_assets: list[Path] = []
         try:
             if self._is_canceled(job_id):
@@ -1367,7 +1393,7 @@ class EditWorker:
 
             # Commit succeeded; clear written_assets list so finally/except won't delete live files.
             written_assets.clear()
-            notify_proxy_workers()  # new copy or replaced original needs a proxy now
+            notify_proxy_workers(result_media_id)  # proactive single-pass prep for edited output
 
             for old_p in old_assets_to_unlink:
                 try:

@@ -9,10 +9,12 @@ renders always use the original, never the proxy.
 
 from __future__ import annotations
 
+import collections
 import logging
 import os
 import shutil
 import subprocess
+import tempfile
 import threading
 import uuid
 from pathlib import Path
@@ -21,6 +23,13 @@ from .config import Settings, make_private_tempdir
 from .crypto import encrypt_file
 from .db import db_conn
 from .ingest import asset_path, av1_input_decoder_args, probe_video
+from .media_timeline_cache import (
+    get_or_build_filmstrip,
+    get_or_build_keyframes,
+    get_or_build_waveform,
+    has_complete_timeline_cache,
+)
+from .staging import choose_staging_base, get_media_stager
 
 logger = logging.getLogger("vaultplay.proxy")
 
@@ -215,72 +224,241 @@ def count_video_frames(path: Path, codec: str = "") -> int:
         return 0
 
 
-def generate_proxy_for_media(settings: Settings, master_key: bytes, media_id: str) -> str:
-    """Build + encrypt a proxy for one media item. Returns 'done', 'skipped', or 'failed'."""
+def _low_priority_prefix() -> list[str]:
+    """Cross-platform low-priority wrapper (uses nice on POSIX, no-op on Windows)."""
+    if os.name != "nt" and shutil.which("nice"):
+        return ["nice", "-n", "10"]
+    return []
+
+
+def _build_timeline_derivatives_from_staged(
+    *,
+    settings: Settings,
+    master_key: bytes,
+    owner_id: int,
+    media_id: str,
+    enc_path: Path,
+    video_aid: str,
+    mime_type: str,
+    duration_sec: float,
+    staged_orig: Path,
+    staged_proxy: Path | None = None,
+) -> None:
+    """Proactively build encrypted filmstrip, waveform, and keyframes from an already-staged file."""
+    if mime_type.startswith("video/"):
+        try:
+            get_or_build_filmstrip(
+                vault_dir=settings.vault_dir,
+                owner_id=owner_id,
+                media_id=media_id,
+                enc_path=enc_path,
+                asset_id=video_aid,
+                master_key=master_key,
+                duration_sec=duration_sec,
+                tmp_base=settings.tmp_dir,
+                staged_src=staged_proxy if (staged_proxy is not None and staged_proxy.is_file()) else staged_orig,
+            )
+        except Exception as exc:
+            logger.debug("Proactive filmstrip skipped for %s: %s", media_id, type(exc).__name__)
+        try:
+            get_or_build_waveform(
+                vault_dir=settings.vault_dir,
+                owner_id=owner_id,
+                media_id=media_id,
+                enc_path=enc_path,
+                asset_id=video_aid,
+                master_key=master_key,
+                duration_sec=duration_sec,
+                tmp_base=settings.tmp_dir,
+                staged_src=staged_orig,
+            )
+        except Exception as exc:
+            logger.debug("Proactive waveform skipped for %s: %s", media_id, type(exc).__name__)
+        try:
+            get_or_build_keyframes(
+                vault_dir=settings.vault_dir,
+                owner_id=owner_id,
+                media_id=media_id,
+                enc_path=enc_path,
+                asset_id=video_aid,
+                master_key=master_key,
+                duration_sec=duration_sec,
+                tmp_base=settings.tmp_dir,
+                staged_src=staged_orig,
+            )
+        except Exception as exc:
+            logger.debug("Proactive keyframes skipped for %s: %s", media_id, type(exc).__name__)
+    elif mime_type.startswith("audio/"):
+        try:
+            get_or_build_waveform(
+                vault_dir=settings.vault_dir,
+                owner_id=owner_id,
+                media_id=media_id,
+                enc_path=enc_path,
+                asset_id=video_aid,
+                master_key=master_key,
+                duration_sec=duration_sec,
+                tmp_base=settings.tmp_dir,
+                staged_src=staged_orig,
+            )
+        except Exception as exc:
+            logger.debug("Proactive audio waveform skipped for %s: %s", media_id, type(exc).__name__)
+
+
+def generate_proxy_for_media(
+    settings: Settings,
+    master_key: bytes,
+    media_id: str,
+    *,
+    build_timeline: bool = True,
+) -> str:
+    """Single-pass proactive preprocessing: decrypt ONCE in RAM -> proxy + filmstrip + waveform + keyframes.
+
+    Returns 'done', 'skipped', or 'failed' (reflecting proxy status; timeline derivatives
+    are still built proactively in the same single RAM pass whenever missing).
+    """
     with db_conn(settings.db_path) as con:
         row = con.execute(
-            "SELECT owner_id, video_asset_id, source_name, plain_size, codec, height, mime_type "
-            "FROM media_items WHERE id = ?",
+            "SELECT owner_id, video_asset_id, proxy_relpath, source_name, plain_size, codec, height, mime_type, duration_sec "
+            "FROM media_items WHERE id = ? AND deleted_at IS NULL",
             (media_id,),
         ).fetchone()
     if row is None:
         return "failed"
     owner_id = int(row["owner_id"])
     video_aid = str(row["video_asset_id"])
+    mime_type = str(row["mime_type"] or "")
+    duration_sec = float(row["duration_sec"] or 0.0)
+    existing_proxy = row["proxy_relpath"]
+    enc_src = asset_path(settings.vault_dir, video_aid)
+    if not enc_src.is_file():
+        return "failed"
+
+    need_timeline = bool(
+        build_timeline
+        and mime_type.startswith(("video/", "audio/"))
+        and not has_complete_timeline_cache(settings.vault_dir, owner_id, media_id)
+    )
+
+    # Fast check: can we skip proxy encoding?
+    skip_proxy = existing_proxy is not None
+    if not skip_proxy:
+        try:
+            if _can_skip_proxy_without_full_decrypt(
+                settings,
+                master_key,
+                owner_id,
+                video_aid,
+                source_name=str(row["source_name"] or ""),
+                plain_size=int(row["plain_size"] or 0),
+                codec=str(row["codec"] or ""),
+                height=int(row["height"] or 0),
+                mime_type=mime_type,
+            ):
+                _store_proxy(settings, media_id, video_aid, PROXY_SKIPPED, None)
+                skip_proxy = True
+        except Exception:
+            pass
+
+    if skip_proxy and not need_timeline:
+        return "skipped"
+
+    src_ext = Path(str(row["source_name"] or "in.bin")).suffix.lower() or ".bin"
+    if len(src_ext) > 10 or not src_ext.startswith("."):
+        src_ext = ".bin"
+
+    # Single-pass RAM staging: decrypt ONCE, build proxy (if needed) + timeline derivatives, then delete immediately.
+    out_parent, _ = choose_staging_base(settings.tmp_dir, 64 * 1024 * 1024)
+    tmpdir = Path(tempfile.mkdtemp(prefix="vp-proxy-", dir=str(out_parent)))
     try:
-        if _can_skip_proxy_without_full_decrypt(
-            settings,
-            master_key,
-            owner_id,
-            video_aid,
-            source_name=str(row["source_name"] or ""),
-            plain_size=int(row["plain_size"] or 0),
-            codec=str(row["codec"] or ""),
-            height=int(row["height"] or 0),
-            mime_type=str(row["mime_type"] or ""),
-        ):
-            _store_proxy(settings, media_id, video_aid, PROXY_SKIPPED, None)
-            return "skipped"
-    except Exception:
+        os.chmod(tmpdir, 0o700)
+    except OSError:
         pass
-    tmpdir = Path(make_private_tempdir(settings, "vp-proxy-"))
     proxy_aid = f"prx_{uuid.uuid4().hex}"
     dst = asset_path(settings.vault_dir, proxy_aid)
     try:
-        plain_in = tmpdir / "in.bin"
-        plain_out = tmpdir / "proxy.mp4"
-        _decrypt_to_file(asset_path(settings.vault_dir, video_aid), plain_in, master_key, owner_id, video_aid)
-        probe = probe_video(plain_in)
-        if not proxy_needed(plain_in, probe, str(row["source_name"] or ""), int(row["plain_size"] or 0)):
-            _store_proxy(settings, media_id, video_aid, PROXY_SKIPPED, None)
-            return "skipped"
-        from .editor import resolve_video_encoder
+        with get_media_stager().stage_asset(
+            enc_path=enc_src,
+            master_key=master_key,
+            owner_id=owner_id,
+            asset_id=video_aid,
+            tmp_fallback=settings.tmp_dir,
+            suffix=src_ext,
+        ) as plain_in:
+            if skip_proxy:
+                if need_timeline:
+                    _build_timeline_derivatives_from_staged(
+                        settings=settings,
+                        master_key=master_key,
+                        owner_id=owner_id,
+                        media_id=media_id,
+                        enc_path=enc_src,
+                        video_aid=video_aid,
+                        mime_type=mime_type,
+                        duration_sec=duration_sec,
+                        staged_orig=plain_in,
+                    )
+                return "skipped"
 
-        threads = min(2, settings.ffmpeg_threads)
-        timeout = max(1, settings.ffmpeg_timeout_sec)
-        encoder = resolve_video_encoder(settings.ffmpeg_encoder)
-        cmd = build_proxy_command(plain_in, plain_out, probe.codec, threads, encoder)
-        proc = subprocess.run(
-            ["nice", "-n", "10", *cmd], capture_output=True, text=True, timeout=timeout,
-        )
-        if encoder == "h264_nvenc" and (
-            proc.returncode != 0 or not plain_out.exists() or plain_out.stat().st_size == 0
-        ):
-            # NVENC unavailable inside the sandbox or failed: clean libx264 fallback.
-            plain_out.unlink(missing_ok=True)
-            cmd = build_proxy_command(plain_in, plain_out, probe.codec, threads, "libx264")
+            probe = probe_video(plain_in)
+            eff_dur = duration_sec if duration_sec > 0.05 else float(probe.duration_sec or 0.0)
+            if not proxy_needed(plain_in, probe, str(row["source_name"] or ""), int(row["plain_size"] or 0)):
+                _store_proxy(settings, media_id, video_aid, PROXY_SKIPPED, None)
+                if need_timeline:
+                    _build_timeline_derivatives_from_staged(
+                        settings=settings,
+                        master_key=master_key,
+                        owner_id=owner_id,
+                        media_id=media_id,
+                        enc_path=enc_src,
+                        video_aid=video_aid,
+                        mime_type=mime_type,
+                        duration_sec=eff_dur,
+                        staged_orig=plain_in,
+                    )
+                return "skipped"
+
+            from .editor import resolve_video_encoder
+
+            plain_out = tmpdir / "proxy.mp4"
+            threads = min(4, max(1, settings.ffmpeg_threads))
+            timeout = max(1, settings.ffmpeg_timeout_sec)
+            encoder = resolve_video_encoder(settings.ffmpeg_encoder)
+            prefix = _low_priority_prefix()
+            cmd = build_proxy_command(plain_in, plain_out, probe.codec, threads, encoder)
             proc = subprocess.run(
-                ["nice", "-n", "10", *cmd], capture_output=True, text=True, timeout=timeout,
+                [*prefix, *cmd], capture_output=True, text=True, timeout=timeout,
             )
-        if proc.returncode != 0 or not plain_out.exists() or plain_out.stat().st_size == 0:
-            logger.warning("Proxy encode failed for media %s", media_id)
-            return "failed"
-        encrypt_file(plain_out, dst, master_key, owner_id, proxy_aid)
-        size = plain_out.stat().st_size
-        if not _store_proxy(settings, media_id, video_aid, f"{proxy_aid}.lfme2", size):
-            dst.unlink(missing_ok=True)  # source was replaced/deleted meanwhile
-            return "failed"
-        return "done"
+            if encoder == "h264_nvenc" and (
+                proc.returncode != 0 or not plain_out.exists() or plain_out.stat().st_size == 0
+            ):
+                plain_out.unlink(missing_ok=True)
+                cmd = build_proxy_command(plain_in, plain_out, probe.codec, threads, "libx264")
+                proc = subprocess.run(
+                    [*prefix, *cmd], capture_output=True, text=True, timeout=timeout,
+                )
+            if proc.returncode != 0 or not plain_out.exists() or plain_out.stat().st_size == 0:
+                logger.warning("Proxy encode failed for media %s", media_id)
+                return "failed"
+            encrypt_file(plain_out, dst, master_key, owner_id, proxy_aid)
+            size = plain_out.stat().st_size
+            if not _store_proxy(settings, media_id, video_aid, f"{proxy_aid}.lfme2", size):
+                dst.unlink(missing_ok=True)  # source was replaced/deleted meanwhile
+                return "failed"
+            if need_timeline:
+                _build_timeline_derivatives_from_staged(
+                    settings=settings,
+                    master_key=master_key,
+                    owner_id=owner_id,
+                    media_id=media_id,
+                    enc_path=enc_src,
+                    video_aid=video_aid,
+                    mime_type=mime_type,
+                    duration_sec=eff_dur,
+                    staged_orig=plain_in,
+                    staged_proxy=plain_out,
+                )
+            return "done"
     except subprocess.TimeoutExpired:
         logger.warning("Proxy encode timed out for media %s", media_id)
         return "failed"
@@ -323,6 +501,7 @@ class ProxyWorker:
         self._lock = threading.Lock()
         self._in_flight: set[str] = set()
         self._failed: set[str] = set()
+        self._prep_queue: collections.deque[str] = collections.deque()
 
     def start(self) -> None:
         if any(t.is_alive() for t in self._threads):
@@ -348,10 +527,25 @@ class ProxyWorker:
         for t in self._threads:
             t.join(timeout=10)
 
-    def notify(self) -> None:
+    def notify(self, media_id: str | None = None) -> None:
+        if media_id:
+            with self._lock:
+                self._failed.discard(media_id)
+                if media_id not in self._in_flight and media_id not in self._prep_queue:
+                    self._prep_queue.append(media_id)
         self._wake.set()
 
+    def enqueue_preprocess(self, media_id: str) -> None:
+        self.notify(media_id)
+
     def _claim_next(self) -> str | None:
+        with self._lock:
+            while self._prep_queue:
+                mid = self._prep_queue.popleft()
+                if mid in self._in_flight or mid in self._failed:
+                    continue
+                self._in_flight.add(mid)
+                return mid
         with self._lock, db_conn(self.settings.db_path) as con:
             rows = con.execute(
                 "SELECT id FROM media_items WHERE proxy_relpath IS NULL AND deleted_at IS NULL AND mime_type NOT LIKE 'image/%' "
@@ -388,9 +582,9 @@ _active_workers: list["ProxyWorker"] = []
 _active_lock = threading.Lock()
 
 
-def notify_proxy_workers() -> None:
-    """Wake every running proxy worker; no-op when none is running."""
+def notify_proxy_workers(media_id: str | None = None) -> None:
+    """Wake every running proxy worker (optionally prioritizing media_id for single-pass prep)."""
     with _active_lock:
         workers = list(_active_workers)
     for w in workers:
-        w.notify()
+        w.notify(media_id)

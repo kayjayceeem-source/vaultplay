@@ -74,12 +74,96 @@
       active: "A",
       mediaId: { A: "", B: "" },
       src: { A: "", B: "" },
+      loadGen: { A: 0, B: 0 },
+      slotCleanup: { A: null, B: null },
       bgm: bgm,
       bgmSrc: "",
       currentClipUid: null,
       swapping: false,
     };
     return deck;
+  }
+
+  function clearSlotListeners(d, key) {
+    if (d && d.slotCleanup && typeof d.slotCleanup[key] === "function") {
+      try { d.slotCleanup[key](); } catch (_e) {}
+      d.slotCleanup[key] = null;
+    }
+  }
+
+  function setSlotListeners(d, key, el, events, handler) {
+    clearSlotListeners(d, key);
+    events.forEach(function (evName) { el.addEventListener(evName, handler); });
+    d.slotCleanup[key] = function () {
+      events.forEach(function (evName) { el.removeEventListener(evName, handler); });
+    };
+  }
+
+  function resolveClipPlayUrl(clip) {
+    if (!clip || !clip.stream_url) return "";
+    if (window.VP_MEDIA_CACHE && typeof window.VP_MEDIA_CACHE.getUrl === "function") {
+      var cached = window.VP_MEDIA_CACHE.getUrl(clip.media_id, clip.stream_url);
+      if (cached) return cached;
+    }
+    return clip.stream_url;
+  }
+
+  function isVideoTimeBuffered(v, sec) {
+    if (!v || !v.buffered || v.readyState < 2) return false;
+    for (var i = 0; i < v.buffered.length; i++) {
+      if (sec >= v.buffered.start(i) - 0.05 && sec <= v.buffered.end(i) + 0.05) return true;
+    }
+    return false;
+  }
+
+  // Instant filmstrip tile preview while scrubbing unbuffered ranges in Studio
+  var stFilmstripDims = {}; // mediaId -> { url, frames }
+  function ensureFilmstripDims(mediaId) {
+    var key = String(mediaId || "");
+    if (!key) return null;
+    if (stFilmstripDims[key]) return stFilmstripDims[key];
+    var url = "/api/media/" + encodeURIComponent(key) + "/filmstrip";
+    var rec = { url: url, frames: 12, loaded: false };
+    stFilmstripDims[key] = rec;
+    var img = new Image();
+    img.decoding = "async";
+    img.onload = function () {
+      rec.loaded = true;
+      if (img.naturalWidth >= 160) {
+        rec.frames = Math.max(1, Math.round(img.naturalWidth / 160));
+      }
+    };
+    img.src = url;
+    return rec;
+  }
+
+  function showStudioScrubPreview(hit) {
+    var frame = nleRefs.stageFrame;
+    if (!frame || !hit || !hit.clip || hit.clip.is_photo) return;
+    var rec = ensureFilmstripDims(hit.clip.media_id);
+    if (!rec || !rec.loaded) return;
+    var el = frame.querySelector(".st-scrub-preview");
+    if (!el) {
+      el = document.createElement("div");
+      el.className = "st-scrub-preview";
+      frame.appendChild(el);
+    }
+    var dur = Math.max(0.1, Number(hit.clip.duration_sec) || Number(hit.clip.out_sec) || 1);
+    var frac = Math.max(0, Math.min(0.9999, (Number(hit.srcSec) || 0) / dur));
+    var frames = Math.max(1, rec.frames || 12);
+    var idx = Math.min(frames - 1, Math.floor(frac * frames));
+    var posPct = frames > 1 ? ((idx / (frames - 1)) * 100) : 0;
+    el.style.backgroundImage = 'url("' + rec.url + '")';
+    el.style.backgroundSize = (frames * 100) + "% 100%";
+    el.style.backgroundPosition = posPct.toFixed(2) + "% 50%";
+    el.hidden = false;
+  }
+
+  function hideStudioScrubPreview() {
+    var frame = nleRefs.stageFrame;
+    if (!frame) return;
+    var el = frame.querySelector(".st-scrub-preview");
+    if (el) el.hidden = true;
   }
 
   function activeVideoEl() {
@@ -190,14 +274,19 @@
     if (!nextClip || nextClip.is_photo) return;
     var sbKey = d.active === "A" ? "B" : "A";
     var sbEl = sbKey === "A" ? d.slotA : d.slotB;
+    var nextUrl = resolveClipPlayUrl(nextClip);
     if (d.mediaId[sbKey] !== nextClip.media_id) {
+      // v1.4.0: cancel any stale listeners on standby and bump its generation token.
+      clearSlotListeners(d, sbKey);
+      var sbGen = ++d.loadGen[sbKey];
       d.mediaId[sbKey] = nextClip.media_id;
-      d.src[sbKey] = nextClip.stream_url;
-      sbEl.src = nextClip.stream_url;
+      d.src[sbKey] = nextUrl;
+      sbEl.src = nextUrl;
       sbEl.muted = true;
       sbEl.preload = "auto";
-      sbEl.addEventListener("loadedmetadata", function onSbMeta() {
-        sbEl.removeEventListener("loadedmetadata", onSbMeta);
+      setSlotListeners(d, sbKey, sbEl, ["loadedmetadata"], function onSbMeta() {
+        clearSlotListeners(d, sbKey);
+        if (d.loadGen[sbKey] !== sbGen || d.mediaId[sbKey] !== nextClip.media_id) return;
         try { sbEl.currentTime = Number(nextClip.in_sec) || 0; } catch (_e) {}
       });
     } else if (sbEl.readyState >= 1) {
@@ -262,11 +351,14 @@
     var clip = hit.clip;
     d.currentClipUid = clip.uid;
     applySubtitleLive(clip);
-    applyLiveColorAndBlurPreview(clip, hit && hit.localSec ? hit.localSec : 0);
+    // v1.4.0: pass hit.localEff (was hit.localSec which was always undefined -> 0).
+    var localEffSec = (hit && typeof hit.localEff === "number" && isFinite(hit.localEff)) ? hit.localEff : 0;
+    applyLiveColorAndBlurPreview(clip, localEffSec);
 
     if (clip.is_photo) {
       if (!d.slotA.paused) d.slotA.pause();
       if (!d.slotB.paused) d.slotB.pause();
+      hideStudioScrubPreview();
       return;
     }
 
@@ -278,6 +370,33 @@
     var rate = Math.max(0.2, Math.min(4.0, Number(clip.speed) || 1.0));
     var muted = !!clip.muted;
     var vol = Math.max(0, Math.min(1, Number(clip.volume !== undefined ? clip.volume : 1.0)));
+    var playUrl = resolveClipPlayUrl(clip);
+
+    // 0. FIRST LOAD: load ONLY into the active slot; reserve standby strictly for the NEXT clip.
+    if (!d.mediaId[actKey]) {
+      clearSlotListeners(d, actKey);
+      var firstGen = ++d.loadGen[actKey];
+      d.mediaId[actKey] = clip.media_id;
+      d.src[actKey] = playUrl;
+      actEl.src = playUrl;
+      actEl.muted = muted;
+      actEl.volume = vol;
+      actEl.preload = "auto";
+      actEl.classList.add("is-active");
+      actEl.style.opacity = String(computeFadeOpacity(hit));
+      try { actEl.playbackRate = rate; } catch (_e) {}
+      setSlotListeners(d, actKey, actEl, ["loadedmetadata"], function onFirst() {
+        clearSlotListeners(d, actKey);
+        if (d.loadGen[actKey] !== firstGen || d.mediaId[actKey] !== clip.media_id) return;
+        try { actEl.currentTime = hit.srcSec; } catch (_e) {}
+        if (opts.play && isPlaying) actEl.play().catch(function () {});
+        if (window.VP_MEDIA_CACHE && clip.stream_url) {
+          window.VP_MEDIA_CACHE.warm(clip.media_id, clip.stream_url);
+        }
+      });
+      preloadStandbyForIndex(hit.idx);
+      return;
+    }
 
     // 1. SAME-SOURCE EDIT / SEEK: NEVER reassign .src or call .load()!
     if (d.mediaId[actKey] === clip.media_id) {
@@ -288,11 +407,19 @@
       if (opts.seek !== false) {
         if (actEl.readyState >= 1) {
           if (Math.abs((actEl.currentTime || 0) - hit.srcSec) > 0.04) {
+            if (opts.fromScrub && !isVideoTimeBuffered(actEl, hit.srcSec)) {
+              showStudioScrubPreview(hit);
+              actEl.addEventListener("seeked", hideStudioScrubPreview, { once: true });
+            }
             try { actEl.currentTime = hit.srcSec; } catch (_e) {}
+          } else {
+            hideStudioScrubPreview();
           }
         } else {
-          actEl.addEventListener("loadedmetadata", function onM() {
-            actEl.removeEventListener("loadedmetadata", onM);
+          var seekGen = d.loadGen[actKey];
+          setSlotListeners(d, actKey, actEl, ["loadedmetadata"], function onM() {
+            clearSlotListeners(d, actKey);
+            if (d.loadGen[actKey] !== seekGen || d.mediaId[actKey] !== clip.media_id) return;
             try { actEl.currentTime = hit.srcSec; } catch (_e) {}
           });
         }
@@ -302,7 +429,7 @@
       return;
     }
 
-    // 2. CROSS-CLIP SWAP: use preloaded standby buffer if ready, else load into standby while keeping active frame visible!
+    // 2. CROSS-CLIP SWAP: use preloaded standby buffer if ready, else load into standby with generation guard!
     function finishSwap() {
       d.active = sbKey;
       sbEl.muted = muted;
@@ -313,48 +440,39 @@
       actEl.classList.remove("is-active");
       actEl.style.opacity = "0";
       if (!actEl.paused) actEl.pause();
+      hideStudioScrubPreview();
       if (opts.play && sbEl.paused) sbEl.play().catch(function () {});
       preloadStandbyForIndex(hit.idx);
     }
 
     if (d.mediaId[sbKey] === clip.media_id && sbEl.readyState >= 2) {
+      clearSlotListeners(d, sbKey);
       try { sbEl.currentTime = hit.srcSec; } catch (_e) {}
       finishSwap();
       return;
     }
 
-    // Load into standby slot while keeping old frame visible underneath (zero black flash!)
+    // Load into standby slot while keeping old frame visible underneath (zero black flash, race-free!)
+    clearSlotListeners(d, sbKey);
+    var swapGen = ++d.loadGen[sbKey];
     d.mediaId[sbKey] = clip.media_id;
-    d.src[sbKey] = clip.stream_url;
-    sbEl.src = clip.stream_url;
+    d.src[sbKey] = playUrl;
+    sbEl.src = playUrl;
     sbEl.muted = true;
     sbEl.preload = "auto";
-    var swapped = false;
-    function onReady() {
-      if (swapped) return;
-      swapped = true;
-      sbEl.removeEventListener("loadeddata", onReady);
-      sbEl.removeEventListener("canplay", onReady);
+    setSlotListeners(d, sbKey, sbEl, ["loadeddata", "canplay"], function onReady() {
+      if (
+        d.loadGen[sbKey] !== swapGen ||
+        d.mediaId[sbKey] !== clip.media_id ||
+        d.currentClipUid !== clip.uid ||
+        sbEl.readyState < 2
+      ) {
+        return;
+      }
+      clearSlotListeners(d, sbKey);
       try { sbEl.currentTime = hit.srcSec; } catch (_e) {}
       finishSwap();
-    }
-    sbEl.addEventListener("loadeddata", onReady);
-    sbEl.addEventListener("canplay", onReady);
-    // Fallback if first load (active slot has nothing yet)
-    if (!d.mediaId[actKey]) {
-      d.mediaId[actKey] = clip.media_id;
-      d.src[actKey] = clip.stream_url;
-      actEl.src = clip.stream_url;
-      actEl.muted = muted;
-      actEl.volume = vol;
-      try { actEl.playbackRate = rate; } catch (_e) {}
-      actEl.addEventListener("loadedmetadata", function onFirst() {
-        actEl.removeEventListener("loadedmetadata", onFirst);
-        try { actEl.currentTime = hit.srcSec; } catch (_e) {}
-        if (opts.play) actEl.play().catch(function () {});
-      });
-      preloadStandbyForIndex(hit.idx);
-    }
+    });
   }
 
   function seekTimeline(t, opts) {
@@ -365,7 +483,7 @@
     updatePlayheadVisuals(playheadSec, total);
     var hit = clipAtTimelineTime(playheadSec);
     if (hit) {
-      syncDeckToHit(hit, { seek: true, play: !!opts.play });
+      syncDeckToHit(hit, { seek: true, play: !!opts.play, fromScrub: !!opts.fromScrub });
       syncBgmToTimeline(playheadSec, !!opts.play);
     }
   }
@@ -435,8 +553,13 @@
       }
 
       var nextHit = clipAtTimelineTime(playheadSec);
-      if (nextHit && ensureDeck().currentClipUid !== nextHit.clip.uid) {
-        syncDeckToHit(nextHit, { seek: true, play: true });
+      if (nextHit) {
+        if (ensureDeck().currentClipUid !== nextHit.clip.uid) {
+          syncDeckToHit(nextHit, { seek: true, play: true });
+        } else {
+          // v1.4.0: continuously update timed blur overlay during playback within the same clip.
+          applyLiveColorAndBlurPreview(nextHit.clip, nextHit.localEff);
+        }
       }
       updatePlayheadVisuals(playheadSec, curLay.total);
       syncBgmToTimeline(playheadSec, true);
@@ -582,22 +705,39 @@
       layer.className = "st-timed-blur-preview-layer";
       frame.appendChild(layer);
     }
-    layer.textContent = "";
     var blurs = (clip && Array.isArray(clip.timed_blurs)) ? clip.timed_blurs : [];
     var t = Number(clipLocalSec || 0);
-    blurs.forEach(function (tb) {
+    var activeBlurs = [];
+    var keyParts = [clip ? String(clip.uid || "") : ""];
+    for (var bi = 0; bi < blurs.length; bi++) {
+      var tb = blurs[bi];
       if (t >= Number(tb.start || 0) && t <= Number(tb.end || 0)) {
-        var box = document.createElement("div");
-        box.className = "st-timed-blur-box " + (tb.mode === "mosaic" ? "mosaic" : "blur");
-        box.style.left = (Number(tb.x || 0) * 100).toFixed(2) + "%";
-        box.style.top = (Number(tb.y || 0) * 100).toFixed(2) + "%";
-        box.style.width = (Number(tb.w || 0.2) * 100).toFixed(2) + "%";
-        box.style.height = (Number(tb.h || 0.2) * 100).toFixed(2) + "%";
-        var px = Math.max(4, Math.min(28, Number(tb.strength || 16)));
-        box.style.backdropFilter = "blur(" + px + "px)";
-        box.style.webkitBackdropFilter = "blur(" + px + "px)";
-        layer.appendChild(box);
+        activeBlurs.push(tb);
+        keyParts.push([
+          tb.mode === "mosaic" ? "m" : "b",
+          (Number(tb.x || 0) * 100).toFixed(2),
+          (Number(tb.y || 0) * 100).toFixed(2),
+          (Number(tb.w || 0.2) * 100).toFixed(2),
+          (Number(tb.h || 0.2) * 100).toFixed(2),
+          Math.max(4, Math.min(28, Number(tb.strength || 16))),
+        ].join(":"));
       }
+    }
+    var blurSig = keyParts.join("|");
+    if (layer.dataset.blurSig === blurSig) return;
+    layer.dataset.blurSig = blurSig;
+    layer.textContent = "";
+    activeBlurs.forEach(function (tb) {
+      var box = document.createElement("div");
+      box.className = "st-timed-blur-box " + (tb.mode === "mosaic" ? "mosaic" : "blur");
+      box.style.left = (Number(tb.x || 0) * 100).toFixed(2) + "%";
+      box.style.top = (Number(tb.y || 0) * 100).toFixed(2) + "%";
+      box.style.width = (Number(tb.w || 0.2) * 100).toFixed(2) + "%";
+      box.style.height = (Number(tb.h || 0.2) * 100).toFixed(2) + "%";
+      var px = Math.max(4, Math.min(28, Number(tb.strength || 16)));
+      box.style.backdropFilter = "blur(" + px + "px)";
+      box.style.webkitBackdropFilter = "blur(" + px + "px)";
+      layer.appendChild(box);
     });
   }
 
@@ -4337,20 +4477,56 @@
       ruler.appendChild(tick);
     }
 
-    function scrubFromPointer(ev) {
+    // v1.4.0: decouple pointer scrub UI (60fps) from actual video seek via RAF coalescing + filmstrip preview.
+    var scrubPendingTime = null;
+    var scrubRafId = 0;
+    function flushPendingScrubSeek() {
+      scrubRafId = 0;
+      if (scrubPendingTime === null) return;
+      var targetT = scrubPendingTime;
+      scrubPendingTime = null;
+      seekTimeline(targetT, { play: false, fromScrub: true });
+    }
+    function scrubFromPointer(ev, immediate) {
       var rect = canvas.getBoundingClientRect();
       var x = Math.max(0, ev.clientX - rect.left);
       var t = Math.max(0, Math.min(totalDur, x / pxPerSec));
-      seekTimeline(t, { play: false });
+      playheadSec = t;
+      updatePlayheadVisuals(t, totalDur);
+      var hit = clipAtTimelineTime(t);
+      if (hit) {
+        applyLiveColorAndBlurPreview(hit.clip, hit.localEff);
+        var actV = activeVideoEl();
+        if (!hit.clip.is_photo && (!actV || actV.seeking || !isVideoTimeBuffered(actV, hit.srcSec))) {
+          showStudioScrubPreview(hit);
+        }
+      }
+      if (immediate) {
+        if (scrubRafId) { cancelAnimationFrame(scrubRafId); scrubRafId = 0; }
+        scrubPendingTime = null;
+        seekTimeline(t, { play: false, fromScrub: true });
+      } else {
+        scrubPendingTime = t;
+        if (!scrubRafId) {
+          scrubRafId = requestAnimationFrame(flushPendingScrubSeek);
+        }
+      }
     }
     ruler.addEventListener("pointerdown", function (ev) {
       ev.preventDefault();
       if (isPlaying) stopPlayback();
-      scrubFromPointer(ev);
-      function onMove(mv) { scrubFromPointer(mv); }
+      scrubFromPointer(ev, true);
+      function onMove(mv) { scrubFromPointer(mv, false); }
       function onUp() {
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
+        if (scrubRafId) { cancelAnimationFrame(scrubRafId); scrubRafId = 0; }
+        if (scrubPendingTime !== null) {
+          var finalT = scrubPendingTime;
+          scrubPendingTime = null;
+          seekTimeline(finalT, { play: false, fromScrub: false });
+        }
+        hideStudioScrubPreview();
       }
       window.addEventListener("pointermove", onMove);
       window.addEventListener("pointerup", onUp);
@@ -5595,10 +5771,13 @@
     currentUserId = null;
     stageMode = "video";
     audioEditSnapshot = null;
+    stFilmstripDims = {};
     if (deck) {
-      if (deck.slotA && deck.slotA.video) deck.slotA.video.remove();
-      if (deck.slotB && deck.slotB.video) deck.slotB.video.remove();
-      if (deck.bgm) deck.bgm.remove();
+      clearSlotListeners(deck, "A");
+      clearSlotListeners(deck, "B");
+      if (deck.slotA && deck.slotA.remove) deck.slotA.remove();
+      if (deck.slotB && deck.slotB.remove) deck.slotB.remove();
+      if (deck.bgm && deck.bgm.remove) deck.bgm.remove();
       deck = null;
     }
   }

@@ -1205,7 +1205,7 @@ def restore_media(
         )
     from .proxy import notify_proxy_workers
 
-    notify_proxy_workers()  # a restored item may still lack its proxy
+    notify_proxy_workers(media_id)  # proactive single-pass prep for restored item
     sem = getattr(request.app.state, "semantic_service", None)
     if sem is not None:
         sem.invalidate_owner(user.id)
@@ -1622,7 +1622,7 @@ def _resolve_active_media_for_timeline(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     with db_conn(settings.db_path) as con:
         row = con.execute(
-            "SELECT id, owner_id, mime_type, video_asset_id, duration_sec "
+            "SELECT id, owner_id, mime_type, video_asset_id, proxy_relpath, duration_sec "
             "FROM media_items WHERE id = ? AND owner_id = ? AND deleted_at IS NULL",
             (clean_id, user.id),
         ).fetchone()
@@ -1646,6 +1646,8 @@ def get_media_filmstrip(
     if not mime.startswith("video/"):
         raise HTTPException(status_code=400, detail="필름스트립은 영상 미디어만 지원합니다.")
     try:
+        p_aid = proxy_asset_id(row["proxy_relpath"])
+        p_enc = asset_path(settings.vault_dir, p_aid) if p_aid else None
         data, frames, tile_w, tile_h = get_or_build_filmstrip(
             vault_dir=settings.vault_dir,
             owner_id=user.id,
@@ -1655,6 +1657,8 @@ def get_media_filmstrip(
             master_key=master_key,
             duration_sec=float(row["duration_sec"] or 0.0),
             tmp_base=settings.tmp_dir,
+            proxy_enc_path=p_enc,
+            proxy_asset_id=p_aid,
         )
     except Exception as exc:
         raise HTTPException(status_code=500, detail="필름스트립을 생성할 수 없습니다.") from exc

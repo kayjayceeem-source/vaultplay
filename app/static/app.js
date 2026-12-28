@@ -3019,6 +3019,7 @@
     closeCollectionContextMenu(); // v0.2.6.1 (I3): drop any open collection menu on logout / 401
     clearStudioTransientUi(); // v1.3.1 review L2: picker banner + project popover live on document.body
     if (window.VP_VIEWS.clearHoverPreviews) window.VP_VIEWS.clearHoverPreviews();
+    if (window.VP_MEDIA_CACHE && window.VP_MEDIA_CACHE.clear) window.VP_MEDIA_CACHE.clear();
     quickLook.clearSession();
     jobsMgr.clearSession();
     if (downloader) downloader.clearSession();
