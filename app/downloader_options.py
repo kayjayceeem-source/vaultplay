@@ -130,7 +130,26 @@ def detect_url_kind(url: str) -> dict[str, Any]:
         if "list" in qs and qs["list"]:
             return {"kind": "playlist", "is_youtube": True, "suggested_batch": True}
 
-    if "playlist" in path.lower() or ("list" in qs and qs["list"]):
+    host = (parsed.hostname or "").lower()
+    lower_path = path.lower().rstrip("/")
+    # TikTok user profiles: https://www.tiktok.com/@username (not individual /video/ or /photo/)
+    if host in ("tiktok.com", "www.tiktok.com", "m.tiktok.com"):
+        if lower_path.startswith("/@") and "/video/" not in lower_path and "/photo/" not in lower_path:
+            return {"kind": "channel", "is_youtube": False, "suggested_batch": True}
+    # Instagram user/reels profiles (not single /p/ or /reel/ post)
+    if host in ("instagram.com", "www.instagram.com"):
+        segs = [s for s in lower_path.split("/") if s]
+        if len(segs) == 1 and segs[0] not in ("p", "reel", "reels", "stories", "explore", "tv"):
+            return {"kind": "channel", "is_youtube": False, "suggested_batch": True}
+        if len(segs) == 2 and segs[1] == "reels" and segs[0] not in ("p", "reel", "explore"):
+            return {"kind": "channel", "is_youtube": False, "suggested_batch": True}
+    # SoundCloud sets or Vimeo channels/albums
+    if host in ("soundcloud.com", "www.soundcloud.com") and "/sets/" in lower_path:
+        return {"kind": "playlist", "is_youtube": False, "suggested_batch": True}
+    if host in ("vimeo.com", "www.vimeo.com") and (lower_path.startswith("/channels/") or lower_path.startswith("/showcase/")):
+        return {"kind": "channel", "is_youtube": False, "suggested_batch": True}
+
+    if "playlist" in lower_path or ("list" in qs and qs["list"]):
         return {"kind": "playlist", "is_youtube": yt, "suggested_batch": True}
 
     return {"kind": "single", "is_youtube": yt, "suggested_batch": False}

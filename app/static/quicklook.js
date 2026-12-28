@@ -411,8 +411,8 @@
         viewAllBtn.textContent = "이 인물 사진 모두 보기";
         viewAllBtn.addEventListener("click", function () {
           closeFacePopover();
-          close();
-          if (typeof opts.onOpenPerson === "function") opts.onOpenPerson(f.person_id);
+          closeCompletely();
+          if (hooks && typeof hooks.onOpenPerson === "function") hooks.onOpenPerson(f.person_id);
         });
         pop.appendChild(viewAllBtn);
 
@@ -874,11 +874,10 @@
           videoStage.classList.toggle("ql-top-reveal", nearTop && !nearBottom);
           if (nearBottom || nearTop) {
             clearTimeout(idleTimer);
-            idleTimer = setTimeout(function () {
-              if (mode === "video" && !videoEl.paused) clearRevealZones();
-            }, 2600);
           }
-        } else if (!nearBottom && !nearTop) {
+        } else if (nearBottom || nearTop) {
+          clearTimeout(idleTimer);
+        } else {
           setIdleAutoFade();
         }
       });
@@ -1967,7 +1966,15 @@
           btn.appendChild(fnm);
           btn.addEventListener("mouseenter", function () { highlightFaceBox(f); });
           btn.addEventListener("mouseleave", function () { if (faceBoxOverlay && !activeFacePopover) faceBoxOverlay.hidden = true; });
+          btn.title = f.person_id
+            ? ((f.person_name || "이름 없는 인물") + "의 모든 미디어 보기")
+            : "인물 지정하기";
           btn.addEventListener("click", function () {
+            if (f.person_id && hooks && typeof hooks.onOpenPerson === "function") {
+              closeCompletely();
+              hooks.onOpenPerson(f.person_id);
+              return;
+            }
             highlightFaceBox(f);
             openFacePopover(btn, f, m);
           });
@@ -2338,7 +2345,7 @@
       });
     }
 
-    if (videoStage) videoStage.addEventListener("mousemove", setIdleAutoFade);
+    // v1.5.1 N1: idle fade & edge reveal are handled solely by pointermove above.
     if (playPauseBtn) playPauseBtn.addEventListener("click", togglePlay);
     if (edPlayBtn) edPlayBtn.addEventListener("click", togglePlay);
     if (floatPlayBtn) floatPlayBtn.addEventListener("click", function (e) { e.stopPropagation(); togglePlay(); });

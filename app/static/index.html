@@ -221,7 +221,7 @@
           <span class="nav-label">로그아웃</span>
         </button>
         <div class="sidebar-version-row">
-          <button id="sidebarVersionBtn" type="button" class="sidebar-version-pill" title="패치노트 보기">v1.5.0</button>
+          <button id="sidebarVersionBtn" type="button" class="sidebar-version-pill" title="패치노트 보기">v1.5.1</button>
         </div>
       </div>
       <div id="sidebarResizeHandle" class="sidebar-resize-handle" role="separator" aria-orientation="vertical" aria-label="사이드바 너비 조절" title="드래그하여 너비 조절 (더블클릭 초기화)"></div>
@@ -303,6 +303,7 @@
             <span>필터</span>
             <span id="filterBadge" class="filter-badge" hidden></span>
           </button>
+          <button id="duplicatesBtn" type="button" class="chip kp-dup-trigger-btn" title="중복 파일 감지 및 정리">중복 체크</button>
           <span class="chip-sep" aria-hidden="true"></span>
           <div id="keywordChips" class="keyword-chips"></div>
         </div>
@@ -491,6 +492,13 @@
             <p class="dl-free-hint">같은 링크도 화질(4K·1080p·720p)이나 MP3로 다르게 여러 번 자유롭게 저장할 수 있어요.</p>
           </div>
 
+          <section id="dlBatchSection" class="dl-list-section" hidden>
+            <div class="dl-sec-head">
+              <h2>배치 그룹 <span id="dlBatchCount" class="dl-sec-count">0</span></h2>
+            </div>
+            <div id="dlBatchList" class="dl-batch-list"></div>
+          </section>
+
           <section id="dlActiveSection" class="dl-list-section" hidden>
             <div class="dl-sec-head">
               <h2>진행 중 <span id="dlActiveCount" class="dl-sec-count">0</span></h2>
@@ -499,6 +507,13 @@
               </div>
             </div>
             <div id="dlActiveList" class="dl-job-list"></div>
+          </section>
+
+          <section id="dlQueueSection" class="dl-list-section" hidden>
+            <div class="dl-sec-head">
+              <h2>대기열 <span id="dlQueueCount" class="dl-sec-count">0</span></h2>
+            </div>
+            <div id="dlQueueList" class="dl-job-list"></div>
           </section>
 
           <section id="dlDoneSection" class="dl-list-section" hidden>
@@ -551,6 +566,7 @@
           <div class="kp-people-toolbar">
             <button id="peopleHiddenToggleBtn" type="button" class="uk-btn uk-btn-ghost uk-btn-sm">숨긴 인물 보기</button>
             <button id="peopleScanBtn" type="button" class="uk-btn uk-btn-secondary uk-btn-sm">누락 항목 스캔</button>
+            <button id="peopleResetBtn" type="button" class="uk-btn uk-btn-ghost uk-btn-sm">인물 초기화 후 재스캔</button>
           </div>
           <div id="peopleMergeBanner" class="kp-merge-banner" hidden></div>
           <div id="peopleNamedGrid" class="kp-people-grid"></div>
@@ -604,6 +620,17 @@
               <label for="aiFaceMinFaces">인물 그룹 최소 사진 수 (1–20)</label>
               <input id="aiFaceMinFaces" type="number" class="kp-input kp-input-sm kp-ai-num" min="1" max="20" step="1" value="3" />
             </div>
+            <div class="kp-ai-knob-row kp-ai-area-row">
+              <label for="aiFaceMinAreaPct">프레임 대비 최소 얼굴 면적 비율 (%)</label>
+              <div class="kp-ai-area-controls">
+                <div class="kp-ai-preset-group" role="group" aria-label="얼굴 면적 비율 프리셋">
+                  <button type="button" class="uk-btn uk-btn-ghost uk-btn-xs kp-ai-area-preset" data-area-pct="0.3">0.3% 단체 포함</button>
+                  <button type="button" class="uk-btn uk-btn-ghost uk-btn-xs kp-ai-area-preset" data-area-pct="0.5">0.5% 기본</button>
+                  <button type="button" class="uk-btn uk-btn-ghost uk-btn-xs kp-ai-area-preset" data-area-pct="1.0">1.0% 주인공 위주</button>
+                </div>
+                <input id="aiFaceMinAreaPct" type="number" class="kp-input kp-input-sm kp-ai-num" min="0.05" max="25" step="0.05" value="0.5" />
+              </div>
+            </div>
           </div>
 
           <div class="kp-ai-card">
@@ -649,6 +676,7 @@
             <button id="aiSettingsSaveBtn" type="button" class="uk-btn uk-btn-primary">설정 저장</button>
             <button id="aiScanMissingBtn" type="button" class="uk-btn uk-btn-secondary">누락 항목 스캔</button>
             <button id="aiReclusterBtn" type="button" class="uk-btn uk-btn-ghost">얼굴 재클러스터링</button>
+            <button id="aiResetFacesBtn" type="button" class="uk-btn uk-btn-ghost">인물 초기화 후 재스캔</button>
           </div>
         </div>
       </section>
@@ -1488,6 +1516,7 @@
   <script defer src="/static/smart-paste.js"></script>
   <script defer src="/static/people.js"></script>
   <script defer src="/static/ai-settings.js"></script>
+  <script defer src="/static/duplicates.js"></script>
   <script defer src="/static/app.js"></script>
 </body>
 </html>

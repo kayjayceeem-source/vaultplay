@@ -338,7 +338,7 @@ def test_smart_youtube_pacing_and_429_backoff(tmp_path: Path):
     cmd_single = build_ytdlp_command(py, "https://www.youtube.com/watch?v=1", tmp_path, "1080p", {}, smart_pacing_sleep=False)
     assert "--sleep-interval" not in cmd_single
     cmd_batch = build_ytdlp_command(py, "https://www.youtube.com/playlist?list=PL1", tmp_path, "1080p", {"allow_playlist": True}, smart_pacing_sleep=True)
-    assert "--sleep-interval" in cmd_batch and "--max-sleep-interval" in cmd_batch and "--sleep-requests" in cmd_batch
+    assert "--sleep-interval" in cmd_batch and "--max-sleep-interval" in cmd_batch and "--sleep-requests" not in cmd_batch
 
     # Simulate HTTP 429 failure -> exponential cooldown 60s -> 180s
     def _fail_429(**_kw):

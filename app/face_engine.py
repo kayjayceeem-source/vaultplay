@@ -14,6 +14,7 @@ Security & concurrency invariants (해커-도로 P0/P1):
 from __future__ import annotations
 
 import io
+import math
 import os
 import struct
 import tempfile
@@ -33,6 +34,9 @@ from .ingest import asset_path
 
 MAX_IMAGE_PIXELS = 80_000_000
 FACE_THUMB_SIZE = 192
+FACE_MIN_EDGE_PX = 48
+DEFAULT_FACE_MIN_AREA_RATIO = 0.005
+DEFAULT_FACE_MIN_SHARPNESS = 35.0
 
 
 def pack_embedding(vec: list[float] | np.ndarray) -> bytes:
@@ -272,25 +276,95 @@ def _unlink_face_crops(vault_dir: Path, asset_ids: list[str]) -> None:
             pass
 
 
-def detect_and_store_faces_for_image(
+def compute_face_sharpness(image: Image.Image, bx: float, by: float, bw: float, bh: float) -> tuple[float, float]:
+    """Compute Laplacian variance (sharpness) and dynamic range (ptp) of a face crop."""
+    w, h = image.size
+    x0 = max(0, int(round(bx * w)))
+    y0 = max(0, int(round(by * h)))
+    x1 = min(w, int(round((bx + bw) * w)))
+    y1 = min(h, int(round((by + bh) * h)))
+    if x1 - x0 < 4 or y1 - y0 < 4:
+        return 0.0, 0.0
+    gray = np.asarray(image.crop((x0, y0, x1, y1)).convert("L"), dtype=np.float32)
+    ptp = float(gray.max() - gray.min()) if gray.size else 0.0
+    try:
+        import cv2
+        var = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+    except Exception:
+        # Pure numpy 3x3 discrete Laplacian fallback (identical kernel to cv2.Laplacian ksize=1)
+        lap = (
+            gray[:-2, 1:-1] + gray[2:, 1:-1] + gray[1:-1, :-2] + gray[1:-1, 2:]
+            - 4.0 * gray[1:-1, 1:-1]
+        )
+        var = float(np.var(lap)) if lap.size else 0.0
+    if not math.isfinite(var):
+        var = 0.0
+    return var, ptp
+
+
+def evaluate_face_quality(
+    image: Image.Image,
+    det: DetectedFace,
+    *,
+    min_score: float = 0.7,
+    min_edge_px: int = FACE_MIN_EDGE_PX,
+    min_area_ratio: float = DEFAULT_FACE_MIN_AREA_RATIO,
+    min_sharpness: float = DEFAULT_FACE_MIN_SHARPNESS,
+) -> tuple[bool, float]:
+    """Enforce 3-gate face quality filter: absolute min edge, relative area ratio, Laplacian blur.
+
+    Returns (accepted, quality_score).
+    """
+    score = float(det.score)
+    if score < float(min_score):
+        return False, 0.0
+    img_w, img_h = image.size
+    if img_w <= 0 or img_h <= 0:
+        return False, 0.0
+    bx = max(0.0, min(1.0, float(det.bbox_x)))
+    by = max(0.0, min(1.0, float(det.bbox_y)))
+    bw = max(0.0, min(1.0 - bx, float(det.bbox_w)))
+    bh = max(0.0, min(1.0 - by, float(det.bbox_h)))
+
+    face_w = bw * img_w
+    face_h = bh * img_h
+    # Gate 1: absolute minimum face edge in source frame pixels
+    if min(face_w, face_h) < float(min_edge_px):
+        return False, 0.0
+    # Gate 2: relative face-to-frame area ratio
+    area_ratio = (face_w * face_h) / float(img_w * img_h)
+    if area_ratio < float(min_area_ratio):
+        return False, 0.0
+    # Gate 3: Laplacian sharpness (blur cutoff); uniform flat synthetic images (ptp <= 4) bypass
+    sharpness, ptp = compute_face_sharpness(image, bx, by, bw, bh)
+    if float(min_sharpness) > 0 and ptp > 4.0 and sharpness < float(min_sharpness):
+        return False, 0.0
+
+    sharp_factor = min(2.0, math.log1p(max(sharpness, 1.0)) / 4.0) if ptp > 4.0 else 1.0
+    area_factor = min(2.0, math.sqrt(max(area_ratio, 1e-6) / 0.01))
+    quality_score = round(score * sharp_factor * area_factor, 6)
+    return True, quality_score
+
+
+def detect_and_store_faces_for_frames(
     db_path: Path,
     vault_dir: Path,
     tmp_dir: Path,
     master_key: bytes,
     owner_id: int,
     media_id: str,
-    image_bytes: bytes,
+    frames: list[bytes],
     backend: FaceBackend,
     *,
     min_score: float = 0.7,
+    min_edge_px: int = FACE_MIN_EDGE_PX,
+    min_area_ratio: float = DEFAULT_FACE_MIN_AREA_RATIO,
+    min_sharpness: float = DEFAULT_FACE_MIN_SHARPNESS,
+    dedup_max_distance: float = 0.425,
     expected_asset_id: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Detect faces in image_bytes, encrypt crops into vault_dir, and store media_faces rows.
-
-    expected_asset_id is the media_items.video_asset_id captured before the source was
-    read. Right before committing, the media row is re-checked in the same write
-    transaction; if it was trashed, deleted, or overwritten meanwhile, nothing is
-    stored and the newly written encrypted crops are deleted (stale faces never return).
+    """Detect faces across 1+ full-res frames, apply 3-gate quality filter, dedup same-person,
+    encrypt crops into vault_dir, commit atomically with overwrite/trash recheck, and set face_scanned_at.
     """
     if expected_asset_id is None:
         with db_conn(db_path) as con:
@@ -302,40 +376,89 @@ def detect_and_store_faces_for_image(
             return []
         expected_asset_id = str(src["video_asset_id"] or "")
 
-    try:
-        with Image.open(io.BytesIO(image_bytes)) as im:
-            w, h = im.size
-            if w * h > MAX_IMAGE_PIXELS or w < 16 or h < 16:
-                return []
-            rgb = im.convert("RGB")
-    except Exception:
+    candidates: list[dict[str, Any]] = []
+    valid_frames = 0
+    for image_bytes in frames:
+        if not image_bytes:
+            continue
+        try:
+            with Image.open(io.BytesIO(image_bytes)) as im:
+                w, h = im.size
+                if w * h > MAX_IMAGE_PIXELS or w < 16 or h < 16:
+                    continue
+                rgb = im.convert("RGB")
+        except Exception:
+            continue
+        valid_frames += 1
+        detected = backend.detect_and_embed(rgb, min_score=min_score)
+        for det in detected:
+            ok, qscore = evaluate_face_quality(
+                rgb,
+                det,
+                min_score=min_score,
+                min_edge_px=min_edge_px,
+                min_area_ratio=min_area_ratio,
+                min_sharpness=min_sharpness,
+            )
+            if not ok:
+                continue
+            bx = max(0.0, min(1.0, float(det.bbox_x)))
+            by = max(0.0, min(1.0, float(det.bbox_y)))
+            bw = max(0.01, min(1.0 - bx, float(det.bbox_w)))
+            bh = max(0.01, min(1.0 - by, float(det.bbox_h)))
+            vec = unpack_embedding(pack_embedding(det.embedding))
+            if vec is None:
+                continue
+            candidates.append({
+                "rgb": rgb,
+                "bbox_x": bx,
+                "bbox_y": by,
+                "bbox_w": bw,
+                "bbox_h": bh,
+                "score": float(det.score),
+                "quality_score": float(qscore),
+                "vec": vec,
+                "embedding": vec.astype(np.float32).tobytes(),
+            })
+
+    if valid_frames == 0:
         return []
 
-    detected = backend.detect_and_embed(rgb, min_score=min_score)
-    kept = [d for d in detected if d.score >= min_score]
-    now = utc_now_iso()
+    # Sort best quality first; deduplicate same-person faces across multi-frame video samples
+    candidates.sort(key=lambda c: (c["quality_score"], c["score"]), reverse=True)
+    deduped: list[dict[str, Any]] = []
+    if len(frames) > 1 and dedup_max_distance > 0:
+        for cand in candidates:
+            is_dup = False
+            for kept_c in deduped:
+                if cand["vec"].shape == kept_c["vec"].shape:
+                    dist = max(0.0, 1.0 - float(np.dot(cand["vec"], kept_c["vec"])))
+                    if dist <= float(dedup_max_distance):
+                        is_dup = True
+                        break
+            if not is_dup:
+                deduped.append(cand)
+    else:
+        deduped = candidates
 
-    # Encrypt new crops first; they are only referenced by DB rows after the guarded commit.
+    now = utc_now_iso()
     prepared: list[dict[str, Any]] = []
     new_assets: list[str] = []
-    for det in kept[:32]:  # hard cap per image
-        bx = max(0.0, min(1.0, float(det.bbox_x)))
-        by = max(0.0, min(1.0, float(det.bbox_y)))
-        bw = max(0.01, min(1.0 - bx, float(det.bbox_w)))
-        bh = max(0.01, min(1.0 - by, float(det.bbox_h)))
-        crop_jpeg = _crop_face_jpeg(rgb, bx, by, bw, bh)
+    for cand in deduped[:32]:  # hard cap per media item
+        crop_jpeg = _crop_face_jpeg(cand["rgb"], cand["bbox_x"], cand["bbox_y"], cand["bbox_w"], cand["bbox_h"])
         thumb_asset_id = store_encrypted_face_crop(vault_dir, tmp_dir, master_key, owner_id, crop_jpeg)
         new_assets.append(thumb_asset_id)
         prepared.append({
             "id": uuid.uuid4().hex,
             "media_id": media_id,
-            "bbox_x": bx,
-            "bbox_y": by,
-            "bbox_w": bw,
-            "bbox_h": bh,
-            "score": float(det.score),
+            "bbox_x": cand["bbox_x"],
+            "bbox_y": cand["bbox_y"],
+            "bbox_w": cand["bbox_w"],
+            "bbox_h": cand["bbox_h"],
+            "score": cand["score"],
+            "quality_score": cand["quality_score"],
             "thumb_asset_id": thumb_asset_id,
-            "embedding": pack_embedding(det.embedding),
+            "embedding": cand["embedding"],
         })
 
     old_assets: list[str] = []
@@ -354,7 +477,6 @@ def detect_and_store_faces_for_image(
                 or str(current["video_asset_id"] or "") != str(expected_asset_id or "")
             )
             if not stale:
-                # Replace old auto-detected (non-manual) faces for this media with fresh detections.
                 old_rows = con.execute(
                     "SELECT id, thumb_asset_id FROM media_faces WHERE media_id = ? AND owner_id = ? AND is_manual = 0",
                     (media_id, int(owner_id)),
@@ -368,14 +490,19 @@ def detect_and_store_faces_for_image(
                     con.execute(
                         "INSERT INTO media_faces("
                         "  id, media_id, owner_id, person_id, bbox_x, bbox_y, bbox_w, bbox_h, "
-                        "  score, embedding, thumb_asset_id, is_manual, created_at, updated_at"
-                        ") VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)",
+                        "  score, quality_score, embedding, thumb_asset_id, is_manual, created_at, updated_at"
+                        ") VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)",
                         (
                             f["id"], media_id, int(owner_id),
                             f["bbox_x"], f["bbox_y"], f["bbox_w"], f["bbox_h"],
-                            f["score"], f["embedding"], f["thumb_asset_id"], now, now,
+                            f["score"], f["quality_score"], f["embedding"], f["thumb_asset_id"], now, now,
                         ),
                     )
+                # Persist face_scanned_at even when 0 faces were found so restarts never re-scan 0-face items.
+                con.execute(
+                    "UPDATE media_items SET face_scanned_at = ? WHERE id = ? AND owner_id = ?",
+                    (now, media_id, int(owner_id)),
+                )
                 ready = True
         committed = ready
     finally:
@@ -386,6 +513,40 @@ def detect_and_store_faces_for_image(
         return []
     _unlink_face_crops(vault_dir, old_assets)
     return [{k: v for k, v in f.items() if k != "embedding"} for f in prepared]
+
+
+def detect_and_store_faces_for_image(
+    db_path: Path,
+    vault_dir: Path,
+    tmp_dir: Path,
+    master_key: bytes,
+    owner_id: int,
+    media_id: str,
+    image_bytes: bytes,
+    backend: FaceBackend,
+    *,
+    min_score: float = 0.7,
+    min_edge_px: int = FACE_MIN_EDGE_PX,
+    min_area_ratio: float = DEFAULT_FACE_MIN_AREA_RATIO,
+    min_sharpness: float = DEFAULT_FACE_MIN_SHARPNESS,
+    expected_asset_id: str | None = None,
+) -> list[dict[str, Any]]:
+    """Detect faces in a single image (delegates to detect_and_store_faces_for_frames)."""
+    return detect_and_store_faces_for_frames(
+        db_path,
+        vault_dir,
+        tmp_dir,
+        master_key,
+        owner_id,
+        media_id,
+        [image_bytes],
+        backend,
+        min_score=min_score,
+        min_edge_px=min_edge_px,
+        min_area_ratio=min_area_ratio,
+        min_sharpness=min_sharpness,
+        expected_asset_id=expected_asset_id,
+    )
 
 
 def cluster_owner_faces(
@@ -522,11 +683,54 @@ def cluster_owner_faces(
                         if sn not in cluster_positions:
                             queue.append(sn)
 
+        # v1.5.1: auto-select highest-quality face as cover for all non-pinned people of this owner
+        person_rows = con.execute(
+            "SELECT id FROM people WHERE owner_id = ?",
+            (int(owner_id),),
+        ).fetchall()
+        for pr in person_rows:
+            refresh_person_cover(con, owner_id, str(pr["id"]))
+
     return {
         "created_people": created_people,
         "assigned_faces": assigned_faces,
         "total_faces": n,
     }
+
+
+def refresh_person_cover(con: Any, owner_id: int, person_id: str) -> str | None:
+    """Auto-select highest quality_score member face as cover_face_id unless cover_pinned == 1."""
+    prow = con.execute(
+        "SELECT cover_face_id, COALESCE(cover_pinned, 0) AS cover_pinned "
+        "FROM people WHERE id = ? AND owner_id = ?",
+        (person_id, int(owner_id)),
+    ).fetchone()
+    if prow is None:
+        return None
+    cur_cover = str(prow["cover_face_id"]) if prow["cover_face_id"] else None
+    if int(prow["cover_pinned"] or 0) == 1 and cur_cover:
+        still_valid = con.execute(
+            "SELECT f.id FROM media_faces f "
+            "JOIN media_items m ON m.id = f.media_id "
+            "WHERE f.id = ? AND f.person_id = ? AND f.owner_id = ? AND m.deleted_at IS NULL",
+            (cur_cover, person_id, int(owner_id)),
+        ).fetchone()
+        if still_valid is not None:
+            return cur_cover
+    best = con.execute(
+        "SELECT f.id FROM media_faces f "
+        "JOIN media_items m ON m.id = f.media_id "
+        "WHERE f.person_id = ? AND f.owner_id = ? AND m.deleted_at IS NULL "
+        "ORDER BY COALESCE(f.quality_score, 0.0) DESC, f.score DESC, f.created_at ASC LIMIT 1",
+        (person_id, int(owner_id)),
+    ).fetchone()
+    best_id = str(best["id"]) if best is not None else None
+    if best_id != cur_cover:
+        con.execute(
+            "UPDATE people SET cover_face_id = ?, updated_at = ? WHERE id = ? AND owner_id = ?",
+            (best_id, utc_now_iso(), person_id, int(owner_id)),
+        )
+    return best_id
 
 
 def find_merge_suggestions(

@@ -184,7 +184,9 @@
       card.className = "media-card" + (isPortrait ? " portrait" : "") + (isAudio ? " is-audio" : "") + (selectedIds.has(item.id) ? " selected" : "");
       card.setAttribute("data-media-id", item.id);
       card.setAttribute("data-index", String(idx));
+      var clampedAr = Math.max(0.55, Math.min(2.2, Number.isFinite(ar) && ar > 0 ? ar : (isPortrait ? 0.62 : 1.6)));
       card.setAttribute("data-ar", ar.toFixed(4));
+      card.style.setProperty("--ar", clampedAr.toFixed(4));
 
       var wrap = document.createElement("div");
       wrap.className = "media-thumb-wrap";

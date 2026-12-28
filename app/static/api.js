@@ -461,6 +461,27 @@
     deleteDownload: function (id) {
       return request("/api/downloads/" + encodeURIComponent(id), { method: "DELETE" });
     },
+    prioritizeDownload: function (id) {
+      return request("/api/downloads/" + encodeURIComponent(id) + "/prioritize", { method: "POST" });
+    },
+    listDownloadBatches: function (params) {
+      return request("/api/downloads/batches" + qs(params || {}));
+    },
+    listDownloadBatchJobs: function (batchId, params) {
+      return request("/api/downloads/batches/" + encodeURIComponent(batchId) + "/jobs" + qs(params || {}));
+    },
+    pauseDownloadBatch: function (batchId) {
+      return request("/api/downloads/batches/" + encodeURIComponent(batchId) + "/pause", { method: "POST" });
+    },
+    resumeDownloadBatch: function (batchId) {
+      return request("/api/downloads/batches/" + encodeURIComponent(batchId) + "/resume", { method: "POST" });
+    },
+    cancelDownloadBatch: function (batchId) {
+      return request("/api/downloads/batches/" + encodeURIComponent(batchId) + "/cancel", { method: "POST" });
+    },
+    retryFailedDownloadBatch: function (batchId) {
+      return request("/api/downloads/batches/" + encodeURIComponent(batchId) + "/retry-failed", { method: "POST" });
+    },
 
     // v1.0.0 Phase 2: System info, Korean patch notes, Vault unlock
     getSystemInfo: function () {
@@ -655,6 +676,12 @@
     },
     reclusterFaces: function (reset) {
       return request("/api/ai/recluster", { method: "POST", body: { reset: Boolean(reset) } });
+    },
+    resetAiFaces: function () {
+      return request("/api/ai/faces/reset", { method: "POST" });
+    },
+    getMediaDuplicates: function () {
+      return request("/api/media/duplicates");
     },
     listPeople: function (opts) {
       var q = new URLSearchParams();

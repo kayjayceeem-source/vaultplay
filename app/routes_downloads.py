@@ -201,10 +201,13 @@ def list_downloads(
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     status: str = Query(default="all", pattern="^(all|active|history)$"),
+    group_batches: bool = Query(default=False),
     user: AuthenticatedUser = Depends(require_user),
 ) -> dict:
     worker = request.app.state.download_worker
-    data = worker.list_jobs_paginated(user.id, limit=limit, offset=offset, status=status)
+    data = worker.list_jobs_paginated(
+        user.id, limit=limit, offset=offset, status=status, group_batches=group_batches
+    )
     data["youtube_cooldown_sec"] = round(worker.get_youtube_cooldown_remaining(), 1)
     response.headers.update(NO_STORE_HEADERS)
     return data
@@ -502,6 +505,95 @@ def delete_download_preset(
         if cur.rowcount == 0:
             raise HTTPException(status_code=404, detail="프리셋을 찾을 수 없습니다.")
     return Response(status_code=204, headers=NO_STORE_HEADERS)
+
+
+@router.get("/batches")
+def list_download_batches(
+    request: Request,
+    response: Response,
+    limit: int = Query(default=50, ge=1, le=100),
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict:
+    batches = request.app.state.download_worker.list_batches(user.id, limit=limit)
+    response.headers.update(NO_STORE_HEADERS)
+    return {"batches": batches}
+
+
+@router.get("/batches/{batch_id}/jobs")
+def list_download_batch_jobs(
+    batch_id: str,
+    request: Request,
+    response: Response,
+    status: str = Query(default="all"),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict:
+    data = request.app.state.download_worker.list_batch_jobs(
+        user.id, batch_id, status=status, limit=limit, offset=offset
+    )
+    response.headers.update(NO_STORE_HEADERS)
+    return data
+
+
+@router.post("/batches/{batch_id}/pause")
+def pause_download_batch(
+    batch_id: str,
+    request: Request,
+    response: Response,
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict:
+    res = request.app.state.download_worker.pause_batch(user.id, batch_id)
+    response.headers.update(NO_STORE_HEADERS)
+    return res
+
+
+@router.post("/batches/{batch_id}/resume")
+def resume_download_batch(
+    batch_id: str,
+    request: Request,
+    response: Response,
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict:
+    res = request.app.state.download_worker.resume_batch(user.id, batch_id)
+    response.headers.update(NO_STORE_HEADERS)
+    return res
+
+
+@router.post("/batches/{batch_id}/cancel")
+def cancel_download_batch(
+    batch_id: str,
+    request: Request,
+    response: Response,
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict:
+    res = request.app.state.download_worker.cancel_batch(user.id, batch_id)
+    response.headers.update(NO_STORE_HEADERS)
+    return res
+
+
+@router.post("/batches/{batch_id}/retry-failed")
+def retry_failed_download_batch(
+    batch_id: str,
+    request: Request,
+    response: Response,
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict:
+    res = request.app.state.download_worker.retry_failed_batch(user.id, batch_id)
+    response.headers.update(NO_STORE_HEADERS)
+    return res
+
+
+@router.post("/{job_id}/prioritize")
+def prioritize_download_job(
+    job_id: str,
+    request: Request,
+    response: Response,
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict:
+    job = request.app.state.download_worker.prioritize_job(user.id, job_id)
+    response.headers.update(NO_STORE_HEADERS)
+    return {"job": job}
 
 
 @router.post("/{job_id}/pause")

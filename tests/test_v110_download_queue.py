@@ -335,7 +335,8 @@ def test_bulk_pacing_flags_and_small_queue_immediate():
 
     opts = normalize_options("best", {"embed_subs": True})
     bulk = build_ytdlp_command(Path("yt-dlp"), "https://www.youtube.com/watch?v=abc", Path("/tmp/o"), "best", opts, smart_pacing_sleep=True)
-    for flag, val in (("--sleep-requests", "1.5"), ("--sleep-interval", "4"), ("--max-sleep-interval", "10"), ("--sleep-subtitles", "2")):
+    assert "--sleep-requests" not in bulk
+    for flag, val in (("--sleep-interval", "2"), ("--max-sleep-interval", "5"), ("--sleep-subtitles", "2")):
         assert flag in bulk and bulk[bulk.index(flag) + 1] == val, (flag, bulk)
     small = build_ytdlp_command(Path("yt-dlp"), "https://www.youtube.com/watch?v=abc", Path("/tmp/o"), "best", opts, smart_pacing_sleep=False)
     assert "--sleep-interval" not in small and "--sleep-requests" not in small

@@ -229,6 +229,19 @@ CREATE TABLE IF NOT EXISTS studio_jobs (
 CREATE INDEX IF NOT EXISTS idx_studio_jobs_user_created
     ON studio_jobs(user_id, created_at DESC);
 
+CREATE TABLE IF NOT EXISTS download_batches (
+    id TEXT PRIMARY KEY,
+    owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    title TEXT NOT NULL DEFAULT '',
+    source_url TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'expanding'
+        CHECK(status IN ('expanding', 'ready', 'done', 'failed', 'canceled')),
+    error_message TEXT NOT NULL DEFAULT '',
+    total_expected INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS download_jobs (
     id TEXT PRIMARY KEY,
     owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -626,6 +639,8 @@ def _migrate_schema(con: sqlite3.Connection) -> None:
         con.execute("ALTER TABLE media_items ADD COLUMN exif_json TEXT NOT NULL DEFAULT '{}'")
     if "camera_model" not in cols:
         con.execute("ALTER TABLE media_items ADD COLUMN camera_model TEXT NOT NULL DEFAULT ''")
+    if "face_scanned_at" not in cols:
+        con.execute("ALTER TABLE media_items ADD COLUMN face_scanned_at TEXT")
     con.execute(
         "CREATE INDEX IF NOT EXISTS idx_media_owner_source_sha "
         "ON media_items(owner_id, source_sha256)"
@@ -775,6 +790,23 @@ def _ensure_download_dedup_key(con: sqlite3.Connection) -> None:
     sql = str(row["sql"]) if row and row["sql"] else ""
     if sql and "'sleeping'" not in sql:
         _rebuild_download_jobs_with_sleeping(con)
+        cols = {str(r["name"]) for r in con.execute("PRAGMA table_info(download_jobs)").fetchall()}
+    if "batch_id" not in cols:
+        con.execute("ALTER TABLE download_jobs ADD COLUMN batch_id TEXT")
+    if "queue_priority" not in cols:
+        con.execute("ALTER TABLE download_jobs ADD COLUMN queue_priority INTEGER NOT NULL DEFAULT 0")
+    con.execute(
+        "CREATE INDEX IF NOT EXISTS idx_download_batches_owner_created "
+        "ON download_batches(owner_id, created_at DESC)"
+    )
+    con.execute(
+        "CREATE INDEX IF NOT EXISTS idx_download_jobs_owner_batch "
+        "ON download_jobs(owner_id, batch_id, status, created_at ASC)"
+    )
+    con.execute(
+        "CREATE INDEX IF NOT EXISTS idx_download_jobs_owner_queue "
+        "ON download_jobs(owner_id, status, queue_priority DESC, created_at ASC)"
+    )
     missing = con.execute(
         "SELECT id, url, preset, options_json FROM download_jobs WHERE dedup_key IS NULL"
     ).fetchall()
@@ -791,12 +823,25 @@ def _ensure_download_dedup_key(con: sqlite3.Connection) -> None:
 
 
 def _ensure_ai_schema(con: sqlite3.Connection) -> None:
-    """v1.3.0 M2B: ensure AI/OCR/Faces/People indexes exist after ALTER TABLE migrations."""
+    """v1.3.0 M2B / v1.5.1: migrate AI/OCR/Faces/People columns and create indexes AFTER ALTER TABLE."""
+    face_cols = {str(r["name"]) for r in con.execute("PRAGMA table_info(media_faces)").fetchall()}
+    if face_cols and "quality_score" not in face_cols:
+        con.execute("ALTER TABLE media_faces ADD COLUMN quality_score REAL NOT NULL DEFAULT 0.0")
+    people_cols = {str(r["name"]) for r in con.execute("PRAGMA table_info(people)").fetchall()}
+    if people_cols and "cover_pinned" not in people_cols:
+        con.execute("ALTER TABLE people ADD COLUMN cover_pinned INTEGER NOT NULL DEFAULT 0")
+    ai_cols = {str(r["name"]) for r in con.execute("PRAGMA table_info(ai_settings)").fetchall()}
+    if ai_cols and "face_min_area_ratio" not in ai_cols:
+        con.execute("ALTER TABLE ai_settings ADD COLUMN face_min_area_ratio REAL NOT NULL DEFAULT 0.005")
     con.execute("CREATE INDEX IF NOT EXISTS idx_media_ocr_owner ON media_ocr(owner_id)")
     con.execute("CREATE INDEX IF NOT EXISTS idx_people_owner ON people(owner_id, is_hidden, name)")
     con.execute("CREATE INDEX IF NOT EXISTS idx_media_faces_owner_media ON media_faces(owner_id, media_id)")
     con.execute("CREATE INDEX IF NOT EXISTS idx_media_faces_owner_person ON media_faces(owner_id, person_id)")
     con.execute("CREATE INDEX IF NOT EXISTS idx_media_keyframes_owner_media ON media_keyframes(owner_id, media_id)")
+    con.execute(
+        "CREATE INDEX IF NOT EXISTS idx_media_owner_face_scanned "
+        "ON media_items(owner_id, deleted_at, face_scanned_at)"
+    )
 
 
 def init_db(db_path: Path) -> None:

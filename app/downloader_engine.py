@@ -258,6 +258,17 @@ def disk_space_low(path: Path) -> bool:
         return False
 
 
+def detect_js_runtime() -> str | None:
+    """Detect available JS runtime (deno preferred, else node) for yt-dlp EJS challenge solving."""
+    deno_bin = shutil.which("deno")
+    if deno_bin:
+        return f"deno:{deno_bin}"
+    node_bin = shutil.which("node")
+    if node_bin:
+        return f"node:{node_bin}"
+    return None
+
+
 def build_ytdlp_command(
     python_path: Path,
     url: str,
@@ -351,15 +362,19 @@ def build_ytdlp_command(
         cmd.extend(["--cookies", str(cookies_path)])
 
     extra = list(opts.get("extra_flags_list") or [])
+    existing_flags = set(extra)
+    if "--js-runtimes" not in existing_flags:
+        js_rt = detect_js_runtime()
+        if js_rt:
+            cmd.extend(["--js-runtimes", js_rt])
+    if "--concurrent-fragments" not in existing_flags and "-N" not in existing_flags:
+        cmd.extend(["--concurrent-fragments", "4"])
     if smart_pacing_sleep:
-        existing_flags = set(extra)
-        # yt-dlp community pacing for bulk queues (4+ items / playlists).
+        # Lightweight inter-video pacing for YouTube bulk queues (no --sleep-requests per fragment!).
         if "--sleep-interval" not in existing_flags:
-            cmd.extend(["--sleep-interval", "4"])
+            cmd.extend(["--sleep-interval", "2"])
         if "--max-sleep-interval" not in existing_flags:
-            cmd.extend(["--max-sleep-interval", "10"])
-        if "--sleep-requests" not in existing_flags:
-            cmd.extend(["--sleep-requests", "1.5"])
+            cmd.extend(["--max-sleep-interval", "5"])
         if opts["embed_subs"] and preset not in ("mp3", "audio_best") and "--sleep-subtitles" not in existing_flags:
             cmd.extend(["--sleep-subtitles", "2"])
 
@@ -517,7 +532,7 @@ class YtdlpEngineManager:
                     return staged
 
             # Strategy B: in-place upgrade in isolated venv + smoke check + automatic rollback.
-            up_ok, up_err = runner(py_path, ["install", "--upgrade", "--quiet", "yt-dlp"])
+            up_ok, up_err = runner(py_path, ["install", "--upgrade", "--quiet", "yt-dlp[default]"])
             if up_ok:
                 verify_ok, new_version, verify_err = checker(py_path)
                 if verify_ok:
@@ -590,7 +605,7 @@ class YtdlpEngineManager:
                 return None
 
             staged_py = staging_dir / "bin" / "python"
-            up_ok, up_err = self._run_pip(staged_py, ["install", "--upgrade", "--quiet", "yt-dlp"])
+            up_ok, up_err = self._run_pip(staged_py, ["install", "--upgrade", "--quiet", "yt-dlp[default]"])
             if not up_ok:
                 shutil.rmtree(staging_dir, ignore_errors=True)
                 status_msg = f"kept:{prev_version}" if prev_ok else "failed"
@@ -788,6 +803,8 @@ def _serialize_job(row: Any) -> dict[str, Any]:
         "format_label": str(row["format_label"] or ""),
         "media_ids": media_ids,
         "error_message": str(row["error_message"] or ""),
+        "batch_id": str(row["batch_id"]) if "batch_id" in row.keys() and row["batch_id"] else None,
+        "queue_priority": int(row["queue_priority"] or 0) if "queue_priority" in row.keys() else 0,
         "created_at": str(row["created_at"]),
         "updated_at": str(row["updated_at"]),
     }

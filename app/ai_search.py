@@ -20,6 +20,9 @@ from __future__ import annotations
 import gc
 import hashlib
 import os
+import signal
+import subprocess
+import tempfile
 import threading
 import time
 import weakref
@@ -30,12 +33,14 @@ import numpy as np
 
 from .auth import utc_now_iso
 from .config import Settings, ensure_tmp_dir
-from .crypto import VaultCryptoError, decrypt_all
+from .crypto import VaultCryptoError, decrypt_all, decrypt_range, read_header
 from .db import db_conn
 from .face_engine import (
+    DEFAULT_FACE_MIN_AREA_RATIO,
     FaceBackend,
     OnnxFaceBackend,
     cluster_owner_faces,
+    detect_and_store_faces_for_frames,
     detect_and_store_faces_for_image,
     purge_media_faces,
     purge_owner_faces,
@@ -62,6 +67,7 @@ DEFAULT_AI_SETTINGS: dict[str, Any] = {
     "face_min_score": 0.7,
     "face_max_distance": 0.5,
     "face_min_faces": 3,
+    "face_min_area_ratio": DEFAULT_FACE_MIN_AREA_RATIO,
     "ocr_mode": "smart",
     "ocr_min_detection_score": 0.5,
     "ocr_min_recognition_score": 0.8,
@@ -145,10 +151,12 @@ def get_ai_settings(db_path: Path, owner_id: int) -> dict[str, Any]:
         ).fetchone()
     if row is None:
         return dict(DEFAULT_AI_SETTINGS)
+    keys = set(row.keys())
     return {
         "face_min_score": float(row["face_min_score"]),
         "face_max_distance": float(row["face_max_distance"]),
         "face_min_faces": int(row["face_min_faces"]),
+        "face_min_area_ratio": float(row["face_min_area_ratio"]) if "face_min_area_ratio" in keys and row["face_min_area_ratio"] is not None else DEFAULT_FACE_MIN_AREA_RATIO,
         "ocr_mode": str(row["ocr_mode"]),
         "ocr_min_detection_score": float(row["ocr_min_detection_score"]),
         "ocr_min_recognition_score": float(row["ocr_min_recognition_score"]),
@@ -166,14 +174,15 @@ def save_ai_settings(db_path: Path, owner_id: int, updates: dict[str, Any]) -> d
     with db_conn(db_path) as con:
         con.execute(
             "INSERT INTO ai_settings("
-            "  owner_id, face_min_score, face_max_distance, face_min_faces, "
+            "  owner_id, face_min_score, face_max_distance, face_min_faces, face_min_area_ratio, "
             "  ocr_mode, ocr_min_detection_score, ocr_min_recognition_score, "
             "  ocr_max_resolution, duplicate_max_distance, idle_unload_seconds, updated_at"
-            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
             "ON CONFLICT(owner_id) DO UPDATE SET "
             "  face_min_score = excluded.face_min_score, "
             "  face_max_distance = excluded.face_max_distance, "
             "  face_min_faces = excluded.face_min_faces, "
+            "  face_min_area_ratio = excluded.face_min_area_ratio, "
             "  ocr_mode = excluded.ocr_mode, "
             "  ocr_min_detection_score = excluded.ocr_min_detection_score, "
             "  ocr_min_recognition_score = excluded.ocr_min_recognition_score, "
@@ -186,6 +195,7 @@ def save_ai_settings(db_path: Path, owner_id: int, updates: dict[str, Any]) -> d
                 float(cur["face_min_score"]),
                 float(cur["face_max_distance"]),
                 int(cur["face_min_faces"]),
+                float(cur.get("face_min_area_ratio", DEFAULT_FACE_MIN_AREA_RATIO)),
                 str(cur["ocr_mode"]),
                 float(cur["ocr_min_detection_score"]),
                 float(cur["ocr_min_recognition_score"]),
@@ -480,38 +490,134 @@ class AISearchEngine:
             "recognition_skipped": res.recognition_skipped,
         }
 
+    def _extract_video_face_frames(self, owner_id: int, row: Any) -> list[bytes]:
+        """Decrypt original video to RAM tmp and extract 5-6 evenly spaced full-res frames via ffmpeg pipe."""
+        key = self.master_key
+        if key is None:
+            return []
+        vid_aid = str(row["video_asset_id"] or "")
+        if not vid_aid:
+            return []
+        enc_path = asset_path(self.settings.vault_dir, vid_aid)
+        if not enc_path.exists():
+            return []
+
+        dur = float(row["duration_sec"] or 0.0)
+        if dur >= 120.0:
+            ratios = (0.08, 0.24, 0.40, 0.56, 0.72, 0.88)
+        elif dur > 0.5:
+            ratios = (0.10, 0.28, 0.46, 0.64, 0.82)
+        else:
+            ratios = (0.0,)
+
+        tmp_root = ensure_tmp_dir(self.settings)
+        fd, tmp_name = tempfile.mkstemp(prefix=".vface-", suffix=".mp4", dir=str(tmp_root))
+        os.close(fd)
+        tmp_path = Path(tmp_name)
+        frames: list[bytes] = []
+        try:
+            try:
+                os.chmod(tmp_path, 0o600)
+            except OSError:
+                pass
+            hdr = read_header(enc_path)
+            with open(tmp_path, "wb") as out_fh:
+                if hdr.plain_size > 0:
+                    for chunk in decrypt_range(enc_path, 0, hdr.plain_size - 1, key, int(owner_id), vid_aid):
+                        out_fh.write(chunk)
+            timestamps = [max(0.0, dur * r) for r in ratios] if dur > 0.5 else [0.0]
+            for ts in timestamps:
+                cmd = [
+                    "ffmpeg",
+                    "-nostdin",
+                    "-loglevel",
+                    "error",
+                    "-ss",
+                    f"{ts:.3f}",
+                    "-i",
+                    str(tmp_path),
+                    "-frames:v",
+                    "1",
+                    "-f",
+                    "image2pipe",
+                    "-vcodec",
+                    "mjpeg",
+                    "-q:v",
+                    "2",
+                    "-",
+                ]
+                proc = subprocess.Popen(
+                    cmd,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+                try:
+                    out, _ = proc.communicate(timeout=12.0)
+                    if proc.returncode == 0 and out and len(out) > 256:
+                        frames.append(out)
+                except subprocess.TimeoutExpired:
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except OSError:
+                        proc.kill()
+                    try:
+                        proc.communicate(timeout=2.0)
+                    except Exception:
+                        pass
+                except Exception:
+                    try:
+                        proc.kill()
+                    except OSError:
+                        pass
+        except (VaultCryptoError, OSError):
+            return []
+        finally:
+            tmp_path.unlink(missing_ok=True)
+        return frames
+
     def run_faces_for_media(self, owner_id: int, media_id: str, *, auto_cluster: bool = True) -> list[dict[str, Any]]:
-        """Detect & encrypt face crops for a media item, optionally running incremental clustering."""
+        """Detect & encrypt face crops for a media item (multi-point full-res for videos), then cluster."""
         key = self.master_key
         if key is None:
             raise RuntimeError("Vault is locked")
         ai_cfg = get_ai_settings(self.settings.db_path, owner_id)
         with db_conn(self.settings.db_path) as con:
             row = con.execute(
-                "SELECT id, owner_id, mime_type, video_asset_id, thumb_asset_id "
+                "SELECT id, owner_id, mime_type, duration_sec, video_asset_id, thumb_asset_id "
                 "FROM media_items WHERE id = ? AND owner_id = ? AND deleted_at IS NULL",
                 (media_id, int(owner_id)),
             ).fetchone()
         if row is None:
             raise LookupError("미디어를 찾을 수 없습니다.")
         expected_asset_id = str(row["video_asset_id"] or "")
+        media_type = self._mime_to_kind(row["mime_type"])
 
-        img_bytes = self._decrypt_media_preview(owner_id, row)
-        if not img_bytes:
+        frames: list[bytes] = []
+        if media_type == "video":
+            frames = self._extract_video_face_frames(owner_id, row)
+        if not frames:
+            img_bytes = self._decrypt_media_preview(owner_id, row)
+            if img_bytes:
+                frames = [img_bytes]
+        if not frames:
             return []
 
+        max_dist = float(ai_cfg["face_max_distance"])
         with _GPU_SEMAPHORE:
             self.touch_model_activity()
-            faces = detect_and_store_faces_for_image(
+            faces = detect_and_store_faces_for_frames(
                 self.settings.db_path,
                 self.settings.vault_dir,
                 ensure_tmp_dir(self.settings),
                 key,
                 owner_id,
                 media_id,
-                img_bytes,
+                frames,
                 self.face_backend,
                 min_score=float(ai_cfg["face_min_score"]),
+                min_area_ratio=float(ai_cfg.get("face_min_area_ratio", DEFAULT_FACE_MIN_AREA_RATIO)),
+                dedup_max_distance=max_dist * 0.85,
                 expected_asset_id=expected_asset_id,
             )
 
@@ -520,7 +626,7 @@ class AISearchEngine:
                 self.settings.db_path,
                 owner_id,
                 min_score=float(ai_cfg["face_min_score"]),
-                max_distance=float(ai_cfg["face_max_distance"]),
+                max_distance=max_dist,
                 min_faces=int(ai_cfg["face_min_faces"]),
             )
         return faces
@@ -587,9 +693,9 @@ class AISearchEngine:
                     "SELECT m.id FROM media_items m "
                     "WHERE m.owner_id = ? AND m.deleted_at IS NULL "
                     "  AND (m.mime_type LIKE 'image/%' OR m.mime_type LIKE 'video/%') "
-                    "  AND m.id NOT IN (SELECT DISTINCT media_id FROM media_faces WHERE owner_id = ?) "
+                    "  AND m.face_scanned_at IS NULL "
                     "ORDER BY m.ingested_at DESC LIMIT ?",
-                    (oid, oid, _missing_scan_limit(max_items, tried_faces)),
+                    (oid, _missing_scan_limit(max_items, tried_faces)),
                 ).fetchall()
             # Photos with no detectable face never get a media_faces row, so exclude
             # items already tried in this drain.
@@ -828,6 +934,25 @@ class AISearchEngine:
                 "DELETE FROM media_keyframes WHERE media_id = ? AND owner_id = ?",
                 (media_id, int(owner_id)),
             )
+            con.execute(
+                "UPDATE media_items SET face_scanned_at = NULL WHERE id = ? AND owner_id = ?",
+                (media_id, int(owner_id)),
+            )
+
+    def reset_owner_faces(self, owner_id: int) -> dict[str, int]:
+        """Strictly per-user reset: wipe ONLY owner_id's faces/people/crops, clear face_scanned_at, trigger rescan."""
+        oid = int(owner_id)
+        purged_crops = purge_owner_faces(self.settings.db_path, self.settings.vault_dir, oid)
+        with db_conn(self.settings.db_path) as con:
+            cur = con.execute(
+                "UPDATE media_items SET face_scanned_at = NULL WHERE owner_id = ?",
+                (oid,),
+            )
+            reset_media = int(cur.rowcount or 0)
+        with self._lock:
+            self._attempted_faces.pop(oid, None)
+        self.notify_owner(oid)
+        return {"purged_crops": purged_crops, "reset_media": reset_media}
 
     def purge_owner(self, owner_id: int) -> None:
         """Called on account deletion: purge all AI artifacts for owner_id."""

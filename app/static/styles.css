@@ -520,17 +520,27 @@ html.sidebar-collapsed-init .sidebar {
 }
 
 .media-grid {
-  display: grid;
-  grid-template-columns: repeat(var(--grid-cols, 5), minmax(0, 1fr));
-  gap: 12px;
-  align-items: start;
-  transition: grid-template-columns 0.18s ease;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: flex-start;
+}
+.media-grid::after {
+  content: "";
+  flex-grow: 999999;
+  min-width: 20%;
+}
+.media-grid-sentinel {
+  flex: 1 0 100%;
+  height: 1px;
 }
 
 .media-card {
   position: relative;
   display: flex;
   flex-direction: column;
+  flex: calc(var(--ar, 1.5) * 100) 1 calc(var(--justified-row-h, 250px) * var(--ar, 1.5));
+  min-width: 140px;
   width: 100%;
   min-width: 0;
   border-radius: 12px;
@@ -538,10 +548,15 @@ html.sidebar-collapsed-init .sidebar {
   user-select: none;
 }
 
+.media-card.portrait {
+  --ar: 0.62;
+  min-width: 160px;
+}
 .media-thumb-wrap {
   position: relative;
   width: 100%;
-  aspect-ratio: 16 / 10;
+  height: var(--justified-row-h, 250px);
+  aspect-ratio: auto;
   border-radius: 12px;
   overflow: hidden;
   background: var(--bg-soft);
@@ -682,15 +697,20 @@ html.sidebar-collapsed-init .sidebar {
   background: color-mix(in srgb, var(--theme) 82%, rgba(0, 0, 0, 0.3));
 }
 
-/* Always-visible 1-line title below card */
+/* Always-visible 2-line title below card (Google Photos / Immich justified row parity) */
 .card-title {
-  margin: 6px 2px 0;
-  font-size: 12.5px;
-  font-weight: 480;
+  margin: 7px 2px 2px;
+  font-size: 13px;
+  font-weight: 500;
   color: var(--fg);
-  white-space: nowrap;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
   overflow: hidden;
   text-overflow: ellipsis;
+  line-height: 1.35;
+  min-height: 2.7em;
+  word-break: break-word;
   cursor: pointer;
 }
 
@@ -5398,7 +5418,7 @@ html[data-theme="dark"] .dl-fmt-badge.is-audio { color: #fbbf24; }
 .ql-info-body {
   flex: 1;
   overflow-y: auto;
-  padding: 12px 16px 20px;
+  padding: 12px 16px 28px;
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -5664,28 +5684,34 @@ html[data-theme="dark"] .dl-fmt-badge.is-audio { color: #fbbf24; }
 .kp-merge-actions { display: flex; gap: 8px; }
 
 .kp-people-grid {
-  display: grid; grid-template-columns: repeat(auto-fill, minmax(122px, 1fr));
-  gap: 18px 14px; margin-bottom: 24px;
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));
+  gap: 20px; margin-bottom: 28px;
 }
 .kp-person-card {
-  display: flex; flex-direction: column; align-items: center; gap: 8px;
-  background: transparent; border: none; padding: 8px 6px; border-radius: 16px;
-  cursor: pointer; color: inherit; transition: background 0.15s ease, transform 0.15s ease;
+  display: flex; flex-direction: column; align-items: center; gap: 10px;
+  background: transparent; border: none; padding: 12px 8px; border-radius: 18px;
+  cursor: pointer; color: inherit; transition: background 0.16s ease, transform 0.16s ease;
 }
 .kp-person-card:hover { background: var(--surface-2, rgba(128,128,128,0.1)); transform: translateY(-2px); }
 .kp-person-card.is-hidden { opacity: 0.6; }
 .kp-person-avatar-ring {
-  width: 96px; height: 96px; border-radius: 50%; padding: 3px;
-  background: linear-gradient(135deg, var(--accent, #0a84ff), rgba(128,128,128,0.28));
-  box-shadow: 0 4px 14px rgba(0,0,0,0.14);
+  width: 116px; height: 116px; border-radius: 50%; padding: 0; overflow: hidden;
+  background: var(--surface-2, rgba(128,128,128,0.12));
+  border: 1.5px solid var(--uk-border, rgba(255,255,255,0.18));
+  box-shadow: 0 6px 20px rgba(0,0,0,0.16);
+  transition: border-color 0.18s ease, box-shadow 0.18s ease;
+}
+.kp-person-card:hover .kp-person-avatar-ring {
+  border-color: var(--uk-border-strong, rgba(255,255,255,0.36));
+  box-shadow: 0 8px 24px rgba(10,132,255,0.16);
 }
 .kp-person-avatar-img {
   width: 100%; height: 100%; border-radius: 50%; object-fit: cover; display: block;
-  background: var(--surface-2, #222); border: 2px solid var(--bg-app, #111);
+  background: var(--surface-2, #222); border: none;
 }
 .kp-person-name {
-  font-size: 13.5px; font-weight: 600; color: var(--text-primary);
-  max-width: 112px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 14px; font-weight: 600; color: var(--text-primary);
+  max-width: 148px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .kp-person-name.is-unnamed { color: var(--text-secondary); font-weight: 500; }
 .kp-person-count { font-size: 11.5px; color: var(--text-secondary); }
@@ -5706,12 +5732,19 @@ html[data-theme="dark"] .dl-fmt-badge.is-audio { color: #fbbf24; }
 .kp-person-detail-name { margin: 0; font-size: 18px; font-weight: 700; color: var(--text-primary); }
 .kp-person-detail-meta { font-size: 12.5px; color: var(--text-secondary); }
 .kp-person-media-grid {
-  display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 12px;
+  display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-start;
+}
+.kp-person-media-grid::after {
+  content: ""; flex-grow: 999999; min-width: 20%;
 }
 .kp-person-media-card {
   position: relative; border: none; padding: 0; border-radius: 12px; overflow: hidden;
-  background: var(--surface-2, #1c1c1e); cursor: pointer; aspect-ratio: 4/3;
+  background: var(--bg-soft, #1c1c1e); cursor: pointer;
+  height: 190px;
+  flex: calc(var(--ar, 1.333) * 100) 1 calc(190px * var(--ar, 1.333));
+  min-width: 0;
 }
+.kp-person-media-card.portrait { --ar: 0.62; }
 .kp-person-media-card img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .kp-person-media-title {
   position: absolute; left: 0; right: 0; bottom: 0; padding: 6px 8px;
@@ -5786,17 +5819,18 @@ html[data-theme="dark"] .dl-fmt-badge.is-audio { color: #fbbf24; }
 /* QuickLook Info Drawer Faces + Hover Bounding Box + Smart OCR */
 .ql-info-faces { display: flex; flex-wrap: wrap; gap: 10px; }
 .ql-info-face-btn {
-  display: flex; flex-direction: column; align-items: center; gap: 4px;
-  background: transparent; border: none; padding: 4px; border-radius: 12px; cursor: pointer;
-  color: inherit; width: 64px;
+  display: flex; flex-direction: column; align-items: center; gap: 6px;
+  background: transparent; border: none; padding: 6px; border-radius: 16px; cursor: pointer;
+  color: inherit; width: 104px; transition: background 0.16s ease, transform 0.16s ease;
 }
-.ql-info-face-btn:hover { background: rgba(255,255,255,0.08); }
+.ql-info-face-btn:hover { background: rgba(255,255,255,0.1); transform: translateY(-1px); }
 .ql-info-face-avatar {
-  width: 46px; height: 46px; border-radius: 50%; object-fit: cover;
-  border: 2px solid rgba(255,255,255,0.28);
+  width: 92px; height: 92px; border-radius: 18px; object-fit: cover;
+  border: 1.5px solid var(--uk-border, rgba(255,255,255,0.24));
+  box-shadow: 0 4px 14px rgba(0,0,0,0.24);
 }
 .ql-info-face-name {
-  font-size: 11.5px; color: var(--text-primary); max-width: 60px;
+  font-size: 12.5px; font-weight: 600; color: var(--text-primary); max-width: 96px;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .ql-face-box-overlay {
@@ -6146,3 +6180,97 @@ body.studio-picker-active .media-card {
   .kp-compare-media-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .modal-card.kp-compare-dialog { height: auto; }
 }
+
+
+/* ===== KeepPlay v1.5.1 — AI Area Presets, Batch Group Cards, Queue & Duplicates Overlay ===== */
+.kp-ai-area-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.kp-ai-preset-group { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+
+.dl-batch-list { display: flex; flex-direction: column; gap: 12px; }
+.dl-batch-card {
+  border-radius: 16px; padding: 14px 16px;
+  background: var(--uk-glass-bg, rgba(255,255,255,0.04));
+  border: 1px solid var(--uk-border, rgba(255,255,255,0.12));
+  box-shadow: 0 6px 20px rgba(0,0,0,0.12);
+  display: flex; flex-direction: column; gap: 10px;
+}
+.dl-batch-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.dl-batch-toggle {
+  flex: 1; min-width: 220px; background: transparent; border: none; padding: 0;
+  text-align: left; color: inherit; cursor: pointer;
+}
+.dl-batch-title { font-size: 14.5px; font-weight: 700; color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dl-batch-meta { font-size: 12.5px; color: var(--text-secondary); margin-top: 2px; }
+.dl-batch-acts { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.dl-batch-body {
+  border-top: 1px solid var(--uk-border, rgba(255,255,255,0.1));
+  padding-top: 12px; display: flex; flex-direction: column; gap: 10px;
+}
+.dl-batch-filters { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.dl-batch-items { display: flex; flex-direction: column; gap: 6px; max-height: 460px; overflow-y: auto; }
+.dl-batch-empty { padding: 16px; text-align: center; font-size: 13px; color: var(--text-secondary); }
+.dl-batch-pager { display: flex; align-items: center; justify-content: center; gap: 10px; padding-top: 6px; }
+.dl-queue-pos-badge {
+  font-size: 11.5px; font-weight: 700; color: var(--text-secondary);
+  min-width: 28px; text-align: center; font-variant-numeric: tabular-nums;
+}
+
+/* Duplicates Cleanup Overlay (88vw x 86vh Quiet Glass) */
+.kp-dup-backdrop {
+  position: fixed; inset: 0; z-index: 9600;
+  background: rgba(8, 10, 14, 0.62); backdrop-filter: blur(8px);
+  display: flex; align-items: center; justify-content: center; padding: 20px;
+}
+.kp-dup-dialog {
+  width: min(88vw, 1320px); height: min(86vh, 860px);
+  border-radius: 22px; overflow: hidden;
+  background: var(--surface-card, rgba(255, 255, 255, 0.94));
+  color: var(--text, #111827);
+  backdrop-filter: blur(26px) saturate(1.4); -webkit-backdrop-filter: blur(26px) saturate(1.4);
+  border: 1px solid var(--line, rgba(128,128,128,0.22));
+  box-shadow: 0 28px 72px rgba(0,0,0,0.34);
+  display: flex; flex-direction: column;
+}
+.kp-dup-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  padding: 18px 24px; border-bottom: 1px solid var(--uk-border, rgba(255,255,255,0.1));
+}
+.kp-dup-title { margin: 0; font-size: 18px; font-weight: 700; color: var(--text-primary); }
+.kp-dup-sub { margin: 4px 0 0; font-size: 13px; color: var(--text-secondary); }
+.kp-dup-body {
+  flex: 1; overflow-y: auto; padding: 20px 24px;
+  display: flex; flex-direction: column; gap: 18px;
+}
+.kp-dup-empty { padding: 48px 20px; text-align: center; font-size: 14px; color: var(--text-secondary); }
+.kp-dup-group {
+  border-radius: 16px; padding: 14px 16px;
+  background: rgba(255,255,255,0.03);
+  border: 1px solid var(--uk-border, rgba(255,255,255,0.1));
+  display: flex; flex-direction: column; gap: 12px;
+}
+.kp-dup-group-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 13.5px; }
+.kp-dup-group-meta { font-size: 12.5px; color: var(--text-secondary); }
+.kp-dup-items-grid {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 14px;
+}
+.kp-dup-item {
+  display: flex; gap: 12px; padding: 10px; border-radius: 14px;
+  background: rgba(255,255,255,0.04);
+  border: 1.5px solid var(--uk-border, rgba(255,255,255,0.1));
+  align-items: center;
+}
+.kp-dup-item.is-keep { border-color: rgba(52, 199, 89, 0.55); background: rgba(52, 199, 89, 0.06); }
+.kp-dup-item.is-trash { border-color: rgba(255, 69, 58, 0.45); background: rgba(255, 69, 58, 0.05); }
+.kp-dup-thumb {
+  width: 112px; height: 76px; border-radius: 10px; object-fit: cover; flex-shrink: 0;
+  background: var(--surface-2, #1c1c1e);
+}
+.kp-dup-item-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
+.kp-dup-item-title { font-size: 13px; font-weight: 600; color: var(--text-primary); width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kp-dup-item-meta { font-size: 12px; color: var(--text-secondary); }
+.kp-dup-item-date { font-size: 11.5px; color: var(--text-secondary); }
+.kp-dup-foot {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  padding: 14px 24px; border-top: 1px solid var(--uk-border, rgba(255,255,255,0.1));
+}
+.kp-dup-foot-summary { font-size: 13px; color: var(--text-secondary); }

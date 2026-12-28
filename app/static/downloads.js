@@ -130,9 +130,15 @@
     var tabExtraFlags = document.getElementById("dlTabExtraFlags");
 
     // Lists & Controls
+    var batchSection = document.getElementById("dlBatchSection");
+    var batchCountEl = document.getElementById("dlBatchCount");
+    var batchListEl = document.getElementById("dlBatchList");
     var activeSection = document.getElementById("dlActiveSection");
     var activeCountEl = document.getElementById("dlActiveCount");
     var activeListEl = document.getElementById("dlActiveList");
+    var queueSection = document.getElementById("dlQueueSection");
+    var queueCountEl = document.getElementById("dlQueueCount");
+    var queueListEl = document.getElementById("dlQueueList");
     var cancelActiveBtn = document.getElementById("dlCancelActiveBtn");
     var pauseAllBtn = document.getElementById("dlPauseAllBtn");
 
@@ -159,6 +165,8 @@
 
     var activeJobs = [];
     var historyJobs = [];
+    var batchGroups = [];
+    var expandedBatches = {}; // batch_id -> { open, status, page, data }
     var counts = { active: 0, paused: 0, completed: 0, failed: 0, totalHistory: 0 };
     var allPaused = false;
     var pauseBusy = false;
@@ -819,9 +827,274 @@
     }
 
     // In-place update for active jobs (zero flicker, does not touch history DOM!)
+    function prioritizeJob(id) {
+      if (!window.VP_API.prioritizeDownload) return;
+      window.VP_API.prioritizeDownload(id)
+        .then(function () {
+          toast("대기열 맨 앞으로 올렸습니다 (먼저 받기).", false);
+          refreshAll();
+        })
+        .catch(function (err) {
+          toast((err && err.message) || "우선순위 변경 실패", true);
+        });
+    }
+
+    function loadBatchPage(batchId) {
+      var st = expandedBatches[batchId];
+      if (!st || !st.open) return;
+      var limit = 50;
+      var offset = Math.max(0, (st.page - 1) * limit);
+      window.VP_API.listDownloadBatchJobs(batchId, {
+        status: st.status || "all",
+        limit: limit,
+        offset: offset,
+      }).then(function (data) {
+        st.data = data;
+        renderBatches();
+      }).catch(function () {});
+    }
+
+    function batchStatusLabel(b) {
+      if (b.status === "expanding") return "목록 불러오는 중...";
+      if (b.status === "failed") return "목록 오류";
+      if (b.status === "canceled") return "취소됨";
+      if (b.active > 0) return "진행 중";
+      if (b.failed > 0 && b.done > 0) return "일부 실패";
+      if (b.failed > 0) return "실패";
+      return "완료";
+    }
+
+    function renderBatches() {
+      if (!batchSection || !batchListEl) return;
+      if (!batchGroups.length) {
+        batchSection.hidden = true;
+        batchListEl.textContent = "";
+        if (batchCountEl) batchCountEl.textContent = "0";
+        return;
+      }
+      batchSection.hidden = false;
+      if (batchCountEl) batchCountEl.textContent = String(batchGroups.length);
+      batchListEl.textContent = "";
+
+      batchGroups.forEach(function (b) {
+        var card = document.createElement("div");
+        card.className = "dl-batch-card" + (b.status === "expanding" ? " is-expanding" : "");
+        card.setAttribute("data-batch-id", b.id);
+
+        var st = expandedBatches[b.id] || { open: false, status: "all", page: 1, data: null };
+        expandedBatches[b.id] = st;
+
+        var head = document.createElement("div");
+        head.className = "dl-batch-head";
+
+        var toggleBtn = document.createElement("button");
+        toggleBtn.type = "button";
+        toggleBtn.className = "dl-batch-toggle";
+        toggleBtn.setAttribute("aria-expanded", st.open ? "true" : "false");
+
+        var titleWrap = document.createElement("div");
+        titleWrap.className = "dl-batch-title-wrap";
+        var titleEl = document.createElement("div");
+        titleEl.className = "dl-batch-title";
+        titleEl.textContent = (st.open ? "▾ " : "▸ ") + (b.title || b.source_url);
+        titleEl.title = b.source_url || "";
+        var metaEl = document.createElement("div");
+        metaEl.className = "dl-batch-meta";
+        metaEl.textContent = b.status === "expanding"
+          ? "목록 불러오는 중... (완료되는 영상부터 바로 보관함에 올라옵니다)"
+          : [
+              batchStatusLabel(b),
+              "전체 " + b.total + "개",
+              "완료 " + b.done,
+              b.running > 0 ? ("진행 중 " + b.running) : "",
+              b.queued > 0 ? ("대기 " + b.queued) : "",
+              b.paused > 0 ? ("일시정지 " + b.paused) : "",
+              b.failed > 0 ? ("실패 " + b.failed) : "",
+            ].filter(Boolean).join(" · ");
+        titleWrap.appendChild(titleEl);
+        titleWrap.appendChild(metaEl);
+        toggleBtn.appendChild(titleWrap);
+        toggleBtn.addEventListener("click", function () {
+          st.open = !st.open;
+          if (st.open) loadBatchPage(b.id);
+          renderBatches();
+        });
+        head.appendChild(toggleBtn);
+
+        var acts = document.createElement("div");
+        acts.className = "dl-batch-acts";
+        if (b.active > 0 && (b.running > 0 || b.queued > 0)) {
+          var pBtn = document.createElement("button");
+          pBtn.type = "button";
+          pBtn.className = "uk-btn uk-btn-ghost uk-btn-xs";
+          pBtn.textContent = "일시정지";
+          pBtn.addEventListener("click", function () {
+            window.VP_API.pauseDownloadBatch(b.id).then(refreshAll).catch(function (e) { toast(e.message || "일시정지 실패", true); });
+          });
+          acts.appendChild(pBtn);
+        }
+        if (b.paused > 0) {
+          var rBtn = document.createElement("button");
+          rBtn.type = "button";
+          rBtn.className = "uk-btn uk-btn-primary uk-btn-xs";
+          rBtn.textContent = "재개";
+          rBtn.addEventListener("click", function () {
+            window.VP_API.resumeDownloadBatch(b.id).then(refreshAll).catch(function (e) { toast(e.message || "재개 실패", true); });
+          });
+          acts.appendChild(rBtn);
+        }
+        if (b.failed > 0) {
+          var rfBtn = document.createElement("button");
+          rfBtn.type = "button";
+          rfBtn.className = "uk-btn uk-btn-secondary uk-btn-xs";
+          rfBtn.textContent = "실패만 재시도";
+          rfBtn.addEventListener("click", function () {
+            window.VP_API.retryFailedDownloadBatch(b.id).then(function () {
+              toast("실패 항목 재시도를 시작했습니다.", false);
+              refreshAll();
+            }).catch(function (e) { toast(e.message || "재시도 실패", true); });
+          });
+          acts.appendChild(rfBtn);
+        }
+        if (b.status === "expanding" || b.active > 0) {
+          var cBtn = document.createElement("button");
+          cBtn.type = "button";
+          cBtn.className = "uk-btn uk-btn-ghost uk-btn-xs";
+          cBtn.textContent = "전체 취소";
+          cBtn.addEventListener("click", function () {
+            window.VP_API.cancelDownloadBatch(b.id).then(refreshAll).catch(function (e) { toast(e.message || "취소 실패", true); });
+          });
+          acts.appendChild(cBtn);
+        }
+        head.appendChild(acts);
+        card.appendChild(head);
+
+        var track = document.createElement("div");
+        track.className = "dl-progress-track dl-batch-progress";
+        var fill = document.createElement("div");
+        fill.className = "dl-progress-fill";
+        fill.style.width = Math.max(b.status === "expanding" ? 8 : 0, Math.min(100, b.progress_pct || 0)) + "%";
+        track.appendChild(fill);
+        card.appendChild(track);
+
+        if (b.error_message) {
+          var errEl = document.createElement("div");
+          errEl.className = "dl-job-err";
+          errEl.textContent = b.error_message;
+          card.appendChild(errEl);
+        }
+
+        if (st.open) {
+          var body = document.createElement("div");
+          body.className = "dl-batch-body";
+
+          var filterRow = document.createElement("div");
+          filterRow.className = "dl-batch-filters";
+          [
+            { key: "all", label: "전체 (" + b.total + ")" },
+            { key: "active", label: "진행/대기 (" + b.active + ")" },
+            { key: "failed", label: "실패 (" + b.failed + ")" },
+            { key: "done", label: "완료 (" + b.done + ")" },
+          ].forEach(function (f) {
+            var fb = document.createElement("button");
+            fb.type = "button";
+            fb.className = "uk-btn uk-btn-xs " + (st.status === f.key ? "uk-btn-primary" : "uk-btn-ghost");
+            fb.textContent = f.label;
+            fb.addEventListener("click", function () {
+              st.status = f.key;
+              st.page = 1;
+              loadBatchPage(b.id);
+              renderBatches();
+            });
+            filterRow.appendChild(fb);
+          });
+          body.appendChild(filterRow);
+
+          var listWrap = document.createElement("div");
+          listWrap.className = "dl-batch-items";
+          var pageData = st.data;
+          var items = (pageData && Array.isArray(pageData.items)) ? pageData.items : [];
+          if (!pageData) {
+            var ld = document.createElement("div");
+            ld.className = "dl-batch-empty";
+            ld.textContent = "하위 영상 목록 불러오는 중...";
+            listWrap.appendChild(ld);
+          } else if (!items.length) {
+            var em = document.createElement("div");
+            em.className = "dl-batch-empty";
+            em.textContent = "해당 상태의 항목이 없습니다.";
+            listWrap.appendChild(em);
+          } else {
+            items.forEach(function (job) {
+              listWrap.appendChild(buildJobRow(job));
+            });
+          }
+          body.appendChild(listWrap);
+
+          var totalItems = (pageData && Number(pageData.total)) || 0;
+          var totalPages = Math.max(1, Math.ceil(totalItems / 50));
+          if (totalItems > 50) {
+            var nav = document.createElement("div");
+            nav.className = "dl-batch-pager";
+            var prevB = document.createElement("button");
+            prevB.type = "button";
+            prevB.className = "uk-btn uk-btn-ghost uk-btn-xs";
+            prevB.textContent = "이전 50개";
+            prevB.disabled = st.page <= 1;
+            prevB.addEventListener("click", function () { st.page = Math.max(1, st.page - 1); loadBatchPage(b.id); });
+            var infoS = document.createElement("span");
+            infoS.className = "dl-page-info";
+            infoS.textContent = st.page + " / " + totalPages + " 페이지 (총 " + totalItems + "개)";
+            var nextB = document.createElement("button");
+            nextB.type = "button";
+            nextB.className = "uk-btn uk-btn-ghost uk-btn-xs";
+            nextB.textContent = "다음 50개";
+            nextB.disabled = st.page >= totalPages;
+            nextB.addEventListener("click", function () { st.page = Math.min(totalPages, st.page + 1); loadBatchPage(b.id); });
+            nav.appendChild(prevB);
+            nav.appendChild(infoS);
+            nav.appendChild(nextB);
+            body.appendChild(nav);
+          }
+          card.appendChild(body);
+        }
+
+        batchListEl.appendChild(card);
+      });
+    }
+
     function renderActiveJobs() {
+      renderBatches();
+      var runningJobs = activeJobs.filter(function (j) {
+        return j.status === "downloading" || j.status === "ingesting";
+      });
+      var queuedJobs = activeJobs.filter(function (j) {
+        return j.status === "queued" || j.status === "paused" || j.status === "sleeping";
+      });
+
+      if (queueSection && queueListEl) {
+        if (!queuedJobs.length) {
+          queueSection.hidden = true;
+          queueListEl.textContent = "";
+          if (queueCountEl) queueCountEl.textContent = "0";
+        } else {
+          queueSection.hidden = false;
+          if (queueCountEl) queueCountEl.textContent = String(queuedJobs.length);
+          queueListEl.textContent = "";
+          queuedJobs.forEach(function (job, idx) {
+            var row = buildJobRow(job);
+            row.setAttribute("data-queue-pos", String(idx + 1));
+            var badge = document.createElement("span");
+            badge.className = "dl-queue-pos-badge";
+            badge.textContent = "#" + (idx + 1);
+            row.insertBefore(badge, row.firstChild);
+            queueListEl.appendChild(row);
+          });
+        }
+      }
+
       if (!activeSection || !activeListEl) return;
-      if (!activeJobs.length) {
+      if (!runningJobs.length) {
         activeSection.hidden = true;
         activeListEl.textContent = "";
         if (activeCountEl) activeCountEl.textContent = "0";
@@ -829,11 +1102,11 @@
         return;
       }
       activeSection.hidden = false;
-      if (activeCountEl) activeCountEl.textContent = String(activeJobs.length);
+      if (activeCountEl) activeCountEl.textContent = String(runningJobs.length);
       if (cancelActiveBtn) cancelActiveBtn.hidden = false;
 
       var seenIds = {};
-      activeJobs.forEach(function (job) {
+      runningJobs.forEach(function (job) {
         seenIds[job.id] = true;
         var existing = activeListEl.querySelector('[data-active-job-id="' + job.id + '"]');
         var pct = Math.max(2, Math.min(100, Math.round(job.progress_pct || 0)));
@@ -920,6 +1193,14 @@
 
       var acts = document.createElement("div");
       acts.className = "dl-job-acts";
+      if (job.status === "queued" || job.status === "sleeping") {
+        var prioBtn = document.createElement("button");
+        prioBtn.type = "button";
+        prioBtn.className = "uk-btn uk-btn-secondary uk-btn-xs dl-prio-btn";
+        prioBtn.textContent = "먼저 받기";
+        prioBtn.addEventListener("click", function () { prioritizeJob(job.id); });
+        acts.appendChild(prioBtn);
+      }
       if (job.status === "queued" || job.status === "downloading" || job.status === "sleeping") {
         var pBtn = document.createElement("button");
         pBtn.type = "button";
@@ -1101,7 +1382,7 @@
         navBadge.hidden = counts.active === 0;
       }
       if (emptyEl) {
-        emptyEl.hidden = (activeJobs.length + counts.totalHistory) > 0;
+        emptyEl.hidden = (activeJobs.length + batchGroups.length + counts.totalHistory) > 0;
       }
       var combined = activeJobs.concat(historyJobs.slice(0, 8));
       onTaskbarSync(combined, {
@@ -1116,16 +1397,18 @@
     function schedulePoll() {
       clearTimeout(pollTimer);
       pollTimer = 0;
-      if (counts.active > 0) {
-        pollTimer = window.setTimeout(pollActiveOnly, 500);
+      var hasExpanding = batchGroups.some(function (b) { return b.status === "expanding"; });
+      if (counts.active > 0 || hasExpanding) {
+        pollTimer = window.setTimeout(pollActiveOnly, 700);
       }
     }
 
     function pollActiveOnly() {
       var prevActive = counts.active;
-      return window.VP_API.listDownloads({ status: "active", limit: 50, offset: 0 })
+      return window.VP_API.listDownloads({ status: "active", limit: 50, offset: 0, group_batches: true })
         .then(function (data) {
           activeJobs = Array.isArray(data && data.items) ? data.items : [];
+          if (Array.isArray(data && data.batches)) batchGroups = data.batches;
           var prevCompleted = counts.completed;
           counts.active = Number(data && data.active_count) || 0;
           counts.paused = Number(data && data.paused_count) || 0;
@@ -1151,7 +1434,7 @@
 
     function refreshHistory() {
       var offset = Math.max(0, (currentPage - 1) * pageSize);
-      return window.VP_API.listDownloads({ status: "history", limit: pageSize, offset: offset })
+      return window.VP_API.listDownloads({ status: "history", limit: pageSize, offset: offset, group_batches: true })
         .then(function (data) {
           historyJobs = Array.isArray(data && data.items) ? data.items : [];
           counts.active = Number(data && data.active_count) || 0;
@@ -1176,12 +1459,13 @@
 
     function refresh() {
       return Promise.all([
-        window.VP_API.listDownloads({ status: "active", limit: 50, offset: 0 }),
-        window.VP_API.listDownloads({ status: "history", limit: pageSize, offset: Math.max(0, (currentPage - 1) * pageSize) }),
+        window.VP_API.listDownloads({ status: "active", limit: 50, offset: 0, group_batches: true }),
+        window.VP_API.listDownloads({ status: "history", limit: pageSize, offset: Math.max(0, (currentPage - 1) * pageSize), group_batches: true }),
       ]).then(function (res) {
         var actData = res[0] || {};
         var hisData = res[1] || {};
         activeJobs = Array.isArray(actData.items) ? actData.items : [];
+        if (Array.isArray(actData.batches)) batchGroups = actData.batches;
         historyJobs = Array.isArray(hisData.items) ? hisData.items : [];
         counts.active = Number(actData.active_count) || 0;
         counts.paused = Number(actData.paused_count) || 0;

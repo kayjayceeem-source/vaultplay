@@ -15,14 +15,14 @@ STATIC = ROOT / "app" / "static"
 
 
 def test_v150_version_and_unique_patch_notes(vp_env):
-    assert (ROOT / "VERSION").read_text(encoding="utf-8").strip() == "1.5.0"
-    assert __version__ == "1.5.0"
+    assert (ROOT / "VERSION").read_text(encoding="utf-8").strip() == "1.5.1"
+    assert __version__ == "1.5.1"
     versions = [n["version"] for n in PATCH_NOTES]
-    assert versions[0] == "1.5.0"
+    assert versions[0] == "1.5.1"
     assert "1.4.0" in versions
     assert len(versions) == len(set(versions)), "Patch note versions must be unique"
     h = vp_env["client"].get("/healthz").json()
-    assert h == {"ok": True, "version": "1.5.0"}
+    assert h == {"ok": True, "version": "1.5.1"}
 
 
 def test_v150_ui_kit_single_source_of_truth_and_zero_legacy_buttons():
@@ -38,7 +38,7 @@ def test_v150_ui_kit_single_source_of_truth_and_zero_legacy_buttons():
     assert "/static/ui-kit/components.css" in html
     assert "/static/ui-kit/ui-kit.js" in html
     assert "kp-components.css" not in html
-    assert ">v1.5.0<" in html
+    assert ">v1.5.1<" in html
 
     # Zero legacy bespoke button classes in HTML, CSS, or first-party JS
     legacy_re = re.compile(
@@ -290,7 +290,7 @@ def test_v150_people_merge_compare_dialog_markup():
     assert "width: 240px; height: 240px;" in css
     app_js = (STATIC / "app.js").read_text(encoding="utf-8")
     assert 'prevView === "people" && nextView !== "people"' in app_js
-    notes = " ".join(PATCH_NOTES[0]["items"])
+    notes = " ".join(next(p for p in PATCH_NOTES if p["version"] == "1.5.0")["items"])
     assert "기존·신규 누락 항목 이벤트 기반 자동 AI·인물 스캔 이어달리기" in notes
 
 

@@ -21,6 +21,7 @@
     var emptyState = document.getElementById("peopleEmptyState");
     var hiddenToggleBtn = document.getElementById("peopleHiddenToggleBtn");
     var scanBtn = document.getElementById("peopleScanBtn");
+    var resetBtn = document.getElementById("peopleResetBtn");
 
     var detailBackBtn = document.getElementById("personDetailBackBtn");
     var detailAvatar = document.getElementById("personDetailAvatar");
@@ -622,7 +623,12 @@
         (data.items || []).forEach(function (item) {
           var card = document.createElement("button");
           card.type = "button";
-          card.className = "kp-person-media-card";
+          var pw = Number(item.width) || 4;
+          var ph = Number(item.height) || 3;
+          var pPortrait = ph > pw && pw > 0;
+          var pAr = Math.max(0.55, Math.min(2.2, pw / Math.max(1, ph)));
+          card.className = "kp-person-media-card" + (pPortrait ? " portrait" : "");
+          card.style.setProperty("--ar", pAr.toFixed(4));
           var img = document.createElement("img");
           img.src = "/api/media/" + encodeURIComponent(item.id) + "/thumb";
           img.alt = item.title || "";
@@ -659,7 +665,7 @@
         state.topPeople = (data && data.top_people) || [];
         state.hiddenCount = (data && data.hidden_count) || 0;
         state.mergeSuggestions = (data && data.merge_suggestions) || [];
-        renderPeopleList();
+        if (!state.activePersonId) renderPeopleList();
         renderSearchPopover();
       }).catch(function (err) {
         toast((err && err.message) || "인물 목록을 불러오지 못했습니다.", true);
@@ -807,6 +813,34 @@
         }).finally(function () {
           scanBtn.disabled = false;
         });
+      });
+    }
+    if (resetBtn) {
+      resetBtn.addEventListener("click", function () {
+        var doReset = function () {
+          resetBtn.disabled = true;
+          api.resetAiFaces().then(function (res) {
+            toast("내 계정의 인물 데이터를 초기화하고 재스캔을 시작했습니다 (" + (res.reset_media || 0) + "개 항목)", false);
+            state.activePersonId = null;
+            refresh();
+          }).catch(function (err) {
+            toast((err && err.message) || "인물 초기화 실패", true);
+          }).finally(function () {
+            resetBtn.disabled = false;
+          });
+        };
+        if (ui && typeof ui.openConfirmDialog === "function") {
+          ui.openConfirmDialog({
+            title: "인물 데이터 초기화 후 재스캔",
+            message: "현재 로그인한 내 계정의 기존 인물 라벨·얼굴 그룹·얼굴 크롭만 모두 삭제하고, 새 기준(원본 다중 구간·면적 비율·선명도 필터)으로 처음부터 자동 재스캔합니다. 다른 계정의 인물 데이터는 건드리지 않습니다.",
+            confirmText: "초기화 후 재스캔",
+            danger: true,
+            anchor: resetBtn,
+            onConfirm: doReset,
+          });
+        } else {
+          doReset();
+        }
       });
     }
     if (detailBackBtn) {

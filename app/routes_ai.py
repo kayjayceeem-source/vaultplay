@@ -48,6 +48,7 @@ class AiSettingsUpdate(BaseModel):
     face_min_score: float | None = None
     face_max_distance: float | None = None
     face_min_faces: int | None = None
+    face_min_area_ratio: float | None = None
     ocr_mode: Literal["smart", "off", "all"] | None = None
     ocr_min_detection_score: float | None = None
     ocr_min_recognition_score: float | None = None
@@ -69,6 +70,11 @@ class AiSettingsUpdate(BaseModel):
     @classmethod
     def _v_face_min_faces(cls, v: Any) -> Any:
         return None if v is None else _check_int_range(v, 1, 20)
+
+    @field_validator("face_min_area_ratio", mode="before")
+    @classmethod
+    def _v_face_min_area_ratio(cls, v: Any) -> Any:
+        return None if v is None else _check_finite_float(v, 0.0005, 0.25)
 
     @field_validator("ocr_min_detection_score", mode="before")
     @classmethod
@@ -229,5 +235,19 @@ def recluster_faces(
         min_faces=int(ai_cfg["face_min_faces"]),
         reset_unmanual=reset,
     )
+    response.headers.update(NO_STORE_HEADERS)
+    return {"ok": True, **res}
+
+
+@router.post("/ai/faces/reset")
+@router.post("/v1/ai/faces/reset")
+def reset_user_faces(
+    request: Request,
+    response: Response,
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict[str, Any]:
+    """Strictly per-user face/people reset + immediate background rescan."""
+    engine = _require_unlocked(request)
+    res = engine.reset_owner_faces(user.id)
     response.headers.update(NO_STORE_HEADERS)
     return {"ok": True, **res}

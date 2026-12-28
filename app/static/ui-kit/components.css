@@ -636,3 +636,7 @@ html[data-theme="dark"] .uk-btn.active,
   opacity: 1;
   pointer-events: auto;
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .ql-auto-fade { transition: none; }
+}

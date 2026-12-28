@@ -38,6 +38,20 @@ def invalidate_system_info_cache() -> None:
 
 PATCH_NOTES: list[dict[str, Any]] = [
     {
+        "version": "1.5.1",
+        "date": "2026-12-28",
+        "title": "원본 다중 구간 얼굴 스캔 · 1,000+ 배치 그룹 & 대기열 다운로드 · QuickView 인물 탐색",
+        "items": [
+            "영상 원본 다중 구간(5~6개 지점) RAM 키프레임 얼굴 스캔 및 동일 영상 내 중복 얼굴 자동 정리(최고 품질 1장 유지)",
+            "얼굴 품질 3중 필터 적용(최소 48px · 프레임 면적 비율 기본 0.5% 프리셋 0.3%/0.5%/1.0% · 선명도 컷오프) 및 최고 품질 대표 썸네일 자동 선택",
+            "인물 탭 그리드 확대(여유 있는 116px Quiet Glass 아바타) · 미스캔 영속 기록(face_scanned_at) · 계정별 인물 초기화 후 재스캔",
+            "TikTok /@username·채널·재생목록 1,000+ 대응 비차단 배치 그룹 다운로드(접이식 카드·상태 필터·50개 페이지네이션) 및 다운로드 대기열·먼저 받기(우선순위)",
+            "QuickView 파일 정보 인물 초상화 확대(92px)·클릭 시 해당 인물 미디어 바로 열기·OCR 버튼 하단 여백 보강 및 재생 중 컨트롤 호버 유지·모션 축소 대응",
+            "보관함 중복 체크(중복 파일 2단계 정밀 감지 · 88% Quiet Glass 비교/휴지통 정리) 및 다운로드 전 [video_id] 사전 중복 방지",
+            "YouTube 4K AV1 403 오류 수정: yt-dlp 실행 시 Node/Deno JS 런타임(--js-runtimes) 자동 연결 및 업데이터 yt-dlp[default] 적용",
+        ],
+    },
+    {
         "version": "1.5.0",
         "date": "2026-12-28",
         "title": "Quiet Glass 공통 UI 라이브러리(70/30) · QuickView 반응형 컨트롤 · RAM 캐시 512 MiB · 성능 우선 모듈화",

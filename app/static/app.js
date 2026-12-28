@@ -76,6 +76,7 @@
   var studioNavBadge = document.getElementById("studioNavBadge");
   var bulkDownloadBtn = document.getElementById("bulkDownloadBtn");
   var bulkTrashBtn = document.getElementById("bulkTrashBtn");
+  var duplicatesBtn = document.getElementById("duplicatesBtn");
   var bulkClearBtn = document.getElementById("bulkClearBtn");
 
   var modalLayer = document.getElementById("modalLayer");
@@ -577,6 +578,12 @@
   });
 
   var quickLook = window.VP_QUICKLOOK.create({
+    onOpenPerson: function (personId) {
+      switchView("people");
+      if (peopleCtrl && typeof peopleCtrl.openPerson === "function") {
+        peopleCtrl.openPerson(personId);
+      }
+    },
     getEqualizer: function () { return miniAudioBar ? miniAudioBar.equalizer : null; },
     getAudioList: function () {
       return (state.items || []).filter(function (m) {
@@ -1319,6 +1326,15 @@
     if (!ids.length) return;
     window.VP_API.downloadZip({ media_ids: ids }).catch(function (err) { showToast(err.message || "다운로드 실패", true); });
   });
+  var duplicatesCtrl = (window.VP_DUPLICATES && typeof window.VP_DUPLICATES.createDuplicatesController === "function")
+    ? window.VP_DUPLICATES.createDuplicatesController({
+        toast: showToast,
+        onChanged: function () { if (typeof loadLibrary === "function") loadLibrary(); },
+      })
+    : null;
+  if (duplicatesBtn && duplicatesCtrl) {
+    duplicatesBtn.addEventListener("click", function () { duplicatesCtrl.open(); });
+  }
   if (bulkTrashBtn) bulkTrashBtn.addEventListener("click", function () {
     var ids = Array.from(state.selectedIds);
     clearSelection();

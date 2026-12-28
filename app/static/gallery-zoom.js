@@ -69,6 +69,8 @@
     var cols = clampCols(currentCols);
     grid.style.setProperty("--grid-cols", String(cols));
     grid.setAttribute("data-grid-cols", String(cols));
+    var rowH = Math.round(Math.max(150, Math.min(350, 400 - cols * 30)));
+    grid.style.setProperty("--justified-row-h", rowH + "px");
     grid.classList.toggle("compact-clean", cols >= 6);
   }
 

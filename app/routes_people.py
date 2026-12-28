@@ -256,6 +256,7 @@ def patch_person(
         new_fav = int(payload.is_favorite) if payload.is_favorite is not None else int(person["is_favorite"])
         new_bday = payload.birthday.strip() if payload.birthday is not None else person["birthday"]
         new_cover = person["cover_face_id"]
+        pin_cover_sql = ""
         if payload.cover_face_id is not None:
             face = con.execute(
                 "SELECT id FROM media_faces WHERE id = ? AND owner_id = ? AND person_id = ?",
@@ -264,11 +265,12 @@ def patch_person(
             if face is None:
                 raise HTTPException(status_code=404, detail="대표 얼굴을 찾을 수 없습니다.")
             new_cover = str(face["id"])
+            pin_cover_sql = ", cover_pinned = 1"
 
         con.execute(
-            "UPDATE people SET name = ?, cover_face_id = ?, is_hidden = ?, is_favorite = ?, "
-            "       birthday = ?, updated_at = ? "
-            "WHERE id = ? AND owner_id = ?",
+            f"UPDATE people SET name = ?, cover_face_id = ?, is_hidden = ?, is_favorite = ?, "
+            f"       birthday = ?, updated_at = ?{pin_cover_sql} "
+            f"WHERE id = ? AND owner_id = ?",
             (new_name, new_cover, new_hidden, new_fav, new_bday, now, person_id, user.id),
         )
 

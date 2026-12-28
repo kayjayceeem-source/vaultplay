@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 from .auth import AuthenticatedUser, require_user, utc_now_iso
 from .crypto import VaultCryptoError, decrypt_all, decrypt_range, read_header
 from .db import db_conn
+from .duplicates import find_owner_duplicates
 from .media_metadata import ensure_media_exif
 from .media_timeline_cache import (
     get_or_build_filmstrip,
@@ -678,6 +679,19 @@ def get_media_info(
         "faces": _load_media_faces_info(settings.db_path, user.id, media_id),
         "ocr": _load_media_ocr_info(settings.db_path, user.id, media_id),
     }
+
+
+@router.get("/media/duplicates")
+def list_media_duplicates(
+    request: Request,
+    response: Response,
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict:
+    """Detect duplicate media groups strictly for the authenticated owner (deleted_at IS NULL)."""
+    with db_conn(request.app.state.settings.db_path) as con:
+        data = find_owner_duplicates(con, user.id)
+    response.headers.update(NO_STORE_HEADERS)
+    return data
 
 
 @router.get("/media/{media_id}")

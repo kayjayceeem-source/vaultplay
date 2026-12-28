@@ -102,13 +102,25 @@ def is_blocked_scheme(scheme: str) -> bool:
     return bool(scheme) and len(scheme) > 1 and scheme not in ALLOWED_URL_SCHEMES
 
 
+_ALLOWED_JS_RUNTIMES = frozenset({"deno", "node", "quickjs", "bun"})
+
+
 def check_cli_args(args: list[str]) -> None:
     """Abort when yt-dlp is asked to enable file:// URLs or gets a non-http/https URL argument."""
+    expect_js_runtime = False
     for arg in args:
+        if expect_js_runtime:
+            expect_js_runtime = False
+            rt_name = arg.split(":", 1)[0].strip().lower()
+            if rt_name in _ALLOWED_JS_RUNTIMES:
+                continue
         if arg == "--":
             continue
         if arg.split("=", 1)[0] == "--enable-file-urls":
             raise ProtocolBlockedError("Protocol blocked: --enable-file-urls is not allowed")
+        if arg == "--js-runtimes":
+            expect_js_runtime = True
+            continue
         if arg.startswith("-"):
             continue
         scheme = url_scheme(arg)

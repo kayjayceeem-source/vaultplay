@@ -488,4 +488,3 @@ def retry_ingest_job(
 
     response.headers.update(NO_STORE_HEADERS)
     return {"ok": True, "filename": filename, "ingested_ids": ingested}
-
