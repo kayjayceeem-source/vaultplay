@@ -535,14 +535,17 @@ html.sidebar-collapsed-init .sidebar {
   height: 1px;
 }
 
+.media-grid > .empty-state {
+  flex: 0 0 100%;
+  width: 100%;
+}
+
 .media-card {
   position: relative;
   display: flex;
   flex-direction: column;
   flex: calc(var(--ar, 1.5) * 100) 1 calc(var(--justified-row-h, 250px) * var(--ar, 1.5));
   min-width: 140px;
-  width: 100%;
-  min-width: 0;
   border-radius: 12px;
   transition: transform 0.16s ease;
   user-select: none;
@@ -5310,6 +5313,8 @@ html[data-theme="dark"] .dl-fmt-badge.is-audio { color: #fbbf24; }
 
 .media-date-header {
   grid-column: 1 / -1;
+  flex: 0 0 100%;
+  width: 100%;
   display: flex;
   align-items: baseline;
   justify-content: space-between;
