@@ -1666,15 +1666,21 @@
       if (!sessionIsCurrent(gen, uid)) return null;
       return window.VP_API.openStudioProject(projectId);
     }).then(function (opened) {
-      if (!opened || !sessionIsCurrent(gen, uid)) return false;
+      if (!sessionIsCurrent(gen, uid)) return false;
+      // v1.3.1 review I4: never fall back to appending into whatever project is open.
+      if (!opened) {
+        toast("대상 프로젝트를 열지 못해 미디어를 추가하지 않았습니다", true);
+        return false;
+      }
       adoptProject(opened.state, opened.id);
       studioSubView = "editor";
       appendItems(valid);
       return true;
     }).catch(function () {
-      studioSubView = "editor";
-      appendItems(valid);
-      return true;
+      if (sessionIsCurrent(gen, uid)) {
+        toast("대상 프로젝트를 열지 못해 미디어를 추가하지 않았습니다", true);
+      }
+      return false;
     });
   }
 
@@ -2816,11 +2822,14 @@
       function onUp() {
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onUp);
         if (pushed) persistDraft();
         render();
       }
       window.addEventListener("pointermove", onMove);
       window.addEventListener("pointerup", onUp);
+      // A cancelled gesture (touch interrupted, window lost) must not leave listeners behind.
+      window.addEventListener("pointercancel", onUp);
     });
     handle.addEventListener("click", function (ev) { ev.stopPropagation(); });
   }

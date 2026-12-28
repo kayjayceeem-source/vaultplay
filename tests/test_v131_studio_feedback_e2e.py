@@ -310,3 +310,64 @@ def test_library_picker_mode_and_thumbnail_drag_guard(kp_page) -> None:
     count_after = page.evaluate("fetch('/api/media?limit=200').then(r => r.json()).then(d => (d.items || []).length)")
     assert count_after == count_before, (count_before, count_after)
     assert not ctx["errors"], ctx["errors"]
+
+
+def _enter_picker_mode(page) -> None:
+    card = page.locator("#mediaGrid .media-card:has-text('테스트 영상')").first
+    card.hover()
+    card.locator(".card-act-btn[aria-label='편집실로 보내기']").click()
+    page.wait_for_selector("#studioView .st-nle-shell", timeout=10000)
+    page.wait_for_timeout(800)
+    open_add_media(page)
+    page.wait_for_selector("#studioPickerBanner", state="visible", timeout=8000)
+    assert page.locator("body.studio-picker-active").count() == 1
+
+
+def _open_project_popover(page) -> None:
+    page.click('[data-view="library"]')
+    page.wait_for_selector("#mediaGrid .media-card", timeout=10000)
+    card = page.locator("#mediaGrid .media-card:has-text('테스트 영상')").first
+    card.hover()
+    card.locator(".card-studio-more-btn").click()
+    page.wait_for_selector("#studioTargetPop", state="attached", timeout=5000)
+
+
+def _assert_no_studio_transient_ui(page) -> None:
+    assert page.locator("#studioPickerBanner").count() == 0, "picker banner left on document.body"
+    assert page.locator("body.studio-picker-active").count() == 0
+    assert page.locator("#studioTargetPop").count() == 0, "project popover left on document.body"
+
+
+def test_view_switch_and_logout_remove_picker_banner_and_project_popover(kp_page) -> None:
+    page, ctx = kp_page
+
+    # 1) Picker mode, then navigate away from the Library -> banner removed.
+    _enter_picker_mode(page)
+    page.click('[data-view="trash"]')
+    page.wait_for_timeout(400)
+    _assert_no_studio_transient_ui(page)
+
+    # 2) Project popover open, then switch view -> popover removed.
+    _open_project_popover(page)
+    page.click('[data-view="jobs"]')
+    page.wait_for_timeout(400)
+    _assert_no_studio_transient_ui(page)
+
+    # 3) Picker mode, then logout -> login screen has no leftover banner.
+    page.click('[data-view="library"]')
+    page.wait_for_selector("#mediaGrid .media-card", timeout=10000)
+    _enter_picker_mode(page)
+    page.click("#logoutBtn")
+    page.wait_for_selector("#loginForm", state="visible", timeout=10000)
+    _assert_no_studio_transient_ui(page)
+
+    # 4) Log back in, open the project popover, then logout -> popover removed.
+    page.fill("#loginUsername", "admin")
+    page.fill("#loginPassword", "AdminPass123!")
+    page.click("#loginForm button[type=submit]")
+    page.wait_for_selector("#mediaGrid .media-card", timeout=15000)
+    _open_project_popover(page)
+    page.click("#logoutBtn")
+    page.wait_for_selector("#loginForm", state="visible", timeout=10000)
+    _assert_no_studio_transient_ui(page)
+    assert not ctx["errors"], ctx["errors"]

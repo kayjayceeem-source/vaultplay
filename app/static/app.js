@@ -973,6 +973,13 @@
     });
   }
 
+  // v1.3.1 review I5: keep the media kind when the picked card is not in state.items.
+  function studioPickerKindFromCard(card) {
+    if (card.classList.contains("is-audio")) return "audio";
+    if (card.querySelector(".photo-pill")) return "photo";
+    return "video";
+  }
+
   function toggleStudioPickerItem(id) {
     if (!studioPicker) return;
     var idx = studioPicker.picked.findIndex(function (it) { return it.id === id; });
@@ -983,7 +990,11 @@
       if (!item) {
         var card = document.querySelector('.media-card[data-media-id="' + CSS.escape(id) + '"]');
         if (!card) return;
-        item = { id: id, title: (card.querySelector(".card-title") || {}).textContent || "미디어" };
+        item = {
+          id: id,
+          title: (card.querySelector(".card-title") || {}).textContent || "미디어",
+          media_kind: studioPickerKindFromCard(card),
+        };
       }
       studioPicker.picked.push(item);
     }
@@ -1010,6 +1021,24 @@
     }).catch(function (err) {
       showToast((err && err.message) || "미디어를 추가하지 못했습니다", true);
     });
+  }
+
+  // v1.3.1 review L2: drop picker mode completely (state, sticky banner, accent class, badges).
+  function exitStudioMediaPicker() {
+    var wasActive = !!studioPicker;
+    studioPicker = null;
+    if (studioPickerBanner) {
+      studioPickerBanner.remove();
+      studioPickerBanner = null;
+    }
+    document.body.classList.remove("studio-picker-active");
+    if (wasActive) decorateStudioPickerCards();
+  }
+
+  // Called on logout / 401 / user switch and when navigation leaves the picker.
+  function clearStudioTransientUi() {
+    exitStudioMediaPicker();
+    closeStudioTargetPopover();
   }
 
   document.addEventListener("click", function (ev) {
@@ -2408,6 +2437,14 @@
   function switchView(nextView) {
     if (window.VP_UI && window.VP_UI.exitFullscreenSafe) window.VP_UI.exitFullscreenSafe();
     var prevView = state.view;
+    // v1.3.1 review L2: the project popover belongs to the Library view only.
+    closeStudioTargetPopover();
+    // Picker mode lives in the Library (and Collections opened from it). Leaving those
+    // views abandons the pick without adding anything. startStudioPicker sets studioPicker
+    // before calling switchView("library"), so entering the Library keeps it.
+    if (studioPicker && nextView !== "library" && nextView !== "edited" && nextView !== "collections") {
+      exitStudioMediaPicker();
+    }
     state.view = nextView;
     if (window.VP_VIEWS.clearHoverPreviews) window.VP_VIEWS.clearHoverPreviews();
     if (prevView === "studio" && nextView !== "studio" && window.VP_STUDIO && typeof window.VP_STUDIO.clearWarmup === "function") window.VP_STUDIO.clearWarmup();
@@ -2980,6 +3017,7 @@
     updateStudioNavBadge(0);
     cancelMediaLoad();
     closeCollectionContextMenu(); // v0.2.6.1 (I3): drop any open collection menu on logout / 401
+    clearStudioTransientUi(); // v1.3.1 review L2: picker banner + project popover live on document.body
     if (window.VP_VIEWS.clearHoverPreviews) window.VP_VIEWS.clearHoverPreviews();
     quickLook.clearSession();
     jobsMgr.clearSession();

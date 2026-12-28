@@ -19,10 +19,13 @@ import argparse
 import hashlib
 import importlib.util
 import os
+import tempfile
+import urllib.error
 import subprocess
 import sys
 import urllib.request
 from pathlib import Path
+from urllib.parse import urljoin, urlparse
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -43,6 +46,59 @@ PACKAGES = {
     "rapidocr_onnxruntime": "rapidocr-onnxruntime",
     "sklearn": "scikit-learn",
 }
+
+
+
+# Upper bound for one model download. YuNet is ~0.2 MB and SFace ~37 MB, so 64 MiB
+# leaves headroom while stopping a runaway or hostile response before it fills the disk.
+MAX_MODEL_BYTES = 64 * 1024 * 1024
+
+
+class HttpsOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Follow redirects only when the target is still https:// (blocks https -> http downgrades)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
+        target = urljoin(req.full_url, newurl)
+        if urlparse(target).scheme.lower() != "https":
+            raise urllib.error.URLError(f"refusing redirect to non-HTTPS URL: {target}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def open_model_url(url: str):
+    """Open an https model URL with the HTTPS-only redirect policy."""
+    if urlparse(url).scheme.lower() != "https":
+        raise urllib.error.URLError(f"refusing non-HTTPS model URL: {url}")
+    opener = urllib.request.build_opener(HttpsOnlyRedirectHandler())
+    return opener.open(url, timeout=120)
+
+
+def download_to_temp(url: str, target_dir: Path, name: str, max_bytes: int = MAX_MODEL_BYTES) -> Path:
+    """Stream url into a fresh private temp file in target_dir and return its path.
+
+    mkstemp creates the file with O_CREAT|O_EXCL under a random name, so a pre-planted
+    symlink (the old fixed '<name>.download' path could be one) is never followed or
+    overwritten. The temp file is removed if anything goes wrong.
+    """
+    fd, tmp_name = tempfile.mkstemp(dir=target_dir, prefix=f".{name}.", suffix=".tmp")
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as out, open_model_url(url) as resp:
+            declared = resp.headers.get("Content-Length") if getattr(resp, "headers", None) else None
+            if declared is not None and declared.isdigit() and int(declared) > max_bytes:
+                raise ValueError(f"download is larger than the {max_bytes} byte limit")
+            total = 0
+            while True:
+                chunk = resp.read(1024 * 1024)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > max_bytes:
+                    raise ValueError(f"download exceeded the {max_bytes} byte limit")
+                out.write(chunk)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    return tmp
 
 
 def models_dir() -> Path:
@@ -81,21 +137,21 @@ def ensure_model(target_dir: Path, name: str, download: bool) -> bool:
         print(f"MISSING or invalid model {name}")
         return False
     target_dir.mkdir(parents=True, exist_ok=True)
-    tmp = dest.with_suffix(".download")
     print(f"Downloading {name}...")
+    tmp: Path | None = None
     try:
-        with urllib.request.urlopen(spec["url"], timeout=120) as resp, open(tmp, "wb") as out:
-            while True:
-                chunk = resp.read(1024 * 1024)
-                if not chunk:
-                    break
-                out.write(chunk)
+        tmp = download_to_temp(spec["url"], target_dir, name, MAX_MODEL_BYTES)
         if sha256_of(tmp) != spec["sha256"]:
             print(f"SHA-256 mismatch for {name}; refusing to install")
             return False
         os.replace(tmp, dest)
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        reason = getattr(exc, "reason", None) or exc
+        print(f"Could not download {name}: {reason}")
+        return False
     finally:
-        tmp.unlink(missing_ok=True)
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
     print(f"OK model {name}")
     return True
 
