@@ -6238,3 +6238,26 @@ body.studio-picker-active .media-card {
   background-repeat: no-repeat;
   background-color: #000;
 }
+
+/* v1.4.0: subtle first-sight ring + pill for a clip just saved this session */
+.media-card.is-fresh-saved .media-thumb-wrap {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--theme) 78%, #ffffff), 0 0 0 5px color-mix(in srgb, var(--theme) 22%, transparent);
+}
+.card-fresh-saved-pill {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: #fff;
+  background: color-mix(in srgb, var(--theme) 86%, rgba(0, 0, 0, 0.28));
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.22);
+  pointer-events: none;
+}

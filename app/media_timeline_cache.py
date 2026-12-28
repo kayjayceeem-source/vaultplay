@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from .crypto import VaultCryptoError, decrypt_all, encrypt_file
-from .staging import choose_staging_base, get_media_stager
+from .staging import choose_staging_base, get_media_stager, prepare_staging_workdir, release_staging_workdir
 
 logger = logging.getLogger("vaultplay.timeline_cache")
 
@@ -147,6 +147,37 @@ def has_complete_timeline_cache(vault_dir: Path, owner_id: int, media_id: str) -
         and (mdir / "waveform.json").is_file()
         and (mdir / "keyframes.json").is_file()
     )
+
+
+
+def _staged_source_still_current(
+    vault_dir: Path,
+    owner_id: int,
+    media_id: str,
+    asset_id: str,
+    db_path: Path | None = None,
+) -> bool:
+    """True when the media row still points at asset_id and is not trashed.
+
+    If the database file cannot be found, keep the previous behavior and allow the write.
+    """
+    path = Path(db_path) if db_path is not None else Path(vault_dir).parent / "vaultplay.db"
+    if not path.is_file():
+        return True
+    try:
+        from .db import db_conn
+        with db_conn(path) as con:
+            row = con.execute(
+                "SELECT video_asset_id, deleted_at FROM media_items WHERE id = ? AND owner_id = ?",
+                (media_id, int(owner_id)),
+            ).fetchone()
+    except Exception:
+        return False
+    if row is None:
+        return False
+    if row["deleted_at"] is not None:
+        return False
+    return str(row["video_asset_id"] or "") == str(asset_id or "")
 
 
 def _atomic_write_bytes(target: Path, data: bytes, cache_root: Path) -> None:
@@ -343,6 +374,7 @@ def get_or_build_filmstrip(
     proxy_enc_path: Path | None = None,
     proxy_asset_id: str | None = None,
     staged_src: Path | None = None,
+    db_path: Path | None = None,
 ) -> tuple[bytes, int, int, int]:
     """Return (jpeg_bytes, frame_count, tile_w, tile_h) for a video's continuous filmstrip."""
     clean_id = validate_media_id_strict(media_id)
@@ -388,6 +420,9 @@ def get_or_build_filmstrip(
                 duration_sec=duration_sec,
                 tmp_base=tmp_base,
                 staged_src=staged_src,
+                vault_dir=vault_dir,
+                db_path=db_path,
+                source_video_asset_id=asset_id,
             )
 
 
@@ -405,10 +440,12 @@ def _build_filmstrip_locked(
     duration_sec: float | None,
     tmp_base: Path | None,
     staged_src: Path | None = None,
+    vault_dir: Path | None = None,
+    db_path: Path | None = None,
+    source_video_asset_id: str | None = None,
 ) -> tuple[bytes, int, int, int]:
     """Build, encrypt, and cache one filmstrip. Caller holds the item lock and a build slot."""
-    work_parent, _ = choose_staging_base(tmp_base, 4 * 1024 * 1024)
-    work = Path(tempfile.mkdtemp(prefix="kp_fs_", dir=str(work_parent)))
+    work, _fs_token = prepare_staging_workdir(tmp_base, 4 * 1024 * 1024, "kp_fs_")
     try:
         try:
             os.chmod(work, 0o700)
@@ -460,12 +497,15 @@ def _build_filmstrip_locked(
 
             data = out_jpg.read_bytes()
             meta = {"frames": frames, "tile_w": FILMSTRIP_TILE_W, "tile_h": FILMSTRIP_TILE_H}
-            _write_encrypted_filmstrip(enc_path_fs, data, work, master_key, owner_id, clean_id)
-            _atomic_write_bytes(meta_path, json.dumps(meta).encode("utf-8"), root)
+            expected_asset = source_video_asset_id or asset_id
+            if vault_dir is None or _staged_source_still_current(vault_dir, owner_id, clean_id, expected_asset, db_path):
+                _write_encrypted_filmstrip(enc_path_fs, data, work, master_key, owner_id, clean_id)
+                _atomic_write_bytes(meta_path, json.dumps(meta).encode("utf-8"), root)
             _remove_legacy_plaintext_filmstrip(mdir)
             return data, frames, FILMSTRIP_TILE_W, FILMSTRIP_TILE_H
     finally:
         shutil.rmtree(work, ignore_errors=True)
+        release_staging_workdir(_fs_token)
 
 
 def get_or_build_waveform(
@@ -480,6 +520,7 @@ def get_or_build_waveform(
     buckets: int = WAVEFORM_BUCKETS,
     tmp_base: Path | None = None,
     staged_src: Path | None = None,
+    db_path: Path | None = None,
 ) -> dict[str, Any]:
     """Return downsampled peak-amplitude waveform JSON for an audio or video item."""
     clean_id = validate_media_id_strict(media_id)
@@ -567,7 +608,8 @@ def get_or_build_waveform(
                     "peaks": peaks,
                 }
 
-            _atomic_write_bytes(wf_path, json.dumps(result).encode("utf-8"), root)
+            if _staged_source_still_current(vault_dir, owner_id, clean_id, asset_id, db_path):
+                _atomic_write_bytes(wf_path, json.dumps(result).encode("utf-8"), root)
             return result
 
 
@@ -582,6 +624,7 @@ def get_or_build_keyframes(
     duration_sec: float | None = None,
     tmp_base: Path | None = None,
     staged_src: Path | None = None,
+    db_path: Path | None = None,
 ) -> dict[str, Any]:
     """Return sorted keyframe timestamps (seconds) for lossless keyframe snapping."""
     clean_id = validate_media_id_strict(media_id)
@@ -645,5 +688,6 @@ def get_or_build_keyframes(
                 "duration_sec": round(dur, 3),
                 "keyframes": kfs,
             }
-            _atomic_write_bytes(kf_path, json.dumps(result).encode("utf-8"), root)
+            if _staged_source_still_current(vault_dir, owner_id, clean_id, asset_id, db_path):
+                _atomic_write_bytes(kf_path, json.dumps(result).encode("utf-8"), root)
             return result

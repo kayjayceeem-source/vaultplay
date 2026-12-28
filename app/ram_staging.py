@@ -126,6 +126,13 @@ def ensure_private_dir(path: Path) -> Path:
     path.mkdir(parents=True, exist_ok=True, mode=0o700)
     if path.is_symlink() or not path.is_dir():
         raise OSError("RAM staging path is not a private directory")
+    if os.name == "posix":
+        try:
+            owner = path.stat().st_uid
+        except OSError as exc:
+            raise OSError("RAM staging path could not be inspected") from exc
+        if owner != os.geteuid():
+            raise OSError("RAM staging path is owned by another user")
     try:
         os.chmod(path, 0o700)
     except OSError:

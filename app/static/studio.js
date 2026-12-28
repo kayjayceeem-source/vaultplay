@@ -99,13 +99,22 @@
     };
   }
 
-  function resolveClipPlayUrl(clip) {
+  function clipPlaySourceUrl(clip) {
     if (!clip || !clip.stream_url) return "";
-    if (window.VP_MEDIA_CACHE && typeof window.VP_MEDIA_CACHE.getUrl === "function") {
-      var cached = window.VP_MEDIA_CACHE.getUrl(clip.media_id, clip.stream_url);
-      if (cached) return cached;
+    if (window.VP_MEDIA_CACHE && typeof window.VP_MEDIA_CACHE.canonicalProxyUrl === "function") {
+      return window.VP_MEDIA_CACHE.canonicalProxyUrl(clip.stream_url, clip.thumb_rev);
     }
     return clip.stream_url;
+  }
+
+  function resolveClipPlayUrl(clip) {
+    if (!clip || !clip.stream_url) return "";
+    var playUrl = clipPlaySourceUrl(clip);
+    if (window.VP_MEDIA_CACHE && typeof window.VP_MEDIA_CACHE.getUrl === "function") {
+      var cached = window.VP_MEDIA_CACHE.getUrl(clip.media_id, playUrl, clip.thumb_rev);
+      if (cached) return cached;
+    }
+    return playUrl;
   }
 
   function isVideoTimeBuffered(v, sec) {
@@ -188,6 +197,23 @@
   // Compute flush magnetic timeline layout for all video clips (memoized for 60fps playback/scrubbing)
   var _cachedLayoutKey = "";
   var _cachedLayoutVal = null;
+  var _cachedLayoutProject = null;
+  var _layoutGen = 0;
+  function invalidateTimelineLayout() {
+    _layoutGen++;
+    _cachedLayoutKey = "";
+    _cachedLayoutVal = null;
+    _cachedLayoutProject = null;
+  }
+  function cutRangesKey(ranges) {
+    if (!ranges || !ranges.length) return "";
+    var parts = new Array(ranges.length);
+    for (var r = 0; r < ranges.length; r++) {
+      var cr = ranges[r] || {};
+      parts[r] = String(cr.start_sec != null ? cr.start_sec : cr.start) + "-" + String(cr.end_sec != null ? cr.end_sec : cr.end);
+    }
+    return parts.join(",");
+  }
   function computeTimelineLayout() {
     var clips = project.clips || [];
     var keyParts = new Array(clips.length);
@@ -195,12 +221,17 @@
       var ck = clips[k];
       keyParts[k] = [
         ck.uid, ck.in_sec, ck.out_sec, ck.duration_sec, ck.speed,
-        ck.transition, ck.transition_duration,
-        ck.cut_ranges ? ck.cut_ranges.length : 0,
+        ck.transition, ck.transition_duration, ck.photo_duration,
+        cutRangesKey(ck.cut_ranges),
       ].join(":");
     }
-    var key = keyParts.join("|");
-    if (_cachedLayoutVal && _cachedLayoutKey === key) return _cachedLayoutVal;
+    var key = _layoutGen + "#" + keyParts.join("|");
+    if (_cachedLayoutVal && _cachedLayoutProject === project && _cachedLayoutKey === key) {
+      for (var b = 0; b < _cachedLayoutVal.items.length && b < clips.length; b++) {
+        _cachedLayoutVal.items[b].clip = clips[b];
+      }
+      return _cachedLayoutVal;
+    }
     var items = [];
     var cursor = 0;
     for (var i = 0; i < clips.length; i++) {
@@ -219,6 +250,7 @@
       cursor = end;
     }
     _cachedLayoutKey = key;
+    _cachedLayoutProject = project;
     _cachedLayoutVal = { items: items, total: cursor };
     return _cachedLayoutVal;
   }
@@ -407,7 +439,7 @@
         try { actEl.currentTime = hit.srcSec; } catch (_e) {}
         if (opts.play && isPlaying) actEl.play().catch(function () {});
         if (window.VP_MEDIA_CACHE && clip.stream_url) {
-          window.VP_MEDIA_CACHE.warm(clip.media_id, clip.stream_url);
+          window.VP_MEDIA_CACHE.warm(clip.media_id, clipPlaySourceUrl(clip), clip.thumb_rev);
         }
       });
       preloadStandbyForIndex(hit.idx);
@@ -1298,6 +1330,7 @@
     if (!undoStack.length) return;
     redoStack.push(cloneProject(project));
     project = undoStack.pop();
+    invalidateTimelineLayout();
     ensureValidSelection();
     persistDraft();
     render();
@@ -1308,6 +1341,7 @@
     if (!redoStack.length) return;
     undoStack.push(cloneProject(project));
     project = redoStack.pop();
+    invalidateTimelineLayout();
     ensureValidSelection();
     persistDraft();
     render();
@@ -1386,6 +1420,7 @@
       subtitle: { text: "", position: "bottom", size: "medium" },
       thumb_url: it.thumb_url || ("/api/media/" + encodeURIComponent(it.id) + "/thumb"),
       stream_url: it.stream_url || ("/api/media/" + encodeURIComponent(it.id) + "/stream"),
+      thumb_rev: it.thumb_rev || "",
       width: it.width || 0,
       height: it.height || 0,
     };
@@ -3682,7 +3717,7 @@
             h3.textContent = mode === "download" ? "내보내기 완료!" : "보관함에 저장되었습니다!";
             if (st.result_media) {
               statusTxt.textContent = st.result_media.title + " · " + fmtTime(st.result_media.duration_sec) + " · " + st.result_media.width + "×" + st.result_media.height;
-              if (hooks && typeof hooks.onMediaCreated === "function") hooks.onMediaCreated();
+              if (hooks && typeof hooks.onMediaCreated === "function") hooks.onMediaCreated(st);
             } else {
               statusTxt.textContent = "완성된 MP4 파일을 바로 내려받을 수 있습니다.";
             }
@@ -4539,6 +4574,7 @@
         activeScrubRect = null;
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onUp);
         if (scrubRafId) { cancelAnimationFrame(scrubRafId); scrubRafId = 0; }
         if (scrubPendingTime !== null) {
           var finalT = scrubPendingTime;
@@ -4549,6 +4585,7 @@
       }
       window.addEventListener("pointermove", onMove);
       window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onUp);
     });
     canvas.appendChild(ruler);
 

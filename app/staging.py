@@ -51,7 +51,95 @@ def staging_ram_cap_bytes() -> int:
     shared = shared_ram_budget_bytes()
     if shared <= 0:
         return 0
+    # Use /dev/shm generously (about half of the tmpfs) when it exists, but never
+    # let staging claim more than half of physical RAM on a small machine.
+    shm_total = _shm_total_bytes()
+    if shm_total > 0:
+        generous = shm_total // 2
+        phys = _physical_ram_bytes()
+        if phys > 0:
+            generous = min(generous, phys // 2)
+        return max(256 * MIB, generous)
     return min(SHARED_STAGING_MAX_BYTES, max(256 * MIB, shared // 4))
+
+
+def _shm_total_bytes() -> int:
+    if os.name != "posix":
+        return 0
+    try:
+        st = os.statvfs("/dev/shm")
+    except OSError:
+        return 0
+    return int(st.f_frsize) * int(st.f_blocks)
+
+
+def _physical_ram_bytes() -> int:
+    try:
+        pages = os.sysconf("SC_PHYS_PAGES")
+        page = os.sysconf("SC_PAGE_SIZE")
+    except (ValueError, OSError, AttributeError):
+        return 0
+    if pages <= 0 or page <= 0:
+        return 0
+    return int(pages) * int(page)
+
+
+def encrypted_plain_bytes(enc_path: Path) -> int:
+    """Best-effort plaintext size of an encrypted asset, falling back to file size."""
+    try:
+        hdr = read_header(enc_path)
+        if hdr.plain_size > 0:
+            return int(hdr.plain_size)
+    except Exception:
+        pass
+    try:
+        return max(0, int(enc_path.stat().st_size))
+    except OSError:
+        return 0
+
+
+_work_lock = threading.RLock()
+_work_ram_bytes = 0
+
+
+def reserved_work_ram_bytes() -> int:
+    with _work_lock:
+        return _work_ram_bytes
+
+
+def prepare_staging_workdir(
+    tmp_fallback: Path | None,
+    need_bytes: int,
+    prefix: str,
+) -> tuple[Path, tuple[bool, int]]:
+    """Create a private work directory and reserve its estimated RAM against the shared budget."""
+    need = max(0, int(need_bytes))
+    # Read stager usage before taking the work lock. The stager holds its own
+    # lock while choosing a staging base, and that choice reads reserved work
+    # bytes, so taking the locks in the opposite order can deadlock.
+    stager_ram = int(get_media_stager().stats().get("ram_bytes", 0))
+    with _work_lock:
+        global _work_ram_bytes
+        parent, in_ram = choose_staging_base(tmp_fallback, need, current_ram_bytes=stager_ram)
+        if in_ram:
+            _work_ram_bytes += need
+    work = Path(tempfile.mkdtemp(prefix=prefix, dir=str(parent)))
+    try:
+        os.chmod(work, 0o700)
+    except OSError:
+        pass
+    return work, (in_ram, need if in_ram else 0)
+
+
+def release_staging_workdir(token: tuple[bool, int] | None) -> None:
+    if not token:
+        return
+    in_ram, reserved = token
+    if not in_ram or reserved <= 0:
+        return
+    global _work_ram_bytes
+    with _work_lock:
+        _work_ram_bytes = max(0, _work_ram_bytes - int(reserved))
 
 
 def choose_staging_base(
@@ -63,10 +151,12 @@ def choose_staging_base(
     """Choose a private staging parent directory: (/dev/shm/... , True) or (disk, False)."""
     need = max(0, int(need_bytes))
     cap = staging_ram_cap_bytes()
+    accounted = max(0, int(current_ram_bytes)) + reserved_work_ram_bytes()
+    single_max = max(SHARED_STAGING_SINGLE_MAX_BYTES, cap)
     if (
         cap > 0
-        and need <= SHARED_STAGING_SINGLE_MAX_BYTES
-        and (current_ram_bytes + need) <= cap
+        and need <= single_max
+        and (accounted + need) <= cap
         and ram_headroom_ok(need)
     ):
         try:

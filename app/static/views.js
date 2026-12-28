@@ -403,6 +403,15 @@
       badges.appendChild(durPill);
       wrap.appendChild(badges);
 
+      // v1.4.0: first-sight highlight for a clip just saved from Quick Edit or Studio.
+      if (!isTrash && window.VP_FRESH_SAVED && window.VP_FRESH_SAVED.has(item.id)) {
+        card.classList.add("is-fresh-saved");
+        var freshPill = document.createElement("span");
+        freshPill.className = "card-fresh-saved-pill";
+        freshPill.textContent = "방금 저장됨";
+        wrap.appendChild(freshPill);
+      }
+
       wrap.addEventListener("click", function (ev) {
         var curIdx = Number(card.getAttribute("data-index"));
         var safeIdx = isFinite(curIdx) ? curIdx : idx;

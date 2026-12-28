@@ -29,7 +29,7 @@ from .media_timeline_cache import (
     get_or_build_waveform,
     has_complete_timeline_cache,
 )
-from .staging import choose_staging_base, get_media_stager
+from .staging import choose_staging_base, encrypted_plain_bytes, get_media_stager, prepare_staging_workdir, release_staging_workdir
 
 logger = logging.getLogger("vaultplay.proxy")
 
@@ -257,6 +257,7 @@ def _build_timeline_derivatives_from_staged(
                 duration_sec=duration_sec,
                 tmp_base=settings.tmp_dir,
                 staged_src=staged_proxy if (staged_proxy is not None and staged_proxy.is_file()) else staged_orig,
+                db_path=settings.db_path,
             )
         except Exception as exc:
             logger.debug("Proactive filmstrip skipped for %s: %s", media_id, type(exc).__name__)
@@ -271,6 +272,7 @@ def _build_timeline_derivatives_from_staged(
                 duration_sec=duration_sec,
                 tmp_base=settings.tmp_dir,
                 staged_src=staged_orig,
+                db_path=settings.db_path,
             )
         except Exception as exc:
             logger.debug("Proactive waveform skipped for %s: %s", media_id, type(exc).__name__)
@@ -285,6 +287,7 @@ def _build_timeline_derivatives_from_staged(
                 duration_sec=duration_sec,
                 tmp_base=settings.tmp_dir,
                 staged_src=staged_orig,
+                db_path=settings.db_path,
             )
         except Exception as exc:
             logger.debug("Proactive keyframes skipped for %s: %s", media_id, type(exc).__name__)
@@ -300,6 +303,7 @@ def _build_timeline_derivatives_from_staged(
                 duration_sec=duration_sec,
                 tmp_base=settings.tmp_dir,
                 staged_src=staged_orig,
+                db_path=settings.db_path,
             )
         except Exception as exc:
             logger.debug("Proactive audio waveform skipped for %s: %s", media_id, type(exc).__name__)
@@ -368,12 +372,12 @@ def generate_proxy_for_media(
         src_ext = ".bin"
 
     # Single-pass RAM staging: decrypt ONCE, build proxy (if needed) + timeline derivatives, then delete immediately.
-    out_parent, _ = choose_staging_base(settings.tmp_dir, 64 * 1024 * 1024)
-    tmpdir = Path(tempfile.mkdtemp(prefix="vp-proxy-", dir=str(out_parent)))
-    try:
-        os.chmod(tmpdir, 0o700)
-    except OSError:
-        pass
+    plain_need = int(row["plain_size"] or 0)
+    if plain_need <= 0:
+        plain_need = encrypted_plain_bytes(enc_src)
+    # Source plaintext plus proxy output.
+    proxy_need = max(plain_need * 2, 8 * 1024 * 1024)
+    tmpdir, _proxy_token = prepare_staging_workdir(settings.tmp_dir, proxy_need, "vp-proxy-")
     proxy_aid = f"prx_{uuid.uuid4().hex}"
     dst = asset_path(settings.vault_dir, proxy_aid)
     try:
@@ -468,6 +472,7 @@ def generate_proxy_for_media(
         return "failed"
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
+        release_staging_workdir(_proxy_token)
 
 
 def _store_proxy(settings: Settings, media_id: str, video_aid: str, relpath: str, size: int | None) -> bool:

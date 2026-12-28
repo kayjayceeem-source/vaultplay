@@ -522,6 +522,7 @@
         summary: raw.summary || "",
         error: raw.error || "",
         mediaId: raw.result_media_id || raw.source_media_id || null,
+        sourceMediaId: raw.source_media_id || null,
         createdAt: raw.created_at || "",
         updatedAt: raw.updated_at || "",
         durationMs: raw.duration_ms !== undefined ? raw.duration_ms : null,

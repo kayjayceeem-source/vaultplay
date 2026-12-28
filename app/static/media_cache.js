@@ -48,11 +48,36 @@
     }
   }
 
-  function getUrl(mediaId, expectedSourceUrl) {
+  function canonicalProxyUrl(streamUrl, rev) {
+    var raw = String(streamUrl || "");
+    if (!raw) return "";
+    var base = raw.split("?")[0];
+    var url = base + "?quality=proxy";
+    if (rev !== undefined && rev !== null && String(rev) !== "") {
+      url += "&v=" + encodeURIComponent(String(rev));
+    }
+    return url;
+  }
+
+  function revisionOf(url, rev) {
+    if (rev !== undefined && rev !== null && String(rev) !== "") return String(rev);
+    var m = String(url || "").match(/[?&]v=([^&]*)/);
+    return m ? decodeURIComponent(m[1]) : "";
+  }
+
+  function getUrl(mediaId, expectedSourceUrl, rev) {
     var key = String(mediaId || "");
     if (!key) return null;
     var rec = entries.get(key);
     if (!rec) {
+      misses++;
+      return null;
+    }
+    var wantRev = revisionOf(expectedSourceUrl, rev);
+    var haveRev = rec.rev || revisionOf(rec.sourceUrl, "");
+    if (wantRev && haveRev && wantRev !== haveRev) {
+      // Overwrite changed the asset revision: never return the pre-edit blob.
+      evict(key);
       misses++;
       return null;
     }
@@ -151,17 +176,22 @@
     return pump();
   }
 
-  function warm(mediaId, sourceUrl) {
+  function warm(mediaId, sourceUrl, rev) {
     var key = String(mediaId || "");
     var url = String(sourceUrl || "");
     if (!key || !url) return Promise.resolve(null);
+    var wantRev = revisionOf(url, rev);
 
     var existing = entries.get(key);
-    if (existing && existing.sourceUrl === url) {
+    if (existing && existing.sourceUrl === url && (!wantRev || !existing.rev || existing.rev === wantRev)) {
       return Promise.resolve(existing.objectUrl);
     }
     var inflight = pending.get(key);
-    if (inflight) return inflight.promise;
+    if (inflight && inflight.sourceUrl === url) return inflight.promise;
+    if (inflight) {
+      try { inflight.controller.abort(); } catch (_e) {}
+      pending.delete(key);
+    }
 
     var myGen = sessionGen;
     var controller = typeof AbortController === "function" ? new AbortController() : { abort: function () {}, signal: undefined };
@@ -198,7 +228,7 @@
         return null;
       }
       var objectUrl = URL.createObjectURL(blob);
-      entries.set(key, { objectUrl: objectUrl, size: blob.size, sourceUrl: url });
+      entries.set(key, { objectUrl: objectUrl, size: blob.size, sourceUrl: url, rev: wantRev });
       totalBytes += blob.size;
       return objectUrl;
     }).catch(function () {
@@ -206,7 +236,7 @@
       return null;
     });
 
-    pending.set(key, { controller: controller, promise: p });
+    pending.set(key, { controller: controller, promise: p, sourceUrl: url });
     return p;
   }
 
@@ -224,6 +254,7 @@
   }
 
   window.VP_MEDIA_CACHE = {
+    canonicalProxyUrl: canonicalProxyUrl,
     getUrl: getUrl,
     has: has,
     warm: warm,

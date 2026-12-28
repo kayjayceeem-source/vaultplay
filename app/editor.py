@@ -38,7 +38,7 @@ from .crypto import decrypt_range, encrypt_file, read_header
 from .db import db_conn
 from .quotas import serialized_quota_write
 from .proxy import notify_proxy_workers, proxy_asset_id
-from .staging import choose_staging_base, get_media_stager
+from .staging import choose_staging_base, encrypted_plain_bytes, get_media_stager, prepare_staging_workdir, release_staging_workdir
 from .ingest import (
     asset_path,
     av1_input_decoder_args,
@@ -53,6 +53,27 @@ logger = logging.getLogger("vaultplay.editor")
 # L1: at most 2 concurrent frame / contact-sheet / poster extractions process-wide,
 # so repeated clicks cannot pile up full-video plaintext decodes.
 FRAME_EXTRACT_SLOTS = threading.BoundedSemaphore(auto_worker_defaults()["frame_extract_slots"])
+
+
+
+def _client_safe_edit_error(exc: BaseException) -> str:
+    """Return a client-facing edit error that never includes filesystem paths or ffmpeg stderr."""
+    text = str(exc or "").strip()
+    safe_prefixes = (
+        "원본 영상을 찾을 수 없습니다.",
+        "사용자가 취소함",
+        "편집 결과 영상 길이가 0초입니다.",
+    )
+    if text in safe_prefixes:
+        return text
+    if "시간 초과" in text and "/" not in text and "\\" not in text and "/dev/shm" not in text:
+        return "편집 시간 초과"
+    lowered = text.lower()
+    if "/dev/shm" in text or "/tmp" in text or "ffmpeg" in lowered or "/" in text or "\\" in text:
+        return "편집에 실패했습니다."
+    if len(text) > 180:
+        return "편집에 실패했습니다."
+    return text or "편집에 실패했습니다."
 
 
 class EditQueueFull(Exception):
@@ -502,13 +523,10 @@ def extract_and_replace_poster(
     new_thumb_aid = f"thb_{uuid.uuid4().hex}"
     new_thumb_dst = asset_path(settings.vault_dir, new_thumb_aid)
 
-    stage_parent, _ = choose_staging_base(settings.tmp_dir, 8 * 1024 * 1024)
-    tmpdir = tempfile.mkdtemp(prefix="vp-poster-", dir=str(stage_parent))
+    poster_need = max(encrypted_plain_bytes(enc_video) + 8 * 1024 * 1024, 8 * 1024 * 1024)
+    tmpdir_path, _poster_token = prepare_staging_workdir(settings.tmp_dir, poster_need, "vp-poster-")
+    tmpdir = str(tmpdir_path)
     try:
-        try:
-            os.chmod(tmpdir, 0o700)
-        except OSError:
-            pass
         tmp_root = Path(tmpdir)
         thumb_jpg = tmp_root / "poster.jpg"
         with get_media_stager().stage_asset(
@@ -533,6 +551,7 @@ def extract_and_replace_poster(
         raise
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
+        release_staging_workdir(_poster_token)
 
     with db_conn(settings.db_path) as con:
         cur = con.execute(
@@ -971,13 +990,25 @@ class EditWorker:
         source_media_id: str,
         params: EditParams,
     ) -> None:
-        # v1.4.0: prefer RAM staging for Quick Edit when headroom allows, falling back cleanly to tmp_dir.
-        _edit_parent, _ = choose_staging_base(self.settings.tmp_dir, 64 * 1024 * 1024)
-        tmpdir = tempfile.mkdtemp(prefix="vp-edit-", dir=str(_edit_parent))
+        # Size the work directory from the encrypted source instead of a fixed 64 MiB guess.
+        # Input + output + preview can be several times the source, so reserve 3x plaintext.
+        source_need = 64 * 1024 * 1024
         try:
-            os.chmod(tmpdir, 0o700)
-        except OSError:
-            pass
+            with db_conn(self.settings.db_path) as con:
+                size_row = con.execute(
+                    "SELECT video_asset_id, plain_size FROM media_items WHERE id = ? AND owner_id = ?",
+                    (source_media_id, owner_id),
+                ).fetchone()
+            if size_row is not None:
+                plain = int(size_row["plain_size"] or 0)
+                if plain <= 0:
+                    from .media_store import asset_path as _asset_path
+                    plain = encrypted_plain_bytes(_asset_path(self.settings.vault_dir, str(size_row["video_asset_id"])))
+                source_need = max(plain * 3, 8 * 1024 * 1024)
+        except Exception:
+            source_need = 64 * 1024 * 1024
+        tmpdir_path, _edit_token = prepare_staging_workdir(self.settings.tmp_dir, source_need, "vp-edit-")
+        tmpdir = str(tmpdir_path)
         written_assets: list[Path] = []
         try:
             if self._is_canceled(job_id):
@@ -1424,9 +1455,10 @@ class EditWorker:
                 self._update_job(job_id, owner_id, status="canceled", error="사용자가 취소함")
             else:
                 logger.warning("Edit job %s failed: %s", job_id, exc)
-                self._update_job(job_id, owner_id, status="failed", error=str(exc))
+                self._update_job(job_id, owner_id, status="failed", error=_client_safe_edit_error(exc))
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
+            release_staging_workdir(_edit_token)
             with self._lock:
                 self._futures.pop(job_id, None)
                 self._canceled.discard(job_id)

@@ -345,6 +345,7 @@ function extractFn(src, name) {
 const fnNames = [
   "clearSlotListeners",
   "setSlotListeners",
+  "clipPlaySourceUrl",
   "resolveClipPlayUrl",
   "isVideoTimeBuffered",
   "preloadStandbyForIndex",
@@ -541,3 +542,286 @@ const cache = sandbox.window.VP_MEDIA_CACHE;
     proc = subprocess.run(["node", "-e", script], cwd=str(ROOT), capture_output=True, text=True, check=False)
     assert proc.returncode == 0, proc.stderr + proc.stdout
     assert "MEDIA_CACHE_CHECKS_OK" in proc.stdout
+
+
+def test_fresh_saved_highlight_pill_and_clear(tmp_path: Path) -> None:
+    """Freshly saved cards show a pill highlight once, then clear on open or logout."""
+    import socket
+    import threading
+
+    import uvicorn
+    from playwright.sync_api import sync_playwright
+
+    from app.crypto import generate_master_key
+
+    settings = Settings(
+        db_path=tmp_path / "vaultplay.db",
+        inbox_dir=tmp_path / "inbox",
+        vault_dir=tmp_path / "vault",
+        poll_interval_sec=60.0,
+        stable_checks=2,
+        cookie_secure=False,
+        enable_worker=False,
+    )
+    init_db(settings.db_path)
+    create_user(settings.db_path, "kayjaycee", "VaultPass123!", is_admin=True)
+    app = create_app(settings=settings, master_key=generate_master_key())
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = int(sock.getsockname()[1])
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{port}"
+    try:
+        for _ in range(80):
+            try:
+                with socket.create_connection(("127.0.0.1", port), timeout=0.2):
+                    break
+            except OSError:
+                time.sleep(0.1)
+
+        video = _make_video(tmp_path / "fresh.mp4", duration=2.0, fps=24, gop=24)
+        with sync_playwright() as p:
+            chrome = Path("/usr/bin/google-chrome")
+            browser = p.chromium.launch(
+                headless=True,
+                executable_path=str(chrome) if chrome.exists() else None,
+            )
+            page = browser.new_page(viewport={"width": 1440, "height": 900})
+            page.goto(base, wait_until="domcontentloaded")
+            page.fill("#loginUsername", "kayjaycee")
+            page.fill("#loginPassword", "VaultPass123!")
+            page.click("#loginForm button[type='submit']")
+            page.wait_for_selector("#appShell:not([hidden])", timeout=15000)
+
+            page.set_input_files("#uploadFileInput", str(video))
+            page.wait_for_selector("#mediaGrid .media-card", timeout=20000)
+            media_id = page.locator("#mediaGrid .media-card").first.get_attribute("data-media-id")
+            assert media_id
+
+            nav_before = page.locator(".sidebar .nav-item, aside .nav-item").count()
+            page.evaluate("(id) => window.VP_FRESH_SAVED.mark(id)", media_id)
+            page.click('.nav-item[data-view="edited"]')
+            page.click('.nav-item[data-view="library"]')
+            page.wait_for_selector("#mediaGrid .media-card", timeout=15000)
+            # If the cached grid did not rebuild, rebuild by reloading is forbidden.
+            # Force a library refresh through the public view switch; if still missing, re-render via filter.
+            highlighted = page.locator(f'#mediaGrid .media-card[data-media-id="{media_id}"].is-fresh-saved')
+            if highlighted.count() == 0:
+                page.reload(wait_until="domcontentloaded")
+                raise AssertionError("reload would clear session highlight; grid did not re-render")
+            assert highlighted.count() == 1
+            pill = highlighted.locator(".card-fresh-saved-pill")
+            assert pill.count() == 1
+            assert pill.inner_text().strip() == "방금 저장됨"
+            radius = pill.evaluate("el => getComputedStyle(el).borderRadius")
+            assert radius.endswith("px") and float(radius.replace("px", "")) >= 10
+
+            shot = Path("/workspace/kp140-screenshots/04-fresh-saved-highlight.png")
+            shot.parent.mkdir(parents=True, exist_ok=True)
+            page.screenshot(path=str(shot))
+
+            highlighted.click()
+            page.wait_for_selector("#quickLookOverlay:not([hidden])", timeout=10000)
+            assert page.locator(".media-card.is-fresh-saved").count() == 0
+            assert page.locator(".card-fresh-saved-pill").count() == 0
+            assert page.evaluate("(id) => window.VP_FRESH_SAVED.has(id)", media_id) is False
+
+            page.keyboard.press("Escape")
+            page.evaluate("(id) => window.VP_FRESH_SAVED.mark(id)", media_id)
+            page.evaluate("() => window.VP_FRESH_SAVED.clear()")
+            assert page.evaluate("() => document.querySelectorAll('.card-fresh-saved-pill').length") == 0
+
+            nav_after = page.locator(".sidebar .nav-item, aside .nav-item").count()
+            assert nav_after == nav_before
+            sidebar_html = Path("/workspace/vaultplay/app/static/index.html").read_text(encoding="utf-8")
+            assert "방금 저장됨" not in sidebar_html
+            browser.close()
+    finally:
+        server.should_exit = True
+        thread.join(timeout=5)
+
+
+def test_m1_i1_media_cache_revision_and_shared_proxy_url() -> None:
+    script = r'''
+const fs = require('fs');
+const vm = require('vm');
+const src = fs.readFileSync('app/static/media_cache.js', 'utf8');
+const blobs = [];
+const context = {
+  window: {},
+  URL: {
+    createObjectURL(blob) { const u = 'blob:test-' + blobs.length; blobs.push(blob); return u; },
+    revokeObjectURL() {},
+  },
+  Blob,
+  AbortController,
+  fetch: async (url) => ({
+    ok: true,
+    headers: { get: (k) => k === 'Content-Type' ? 'video/mp4' : '4' },
+    blob: async () => new Blob([String(url)]),
+  }),
+  console,
+};
+vm.createContext(context);
+vm.runInContext(src, context);
+const cache = context.window.VP_MEDIA_CACHE;
+(async () => {
+  const proxyA = cache.canonicalProxyUrl('/api/media/m1/stream', 'rev-a');
+  const proxySame = cache.canonicalProxyUrl('/api/media/m1/stream?quality=original', 'rev-a');
+  if (proxyA !== proxySame) throw new Error('canonical proxy url diverged');
+  if (!proxyA.includes('quality=proxy') || !proxyA.includes('v=rev-a')) throw new Error('canonical missing quality or rev');
+  await cache.warm('m1', proxyA, 'rev-a');
+  const hit = cache.getUrl('m1', proxyA, 'rev-a');
+  if (!hit) throw new Error('expected cached proxy blob');
+  const stale = cache.getUrl('m1', cache.canonicalProxyUrl('/api/media/m1/stream', 'rev-b'), 'rev-b');
+  if (stale) throw new Error('stale pre-overwrite blob was returned');
+  await cache.warm('m1', cache.canonicalProxyUrl('/api/media/m1/stream', 'rev-b'), 'rev-b');
+  const current = cache.getUrl('m1', cache.canonicalProxyUrl('/api/media/m1/stream', 'rev-b'), 'rev-b');
+  if (!current) throw new Error('new revision missing');
+  const old = cache.getUrl('m1', proxyA, 'rev-a');
+  if (old) throw new Error('old revision still served after rewarm');
+  cache.evict('m1');
+  if (cache.getUrl('m1', cache.canonicalProxyUrl('/api/media/m1/stream', 'rev-b'), 'rev-b')) throw new Error('evict did not drop blob');
+  console.log('ok');
+})().catch((e) => { console.error(e); process.exit(1); });
+'''
+    proc = subprocess.run(['node', '-e', script], cwd=ROOT, capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0, proc.stderr or proc.stdout
+    app_js = (ROOT / 'app/static/app.js').read_text(encoding='utf-8')
+    assert 'VP_MEDIA_CACHE.evict' in app_js
+    studio = (ROOT / 'app/static/studio.js').read_text(encoding='utf-8')
+    quick = (ROOT / 'app/static/quicklook.js').read_text(encoding='utf-8')
+    assert 'canonicalProxyUrl' in studio
+    assert 'canonicalProxyUrl' in quick
+
+
+def test_m2_stale_timeline_commit_discarded_after_overwrite(vp_env, tmp_path: Path, monkeypatch) -> None:
+    from app import media_timeline_cache as mtc
+
+    client = vp_env['client']
+    csrf = login_client(client)
+    settings = vp_env['settings']
+    key = vp_env['master_key']
+    src = _make_video(tmp_path / 'stale.mp4', duration=2.0, fps=24, gop=24)
+    media = _upload_video(client, csrf, src, title='stale-cache')
+    mid = media['id']
+    with db_conn(settings.db_path) as con:
+        row = con.execute(
+            'SELECT owner_id, video_asset_id, duration_sec FROM media_items WHERE id = ?',
+            (mid,),
+        ).fetchone()
+    owner_id = int(row['owner_id'])
+    asset_id = str(row['video_asset_id'])
+    enc = asset_path(settings.vault_dir, asset_id)
+    real_current = mtc._staged_source_still_current
+
+    def flip_then_check(vault_dir, owner, media_id, expected, db_path=None):
+        with db_conn(settings.db_path) as con:
+            con.execute(
+                'UPDATE media_items SET video_asset_id = ? WHERE id = ?',
+                ('vid_replaced_after_stage', media_id),
+            )
+            con.commit()
+        return real_current(vault_dir, owner, media_id, expected, db_path)
+
+    monkeypatch.setattr(mtc, '_staged_source_still_current', flip_then_check)
+    data, _frames, _w, _h = get_or_build_filmstrip(
+        vault_dir=settings.vault_dir,
+        owner_id=owner_id,
+        media_id=mid,
+        enc_path=enc,
+        asset_id=asset_id,
+        master_key=key,
+        duration_sec=float(row['duration_sec'] or 2.0),
+        tmp_base=settings.tmp_dir,
+        db_path=settings.db_path,
+    )
+    assert data
+    written = list(timeline_cache_root(settings.vault_dir).rglob(FILMSTRIP_ENC_NAME))
+    assert written == [], written
+
+    with db_conn(settings.db_path) as con:
+        con.execute(
+            "UPDATE media_items SET video_asset_id = ?, deleted_at = datetime('now') WHERE id = ?",
+            (asset_id, mid),
+        )
+        con.commit()
+    assert real_current(settings.vault_dir, owner_id, mid, asset_id, settings.db_path) is False
+
+
+def test_m3_layout_memo_tracks_project_and_cut_values() -> None:
+    studio = (ROOT / 'app/static/studio.js').read_text(encoding='utf-8')
+    assert '_cachedLayoutProject === project' in studio
+    assert 'cutRangesKey(ck.cut_ranges)' in studio
+    assert 'ck.photo_duration' in studio
+    undo = studio.split('function doUndo()', 1)[1].split('function doRedo()', 1)[0]
+    redo = studio.split('function doRedo()', 1)[1].split('function ', 1)[0]
+    assert 'invalidateTimelineLayout();' in undo
+    assert 'invalidateTimelineLayout();' in redo
+
+
+def test_l1_staging_budget_uses_actual_size_and_accounts_workdirs(tmp_path: Path, monkeypatch) -> None:
+    import shutil
+    from app import staging
+
+    staging._work_ram_bytes = 0
+    monkeypatch.setattr(staging, 'staging_ram_cap_bytes', lambda: 10 * 1024 * 1024)
+    monkeypatch.setattr(staging, 'ram_headroom_ok', lambda need=0: True)
+    disk = tmp_path / 'disk-tmp'
+    disk.mkdir()
+    small, token_small = staging.prepare_staging_workdir(disk, 1024 * 1024, 'kp-small-')
+    try:
+        huge, token_huge = staging.prepare_staging_workdir(disk, 64 * 1024 * 1024, 'kp-huge-')
+        try:
+            assert 'keepplay-ram-' not in str(huge)
+            assert str(huge.resolve()).startswith(str(disk.resolve()))
+        finally:
+            staging.release_staging_workdir(token_huge)
+            shutil.rmtree(huge, ignore_errors=True)
+    finally:
+        staging.release_staging_workdir(token_small)
+        shutil.rmtree(small, ignore_errors=True)
+    assert staging.reserved_work_ram_bytes() == 0
+    editor = (ROOT / 'app/editor.py').read_text(encoding='utf-8')
+    proxy = (ROOT / 'app/proxy.py').read_text(encoding='utf-8')
+    assert 'source_need' in editor
+    assert 'proxy_need' in proxy
+
+
+def test_l2_pointercancel_cleans_scrub_and_trim() -> None:
+    studio = (ROOT / 'app/static/studio.js').read_text(encoding='utf-8')
+    quick = (ROOT / 'app/static/quicklook.js').read_text(encoding='utf-8')
+    assert 'window.addEventListener("pointercancel", onUp);' in studio
+    assert 'window.removeEventListener("pointercancel", onUp);' in studio
+    assert 'window.addEventListener("pointercancel", onUp);' in quick
+    assert 'window.removeEventListener("pointercancel", onUp);' in quick
+
+
+def test_i2_private_dir_rejects_foreign_owner(tmp_path: Path, monkeypatch) -> None:
+    from app.ram_staging import ensure_private_dir
+
+    target = tmp_path / 'stage'
+    ensure_private_dir(target)
+    if os.name != 'posix':
+        return
+    monkeypatch.setattr(os, 'geteuid', lambda: os.stat(target).st_uid + 1)
+    raised = False
+    try:
+        ensure_private_dir(target)
+    except OSError:
+        raised = True
+    assert raised
+
+
+def test_i3_client_edit_error_hides_internal_paths() -> None:
+    from app.editor import _client_safe_edit_error
+
+    leaked = RuntimeError('ffmpeg 편집 실패: /dev/shm/keepplay-ram-1000/vp-edit-x/in.mp4: Invalid data')
+    msg = _client_safe_edit_error(leaked)
+    assert '/dev/shm' not in msg
+    assert 'ffmpeg' not in msg.lower()
+    assert msg == '편집에 실패했습니다.'
+    assert _client_safe_edit_error(RuntimeError('원본 영상을 찾을 수 없습니다.')) == '원본 영상을 찾을 수 없습니다.'

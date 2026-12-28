@@ -1659,6 +1659,7 @@ def get_media_filmstrip(
             tmp_base=settings.tmp_dir,
             proxy_enc_path=p_enc,
             proxy_asset_id=p_aid,
+                db_path=settings.db_path,
         )
     except Exception as exc:
         raise HTTPException(status_code=500, detail="필름스트립을 생성할 수 없습니다.") from exc
@@ -1697,6 +1698,7 @@ def get_media_waveform(
             duration_sec=float(row["duration_sec"] or 0.0),
             buckets=buckets,
             tmp_base=settings.tmp_dir,
+                db_path=settings.db_path,
         )
     except Exception as exc:
         raise HTTPException(status_code=500, detail="오디오 파형을 생성할 수 없습니다.") from exc
@@ -1723,6 +1725,7 @@ def get_media_keyframes(
             master_key=master_key,
             duration_sec=float(row["duration_sec"] or 0.0),
             tmp_base=settings.tmp_dir,
+                db_path=settings.db_path,
         )
     except Exception as exc:
         raise HTTPException(status_code=500, detail="키프레임 정보를 추출할 수 없습니다.") from exc

@@ -425,7 +425,51 @@
     return state.view === "library" || state.view === "edited" || Boolean(openedCollection());
   }
 
+  // v1.4.0: session-only set of media just saved from Quick Edit or Studio.
+  // Never written to storage, so a reload starts empty. Cleared on logout / 401.
+  var freshSavedMediaIds = new Set();
+
+  function markFreshSavedMedia(mediaId) {
+    var id = String(mediaId || "");
+    if (!id) return;
+    freshSavedMediaIds.add(id);
+  }
+
+  function dismissFreshSavedMedia(mediaId) {
+    var id = String(mediaId || "");
+    if (!id || !freshSavedMediaIds.has(id)) return;
+    freshSavedMediaIds.delete(id);
+    document.querySelectorAll('.media-card[data-media-id="' + CSS.escape(id) + '"]').forEach(function (card) {
+      card.classList.remove("is-fresh-saved");
+      card.querySelectorAll(".card-fresh-saved-pill").forEach(function (pill) { pill.remove(); });
+    });
+  }
+
+  function clearFreshSavedMedia() {
+    freshSavedMediaIds.clear();
+    document.querySelectorAll(".media-card.is-fresh-saved").forEach(function (card) {
+      card.classList.remove("is-fresh-saved");
+      card.querySelectorAll(".card-fresh-saved-pill").forEach(function (pill) { pill.remove(); });
+    });
+  }
+
+  function studioSavedMediaId(job) {
+    if (!job) return "";
+    var j = job.job || job;
+    if (j.result_media && j.result_media.id) return String(j.result_media.id);
+    if (j.output_media_id) return String(j.output_media_id);
+    return "";
+  }
+
+  window.VP_FRESH_SAVED = {
+    has: function (mediaId) { return freshSavedMediaIds.has(String(mediaId || "")); },
+    mark: markFreshSavedMedia,
+    dismiss: dismissFreshSavedMedia,
+    clear: clearFreshSavedMedia,
+  };
+
   function openMediaItem(item, opts) {
+    if (item && item.id) dismissFreshSavedMedia(item.id);
     if (opts && opts.enterEdit && window.VP_UI && window.VP_UI.exitFullscreenSafe) window.VP_UI.exitFullscreenSafe();
     var isPhoto = item && (item.media_kind === "photo" || String(item.mime_type || "").indexOf("image/") === 0);
     if (isPhoto && quickLook.openVaultPhoto) {
@@ -449,7 +493,14 @@
     onCountChange: function (cnt) {
       if (state.view === "jobs") viewCount.textContent = cnt + "건";
     },
-    onJobDone: function () {
+    onJobDone: function (item) {
+      if (item && item.mediaId) {
+        markFreshSavedMedia(item.mediaId);
+        if (window.VP_MEDIA_CACHE && window.VP_MEDIA_CACHE.evict) window.VP_MEDIA_CACHE.evict(item.mediaId);
+      }
+      if (item && item.sourceMediaId && window.VP_MEDIA_CACHE && window.VP_MEDIA_CACHE.evict) {
+        window.VP_MEDIA_CACHE.evict(item.sourceMediaId);
+      }
       showToast("편집 작업이 완료되었습니다");
       markMediaCacheDirty();
       if (state.view === "library" || state.view === "edited" || openedCollection()) {
@@ -1068,8 +1119,20 @@
       onToast: showToast,
       onBadgeChange: updateStudioNavBadge,
       onOpenLibrary: function () { switchView("library"); },
-      onMediaCreated: function () { markMediaCacheDirty(); refreshUserQuota(); },
-      onSaved: function () { markMediaCacheDirty(); refreshUserQuota(); },
+      onMediaCreated: function (job) {
+        var createdId = studioSavedMediaId(job);
+        markFreshSavedMedia(createdId);
+        if (createdId && window.VP_MEDIA_CACHE && window.VP_MEDIA_CACHE.evict) window.VP_MEDIA_CACHE.evict(createdId);
+        markMediaCacheDirty();
+        refreshUserQuota();
+      },
+      onSaved: function (job) {
+        var savedId = studioSavedMediaId(job);
+        markFreshSavedMedia(savedId);
+        if (savedId && window.VP_MEDIA_CACHE && window.VP_MEDIA_CACHE.evict) window.VP_MEDIA_CACHE.evict(savedId);
+        markMediaCacheDirty();
+        refreshUserQuota();
+      },
       onPreviewReady: openStudioPreview,
       onPickFromLibrary: startStudioPicker,
     };
@@ -1303,6 +1366,9 @@
     var gen = userSessionGen;
     var prevItems = state.items.slice();
     var ids = items.map(function (m) { return m.id; });
+    ids.forEach(function (id) {
+      if (window.VP_MEDIA_CACHE && window.VP_MEDIA_CACHE.evict) window.VP_MEDIA_CACHE.evict(id);
+    });
     var idSet = new Set(ids);
     state.items = state.items.filter(function (m) { return !idSet.has(m.id); });
     if (window.VP_VIEWS && window.VP_VIEWS.removeCardsFromGrid) {
@@ -1351,6 +1417,9 @@
   }
 
   function optimisticPermanentDelete(item) {
+    if (item && item.id && window.VP_MEDIA_CACHE && window.VP_MEDIA_CACHE.evict) {
+      window.VP_MEDIA_CACHE.evict(item.id);
+    }
     var prevTrash = state.trashItems.slice();
     state.trashItems = state.trashItems.filter(function (m) { return m.id !== item.id; });
     renderTrashGrid();
@@ -3020,6 +3089,7 @@
     clearStudioTransientUi(); // v1.3.1 review L2: picker banner + project popover live on document.body
     if (window.VP_VIEWS.clearHoverPreviews) window.VP_VIEWS.clearHoverPreviews();
     if (window.VP_MEDIA_CACHE && window.VP_MEDIA_CACHE.clear) window.VP_MEDIA_CACHE.clear();
+    clearFreshSavedMedia();
     quickLook.clearSession();
     jobsMgr.clearSession();
     if (downloader) downloader.clearSession();
