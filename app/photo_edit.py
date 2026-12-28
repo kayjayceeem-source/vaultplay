@@ -386,6 +386,8 @@ def _edit_photo_locked(
                     p.unlink(missing_ok=True)
                 except OSError:
                     pass
+            from .ai_search import notify_ai_media_changed  # lazy: ai_search imports ingest
+            notify_ai_media_changed(owner_id)
             return _serialize_media(row, tags, cols)
 
         # save_mode == "copy"
@@ -422,6 +424,8 @@ def _edit_photo_locked(
             ).fetchone()
             tags = _load_tags_map(con, [new_id]).get(new_id, [])
             cols = _load_collections_map(con, [new_id]).get(new_id, [])
+        from .ai_search import notify_ai_media_changed  # lazy: ai_search imports ingest
+        notify_ai_media_changed(owner_id)
         return _serialize_media(row, tags, cols)
     except Exception:
         for p in written:

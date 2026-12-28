@@ -22,6 +22,7 @@ import hashlib
 import os
 import threading
 import time
+import weakref
 from pathlib import Path
 from typing import Any
 
@@ -71,6 +72,28 @@ DEFAULT_AI_SETTINGS: dict[str, Any] = {
 
 # Global GPU inference semaphore (max 1 concurrent GPU inference across workers)
 _GPU_SEMAPHORE = threading.Semaphore(1)
+
+
+# Background drain tuning: small batches with a gentle pause keep live requests snappy.
+DRAIN_BATCH_SIZE = 10
+DRAIN_PAUSE_SEC = 1.5
+
+# Live AI engines, so ingest/edit code can wake the drain without importing app wiring.
+_AI_ENGINES: "weakref.WeakSet[AISearchEngine]" = weakref.WeakSet()
+_AI_ENGINES_LOCK = threading.Lock()
+
+
+def notify_ai_media_changed(owner_id: int | None) -> None:
+    """Wake the event-driven AI drain after a new upload, ingest, or edit (never raises)."""
+    if owner_id is None:
+        return
+    with _AI_ENGINES_LOCK:
+        engines = list(_AI_ENGINES)
+    for engine in engines:
+        try:
+            engine.notify_owner(int(owner_id))
+        except Exception:
+            pass
 
 
 def verify_model_artifact(path: Path, expected_sha256: str | None = None) -> bool:
@@ -201,6 +224,13 @@ class AISearchEngine:
         self._wake_event = threading.Event()
         self._thread: threading.Thread | None = None
         self._pending_owners: set[int] = set()
+        # Items tried during the current drain that stayed "missing" (no face found,
+        # undecryptable preview). Remembering them stops the drain from re-selecting
+        # the same unprocessable items forever. Cleared by a fresh external event.
+        self._attempted_ocr: dict[int, set[str]] = {}
+        self._attempted_faces: dict[int, set[str]] = {}
+        with _AI_ENGINES_LOCK:
+            _AI_ENGINES.add(self)
 
     def set_ocr_backend(self, backend: OcrBackend) -> None:
         with self._lock:
@@ -215,6 +245,9 @@ class AISearchEngine:
             self.master_key = key
         if key is None:
             self.lock()
+            return
+        # Unlock event: existing unscanned items are picked up without a manual scan.
+        self.notify_all_owners()
 
     def lock(self) -> None:
         """Vault lock hook: immediately stop worker, clear key, unload indices & models."""
@@ -272,10 +305,32 @@ class AISearchEngine:
             t.join(timeout=3.0)
         self._thread = None
 
-    def notify_owner(self, owner_id: int) -> None:
+    def notify_owner(self, owner_id: int, *, reset_attempts: bool = True) -> None:
+        """Queue owner_id for a background drain. External events retry earlier failures."""
+        oid = int(owner_id)
         with self._lock:
-            self._pending_owners.add(int(owner_id))
+            if reset_attempts:
+                self._attempted_ocr.pop(oid, None)
+                self._attempted_faces.pop(oid, None)
+            self._pending_owners.add(oid)
         self._wake_event.set()
+
+    def notify_all_owners(self) -> None:
+        """Queue every account (startup/unlock backfill of existing unscanned items)."""
+        if self.master_key is None:
+            return
+        try:
+            with db_conn(self.settings.db_path) as con:
+                rows = con.execute("SELECT id FROM users").fetchall()
+        except Exception:
+            return
+        for r in rows:
+            self.notify_owner(int(r["id"]))
+
+    def _requeue_for_next_batch(self, owner_ids: list[int]) -> None:
+        # Internal continuation must NOT reset attempts, or failed items would loop.
+        for oid in owner_ids:
+            self.notify_owner(oid, reset_attempts=False)
 
     def _run_loop(self) -> None:
         while not self._stop_event.is_set():
@@ -286,13 +341,23 @@ class AISearchEngine:
             with self._lock:
                 owners = list(self._pending_owners)
                 self._pending_owners.clear()
+            continue_later: list[int] = []
             for oid in owners:
                 if self._stop_event.is_set() or self.master_key is None:
                     break
                 try:
-                    self.scan_missing_for_owner(oid, max_items=10)
+                    res = self.scan_missing_for_owner(oid, max_items=DRAIN_BATCH_SIZE)
                 except Exception:
-                    pass
+                    continue
+                # attempted counts newly tried items; it drops to 0 once nothing
+                # selectable remains, so the drain always terminates.
+                if int(res.get("attempted", 0)) > 0:
+                    continue_later.append(oid)
+            if continue_later and self.master_key is not None:
+                # Gentle, interruptible pause between batches.
+                if self._stop_event.wait(DRAIN_PAUSE_SEC):
+                    break
+                self._requeue_for_next_batch(continue_later)
             # Check idle unload
             self.maybe_idle_unload(300)
 
@@ -443,26 +508,52 @@ class AISearchEngine:
 
     def scan_missing_for_owner(self, owner_id: int, *, max_items: int = 25) -> dict[str, int]:
         """Process unindexed items in small batches, yielding locks between items."""
+        empty = {
+            "ocr_processed": 0, "ocr_skipped": 0, "faces_detected": 0,
+            "attempted": 0, "ocr_attempted": 0, "faces_attempted": 0,
+        }
         if self.master_key is None:
-            return {"ocr_processed": 0, "ocr_skipped": 0, "faces_detected": 0}
+            return empty
         ai_cfg = get_ai_settings(self.settings.db_path, owner_id)
         ocr_processed = 0
         ocr_skipped = 0
         faces_detected = 0
+        ocr_attempted = 0
+        faces_attempted = 0
+        oid = int(owner_id)
 
-        with db_conn(self.settings.db_path) as con:
-            missing_ocr = con.execute(
-                "SELECT m.id, m.mime_type FROM media_items m "
-                "LEFT JOIN media_ocr o ON o.media_id = m.id "
-                "WHERE m.owner_id = ? AND m.deleted_at IS NULL AND o.media_id IS NULL "
-                "ORDER BY m.ingested_at DESC LIMIT ?",
-                (int(owner_id), int(max_items)),
-            ).fetchall()
+        # Skip work that cannot make progress: OCR off / engine missing.
+        avail = self.engine_availability()
+        ocr_mode = str(ai_cfg.get("ocr_mode") or "smart").lower()
+        do_ocr = bool(avail.get("ocr_engine_available")) and ocr_mode != "off"
+        do_faces = bool(avail.get("face_engine_available"))
+        with self._lock:
+            tried_ocr = set(self._attempted_ocr.get(oid, set()))
+            tried_faces = set(self._attempted_faces.get(oid, set()))
+
+        missing_ocr: list[Any] = []
+        if do_ocr:
+            with db_conn(self.settings.db_path) as con:
+                rows = con.execute(
+                    "SELECT m.id, m.mime_type FROM media_items m "
+                    "LEFT JOIN media_ocr o ON o.media_id = m.id "
+                    "WHERE m.owner_id = ? AND m.deleted_at IS NULL AND o.media_id IS NULL "
+                    "ORDER BY m.ingested_at DESC",
+                    (oid,),
+                ).fetchall()
+            missing_ocr = [r for r in rows if str(r["id"]) not in tried_ocr][: int(max_items)]
 
         for r in missing_ocr:
             if self.master_key is None:
                 break
-            res = self.run_ocr_for_media(owner_id, str(r["id"]), force=False)
+            mid = str(r["id"])
+            with self._lock:
+                self._attempted_ocr.setdefault(oid, set()).add(mid)
+            ocr_attempted += 1
+            try:
+                res = self.run_ocr_for_media(owner_id, mid, force=False)
+            except Exception:
+                continue
             if res["status"] == "skipped":
                 ocr_skipped += 1
             else:
@@ -470,20 +561,32 @@ class AISearchEngine:
             # Yield briefly between items so live search is never starved
             time.sleep(0.005)
 
-        with db_conn(self.settings.db_path) as con:
-            missing_faces = con.execute(
-                "SELECT m.id FROM media_items m "
-                "WHERE m.owner_id = ? AND m.deleted_at IS NULL "
-                "  AND (m.mime_type LIKE 'image/%' OR m.mime_type LIKE 'video/%') "
-                "  AND m.id NOT IN (SELECT DISTINCT media_id FROM media_faces WHERE owner_id = ?) "
-                "ORDER BY m.ingested_at DESC LIMIT ?",
-                (int(owner_id), int(owner_id), int(max_items)),
-            ).fetchall()
+        missing_faces: list[Any] = []
+        if do_faces:
+            with db_conn(self.settings.db_path) as con:
+                rows = con.execute(
+                    "SELECT m.id FROM media_items m "
+                    "WHERE m.owner_id = ? AND m.deleted_at IS NULL "
+                    "  AND (m.mime_type LIKE 'image/%' OR m.mime_type LIKE 'video/%') "
+                    "  AND m.id NOT IN (SELECT DISTINCT media_id FROM media_faces WHERE owner_id = ?) "
+                    "ORDER BY m.ingested_at DESC",
+                    (oid, oid),
+                ).fetchall()
+            # Photos with no detectable face never get a media_faces row, so exclude
+            # items already tried in this drain.
+            missing_faces = [r for r in rows if str(r["id"]) not in tried_faces][: int(max_items)]
 
         for r in missing_faces:
             if self.master_key is None:
                 break
-            detected = self.run_faces_for_media(owner_id, str(r["id"]), auto_cluster=False)
+            mid = str(r["id"])
+            with self._lock:
+                self._attempted_faces.setdefault(oid, set()).add(mid)
+            faces_attempted += 1
+            try:
+                detected = self.run_faces_for_media(owner_id, mid, auto_cluster=False)
+            except Exception:
+                continue
             faces_detected += len(detected)
             time.sleep(0.005)
 
@@ -500,6 +603,9 @@ class AISearchEngine:
             "ocr_processed": ocr_processed,
             "ocr_skipped": ocr_skipped,
             "faces_detected": faces_detected,
+            "attempted": ocr_attempted + faces_attempted,
+            "ocr_attempted": ocr_attempted,
+            "faces_attempted": faces_attempted,
         }
 
     def hybrid_search(

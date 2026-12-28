@@ -116,3 +116,178 @@ def test_v150_backend_modularization_preserves_public_symbols():
     assert routes_media._serialize_media is routes_media_helpers._serialize_media
     assert studio_render.resolve_canvas is studio_render_filters.resolve_canvas
     assert studio_render.render_subtitle_png is studio_render_overlays.render_subtitle_png
+
+
+# ===== v1.5.0: event-driven AI/face auto-drain backfill =====
+import io
+import threading
+import time
+
+from PIL import Image
+
+from app import ai_search
+from app.db import db_conn
+
+
+class _NoFaceBackend:
+    """Detects no faces, so scanned photos never get a media_faces row."""
+
+    def __init__(self):
+        self.calls = 0
+
+    def detect_and_embed(self, _im, *, min_score=0.7):
+        self.calls += 1
+        return []
+
+    def unload(self):
+        pass
+
+
+class _EmptyOcrBackend:
+    def detect_boxes(self, _im):
+        return []
+
+    def recognize_boxes(self, _im, _boxes):
+        return []
+
+    def unload(self):
+        pass
+
+
+def _login(client):
+    r = client.post("/api/auth/login", json={"username": "kayjaycee", "password": "VaultPass123!"})
+    assert r.status_code == 200, r.text
+    return r.json()["csrf_token"]
+
+
+def _upload_photos(vp_env, tmp_path, count):
+    client = vp_env["client"]
+    csrf = _login(client)
+    ids = []
+    for i in range(count):
+        buf = io.BytesIO()
+        Image.new("RGB", (320, 240), (20 + i * 7, 80, 160)).save(buf, "JPEG")
+        r = client.post(
+            "/api/media/upload",
+            files={"file": (f"p{i}.jpg", buf.getvalue(), "image/jpeg")},
+            headers={"X-CSRF-Token": csrf},
+        )
+        assert r.status_code in (200, 201), r.text
+        body = r.json()
+        ids.append((body.get("item") or body.get("media") or body)["id"])
+    return csrf, ids
+
+
+def _ocr_rows(db_path):
+    with db_conn(db_path) as con:
+        return int(con.execute("SELECT COUNT(*) AS c FROM media_ocr").fetchone()["c"])
+
+
+def _wait_until(pred, timeout=20.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if pred():
+            return True
+        time.sleep(0.05)
+    return pred()
+
+
+def test_v150_auto_drain_multi_batch_stops_with_unprocessable_faces(vp_env, tmp_path, monkeypatch):
+    _, ids = _upload_photos(vp_env, tmp_path, 23)
+    assert len(set(ids)) == 23
+    engine = vp_env["app"].state.ai_engine
+    face = _NoFaceBackend()
+    engine.set_face_backend(face)
+    engine.set_ocr_backend(_EmptyOcrBackend())
+    monkeypatch.setattr(ai_search, "DRAIN_PAUSE_SEC", 0.02)
+    db_path = vp_env["settings"].db_path
+
+    engine.notify_owner(vp_env["user_id"])
+    engine.start()
+    try:
+        assert _wait_until(lambda: _ocr_rows(db_path) == 23 and face.calls >= 23)
+        # Give the loop time to run extra batches; no-face photos must not be rescanned forever.
+        time.sleep(0.6)
+        calls_after = face.calls
+        time.sleep(0.6)
+        assert face.calls == calls_after, "drain kept rescanning items with no faces"
+        assert face.calls == 23
+        with engine._lock:
+            assert not engine._pending_owners
+    finally:
+        engine.stop()
+
+
+def test_v150_auto_drain_stops_when_engines_unavailable(vp_env, tmp_path, monkeypatch):
+    _upload_photos(vp_env, tmp_path, 12)
+    engine = vp_env["app"].state.ai_engine
+
+    class _NoOcr(_EmptyOcrBackend):
+        available = False
+
+    class _NoFace(_NoFaceBackend):
+        unavailable_reason = "모델 없음"
+
+    engine.set_ocr_backend(_NoOcr())
+    engine.set_face_backend(_NoFace())
+    res = engine.scan_missing_for_owner(vp_env["user_id"], max_items=10)
+    assert res["attempted"] == 0
+
+    monkeypatch.setattr(ai_search, "DRAIN_PAUSE_SEC", 0.02)
+    engine.notify_owner(vp_env["user_id"])
+    engine.start()
+    try:
+        time.sleep(0.4)
+        with engine._lock:
+            assert not engine._pending_owners
+    finally:
+        engine.stop()
+
+
+def test_v150_unlock_set_master_key_queues_all_existing_owners(vp_env):
+    engine = vp_env["app"].state.ai_engine
+    key = engine.master_key
+    with engine._lock:
+        engine._pending_owners.clear()
+    engine.set_master_key(key)
+    with engine._lock:
+        assert vp_env["user_id"] in engine._pending_owners
+
+
+def test_v150_ai_settings_save_notifies_owner(vp_env):
+    client = vp_env["client"]
+    csrf = _login(client)
+    engine = vp_env["app"].state.ai_engine
+    with engine._lock:
+        engine._pending_owners.clear()
+    r = client.put("/api/ai/settings", json={"ocr_mode": "smart"}, headers={"X-CSRF-Token": csrf})
+    assert r.status_code == 200, r.text
+    with engine._lock:
+        assert vp_env["user_id"] in engine._pending_owners
+
+
+def test_v150_upload_notifies_ai_drain(vp_env, tmp_path):
+    engine = vp_env["app"].state.ai_engine
+    with engine._lock:
+        engine._pending_owners.clear()
+    _upload_photos(vp_env, tmp_path, 1)
+    with engine._lock:
+        assert vp_env["user_id"] in engine._pending_owners
+
+
+# ===== v1.5.0: People merge suggestion larger faces + side-by-side compare =====
+def test_v150_people_merge_compare_dialog_markup():
+    js = (STATIC / "people.js").read_text(encoding="utf-8")
+    css = (STATIC / "styles.css").read_text(encoding="utf-8")
+    assert "openCompareDialog" in js
+    assert "같은 사람 (병합)" in js
+    assert "다른 사람" in js
+    assert "api.getPersonDetail(personId)" in js
+    assert ".kp-compare-dialog" in css
+    assert "width: 112px; height: 112px;" in css
+    # Stored face crops are 192x192; the large portrait must not upscale past that.
+    assert "width: 192px; height: 192px;" in css
+    app_js = (STATIC / "app.js").read_text(encoding="utf-8")
+    assert 'prevView === "people" && nextView !== "people"' in app_js
+    notes = " ".join(PATCH_NOTES[0]["items"])
+    assert "기존·신규 누락 항목 이벤트 기반 자동 AI·인물 스캔 이어달리기" in notes

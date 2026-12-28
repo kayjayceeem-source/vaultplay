@@ -107,6 +107,8 @@ def create_app(
             proxy_worker.start()
             semantic_service.start()
             ai_engine.start()
+            # Boot-unlocked event: drain existing unscanned items for every account.
+            ai_engine.notify_all_owners()
         try:
             yield
         finally:

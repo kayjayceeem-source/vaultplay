@@ -481,6 +481,8 @@ def extract_single_frame(
         _unlink_all(written_assets)
         raise
     result = _serialize_frame(row)
+    from .ai_search import notify_ai_media_changed  # lazy: ai_search imports ingest
+    notify_ai_media_changed(user.id)
     result["library_media_id"] = library_media_id
     result["media_item"] = _serialize_media(lib_row, [], [])
     response.headers.update(NO_STORE_HEADERS)
@@ -754,6 +756,8 @@ def promote_frame_to_library(
     except BaseException:
         _unlink_all(written)
         raise
+    from .ai_search import notify_ai_media_changed  # lazy: ai_search imports ingest
+    notify_ai_media_changed(user.id)
     return {
         "library_media_id": library_media_id,
         "media_item": _serialize_media(lib_row, [], []),

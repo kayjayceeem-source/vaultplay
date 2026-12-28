@@ -2557,6 +2557,8 @@
     if (downloadsView) downloadsView.hidden = nextView !== "downloads";
     if (adminView) adminView.hidden = nextView !== "admin";
     if (peopleView) peopleView.hidden = nextView !== "people";
+    // v1.5.0: the side-by-side people comparison dialog belongs to the People view only.
+    if (prevView === "people" && nextView !== "people" && peopleCtrl && peopleCtrl.closePopovers) peopleCtrl.closePopovers();
     if (aiSettingsView) aiSettingsView.hidden = nextView !== "ai-settings";
     jobsView.hidden = nextView !== "jobs";
     trashView.hidden = nextView !== "trash";

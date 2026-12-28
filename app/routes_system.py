@@ -49,6 +49,8 @@ PATCH_NOTES: list[dict[str, Any]] = [
             "QuickView 영상 재생 중 마우스를 가만히 두면 순수 영상만 보이고, 하단 컨트롤 영역으로 마우스를 옮길 때만 슬라이드 없이 제자리 opacity로 컨트롤 바가 부드럽게 나타납니다.",
             "브라우저 메모리 프록시 캐시 상한을 기기 RAM에 맞춰 256 MiB(4 GB 이하) ~ 512 MiB(8 GB 이상)로 넉넉히 높였으며, 표준 H.264 8-bit 하드웨어 디코딩 감지 및 소프트웨어 렌더링/디코딩 자동 폴백을 적용했습니다.",
             "편집실 사이드바 배지가 클립 수가 아닌 실제 프로젝트 개수를 표시하도록 수정하고, 대형 백엔드 모듈 4종(downloader·routes_media·studio_render·editor)을 성능 저하 없이 깔끔히 분리했습니다.",
+            "기존·신규 누락 항목 이벤트 기반 자동 AI·인물 스캔 이어달리기: 볼트 시작·잠금 해제, 업로드·편집, AI 설정 변경 때만 깨어나 10개씩 남은 항목이 없을 때까지 처리한 뒤 완전히 쉽니다.",
+            "인물 화면의 '같은 사람인가요?' 얼굴 사진을 크게 키우고, 카드나 얼굴을 누르면 두 사람의 큰 얼굴과 각자의 사진·영상 목록을 나란히 보여 주는 비교 창에서 바로 '같은 사람 (병합)' 또는 '다른 사람'을 고를 수 있습니다.",
         ],
     },
     {
@@ -334,6 +336,11 @@ def unlock_vault(
             w = getattr(request.app.state, attr, None)
             if w is not None and hasattr(w, "start"):
                 w.start()
+
+    # Unlock event: backfill existing unscanned AI/face items for every account.
+    ai_engine = getattr(request.app.state, "ai_engine", None)
+    if ai_engine is not None and hasattr(ai_engine, "notify_all_owners"):
+        ai_engine.notify_all_owners()
 
     response.headers.update(NO_STORE_HEADERS)
     return {"ok": True, "locked": False}

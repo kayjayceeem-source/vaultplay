@@ -718,6 +718,8 @@ def encrypt_and_register_video(
         from .proxy import notify_proxy_workers  # lazy: proxy imports ingest
 
         notify_proxy_workers(media_id)
+        from .ai_search import notify_ai_media_changed  # lazy: ai_search imports ingest
+        notify_ai_media_changed(owner_id)
         return media_id
     except Exception:
         for p in written_assets:
@@ -823,6 +825,8 @@ def _encrypt_and_register_image(
             for p in written_assets:
                 p.unlink(missing_ok=True)
             return raced_dup
+        from .ai_search import notify_ai_media_changed  # lazy: ai_search imports ingest
+        notify_ai_media_changed(owner_id)
         return media_id
     except Exception:
         for p in written_assets:
@@ -1002,6 +1006,8 @@ def _encrypt_and_register_audio(
             for p in written_assets:
                 p.unlink(missing_ok=True)
             return raced_dup
+        from .ai_search import notify_ai_media_changed  # lazy: ai_search imports ingest
+        notify_ai_media_changed(owner_id)
         return media_id
     except Exception:
         for p in written_assets:

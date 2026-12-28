@@ -362,6 +362,8 @@ def import_youtube_to_library(
                     tags = _load_tags_map(con, [new_id]).get(new_id, [])
                     cols = _load_collections_map(con, [new_id]).get(new_id, [])
                 written.clear()
+                from .ai_search import notify_ai_media_changed  # lazy: ai_search imports ingest
+                notify_ai_media_changed(owner_id)
                 return _serialize_media(row, tags, cols)
             except Exception:
                 for p in written:

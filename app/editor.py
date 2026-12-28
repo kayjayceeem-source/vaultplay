@@ -846,6 +846,8 @@ class EditWorker:
             # Commit succeeded; clear written_assets list so finally/except won't delete live files.
             written_assets.clear()
             notify_proxy_workers(result_media_id)  # proactive single-pass prep for edited output
+            from .ai_search import notify_ai_media_changed  # lazy: ai_search imports ingest
+            notify_ai_media_changed(owner_id)
 
             for old_p in old_assets_to_unlink:
                 try:

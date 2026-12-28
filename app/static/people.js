@@ -44,6 +44,7 @@
       activePersonData: null,
       selectedSearchPeople: [], // [{id, name, thumbnail_url}]
       dismissedSuggestions: new Set(),
+      compareOpen: false,
       searchPopOpen: false,
       actionPopEl: null,
       actionPopDetach: null,
@@ -73,11 +74,48 @@
       state.actionPopEl = null;
     }
 
+    function suggestionKey(s) {
+      return s.target_id + ":" + s.source_id;
+    }
+
+    function personLabel(name) {
+      return name || "이름 없는 인물";
+    }
+
+    function mergeSuggestion(s, done) {
+      api.mergePeople(s.target_id, [s.source_id]).then(function () {
+        toast("인물을 하나로 병합했습니다.", false);
+        if (done) done(true);
+        refresh();
+      }).catch(function (err) {
+        toast((err && err.message) || "병합 실패", true);
+        if (done) done(false);
+      });
+    }
+
+    function dismissSuggestion(s) {
+      state.dismissedSuggestions.add(suggestionKey(s));
+      renderMergeBanner();
+    }
+
+    function makeFaceButton(personId, name, cls, onOpen) {
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "kp-merge-face-btn";
+      btn.setAttribute("aria-label", personLabel(name) + " 크게 비교하기");
+      btn.appendChild(createAvatarImg("/api/people/" + encodeURIComponent(personId) + "/thumbnail", personLabel(name), cls));
+      btn.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        onOpen();
+      });
+      return btn;
+    }
+
     function renderMergeBanner() {
       if (!mergeBanner) return;
       mergeBanner.textContent = "";
       var visible = state.mergeSuggestions.filter(function (s) {
-        return !state.dismissedSuggestions.has(s.target_id + ":" + s.source_id);
+        return !state.dismissedSuggestions.has(suggestionKey(s));
       });
       if (!visible.length) {
         mergeBanner.hidden = true;
@@ -87,11 +125,21 @@
       var s = visible[0];
       var card = document.createElement("div");
       card.className = "kp-merge-banner-card";
+      card.setAttribute("role", "button");
+      card.setAttribute("tabindex", "0");
+      card.setAttribute("aria-label", "같은 사람인가요? 나란히 크게 비교하기");
+      card.addEventListener("click", function () { openCompareDialog(s); });
+      card.addEventListener("keydown", function (ev) {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          openCompareDialog(s);
+        }
+      });
 
       var avatars = document.createElement("div");
       avatars.className = "kp-merge-avatars";
-      avatars.appendChild(createAvatarImg("/api/people/" + encodeURIComponent(s.target_id) + "/thumbnail", s.target_name || "인물", "kp-merge-avatar"));
-      avatars.appendChild(createAvatarImg("/api/people/" + encodeURIComponent(s.source_id) + "/thumbnail", s.source_name || "인물", "kp-merge-avatar"));
+      avatars.appendChild(makeFaceButton(s.target_id, s.target_name, "kp-merge-avatar", function () { openCompareDialog(s); }));
+      avatars.appendChild(makeFaceButton(s.source_id, s.source_name, "kp-merge-avatar", function () { openCompareDialog(s); }));
       card.appendChild(avatars);
 
       var textWrap = document.createElement("div");
@@ -99,41 +147,248 @@
       var title = document.createElement("strong");
       title.textContent = "같은 사람인가요?";
       var sub = document.createElement("span");
-      var leftName = s.target_name || "이름 없는 인물";
-      var rightName = s.source_name || "이름 없는 인물";
-      sub.textContent = leftName + " (" + s.target_count + "장) · " + rightName + " (" + s.source_count + "장) — 유사도 " + Math.round((s.similarity || 0) * 100) + "%";
+      sub.textContent = personLabel(s.target_name) + " (" + s.target_count + "장) · " + personLabel(s.source_name) + " (" + s.source_count + "장) — 유사도 " + Math.round((s.similarity || 0) * 100) + "%";
+      var hint = document.createElement("span");
+      hint.className = "kp-merge-hint";
+      hint.textContent = "눌러서 사진·영상까지 나란히 비교";
       textWrap.appendChild(title);
       textWrap.appendChild(sub);
+      textWrap.appendChild(hint);
       card.appendChild(textWrap);
 
       var actions = document.createElement("div");
       actions.className = "kp-merge-actions";
+      var compareBtn = document.createElement("button");
+      compareBtn.type = "button";
+      compareBtn.className = "uk-btn uk-btn-secondary uk-btn-sm";
+      compareBtn.textContent = "비교하기";
+      compareBtn.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        openCompareDialog(s);
+      });
       var mergeBtn = document.createElement("button");
       mergeBtn.type = "button";
       mergeBtn.className = "uk-btn uk-btn-primary uk-btn-sm";
       mergeBtn.textContent = "병합";
-      mergeBtn.addEventListener("click", function () {
+      mergeBtn.addEventListener("click", function (ev) {
+        ev.stopPropagation();
         mergeBtn.disabled = true;
-        api.mergePeople(s.target_id, [s.source_id]).then(function () {
-          toast("인물을 하나로 병합했습니다.", false);
-          refresh();
-        }).catch(function (err) {
-          toast((err && err.message) || "병합 실패", true);
-          mergeBtn.disabled = false;
-        });
+        mergeSuggestion(s, function (ok) { if (!ok) mergeBtn.disabled = false; });
       });
       var dismissBtn = document.createElement("button");
       dismissBtn.type = "button";
-      dismissBtn.className = "uk-btn uk-uk-btn uk-btn-ghost uk-btn-sm";
+      dismissBtn.className = "uk-btn uk-btn-ghost uk-btn-sm";
       dismissBtn.textContent = "건너뛰기";
-      dismissBtn.addEventListener("click", function () {
-        state.dismissedSuggestions.add(s.target_id + ":" + s.source_id);
-        renderMergeBanner();
+      dismissBtn.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        dismissSuggestion(s);
       });
+      actions.appendChild(compareBtn);
       actions.appendChild(mergeBtn);
       actions.appendChild(dismissBtn);
       card.appendChild(actions);
       mergeBanner.appendChild(card);
+    }
+
+    // ===== v1.5.0: side-by-side "같은 사람인가요?" comparison (Floating Glass dialog) =====
+    function closeCompareDialog() {
+      if (!state.compareOpen) return;
+      state.compareOpen = false;
+      var layer = document.getElementById("modalLayer");
+      var cardEl = document.getElementById("modalCard");
+      if (cardEl) {
+        cardEl.classList.remove("kp-compare-dialog");
+        cardEl.textContent = "";
+      }
+      if (layer) {
+        layer.hidden = true;
+        layer.classList.remove("anchored");
+      }
+    }
+
+    function formatMediaDate(item) {
+      var raw = item.taken_at || item.ingested_at;
+      if (!raw) return "";
+      var d = new Date(raw);
+      if (isNaN(d.getTime())) return String(raw).slice(0, 10);
+      return d.getFullYear() + "." + String(d.getMonth() + 1).padStart(2, "0") + "." + String(d.getDate()).padStart(2, "0");
+    }
+
+    function formatDuration(sec) {
+      var n = Math.round(Number(sec) || 0);
+      if (n <= 0) return "";
+      var m = Math.floor(n / 60);
+      var r = n % 60;
+      return m + ":" + String(r).padStart(2, "0");
+    }
+
+    function buildCompareMediaTile(item) {
+      var tile = document.createElement("button");
+      tile.type = "button";
+      tile.className = "kp-compare-media";
+      var isVideo = String(item.mime_type || "").indexOf("video/") === 0;
+      var thumbWrap = document.createElement("span");
+      thumbWrap.className = "kp-compare-media-thumb";
+      var img = document.createElement("img");
+      img.src = "/api/media/" + encodeURIComponent(item.id) + "/thumb";
+      img.alt = item.title || item.source_name || "";
+      img.loading = "lazy";
+      thumbWrap.appendChild(img);
+      var badge = document.createElement("span");
+      badge.className = "kp-compare-media-badge";
+      badge.textContent = isVideo ? (formatDuration(item.duration_sec) || "영상") : "사진";
+      thumbWrap.appendChild(badge);
+      tile.appendChild(thumbWrap);
+
+      var name = document.createElement("span");
+      name.className = "kp-compare-media-name";
+      name.textContent = item.title || item.source_name || "(제목 없음)";
+      tile.appendChild(name);
+
+      var meta = document.createElement("span");
+      meta.className = "kp-compare-media-meta";
+      var bits = [];
+      var date = formatMediaDate(item);
+      if (date) bits.push(date);
+      if (item.width && item.height) bits.push(item.width + "×" + item.height);
+      meta.textContent = bits.join(" · ");
+      tile.appendChild(meta);
+
+      tile.addEventListener("click", function () {
+        closeCompareDialog();
+        onOpenMedia(item);
+      });
+      return tile;
+    }
+
+    function buildCompareSide(personId, fallbackName, fallbackCount) {
+      var side = document.createElement("section");
+      side.className = "kp-compare-side";
+
+      var portrait = createAvatarImg("/api/people/" + encodeURIComponent(personId) + "/thumbnail", personLabel(fallbackName), "kp-compare-portrait");
+      side.appendChild(portrait);
+
+      var nameEl = document.createElement("div");
+      nameEl.className = "kp-compare-name";
+      nameEl.textContent = personLabel(fallbackName);
+      side.appendChild(nameEl);
+
+      var countEl = document.createElement("div");
+      countEl.className = "kp-compare-count";
+      countEl.textContent = (fallbackCount || 0) + "장";
+      side.appendChild(countEl);
+
+      var grid = document.createElement("div");
+      grid.className = "kp-compare-media-grid";
+      var loading = document.createElement("div");
+      loading.className = "kp-compare-loading";
+      loading.textContent = "사진·영상 불러오는 중…";
+      grid.appendChild(loading);
+      side.appendChild(grid);
+
+      api.getPersonDetail(personId).then(function (data) {
+        if (!state.compareOpen || !side.isConnected) return;
+        var p = (data && data.person) || {};
+        if (p.name) nameEl.textContent = p.name;
+        var items = (data && data.items) || [];
+        var total = (data && data.total) || items.length;
+        var photos = 0;
+        var videos = 0;
+        items.forEach(function (it) {
+          if (String(it.mime_type || "").indexOf("video/") === 0) videos += 1;
+          else photos += 1;
+        });
+        countEl.textContent = "사진·영상 " + total + "개" + (items.length ? " (사진 " + photos + " · 영상 " + videos + (total > items.length ? ", 최근 " + items.length + "개 표시" : "") + ")" : "");
+        grid.textContent = "";
+        if (!items.length) {
+          var empty = document.createElement("div");
+          empty.className = "kp-compare-loading";
+          empty.textContent = "표시할 사진·영상이 없습니다.";
+          grid.appendChild(empty);
+          return;
+        }
+        items.slice(0, 12).forEach(function (it) {
+          grid.appendChild(buildCompareMediaTile(it));
+        });
+      }).catch(function () {
+        if (!state.compareOpen) return;
+        loading.textContent = "사진·영상을 불러오지 못했습니다.";
+      });
+      return side;
+    }
+
+    function openCompareDialog(s) {
+      var layer = document.getElementById("modalLayer");
+      var cardEl = document.getElementById("modalCard");
+      if (!layer || !cardEl) return;
+      closeActionPopover();
+      layer.classList.remove("anchored");
+      cardEl.textContent = "";
+      cardEl.classList.add("kp-compare-dialog");
+      state.compareOpen = true;
+
+      var head = document.createElement("div");
+      head.className = "kp-compare-head";
+      var h = document.createElement("h2");
+      h.className = "uk-popover-title modal-title";
+      h.textContent = "같은 사람인가요?";
+      var sim = document.createElement("span");
+      sim.className = "kp-compare-sim";
+      sim.textContent = "유사도 " + Math.round((s.similarity || 0) * 100) + "%";
+      head.appendChild(h);
+      head.appendChild(sim);
+      cardEl.appendChild(head);
+
+      var cols = document.createElement("div");
+      cols.className = "kp-compare-cols";
+      cols.appendChild(buildCompareSide(s.target_id, s.target_name, s.target_count));
+      var vs = document.createElement("div");
+      vs.className = "kp-compare-vs";
+      vs.textContent = "vs";
+      cols.appendChild(vs);
+      cols.appendChild(buildCompareSide(s.source_id, s.source_name, s.source_count));
+      cardEl.appendChild(cols);
+
+      var actions = document.createElement("div");
+      actions.className = "uk-popover-actions modal-actions kp-compare-actions";
+      var diffBtn = document.createElement("button");
+      diffBtn.type = "button";
+      diffBtn.className = "uk-btn uk-btn-ghost";
+      diffBtn.textContent = "다른 사람";
+      diffBtn.addEventListener("click", function () {
+        closeCompareDialog();
+        dismissSuggestion(s);
+      });
+      var sameBtn = document.createElement("button");
+      sameBtn.type = "button";
+      sameBtn.className = "uk-btn uk-btn-primary";
+      sameBtn.textContent = "같은 사람 (병합)";
+      sameBtn.addEventListener("click", function () {
+        sameBtn.disabled = true;
+        diffBtn.disabled = true;
+        mergeSuggestion(s, function (ok) {
+          if (ok) closeCompareDialog();
+          else {
+            sameBtn.disabled = false;
+            diffBtn.disabled = false;
+          }
+        });
+      });
+      actions.appendChild(diffBtn);
+      actions.appendChild(sameBtn);
+      cardEl.appendChild(actions);
+
+      layer.hidden = false;
+      // Outside click / Esc are handled by the shared modal layer; drop our class afterwards.
+      var observer = new MutationObserver(function () {
+        if (layer.hidden && state.compareOpen) {
+          state.compareOpen = false;
+          cardEl.classList.remove("kp-compare-dialog");
+          observer.disconnect();
+        }
+      });
+      observer.observe(layer, { attributes: true, attributeFilter: ["hidden"] });
+      sameBtn.focus();
     }
 
     function buildPersonCard(p) {
@@ -581,10 +836,12 @@
       closePopovers: function () {
         closeActionPopover();
         closeSearchPopover();
+        closeCompareDialog();
       },
       clearSession: function () {
         closeActionPopover();
         closeSearchPopover();
+        closeCompareDialog();
         state.named = [];
         state.unnamed = [];
         state.topPeople = [];

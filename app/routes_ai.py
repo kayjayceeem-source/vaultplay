@@ -172,6 +172,12 @@ def put_user_ai_settings(
     _require_unlocked(request)
     updates = {k: v for k, v in payload.model_dump().items() if v is not None}
     saved = save_ai_settings(request.app.state.settings.db_path, user.id, updates)
+    # Settings event: re-enabling Smart OCR (or changing face thresholds) drains
+    # items that were skipped while the feature was off.
+    engine = getattr(request.app.state, "ai_engine", None)
+    if engine is not None:
+        # Face scanning stays on even when OCR is off, so always re-check this owner.
+        engine.notify_owner(user.id)
     response.headers.update(NO_STORE_HEADERS)
     return saved
 
