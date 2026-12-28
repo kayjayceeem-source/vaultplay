@@ -107,10 +107,10 @@ def v130_env(tmp_path: Path):
 
 def test_v130_version_and_unique_patch_notes() -> None:
     root_ver = (Path(__file__).resolve().parent.parent / "VERSION").read_text(encoding="utf-8").strip()
-    assert root_ver == "1.4.0"
-    assert __version__ == "1.4.0"
+    assert root_ver == "1.5.0"
+    assert __version__ == "1.5.0"
     versions = [entry["version"] for entry in PATCH_NOTES]
-    assert versions[0] == "1.4.0"
+    assert versions[0] == "1.5.0"
     assert "1.2.2" in versions
     assert len(versions) == len(set(versions)), f"Duplicate patch note versions: {versions}"
 
@@ -223,17 +223,17 @@ def test_v130_quicklook_photo_nav_and_shared_components_e2e(v130_env) -> None:
     page, _ctx = v130_env
 
     ui_ok = page.evaluate("""() => {
-        const hasSheet = [...document.styleSheets].some(s => String(s.href || '').includes('kp-components.css'));
+        const hasSheet = [...document.styleSheets].some(s => String(s.href || '').includes('ui-kit/components.css'));
         const btn = window.VP_UI && window.VP_UI.createButton({ label: '테스트', variant: 'primary' });
         const seg = window.VP_UI && window.VP_UI.createSegmented([{ value: 'a', label: 'A' }, { value: 'b', label: 'B' }], 'a');
         return {
             hasSheet,
             btnClass: btn ? btn.className : '',
-            segCount: seg ? seg.querySelectorAll('.kp-seg-btn').length : 0,
+            segCount: seg ? seg.querySelectorAll('.uk-seg-item').length : 0,
         };
     }""")
     assert ui_ok["hasSheet"] is True
-    assert "kp-btn-primary" in ui_ok["btnClass"]
+    assert "uk-btn-primary" in ui_ok["btnClass"]
     assert ui_ok["segCount"] == 2
 
     page.locator("#mediaGrid .media-card").first.click()

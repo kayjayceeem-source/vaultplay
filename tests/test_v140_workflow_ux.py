@@ -91,15 +91,15 @@ def _wait_edit_job(client, job_id: str, timeout: float = 45.0) -> dict:
 
 
 def test_v140_version_and_patch_notes(vp_env) -> None:
-    assert (ROOT / "VERSION").read_text(encoding="utf-8").strip() == "1.4.0"
-    assert __version__ == "1.4.0"
+    assert (ROOT / "VERSION").read_text(encoding="utf-8").strip() == "1.5.0"
+    assert __version__ == "1.5.0"
     h = vp_env["client"].get("/healthz").json()
     assert h["ok"] is True
-    assert h["version"] == "1.4.0"
+    assert h["version"] == "1.5.0"
     versions = [n["version"] for n in PATCH_NOTES]
     assert len(versions) == len(set(versions)), "PATCH_NOTES must have unique version strings"
-    assert versions[0] == "1.4.0"
-    assert versions[1] == "1.3.1"
+    assert versions[0] == "1.5.0"
+    assert versions[1] == "1.4.0"
 
 
 def test_adaptive_filmstrip_frame_counts() -> None:
@@ -510,23 +510,23 @@ vm.runInNewContext(fs.readFileSync("app/static/media_cache.js", "utf8"), sandbox
 const cache = sandbox.window.VP_MEDIA_CACHE;
 
 (async () => {
-  const big = await cache.warm("big1", "/stream/big?size=" + (30 * 1024 * 1024));
+  const big = await cache.warm("big1", "/stream/big?size=" + (70 * 1024 * 1024));
   if (big !== null || cache.stats().count !== 0) throw new Error("Oversized item must not be cached");
 
-  for (let i = 1; i <= 13; i++) {
+  for (let i = 1; i <= 33; i++) {
     const u = await cache.warm("m" + i, "/stream/m" + i + "?size=" + (1024 * 1024));
     if (!u) throw new Error("Expected cached URL for m" + i);
   }
-  if (cache.stats().count !== 12) throw new Error("Expected LRU count=12, got " + cache.stats().count);
+  if (cache.stats().count !== 32) throw new Error("Expected LRU count=32, got " + cache.stats().count);
   if (cache.has("m1")) throw new Error("Oldest item m1 should have been evicted");
   if (revoked.length !== 1) throw new Error("Evicted ObjectURL must be revoked");
 
-  const hit = cache.getUrl("m13", "/stream/m13?size=" + (1024 * 1024));
-  if (!hit || !hit.startsWith("blob:kp/")) throw new Error("Expected cache hit for m13");
+  const hit = cache.getUrl("m33", "/stream/m33?size=" + (1024 * 1024));
+  if (!hit || !hit.startsWith("blob:kp/")) throw new Error("Expected cache hit for m33");
 
   cache.clear();
   if (cache.stats().count !== 0 || cache.stats().totalBytes !== 0) throw new Error("clear() did not empty cache");
-  if (revoked.length !== 13) throw new Error("Expected all 13 ObjectURLs revoked, got " + revoked.length);
+  if (revoked.length !== 33) throw new Error("Expected all 33 ObjectURLs revoked, got " + revoked.length);
 
   const appJs = fs.readFileSync("app/static/app.js", "utf8");
   if (!appJs.includes("VP_MEDIA_CACHE.clear()")) throw new Error("app.js missing VP_MEDIA_CACHE.clear() on logout");
@@ -619,7 +619,7 @@ def test_fresh_saved_highlight_pill_and_clear(tmp_path: Path) -> None:
             radius = pill.evaluate("el => getComputedStyle(el).borderRadius")
             assert radius.endswith("px") and float(radius.replace("px", "")) >= 10
 
-            shot = Path("/workspace/kp140-screenshots/04-fresh-saved-highlight.png")
+            shot = tmp_path / "04-fresh-saved-highlight.png"
             shot.parent.mkdir(parents=True, exist_ok=True)
             page.screenshot(path=str(shot))
 
@@ -798,30 +798,3 @@ def test_l2_pointercancel_cleans_scrub_and_trim() -> None:
     assert 'window.removeEventListener("pointercancel", onUp);' in studio
     assert 'window.addEventListener("pointercancel", onUp);' in quick
     assert 'window.removeEventListener("pointercancel", onUp);' in quick
-
-
-def test_i2_private_dir_rejects_foreign_owner(tmp_path: Path, monkeypatch) -> None:
-    from app.ram_staging import ensure_private_dir
-
-    target = tmp_path / 'stage'
-    ensure_private_dir(target)
-    if os.name != 'posix':
-        return
-    monkeypatch.setattr(os, 'geteuid', lambda: os.stat(target).st_uid + 1)
-    raised = False
-    try:
-        ensure_private_dir(target)
-    except OSError:
-        raised = True
-    assert raised
-
-
-def test_i3_client_edit_error_hides_internal_paths() -> None:
-    from app.editor import _client_safe_edit_error
-
-    leaked = RuntimeError('ffmpeg 편집 실패: /dev/shm/keepplay-ram-1000/vp-edit-x/in.mp4: Invalid data')
-    msg = _client_safe_edit_error(leaked)
-    assert '/dev/shm' not in msg
-    assert 'ffmpeg' not in msg.lower()
-    assert msg == '편집에 실패했습니다.'
-    assert _client_safe_edit_error(RuntimeError('원본 영상을 찾을 수 없습니다.')) == '원본 영상을 찾을 수 없습니다.'

@@ -123,7 +123,13 @@ def prepare_staging_workdir(
         parent, in_ram = choose_staging_base(tmp_fallback, need, current_ram_bytes=stager_ram)
         if in_ram:
             _work_ram_bytes += need
-    work = Path(tempfile.mkdtemp(prefix=prefix, dir=str(parent)))
+    try:
+        work = Path(tempfile.mkdtemp(prefix=prefix, dir=str(parent)))
+    except Exception:
+        if in_ram and need > 0:
+            with _work_lock:
+                _work_ram_bytes = max(0, _work_ram_bytes - need)
+        raise
     try:
         os.chmod(work, 0o700)
     except OSError:

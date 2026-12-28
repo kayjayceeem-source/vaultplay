@@ -217,72 +217,7 @@ button {
   color: var(--danger);
 }
 
-/* ===== Shared Minimal Buttons ===== */
-.btn-accent {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  height: 36px;
-  padding: 0 15px;
-  border-radius: 999px;
-  background: var(--theme);
-  color: var(--theme-fg);
-  font-size: 13px;
-  font-weight: 560;
-  letter-spacing: -0.01em;
-  transition: filter 0.15s ease, transform 0.12s ease;
-}
-
-.btn-accent:hover { filter: brightness(1.06); }
-.btn-accent:active { transform: scale(0.98); }
-.btn-accent.compact { height: 34px; padding: 0 13px; }
-.btn-accent.tiny { height: 28px; padding: 0 11px; font-size: 12px; }
-.btn-accent svg { width: 15px; height: 15px; }
-
-.btn-ghost {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 32px;
-  padding: 0 11px;
-  border-radius: 999px;
-  color: var(--fg);
-  font-size: 12.5px;
-  font-weight: 500;
-  border: 0.75px solid var(--line);
-  transition: background 0.15s ease;
-}
-.btn-ghost:hover { background: var(--bg-hover); }
-.btn-ghost.tiny { height: 27px; padding: 0 10px; font-size: 12px; }
-
-.btn-danger-ghost {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 32px;
-  padding: 0 11px;
-  border-radius: 999px;
-  color: var(--danger);
-  font-size: 12.5px;
-  font-weight: 500;
-  transition: background 0.15s ease;
-}
-.btn-danger-ghost:hover { background: var(--danger-soft); }
-
-.icon-btn {
-  width: 34px;
-  height: 34px;
-  border-radius: 10px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--fg-muted);
-  transition: background 0.15s ease, color 0.15s ease;
-}
-.icon-btn:hover { background: var(--bg-hover); color: var(--fg); }
-.icon-btn.tiny { width: 26px; height: 26px; border-radius: 999px; }
-.icon-btn.tiny svg { width: 14px; height: 14px; }
+/* Shared buttons & icon buttons are owned by /static/ui-kit/components.css */
 
 /* ===== App Shell & Collapsible Left Sidebar (log-freely exact feel) ===== */
 .app-shell {
@@ -300,8 +235,11 @@ button {
   display: flex;
   flex-direction: column;
   padding: 12px 10px 14px;
-  background: var(--sidebar-bg);
-  border-right: 0.75px solid var(--line);
+  background: var(--uk-glass-bg);
+  backdrop-filter: var(--uk-blur-subtle);
+  -webkit-backdrop-filter: var(--uk-blur-subtle);
+  border-right: 1px solid var(--uk-glass-border);
+  box-shadow: var(--uk-glass-specular);
   transition: width 0.16s cubic-bezier(0.2, 0.8, 0.2, 1);
   z-index: 30;
   overflow: hidden;
@@ -963,26 +901,7 @@ html.sidebar-collapsed-init .sidebar {
   color: var(--fg-muted);
 }
 
-/* ===== Floating Bottom-Center Bulk Action Bar ===== */
-.bulk-bar {
-  position: fixed;
-  bottom: 24px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 45;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 48px;
-  padding: 8px 13px 8px 18px;
-  border-radius: 999px;
-  background: var(--surface-glass);
-  backdrop-filter: blur(24px) saturate(165%);
-  -webkit-backdrop-filter: blur(24px) saturate(165%);
-  border: 0.75px solid var(--line-strong);
-  box-shadow: var(--shadow-md);
-}
-
+/* Floating Bottom-Center Bulk Action Bar surface is owned by /static/ui-kit/components.css */
 .bulk-count {
   font-size: 13px;
   font-weight: 600;
@@ -996,33 +915,6 @@ html.sidebar-collapsed-init .sidebar {
   background: var(--line-strong);
   margin: 0 3px;
 }
-
-.pill-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 32px;
-  padding: 0 13px;
-  border-radius: 999px;
-  font-size: 13px;
-  font-weight: 540;
-  color: var(--fg);
-  white-space: nowrap;
-  transition: background 0.14s ease;
-}
-.pill-btn svg {
-  width: 15px;
-  height: 15px;
-  flex-shrink: 0;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.65;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-.pill-btn:hover { background: var(--bg-hover); }
-.pill-btn.danger { color: var(--danger); }
-.pill-btn.danger:hover { background: var(--danger-soft); }
 
 /* ===== Theme & Color Accent Popover ===== */
 .popover-layer {
@@ -1248,30 +1140,6 @@ html.sidebar-collapsed-init .sidebar {
   flex-shrink: 0;
 }
 
-.ql-ico {
-  position: relative;
-  width: 30px;
-  height: 30px;
-  border-radius: 999px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  color: rgba(255, 255, 255, 0.88);
-  text-decoration: none;
-  transition: background 0.14s ease, color 0.14s ease, transform 0.12s ease;
-}
-.ql-ico:hover,
-.ql-ico.active {
-  background: rgba(255, 255, 255, 0.14);
-  color: #fff;
-  transform: scale(1.02);
-}
-.ql-ico.active {
-  color: var(--theme);
-}
-.ql-ico svg { width: 15.5px; height: 15.5px; }
-.ql-ico.tiny { width: 24px; height: 24px; font-size: 14px; }
-
 .ql-txt-btn {
   position: relative;
   height: 28px;
@@ -1431,13 +1299,7 @@ html.sidebar-collapsed-init .sidebar {
 }
 
 /* Gentle auto-fade during playback after 2.5s inactivity */
-.ql-auto-fade {
-  transition: opacity 0.35s ease;
-}
-.ql-video-stage.ql-idle-hide .ql-auto-fade {
-  opacity: 0;
-  pointer-events: none;
-}
+/* QuickView in-place opacity control fade is owned by /static/ui-kit/components.css (.uk-ql-controls) */
 
 .ql-buffering {
   position: absolute;
@@ -1689,7 +1551,7 @@ html.sidebar-collapsed-init .sidebar {
 }
 .drawer-count { font-size: 12px; color: rgba(255, 255, 255, 0.56); }
 .ql-drawer-actions { display: flex; gap: 6px; }
-.ql-drawer .btn-ghost { color: rgba(255, 255, 255, 0.88); border-color: rgba(255, 255, 255, 0.16); }
+.ql-drawer .uk-btn-ghost { color: rgba(255, 255, 255, 0.88); border-color: rgba(255, 255, 255, 0.16); }
 
 .ql-note-form {
   display: flex;
@@ -1973,45 +1835,7 @@ html.sidebar-collapsed-init .sidebar {
 }
 .tray-item-meta { color: var(--fg-muted); font-size: 11.5px; margin-top: 2px; }
 
-/* ===== Click-Outside Modal Sheet ===== */
-.modal-layer {
-  position: fixed;
-  inset: 0;
-  z-index: 90;
-  display: grid;
-  place-items: center;
-  padding: 20px;
-  background: rgba(10, 12, 16, 0.36);
-  backdrop-filter: blur(12px);
-}
-
-.modal-card {
-  width: 100%;
-  max-width: 400px;
-  padding: 22px;
-  border-radius: 20px;
-  background: var(--surface-card);
-  border: 0.75px solid var(--line-strong);
-  box-shadow: var(--shadow-lg);
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.modal-title {
-  margin: 0;
-  font-size: 16px;
-  font-weight: 620;
-  letter-spacing: -0.02em;
-}
-
-.modal-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-top: 4px;
-}
-
+/* Unified Floating Glass Popover / Dialog is owned by /static/ui-kit/components.css */
 .col-pick-list {
   display: flex;
   flex-direction: column;
@@ -2037,35 +1861,7 @@ html.sidebar-collapsed-init .sidebar {
 }
 
 /* ===== Toast Stack (text + camera capture mini-thumbnail) ===== */
-.toast-stack {
-  position: fixed;
-  top: 18px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 100;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
-  pointer-events: none;
-}
-
-.toast {
-  pointer-events: auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 14px;
-  border-radius: 999px;
-  background: rgba(18, 20, 26, 0.82);
-  backdrop-filter: blur(22px) saturate(165%);
-  border: 0.75px solid rgba(255, 255, 255, 0.14);
-  color: #fff;
-  font-size: 12.5px;
-  font-weight: 520;
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28);
-  animation: toastIn 0.18s ease;
-}
+/* Toast stack & base toast surface are owned by /static/ui-kit/components.css */
 
 .toast.error { background: rgba(185, 28, 28, 0.88); }
 
@@ -3180,8 +2976,6 @@ body.sidebar-resizing .sidebar {
 }
 
 /* Floating Mini-Player Unified Bottom Controls + Compact Icon-Only Edit Dock */
-/* v1.2.1.1: `.ql-ico { display: inline-flex }` is declared again further down (icon
-   centering), which overrode the plain `.float-only` rule and leaked the mini-player
    "미니 편집" / "유사 영상" buttons into the default QuickView player bar.
    Scope by the QuickView overlay so these rules win on specificity, not order. */
 .ql-overlay .float-only { display: none; }
@@ -3241,7 +3035,7 @@ body.sidebar-resizing .sidebar {
     padding: 4px 6px;
     gap: 3px;
   }
-  .ql-overlay.floating-mode .ql-video-controls .ql-ico {
+  .ql-overlay.floating-mode .ql-video-controls .uk-icon-btn {
     width: 26px;
     height: 26px;
   }
@@ -3406,8 +3200,8 @@ body.sidebar-resizing .sidebar {
   background: color-mix(in srgb, var(--theme) 30%, #ffffff);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--theme) 32%, transparent);
 }
-.ql-overlay .ql-ico:hover,
-.ql-overlay .ql-ico.active,
+.ql-overlay .uk-icon-btn:hover,
+.ql-overlay .uk-icon-btn.active,
 .ql-overlay .ql-txt-btn:hover,
 .ql-overlay .ql-back-btn:hover {
   background: color-mix(in srgb, var(--theme) 26%, rgba(255, 255, 255, 0.10));
@@ -3567,8 +3361,7 @@ body.sidebar-resizing .sidebar {
 /* ===== v0.2.6 dead-center icons in circular overlay/icon buttons ===== */
 .card-select-btn,
 .card-act-btn,
-.icon-btn,
-.ql-ico {
+.uk-icon-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -3577,8 +3370,7 @@ body.sidebar-resizing .sidebar {
 }
 .card-select-btn svg,
 .card-act-btn svg,
-.icon-btn svg,
-.ql-ico svg {
+.uk-icon-btn svg {
   display: block;
   flex-shrink: 0;
   margin: 0;
@@ -4947,6 +4739,8 @@ html[data-theme="dark"] .dl-fmt-badge.is-audio { color: #fbbf24; }
   color: var(--theme-fg);
   font-size: 11.5px;
   font-weight: 700;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .patch-note-ver-row > strong {
   flex: 1 1 auto;
@@ -5016,25 +4810,21 @@ html[data-theme="dark"] .dl-fmt-badge.is-audio { color: #fbbf24; }
     --kp-pill-fs: 14px;
   }
 
-  .btn-accent,
-  .btn-ghost,
-  .btn-danger {
+  .uk-btn {
     min-height: var(--kp-btn-h);
     padding-left: var(--kp-btn-px);
     padding-right: var(--kp-btn-px);
     font-size: var(--kp-btn-fs);
   }
 
-  .btn-accent.compact,
-  .btn-ghost.compact {
+  .uk-btn.uk-btn-sm {
     min-height: var(--kp-btn-h);
     padding-left: var(--kp-btn-px);
     padding-right: var(--kp-btn-px);
     font-size: var(--kp-btn-fs);
   }
 
-  .btn-ghost.tiny,
-  .btn-accent.tiny,
+  .uk-btn.uk-btn-xs,
   .dl-pause-all-btn {
     min-height: var(--kp-btn-tiny-h);
     padding-left: var(--kp-btn-tiny-px);
@@ -5042,17 +4832,17 @@ html[data-theme="dark"] .dl-fmt-badge.is-audio { color: #fbbf24; }
     font-size: var(--kp-btn-tiny-fs);
   }
 
-  .icon-btn {
+  .uk-icon-btn {
     width: var(--kp-icon-btn);
     height: var(--kp-icon-btn);
     min-width: var(--kp-icon-btn);
     min-height: var(--kp-icon-btn);
   }
-  .icon-btn svg {
+  .uk-icon-btn svg {
     width: 19px;
     height: 19px;
   }
-  .icon-btn.tiny {
+  .uk-icon-btn.uk-icon-btn-xs {
     width: 34px;
     height: 34px;
     min-width: 34px;
@@ -5077,14 +4867,14 @@ html[data-theme="dark"] .dl-fmt-badge.is-audio { color: #fbbf24; }
   .dl-preset-pill,
   .dl-view-btn,
   .ql-dock-pill,
-  .ql-ico {
+  .uk-icon-btn {
     min-height: var(--kp-pill-h);
     padding-left: var(--kp-pill-px);
     padding-right: var(--kp-pill-px);
     font-size: var(--kp-pill-fs);
   }
 
-  .ql-ico {
+  .uk-icon-btn {
     min-width: var(--kp-icon-btn);
     height: var(--kp-icon-btn);
     padding: 0;
@@ -5107,7 +4897,7 @@ html[data-theme="dark"] .dl-fmt-badge.is-audio { color: #fbbf24; }
     --kp-pill-fs: 15px;
   }
 
-  .icon-btn svg,
+  .uk-icon-btn svg,
   .nav-item svg {
     width: 21px;
     height: 21px;
@@ -5209,7 +4999,7 @@ html[data-theme="dark"] .dl-fmt-badge.is-audio { color: #fbbf24; }
 .app-shell.studio-mode .sidebar .nav-item { color: #9ca3af; }
 .app-shell.studio-mode .sidebar .nav-item:hover { background: rgba(255, 255, 255, 0.08); color: #f3f4f6; }
 .app-shell.studio-mode .sidebar .nav-item.active { background: rgba(255, 255, 255, 0.14); color: #ffffff; }
-.app-shell.studio-mode .sidebar .icon-btn { color: #d1d5db; }
+.app-shell.studio-mode .sidebar .uk-icon-btn { color: #d1d5db; }
 .app-shell.studio-mode .sidebar .sidebar-quota,
 .app-shell.studio-mode .sidebar .sidebar-collections-label,
 .app-shell.studio-mode .sidebar .sidebar-version-pill { color: #9ca3af; border-color: rgba(255, 255, 255, 0.12); }
@@ -5425,7 +5215,7 @@ html[data-theme="dark"] .dl-fmt-badge.is-audio { color: #fbbf24; }
 }
 
 /* P2-4: empty trash is a clear destructive pill. */
-#emptyTrashBtn.btn-danger-ghost {
+#emptyTrashBtn.uk-btn-danger-ghost {
   height: 32px;
   padding: 0 14px;
   border: 1px solid color-mix(in srgb, var(--danger) 42%, transparent);

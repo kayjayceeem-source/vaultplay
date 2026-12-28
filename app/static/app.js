@@ -779,12 +779,31 @@
     } catch (_err) {}
   }
 
+  var studioProjectCount = null;
+
+  function refreshStudioProjectBadgeCount() {
+    if (!state.user || !window.VP_API || typeof window.VP_API.listStudioProjects !== "function") return;
+    var gen = window.VP_API.getSessionGen ? window.VP_API.getSessionGen() : 0;
+    window.VP_API.listStudioProjects().then(function (res) {
+      if (window.VP_API.getSessionGen && window.VP_API.getSessionGen() !== gen) return;
+      var list = res && Array.isArray(res.items) ? res.items : (res && Array.isArray(res.projects) ? res.projects : []);
+      studioProjectCount = list.length;
+      updateStudioNavBadge(studioProjectCount);
+    }).catch(function () {});
+  }
+
   function updateStudioNavBadge(countOverride) {
     if (!studioNavBadge) return;
     var count = countOverride;
-    if (typeof count !== "number") {
+    if (typeof count === "number") {
+      studioProjectCount = count;
+    } else if (typeof studioProjectCount === "number") {
+      count = studioProjectCount;
+    } else {
       var d = readLocalStudioDraft();
-      count = d ? ((Array.isArray(d.clips) ? d.clips.length : 0) + (Array.isArray(d.audioClips) ? d.audioClips.length : 0)) : 0;
+      var hasAny = d && ((Array.isArray(d.clips) && d.clips.length > 0) || (Array.isArray(d.audioClips) && d.audioClips.length > 0));
+      count = hasAny ? 1 : 0;
+      refreshStudioProjectBadgeCount();
     }
     if (count > 0) {
       studioNavBadge.textContent = String(count);
@@ -1276,7 +1295,7 @@
     var bulkChevron = document.createElement("button");
     bulkChevron.type = "button";
     bulkChevron.id = "bulkStudioMoreBtn";
-    bulkChevron.className = "pill-btn accent studio-split-chevron";
+    bulkChevron.className = "uk-btn uk-btn-primary uk-btn-sm studio-split-chevron";
     bulkChevron.title = "기존 프로젝트에 추가";
     bulkChevron.setAttribute("aria-label", "기존 프로젝트에 추가");
     bulkChevron.setAttribute("aria-haspopup", "menu");
@@ -1442,7 +1461,7 @@
     form.innerHTML =
       '<label class="field"><span>제목</span><input id="metaTitleIn" type="text" required maxlength="240" /></label>' +
       '<label class="field"><span>태그 (쉼표 구분)</span><input id="metaTagsIn" type="text" placeholder="예: 브이로그, 여행" /></label>' +
-      '<div class="modal-actions"><button type="submit" class="btn-accent compact">저장</button></div>';
+      '<div class="modal-actions"><button type="submit" class="uk-btn uk-btn-primary uk-btn-sm">저장</button></div>';
     modalCard.appendChild(form);
     var titleIn = form.querySelector("#metaTitleIn");
     var tagsIn = form.querySelector("#metaTagsIn");
@@ -1569,7 +1588,7 @@
     form.className = "login-form";
     form.innerHTML =
       '<label class="field"><span>컬렉션 이름</span><input id="newColNameIn" type="text" required maxlength="80" placeholder="예: 하이라이트" /></label>' +
-      '<div class="modal-actions"><button type="submit" class="btn-accent compact">만들기</button></div>';
+      '<div class="modal-actions"><button type="submit" class="uk-btn uk-btn-primary uk-btn-sm">만들기</button></div>';
     modalCard.appendChild(form);
     var nameIn = form.querySelector("#newColNameIn");
 
@@ -2387,6 +2406,7 @@
   }
 
   function openCustomModal(contentEl) {
+    clearAnchoredModal();
     modalCard.textContent = "";
     modalCard.appendChild(contentEl);
     modalLayer.hidden = false;
@@ -2402,7 +2422,7 @@
       h.textContent = "KeepPlay 패치노트 (v" + (data.current_version || "1.0.0") + ")";
       var closeB = document.createElement("button");
       closeB.type = "button";
-      closeB.className = "icon-btn tiny";
+      closeB.className = "uk-icon-btn uk-icon-btn-xs";
       closeB.setAttribute("aria-label", "닫기");
       closeB.innerHTML = '<svg><use href="#i-x"/></svg>';
       closeB.addEventListener("click", closeModal);
@@ -2707,30 +2727,25 @@
   function confirmEmptyTrash() {
     var count = state.trashItems.length;
     if (!count) return;
-    modalCard.textContent = "";
-    var h = document.createElement("h2");
-    h.className = "modal-title";
-    h.textContent = "휴지통을 비울까요?";
-    var p = document.createElement("p");
-    p.className = "modal-sub";
-    p.textContent = count + "개 항목이 영구 삭제되며 되돌릴 수 없습니다.";
-    var actions = document.createElement("div");
-    actions.className = "modal-actions";
-    var ok = document.createElement("button");
-    ok.type = "button";
-    ok.id = "emptyTrashConfirmBtn";
-    ok.className = "kp-btn kp-btn-danger";
-    ok.textContent = "영구 삭제";
-    ok.addEventListener("click", function () {
-      closeModal();
-      emptyTrashNow();
-    });
-    actions.appendChild(ok);
-    modalCard.appendChild(h);
-    modalCard.appendChild(p);
-    modalCard.appendChild(actions);
+    clearAnchoredModal();
+    var dlg = window.UIKit && window.UIKit.confirmDialog
+      ? window.UIKit.confirmDialog({
+          title: "휴지통을 비울까요?",
+          message: count + "개 항목이 영구 삭제되며 되돌릴 수 없습니다.",
+          cancelId: "emptyTrashCancelBtn",
+          cancelLabel: "취소",
+          confirmId: "emptyTrashConfirmBtn",
+          confirmLabel: "영구 삭제",
+          danger: true,
+          onCancel: closeModal,
+          onConfirm: function () {
+            closeModal();
+            emptyTrashNow();
+          },
+        })
+      : null;
     modalLayer.hidden = false;
-    ok.focus();
+    if (dlg && dlg.cancelBtn) dlg.cancelBtn.focus();
   }
   if (emptyTrashBtn) {
     emptyTrashBtn.addEventListener("click", confirmEmptyTrash);
@@ -3083,6 +3098,7 @@
     if (window.VP_STUDIO && window.VP_STUDIO.clearSession) window.VP_STUDIO.clearSession();
     clearLocalStudioDrafts(); // v1.1.0 review I1: server DB keeps the draft per user
     studioDraftHydration = Promise.resolve();
+    studioProjectCount = 0;
     updateStudioNavBadge(0);
     cancelMediaLoad();
     closeCollectionContextMenu(); // v0.2.6.1 (I3): drop any open collection menu on logout / 401

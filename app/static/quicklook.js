@@ -347,7 +347,7 @@
       inp.maxLength = 120;
       var saveBtn = document.createElement("button");
       saveBtn.type = "button";
-      saveBtn.className = "kp-btn kp-btn-primary kp-btn-sm";
+      saveBtn.className = "uk-btn uk-btn-primary uk-btn-sm";
       saveBtn.textContent = "저장";
       function doAssignName() {
         var nm = inp.value.trim();
@@ -837,17 +837,57 @@
       if (videoInfoBtn) videoInfoBtn.classList.remove("active");
     }
 
+    function clearRevealZones() {
+      if (!videoStage) return;
+      videoStage.classList.remove("ql-bottom-reveal");
+      videoStage.classList.remove("ql-top-reveal");
+    }
+
     function setIdleAutoFade() {
       clearTimeout(idleTimer);
-      if (videoStage) videoStage.classList.remove("ql-idle-hide");
+      if (videoStage) {
+        videoStage.classList.remove("ql-idle-hide");
+        clearRevealZones();
+      }
       if (mode !== "video" || videoEl.paused || !notesDrawer.hidden || !framesDrawer.hidden || (infoDrawer && !infoDrawer.hidden) || !overflowMenu.hidden) {
         return;
       }
       idleTimer = setTimeout(function () {
         if (mode === "video" && !videoEl.paused && notesDrawer.hidden && framesDrawer.hidden && (!infoDrawer || infoDrawer.hidden) && overflowMenu.hidden) {
           videoStage.classList.add("ql-idle-hide");
+          clearRevealZones();
         }
-      }, 2500);
+      }, 2000);
+    }
+
+    if (videoStage) {
+      videoStage.addEventListener("pointermove", function (ev) {
+        if (mode !== "video" || videoEl.paused || overlay.classList.contains("editing-mode") || overlay.classList.contains("floating-mode")) {
+          return;
+        }
+        var rect = videoStage.getBoundingClientRect();
+        var relY = ev.clientY - rect.top;
+        var nearBottom = relY >= rect.height - 140 || (ev.target && ev.target.closest && !!ev.target.closest(".ql-bottom-center"));
+        var nearTop = relY <= 88 || (ev.target && ev.target.closest && !!ev.target.closest(".ql-top-left, .ql-top-center, .ql-top-right"));
+        if (videoStage.classList.contains("ql-idle-hide")) {
+          videoStage.classList.toggle("ql-bottom-reveal", nearBottom);
+          videoStage.classList.toggle("ql-top-reveal", nearTop && !nearBottom);
+          if (nearBottom || nearTop) {
+            clearTimeout(idleTimer);
+            idleTimer = setTimeout(function () {
+              if (mode === "video" && !videoEl.paused) clearRevealZones();
+            }, 2600);
+          }
+        } else if (!nearBottom && !nearTop) {
+          setIdleAutoFade();
+        }
+      });
+      videoStage.addEventListener("pointerleave", function () {
+        if (mode === "video" && !videoEl.paused) {
+          clearRevealZones();
+          videoStage.classList.add("ql-idle-hide");
+        }
+      });
     }
 
     function applyZoomTransform(targetEl, extraTransform) {
@@ -1959,7 +1999,7 @@
       }
       var ocrBtn = document.createElement("button");
       ocrBtn.type = "button";
-      ocrBtn.className = "kp-btn kp-btn-secondary kp-btn-sm ql-info-ocr-btn";
+      ocrBtn.className = "uk-btn uk-btn-secondary uk-btn-sm ql-info-ocr-btn";
       ocrBtn.textContent = ocr.text ? "글자 다시 추출 (OCR)" : "글자 추출 (OCR)";
       ocrBtn.addEventListener("click", function () {
         ocrBtn.disabled = true;
@@ -2080,7 +2120,7 @@
         top.appendChild(jump);
         var del = document.createElement("button");
         del.type = "button";
-        del.className = "ql-ico tiny";
+        del.className = "uk-icon-btn uk-icon-btn-xs";
         del.title = "메모 삭제";
         del.innerHTML = '<svg><use href="#i-x"/></svg>';
         del.addEventListener("click", function () {
@@ -2262,7 +2302,7 @@
       else videoEl.pause();
     }
 
-    videoEl.addEventListener("play", function () { syncPlayIcons(); setIdleAutoFade(); });
+    videoEl.addEventListener("play", function () { syncPlayIcons(); setIdleAutoFade(); if (window.UIKit && window.UIKit.probeVideoHwDecode) window.UIKit.probeVideoHwDecode(); });
     videoEl.addEventListener("pause", function () { syncPlayIcons(); setIdleAutoFade(); });
     videoEl.addEventListener("waiting", function () { if (bufferingEl) bufferingEl.hidden = false; });
     videoEl.addEventListener("playing", function () { if (bufferingEl) bufferingEl.hidden = true; });

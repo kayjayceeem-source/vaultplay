@@ -3541,3 +3541,39 @@
   background-repeat: no-repeat;
   background-color: #000;
 }
+
+/* ===== v1.5.0 Quiet Glass UI Kit Parity for Studio Dark Mode ===== */
+.studio-view .st-topbar {
+  background: var(--uk-glass-bg);
+  backdrop-filter: var(--uk-blur-subtle);
+  -webkit-backdrop-filter: var(--uk-blur-subtle);
+  border-bottom: 1px solid var(--uk-glass-border);
+  box-shadow: var(--uk-glass-specular);
+}
+.studio-view .st-modal-card,
+.studio-view .st-popover,
+.studio-view .st-floating-pop {
+  background: var(--uk-glass-bg-elevated);
+  backdrop-filter: var(--uk-blur);
+  -webkit-backdrop-filter: var(--uk-blur);
+  border: 1px solid var(--uk-glass-border);
+  box-shadow: var(--uk-glass-specular), var(--uk-pop-shadow);
+}
+.studio-view .st-pill-btn {
+  opacity: var(--uk-ctl-opacity-rest);
+  border-color: var(--uk-ctl-border-rest);
+  transition:
+    opacity var(--uk-dur-fast) var(--uk-ease-fast),
+    background-color var(--uk-dur-fast) var(--uk-ease-fast),
+    border-color var(--uk-dur-fast) var(--uk-ease-fast),
+    color var(--uk-dur-fast) var(--uk-ease-fast),
+    box-shadow var(--uk-dur-fast) var(--uk-ease-fast);
+}
+.studio-view .st-pill-btn:hover:not(:disabled) {
+  opacity: var(--uk-ctl-opacity-hover);
+  border-color: var(--uk-ctl-border-hover);
+}
+.studio-view .st-pill-btn.icon-only:hover:not(:disabled) {
+  background: var(--uk-icon-bg-hover);
+  box-shadow: var(--uk-icon-glow-shadow);
+}

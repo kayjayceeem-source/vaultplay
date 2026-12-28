@@ -5,8 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>KeepPlay</title>
   <script src="/static/theme-init.js"></script>
+  <link rel="stylesheet" href="/static/ui-kit/tokens.css" />
+  <link rel="stylesheet" href="/static/ui-kit/components.css" />
   <link rel="stylesheet" href="/static/styles.css" />
-  <link rel="stylesheet" href="/static/kp-components.css" />
 </head>
 <body data-has-session="__VP_HAS_SESSION__" data-asset-token="__VP_ASSET_TOKEN__">
   <!-- Crisp 1.55px stroke SF-inspired icon sprite -->
@@ -82,7 +83,7 @@
         <input id="vaultUnlockPassphrase" type="password" autocomplete="current-password" required placeholder="볼트 비밀번호 입력" />
       </label>
       <p id="vaultUnlockError" class="login-error" hidden></p>
-      <button type="submit" class="btn-accent full">잠금 해제</button>
+      <button type="submit" class="uk-btn uk-btn-primary uk-btn-full">잠금 해제</button>
     </form>
   </div>
 
@@ -102,7 +103,7 @@
           <input id="loginPassword" name="password" type="password" autocomplete="current-password" required />
         </label>
         <p id="loginError" class="form-error" hidden></p>
-        <button id="loginSubmit" type="submit" class="btn-accent login-btn">로그인</button>
+        <button id="loginSubmit" type="submit" class="uk-btn uk-btn-primary login-btn">로그인</button>
       </form>
     </div>
   </section>
@@ -114,7 +115,7 @@
     <aside id="sidebar" class="sidebar" aria-label="주 탐색">
       <div class="sidebar-top">
         <span class="brand-name">KeepPlay</span>
-        <button id="sidebarCollapseBtn" type="button" class="icon-btn sidebar-toggle" title="사이드바 접기/펼치기" aria-label="사이드바 접기/펼치기">
+        <button id="sidebarCollapseBtn" type="button" class="uk-icon-btn sidebar-toggle" title="사이드바 접기/펼치기" aria-label="사이드바 접기/펼치기">
           <svg><use href="#i-sidebar"/></svg>
         </button>
       </div>
@@ -175,10 +176,10 @@
               <div id="miniAudioTitle" class="tb-audio-title">오디오</div>
               <div id="miniAudioSub" class="tb-audio-sub">MP3</div>
             </div>
-            <button id="miniAudioExpandBtn" type="button" class="icon-btn tiny" title="QuickView로 펼치기" aria-label="QuickView로 펼치기">
+            <button id="miniAudioExpandBtn" type="button" class="uk-icon-btn uk-icon-btn-xs" title="QuickView로 펼치기" aria-label="QuickView로 펼치기">
               <svg><use href="#i-chev-up"/></svg>
             </button>
-            <button id="miniAudioCloseBtn" type="button" class="icon-btn tiny" title="재생 닫기" aria-label="재생 닫기">
+            <button id="miniAudioCloseBtn" type="button" class="uk-icon-btn uk-icon-btn-xs" title="재생 닫기" aria-label="재생 닫기">
               <svg><use href="#i-x"/></svg>
             </button>
           </div>
@@ -187,9 +188,9 @@
             <span id="miniAudioTime" class="tb-audio-time">0:00 / 0:00</span>
           </div>
           <div class="tb-audio-controls">
-            <button id="miniAudioPrevBtn" type="button" class="icon-btn tiny" title="이전 곡" aria-label="이전 곡"><svg><use href="#i-prev"/></svg></button>
-            <button id="miniAudioPlayBtn" type="button" class="icon-btn tiny tb-audio-play" title="재생" aria-label="재생"><svg><use href="#i-play"/></svg></button>
-            <button id="miniAudioNextBtn" type="button" class="icon-btn tiny" title="다음 곡" aria-label="다음 곡"><svg><use href="#i-next"/></svg></button>
+            <button id="miniAudioPrevBtn" type="button" class="uk-icon-btn uk-icon-btn-xs" title="이전 곡" aria-label="이전 곡"><svg><use href="#i-prev"/></svg></button>
+            <button id="miniAudioPlayBtn" type="button" class="uk-icon-btn uk-icon-btn-xs tb-audio-play" title="재생" aria-label="재생"><svg><use href="#i-play"/></svg></button>
+            <button id="miniAudioNextBtn" type="button" class="uk-icon-btn uk-icon-btn-xs" title="다음 곡" aria-label="다음 곡"><svg><use href="#i-next"/></svg></button>
           </div>
         </div>
       </section>
@@ -220,7 +221,7 @@
           <span class="nav-label">로그아웃</span>
         </button>
         <div class="sidebar-version-row">
-          <button id="sidebarVersionBtn" type="button" class="sidebar-version-pill" title="패치노트 보기">v1.4.0</button>
+          <button id="sidebarVersionBtn" type="button" class="sidebar-version-pill" title="패치노트 보기">v1.5.0</button>
         </div>
       </div>
       <div id="sidebarResizeHandle" class="sidebar-resize-handle" role="separator" aria-orientation="vertical" aria-label="사이드바 너비 조절" title="드래그하여 너비 조절 (더블클릭 초기화)"></div>
@@ -229,7 +230,7 @@
     <!-- Main Content Column -->
     <div id="mainArea" class="main-area">
       <header class="topbar">
-        <button id="mobileMenuBtn" type="button" class="icon-btn mobile-only" aria-label="메뉴 열기">
+        <button id="mobileMenuBtn" type="button" class="uk-icon-btn mobile-only" aria-label="메뉴 열기">
           <svg><use href="#i-sidebar"/></svg>
         </button>
 
@@ -256,11 +257,11 @@
             <option value="duration_asc">짧은 영상순</option>
             <option value="title">제목순</option>
           </select>
-          <button id="quickDownloadBtn" type="button" class="btn-ghost compact" aria-haspopup="dialog" aria-expanded="false" title="YouTube·웹 영상 링크에서 가져오기">
+          <button id="quickDownloadBtn" type="button" class="uk-btn uk-uk-btn uk-btn-ghost uk-btn-sm" aria-haspopup="dialog" aria-expanded="false" title="YouTube·웹 영상 링크에서 가져오기">
             <svg><use href="#i-link-dl"/></svg>
             <span>링크 가져오기</span>
           </button>
-          <button id="uploadBtn" type="button" class="btn-accent compact">
+          <button id="uploadBtn" type="button" class="uk-btn uk-btn-primary uk-btn-sm">
             <svg><use href="#i-plus"/></svg>
             <span>업로드</span>
           </button>
@@ -271,22 +272,22 @@
       <!-- Active Tab Header (ONLY place where item count is shown) -->
       <div id="viewHeader" class="view-header">
         <div class="view-header-left">
-          <button id="collectionBackBtn" type="button" class="icon-btn" hidden aria-label="컬렉션 목록으로">
+          <button id="collectionBackBtn" type="button" class="uk-icon-btn" hidden aria-label="컬렉션 목록으로">
             <svg><use href="#i-prev"/></svg>
           </button>
           <h1 id="viewTitle" class="view-title">보관함</h1>
-          <button id="renameCollectionBtn" type="button" class="icon-btn subtle-rename-btn" hidden title="이름 바꾸기" aria-label="컬렉션 이름 바꾸기">
+          <button id="renameCollectionBtn" type="button" class="uk-icon-btn subtle-rename-btn" hidden title="이름 바꾸기" aria-label="컬렉션 이름 바꾸기">
             <svg><use href="#i-edited"/></svg>
           </button>
           <span id="viewCount" class="view-count"></span>
         </div>
         <div id="viewHeaderActions" class="view-header-actions">
-          <button id="newCollectionBtn" type="button" class="btn-ghost" hidden>
+          <button id="newCollectionBtn" type="button" class="uk-btn uk-btn-ghost" hidden>
             <svg><use href="#i-plus"/></svg>
             <span>새 컬렉션</span>
           </button>
-          <button id="emptyTrashBtn" type="button" class="btn-danger-ghost" hidden>휴지통 비우기</button>
-          <button id="jobsRetryAllBtn" type="button" class="btn-ghost" hidden>실패 재시도</button>
+          <button id="emptyTrashBtn" type="button" class="uk-btn uk-btn-danger-ghost" hidden>휴지통 비우기</button>
+          <button id="jobsRetryAllBtn" type="button" class="uk-btn uk-btn-ghost" hidden>실패 재시도</button>
         </div>
       </div>
 
@@ -363,10 +364,10 @@
             <div class="dl-input-row dl-input-row-multi">
               <textarea id="dlTabUrl" rows="2" class="dl-url-input dl-url-textarea" placeholder="영상 · 음악 · YouTube 채널(@핸들) · 재생목록 링크를 붙여넣으세요 (줄바꿈으로 최대 20개 일괄 등록)" autocomplete="off"></textarea>
               <div class="dl-input-btns">
-                <button id="dlTabPasteBtn" type="button" class="btn-ghost compact">
+                <button id="dlTabPasteBtn" type="button" class="uk-btn uk-uk-btn uk-btn-ghost uk-btn-sm">
                   <svg><use href="#i-paste"/></svg><span>붙여넣기</span>
                 </button>
-                <button id="dlTabStartBtn" type="button" class="btn-accent compact">
+                <button id="dlTabStartBtn" type="button" class="uk-btn uk-btn-primary uk-btn-sm">
                   <svg><use href="#i-download"/></svg><span>다운로드</span>
                 </button>
               </div>
@@ -388,11 +389,11 @@
                 </button>
               </div>
               <div class="dl-preset-right">
-                <button id="dlPauseAllBtn" type="button" class="btn-ghost tiny dl-pause-all-btn" aria-pressed="false">전체 일시정지</button>
+                <button id="dlPauseAllBtn" type="button" class="uk-btn uk-uk-btn uk-btn-ghost uk-btn-xs dl-pause-all-btn" aria-pressed="false">전체 일시정지</button>
                 <select id="dlTabCollection" class="minimal-select" aria-label="저장 컬렉션">
                   <option value="">다운로드 (기본)</option>
                 </select>
-                <button id="dlTabMoreToggle" type="button" class="btn-ghost tiny" aria-expanded="false">고급 옵션 열기</button>
+                <button id="dlTabMoreToggle" type="button" class="uk-btn uk-uk-btn uk-btn-ghost uk-btn-xs" aria-expanded="false">고급 옵션 열기</button>
               </div>
             </div>
 
@@ -477,8 +478,8 @@
                 </label>
                 <span id="dlTabCookiesStatus" class="dl-cookies-status">등록된 쿠키 없음</span>
                 <input id="dlTabCookiesInput" type="file" accept=".txt,text/plain" hidden />
-                <button id="dlTabCookiesUploadBtn" type="button" class="btn-ghost tiny">cookies.txt 업로드</button>
-                <button id="dlTabCookiesDeleteBtn" type="button" class="btn-ghost tiny" hidden>쿠키 삭제</button>
+                <button id="dlTabCookiesUploadBtn" type="button" class="uk-btn uk-uk-btn uk-btn-ghost uk-btn-xs">cookies.txt 업로드</button>
+                <button id="dlTabCookiesDeleteBtn" type="button" class="uk-btn uk-uk-btn uk-btn-ghost uk-btn-xs" hidden>쿠키 삭제</button>
               </div>
 
               <label class="dl-opt-field dl-opt-full">
@@ -494,7 +495,7 @@
             <div class="dl-sec-head">
               <h2>진행 중 <span id="dlActiveCount" class="dl-sec-count">0</span></h2>
               <div class="dl-sec-acts">
-                <button id="dlCancelActiveBtn" type="button" class="btn-ghost tiny" hidden>진행 모두 취소</button>
+                <button id="dlCancelActiveBtn" type="button" class="uk-btn uk-uk-btn uk-btn-ghost uk-btn-xs" hidden>진행 모두 취소</button>
               </div>
             </div>
             <div id="dlActiveList" class="dl-job-list"></div>
@@ -508,9 +509,9 @@
                   <button id="dlViewListBtn" type="button" class="dl-view-btn active" aria-pressed="true">목록</button>
                   <button id="dlViewThumbBtn" type="button" class="dl-view-btn" aria-pressed="false">썸네일</button>
                 </div>
-                <button id="dlRetryFailedBtn" type="button" class="btn-ghost tiny" hidden>실패 재시도</button>
-                <button id="dlClearFailedBtn" type="button" class="btn-ghost tiny" hidden>실패 정리</button>
-                <button id="dlClearDoneBtn" type="button" class="btn-ghost tiny" hidden>완료 정리</button>
+                <button id="dlRetryFailedBtn" type="button" class="uk-btn uk-uk-btn uk-btn-ghost uk-btn-xs" hidden>실패 재시도</button>
+                <button id="dlClearFailedBtn" type="button" class="uk-btn uk-uk-btn uk-btn-ghost uk-btn-xs" hidden>실패 정리</button>
+                <button id="dlClearDoneBtn" type="button" class="uk-btn uk-uk-btn uk-btn-ghost uk-btn-xs" hidden>완료 정리</button>
               </div>
             </div>
             <div id="dlDoneList" class="dl-job-list"></div>
@@ -525,9 +526,9 @@
                 </select>
               </label>
               <div class="dl-page-nav">
-                <button id="dlPagePrevBtn" type="button" class="btn-ghost tiny" disabled>이전</button>
+                <button id="dlPagePrevBtn" type="button" class="uk-btn uk-uk-btn uk-btn-ghost uk-btn-xs" disabled>이전</button>
                 <span id="dlPageInfo" class="dl-page-info">1 / 1 페이지</span>
-                <button id="dlPageNextBtn" type="button" class="btn-ghost tiny" disabled>다음</button>
+                <button id="dlPageNextBtn" type="button" class="uk-btn uk-uk-btn uk-btn-ghost uk-btn-xs" disabled>다음</button>
               </div>
             </div>
           </section>
@@ -548,8 +549,8 @@
       <section id="peopleView" class="tab-view people-view" hidden>
         <div id="peopleListWrap" class="kp-people-list-wrap">
           <div class="kp-people-toolbar">
-            <button id="peopleHiddenToggleBtn" type="button" class="kp-btn kp-btn-ghost kp-btn-sm">숨긴 인물 보기</button>
-            <button id="peopleScanBtn" type="button" class="kp-btn kp-btn-secondary kp-btn-sm">누락 항목 스캔</button>
+            <button id="peopleHiddenToggleBtn" type="button" class="uk-btn uk-uk-btn uk-btn-ghost uk-btn-sm">숨긴 인물 보기</button>
+            <button id="peopleScanBtn" type="button" class="uk-btn uk-btn-secondary uk-btn-sm">누락 항목 스캔</button>
           </div>
           <div id="peopleMergeBanner" class="kp-merge-banner" hidden></div>
           <div id="peopleNamedGrid" class="kp-people-grid"></div>
@@ -565,13 +566,13 @@
 
         <div id="personDetailWrap" class="kp-person-detail-wrap" hidden>
           <div class="kp-person-detail-head">
-            <button id="personDetailBackBtn" type="button" class="kp-btn kp-btn-ghost kp-btn-sm">← 인물 목록</button>
+            <button id="personDetailBackBtn" type="button" class="uk-btn uk-uk-btn uk-btn-ghost uk-btn-sm">← 인물 목록</button>
             <img id="personDetailAvatar" class="kp-person-detail-avatar" alt="" />
             <div class="kp-person-detail-titles">
               <h2 id="personDetailName" class="kp-person-detail-name"></h2>
               <span id="personDetailMeta" class="kp-person-detail-meta"></span>
             </div>
-            <button id="personDetailActionsBtn" type="button" class="kp-btn kp-btn-secondary kp-btn-sm" aria-haspopup="dialog">인물 관리 ▾</button>
+            <button id="personDetailActionsBtn" type="button" class="uk-btn uk-btn-secondary uk-btn-sm" aria-haspopup="dialog">인물 관리 ▾</button>
           </div>
           <div id="personDetailGrid" class="kp-person-media-grid"></div>
         </div>
@@ -645,9 +646,9 @@
           </div>
 
           <div class="kp-ai-actions-bar">
-            <button id="aiSettingsSaveBtn" type="button" class="kp-btn kp-btn-primary">설정 저장</button>
-            <button id="aiScanMissingBtn" type="button" class="kp-btn kp-btn-secondary">누락 항목 스캔</button>
-            <button id="aiReclusterBtn" type="button" class="kp-btn kp-btn-ghost">얼굴 재클러스터링</button>
+            <button id="aiSettingsSaveBtn" type="button" class="uk-btn uk-btn-primary">설정 저장</button>
+            <button id="aiScanMissingBtn" type="button" class="uk-btn uk-btn-secondary">누락 항목 스캔</button>
+            <button id="aiReclusterBtn" type="button" class="uk-btn uk-uk-btn uk-btn-ghost">얼굴 재클러스터링</button>
           </div>
         </div>
       </section>
@@ -655,7 +656,7 @@
       <section id="adminView" class="tab-view admin-view" hidden>
           <div class="admin-top-bar">
             <div class="admin-top-bar-title">시스템 · 사용자 · 동시성 설정</div>
-            <button id="adminVersionBtn" type="button" class="btn-ghost compact">v1.0.0 · 패치노트</button>
+            <button id="adminVersionBtn" type="button" class="uk-btn uk-uk-btn uk-btn-ghost uk-btn-sm">v1.0.0 · 패치노트</button>
           </div>
           <div class="admin-summary-grid">
             <div class="admin-card">
@@ -691,8 +692,8 @@
                   <input id="adminDefaultQuotaGb" type="number" min="0" step="1" placeholder="무제한" />
                   <span>GB</span>
                 </label>
-                <button id="adminDefaultQuotaSaveBtn" type="button" class="btn-ghost tiny">저장</button>
-                <button id="adminAddUserBtn" type="button" class="btn-accent compact">
+                <button id="adminDefaultQuotaSaveBtn" type="button" class="uk-btn uk-uk-btn uk-btn-ghost uk-btn-xs">저장</button>
+                <button id="adminAddUserBtn" type="button" class="uk-btn uk-btn-primary uk-btn-sm">
                   <svg><use href="#i-plus"/></svg><span>계정 추가</span>
                 </button>
               </div>
@@ -714,8 +715,8 @@
               </div>
             </div>
             <div class="admin-ytdlp-actions">
-              <button id="adminYtdlpAutoBtn" type="button" class="btn-ghost compact">자동 업데이트: 매일 (유휴 시)</button>
-              <button id="adminYtdlpUpdateBtn" type="button" class="btn-accent compact">최신 버전 확인 및 업데이트</button>
+              <button id="adminYtdlpAutoBtn" type="button" class="uk-btn uk-uk-btn uk-btn-ghost uk-btn-sm">자동 업데이트: 매일 (유휴 시)</button>
+              <button id="adminYtdlpUpdateBtn" type="button" class="uk-btn uk-btn-primary uk-btn-sm">최신 버전 확인 및 업데이트</button>
             </div>
           </div>
 
@@ -725,7 +726,7 @@
                 <h2>동시성 실시간 튜닝</h2>
                 <span class="admin-card-sub">재시작 없이 즉시 적용</span>
               </div>
-              <button id="adminConcSaveBtn" type="button" class="btn-accent compact">동시성 저장</button>
+              <button id="adminConcSaveBtn" type="button" class="uk-btn uk-btn-primary uk-btn-sm">동시성 저장</button>
             </div>
             <div class="admin-conc-grid">
               <label class="dl-opt-field">
@@ -748,7 +749,7 @@
               <div class="admin-panel-title-wrap">
                 <h2>시스템 · 암호화 키 · 의미 검색 (ml-svc)</h2>
               </div>
-              <button id="adminSysSemReindexBtn" type="button" class="btn-ghost compact">의미 검색 재인덱싱</button>
+              <button id="adminSysSemReindexBtn" type="button" class="uk-btn uk-uk-btn uk-btn-ghost uk-btn-sm">의미 검색 재인덱싱</button>
             </div>
             <div class="admin-sys-grid">
               <div class="admin-sys-item">
@@ -784,8 +785,8 @@
     <div id="filterPopover" class="vp-popover filter-popover" role="dialog" aria-label="필터 선택" hidden>
       <div id="filterPopoverBody" class="vp-popover-body filter-popover-body"></div>
       <div class="vp-popover-foot">
-        <button id="filterResetBtn" type="button" class="btn-ghost tiny">필터 해제</button>
-        <button id="filterApplyBtn" type="button" class="btn-accent tiny">적용</button>
+        <button id="filterResetBtn" type="button" class="uk-btn uk-uk-btn uk-btn-ghost uk-btn-xs">필터 해제</button>
+        <button id="filterApplyBtn" type="button" class="uk-btn uk-btn-primary uk-btn-xs">적용</button>
       </div>
     </div>
 
@@ -793,7 +794,7 @@
     <div id="uploadQueuePopover" class="vp-popover upload-queue-popover" role="dialog" aria-label="업로드 대기열" hidden>
       <div class="vp-popover-head">
         <span id="uploadQueueTitle" class="vp-popover-title">업로드 대기열</span>
-        <button id="uploadQueueClearBtn" type="button" class="btn-ghost tiny" hidden>지우기</button>
+        <button id="uploadQueueClearBtn" type="button" class="uk-btn uk-uk-btn uk-btn-ghost uk-btn-xs" hidden>지우기</button>
       </div>
       <div id="uploadQueueList" class="vp-popover-body upq-list"></div>
     </div>
@@ -803,9 +804,9 @@
       <div class="vp-popover-head">
         <span id="downloadQueueTitle" class="vp-popover-title">다운로드 대기열</span>
         <div class="quick-dl-head-right">
-          <button id="downloadQueuePauseBtn" type="button" class="btn-ghost tiny dl-pause-all-btn" aria-pressed="false">전체 일시정지</button>
-          <button id="downloadQueueOpenTabBtn" type="button" class="btn-ghost tiny">전체 보기</button>
-          <button id="downloadQueueClearBtn" type="button" class="btn-ghost tiny" hidden>완료 정리</button>
+          <button id="downloadQueuePauseBtn" type="button" class="uk-btn uk-uk-btn uk-btn-ghost uk-btn-xs dl-pause-all-btn" aria-pressed="false">전체 일시정지</button>
+          <button id="downloadQueueOpenTabBtn" type="button" class="uk-btn uk-uk-btn uk-btn-ghost uk-btn-xs">전체 보기</button>
+          <button id="downloadQueueClearBtn" type="button" class="uk-btn uk-uk-btn uk-btn-ghost uk-btn-xs" hidden>완료 정리</button>
         </div>
       </div>
       <div id="downloadQueueList" class="vp-popover-body upq-list"></div>
@@ -816,22 +817,22 @@
       <div class="vp-popover-head">
         <span class="vp-popover-title">다운로드</span>
         <div class="quick-dl-head-right">
-          <button id="quickDlOpenTabBtn" type="button" class="btn-ghost tiny">세부 옵션</button>
-          <button id="quickDlCloseBtn" type="button" class="icon-btn tiny" aria-label="닫기"><svg><use href="#i-x"/></svg></button>
+          <button id="quickDlOpenTabBtn" type="button" class="uk-btn uk-uk-btn uk-btn-ghost uk-btn-xs">세부 옵션</button>
+          <button id="quickDlCloseBtn" type="button" class="uk-icon-btn uk-icon-btn-xs" aria-label="닫기"><svg><use href="#i-x"/></svg></button>
         </div>
       </div>
       <div class="vp-popover-body quick-dl-body">
         <div class="quick-dl-url-row">
           <input id="quickDlUrl" type="url" placeholder="https://..." autocomplete="off" />
-          <button id="quickDlPasteBtn" type="button" class="btn-ghost tiny">붙여넣기</button>
-          <button id="quickDlProbeBtn" type="button" class="btn-ghost tiny" title="재생목록·항목 미리보기">미리보기</button>
+          <button id="quickDlPasteBtn" type="button" class="uk-btn uk-uk-btn uk-btn-ghost uk-btn-xs">붙여넣기</button>
+          <button id="quickDlProbeBtn" type="button" class="uk-btn uk-uk-btn uk-btn-ghost uk-btn-xs" title="재생목록·항목 미리보기">미리보기</button>
         </div>
         <div id="quickDlProbePanel" class="quick-dl-probe-panel" hidden>
           <div class="quick-dl-probe-head">
             <span id="quickDlProbeTitle" class="quick-dl-probe-title"></span>
             <div class="quick-dl-probe-acts">
-              <button id="quickDlProbeSelectAll" type="button" class="btn-ghost tiny">전체 선택</button>
-              <button id="quickDlProbeSelectNone" type="button" class="btn-ghost tiny">해제</button>
+              <button id="quickDlProbeSelectAll" type="button" class="uk-btn uk-uk-btn uk-btn-ghost uk-btn-xs">전체 선택</button>
+              <button id="quickDlProbeSelectNone" type="button" class="uk-btn uk-uk-btn uk-btn-ghost uk-btn-xs">해제</button>
             </div>
           </div>
           <div id="quickDlProbeList" class="quick-dl-probe-list"></div>
@@ -839,12 +840,12 @@
         <div id="quickDlPresetsWrap" class="quick-dl-saved-wrap">
           <div class="quick-dl-saved-head">
             <span class="quick-dl-label">저장된 프리셋</span>
-            <button id="quickDlSavePresetToggle" type="button" class="btn-ghost tiny">+ 프리셋 저장</button>
+            <button id="quickDlSavePresetToggle" type="button" class="uk-btn uk-uk-btn uk-btn-ghost uk-btn-xs">+ 프리셋 저장</button>
           </div>
           <div id="quickDlPresetsBar" class="quick-dl-saved-bar"></div>
           <div id="quickDlSavePresetRow" class="quick-dl-save-preset-row" hidden>
             <input id="quickDlPresetNameInput" type="text" maxlength="60" placeholder="프리셋 이름 (예: 음악 MP3)" autocomplete="off" />
-            <button id="quickDlPresetSaveBtn" type="button" class="btn-accent tiny">저장</button>
+            <button id="quickDlPresetSaveBtn" type="button" class="uk-btn uk-btn-primary uk-btn-xs">저장</button>
           </div>
         </div>
         <div class="quick-dl-label">형식</div>
@@ -864,7 +865,7 @@
       </div>
       <div class="vp-popover-foot">
         <span id="quickDlQuotaHint" class="quick-dl-quota"></span>
-        <button id="quickDlStartBtn" type="button" class="btn-accent compact">다운로드 시작</button>
+        <button id="quickDlStartBtn" type="button" class="uk-btn uk-btn-primary uk-btn-sm">다운로드 시작</button>
       </div>
     </div>
 
@@ -876,7 +877,7 @@
           <span>다운로드 진행</span>
           <span id="downloadDockCount" class="dl-dock-count"></span>
         </button>
-        <button id="downloadDockDismissBtn" type="button" class="icon-btn tiny" aria-label="접기"><svg><use href="#i-x"/></svg></button>
+        <button id="downloadDockDismissBtn" type="button" class="uk-icon-btn uk-icon-btn-xs" aria-label="접기"><svg><use href="#i-x"/></svg></button>
       </div>
       <div id="downloadDockList" class="dl-dock-list"></div>
     </div>
@@ -885,14 +886,14 @@
   </div>
 
   <!-- Floating Bottom-Center Bulk Multi-Select Bar -->
-  <div id="bulkBar" class="bulk-bar" hidden>
+  <div id="bulkBar" class="uk-bulk-bar bulk-bar" hidden>
     <span id="bulkCount" class="bulk-count">0개 선택</span>
     <span class="pill-sep"></span>
-    <button id="bulkStudioBtn" type="button" class="pill-btn accent"><svg aria-hidden="true"><use href="#i-studio"/></svg><span>편집실에 추가</span></button>
-    <button id="bulkCollectionBtn" type="button" class="pill-btn"><svg aria-hidden="true"><use href="#i-collections"/></svg><span>컬렉션</span></button>
-    <button id="bulkDownloadBtn" type="button" class="pill-btn"><svg aria-hidden="true"><use href="#i-download"/></svg><span>ZIP 다운로드</span></button>
-    <button id="bulkTrashBtn" type="button" class="pill-btn danger"><svg aria-hidden="true"><use href="#i-trash"/></svg><span>휴지통</span></button>
-    <button id="bulkClearBtn" type="button" class="icon-btn tiny" aria-label="선택 해제" title="선택 해제">
+    <button id="bulkStudioBtn" type="button" class="uk-btn uk-btn-primary uk-btn-sm"><svg aria-hidden="true"><use href="#i-studio"/></svg><span>편집실에 추가</span></button>
+    <button id="bulkCollectionBtn" type="button" class="uk-btn uk-btn-ghost uk-btn-sm"><svg aria-hidden="true"><use href="#i-collections"/></svg><span>컬렉션</span></button>
+    <button id="bulkDownloadBtn" type="button" class="uk-btn uk-btn-ghost uk-btn-sm"><svg aria-hidden="true"><use href="#i-download"/></svg><span>ZIP 다운로드</span></button>
+    <button id="bulkTrashBtn" type="button" class="uk-btn uk-btn-danger-ghost uk-btn-sm"><svg aria-hidden="true"><use href="#i-trash"/></svg><span>휴지통</span></button>
+    <button id="bulkClearBtn" type="button" class="uk-icon-btn uk-icon-btn-xs" aria-label="선택 해제" title="선택 해제">
       <svg><use href="#i-x"/></svg>
     </button>
   </div>
@@ -1002,16 +1003,16 @@
 
         <div class="ql-bottom-center">
           <div id="qlPhotoControls" class="glass-pill ql-photo-controls photo-view-only">
-            <button id="qlPhotoPrev" type="button" class="ql-ico" title="이전 (←)" aria-label="이전"><svg><use href="#i-prev"/></svg></button>
+            <button id="qlPhotoPrev" type="button" class="uk-icon-btn uk-icon-btn-sm" title="이전 (←)" aria-label="이전"><svg><use href="#i-prev"/></svg></button>
             <span id="qlPhotoCounter" class="ql-counter">1 / 1</span>
-            <button id="qlPhotoNext" type="button" class="ql-ico" title="다음 (→)" aria-label="다음"><svg><use href="#i-next"/></svg></button>
+            <button id="qlPhotoNext" type="button" class="uk-icon-btn uk-icon-btn-sm" title="다음 (→)" aria-label="다음"><svg><use href="#i-next"/></svg></button>
             <span class="glass-sep"></span>
-            <button id="qlPhotoZoomOut" type="button" class="ql-ico" title="축소" aria-label="축소">−</button>
+            <button id="qlPhotoZoomOut" type="button" class="uk-icon-btn uk-icon-btn-sm" title="축소" aria-label="축소">−</button>
             <button id="qlPhotoZoomReset" type="button" class="ql-zoom-readout" title="원래 크기">100%</button>
-            <button id="qlPhotoZoomIn" type="button" class="ql-ico" title="확대" aria-label="확대">+</button>
+            <button id="qlPhotoZoomIn" type="button" class="uk-icon-btn uk-icon-btn-sm" title="확대" aria-label="확대">+</button>
             <span class="glass-sep"></span>
-            <button id="qlPhotoRotate" type="button" class="ql-ico" title="90° 회전" aria-label="회전"><svg><use href="#i-rotate"/></svg></button>
-            <a id="qlPhotoDownload" class="ql-ico" title="다운로드" aria-label="다운로드" download><svg><use href="#i-download"/></svg></a>
+            <button id="qlPhotoRotate" type="button" class="uk-icon-btn uk-icon-btn-sm" title="90° 회전" aria-label="회전"><svg><use href="#i-rotate"/></svg></button>
+            <a id="qlPhotoDownload" class="uk-icon-btn uk-icon-btn-sm" title="다운로드" aria-label="다운로드" download><svg><use href="#i-download"/></svg></a>
           </div>
 
           <div id="qlPhotoEditDock" class="ql-bottom-dock photo-edit-only" hidden>
@@ -1124,7 +1125,7 @@
                   <button id="photoSaveOverwrite" type="button" class="dock-seg-btn" data-photo-save="overwrite">원본</button>
                   <button id="photoSaveCopy" type="button" class="dock-seg-btn active" data-photo-save="copy">사본</button>
                 </div>
-                <button id="photoSaveBtn" type="button" class="btn-accent dock-export-btn">저장</button>
+                <button id="photoSaveBtn" type="button" class="uk-btn uk-btn-primary dock-export-btn">저장</button>
               </div>
             </div>
           </div>
@@ -1140,7 +1141,7 @@
             <div id="qlAudioTitle" class="ql-audio-title"></div>
             <div id="qlAudioCodec" class="ql-audio-codec"></div>
             <canvas id="qlAudioEqCanvas" class="ql-audio-eq" width="360" height="72" aria-hidden="true"></canvas>
-            <button id="qlAudioMinimizeBtn" type="button" class="btn-ghost compact ql-audio-min-btn">
+            <button id="qlAudioMinimizeBtn" type="button" class="uk-btn uk-uk-btn uk-btn-ghost uk-btn-sm ql-audio-min-btn">
               <svg><use href="#i-min"/></svg><span>사이드바로 최소화</span>
             </button>
           </div>
@@ -1168,9 +1169,9 @@
           <div class="ql-float-top">
             <span id="qlFloatTitle" class="ql-float-title"></span>
             <div class="ql-float-acts">
-              <button id="qlFloatMinBtn" type="button" class="ql-ico tiny" title="최소화 (작업표시줄)" aria-label="최소화"><svg><use href="#i-min"/></svg></button>
-              <button id="qlFloatExpandBtn" type="button" class="ql-ico tiny" title="크게 보기" aria-label="크게 보기"><svg><use href="#i-expand"/></svg></button>
-              <button id="qlFloatCloseBtn" type="button" class="ql-ico tiny" title="닫기" aria-label="닫기"><svg><use href="#i-x"/></svg></button>
+              <button id="qlFloatMinBtn" type="button" class="uk-icon-btn uk-icon-btn-xs" title="최소화 (작업표시줄)" aria-label="최소화"><svg><use href="#i-min"/></svg></button>
+              <button id="qlFloatExpandBtn" type="button" class="uk-icon-btn uk-icon-btn-xs" title="크게 보기" aria-label="크게 보기"><svg><use href="#i-expand"/></svg></button>
+              <button id="qlFloatCloseBtn" type="button" class="uk-icon-btn uk-icon-btn-xs" title="닫기" aria-label="닫기"><svg><use href="#i-x"/></svg></button>
             </div>
           </div>
           <span class="float-resize se" data-resize="se" aria-label="크기 조절"></span>
@@ -1180,7 +1181,7 @@
         </div>
 
         <!-- Top-Left Glass Info Pill -->
-        <div class="ql-top-left ql-auto-fade">
+        <div class="ql-top-left ql-auto-fade uk-ql-controls">
           <div class="glass-pill">
             <button id="edBackToPlayerBtn" type="button" class="ql-back-btn edit-only" hidden title="플레이어로 돌아가기">
               <svg><use href="#i-prev"/></svg><span>완료 전 보기</span>
@@ -1192,29 +1193,29 @@
         </div>
 
         <!-- Top-Right Glass Controls -->
-        <div class="ql-top-right ql-auto-fade">
+        <div class="ql-top-right ql-auto-fade uk-ql-controls">
           <div class="glass-pill ql-action-bar play-only">
             <button id="qlQualityBtn" type="button" class="ql-txt-btn" data-tip="화질 전환 (720p / 원본)">원본</button>
             <span class="glass-sep"></span>
-            <button id="qlFloatBtn" type="button" class="ql-ico" data-tip="미니 플레이어" aria-label="미니 플레이어">
+            <button id="qlFloatBtn" type="button" class="uk-icon-btn uk-icon-btn-sm" data-tip="미니 플레이어" aria-label="미니 플레이어">
               <svg><use href="#i-pip"/></svg>
             </button>
-            <button id="qlEnterEditBtn" type="button" class="ql-ico" data-tip="영상 편집" aria-label="영상 편집">
+            <button id="qlEnterEditBtn" type="button" class="uk-icon-btn uk-icon-btn-sm" data-tip="영상 편집" aria-label="영상 편집">
               <svg><use href="#i-edited"/></svg>
             </button>
-            <button id="qlSimilarBtn" type="button" class="ql-ico" data-tip="유사 영상" aria-label="유사 영상">
+            <button id="qlSimilarBtn" type="button" class="uk-icon-btn uk-icon-btn-sm" data-tip="유사 영상" aria-label="유사 영상">
               <svg><use href="#i-search"/></svg>
             </button>
-            <button id="qlVideoInfoBtn" type="button" class="ql-ico" data-tip="파일 정보 (i)" aria-label="파일 정보">
+            <button id="qlVideoInfoBtn" type="button" class="uk-icon-btn uk-icon-btn-sm" data-tip="파일 정보 (i)" aria-label="파일 정보">
               <span class="ql-info-glyph" aria-hidden="true">i</span>
             </button>
-            <button id="qlNotesBtn" type="button" class="ql-ico" data-tip="메모" aria-label="메모">
+            <button id="qlNotesBtn" type="button" class="uk-icon-btn uk-icon-btn-sm" data-tip="메모" aria-label="메모">
               <svg><use href="#i-note"/></svg>
             </button>
-            <button id="qlFramesBtn" type="button" class="ql-ico" data-tip="추출한 프레임" aria-label="추출한 프레임">
+            <button id="qlFramesBtn" type="button" class="uk-icon-btn uk-icon-btn-sm" data-tip="추출한 프레임" aria-label="추출한 프레임">
               <svg><use href="#i-frame"/></svg>
             </button>
-            <button id="qlVideoMoreBtn" type="button" class="ql-ico" data-tip="더보기" aria-label="더보기">
+            <button id="qlVideoMoreBtn" type="button" class="uk-icon-btn uk-icon-btn-sm" data-tip="더보기" aria-label="더보기">
               <svg><use href="#i-more"/></svg>
             </button>
           </div>
@@ -1231,9 +1232,9 @@
         </div>
 
         <!-- Bottom-Center: Playback Pill OR Unified 2-Row Connected Frosted-Glass Edit Dock -->
-        <div class="ql-bottom-center ql-auto-fade">
+        <div class="ql-bottom-center ql-auto-fade uk-ql-controls">
           <div id="qlPlayControls" class="glass-pill ql-video-controls play-only">
-            <button id="qlPlayPauseBtn" type="button" class="ql-ico" data-tip="재생 / 일시정지 (Space)" aria-label="재생 또는 일시정지">
+            <button id="qlPlayPauseBtn" type="button" class="uk-icon-btn uk-icon-btn-sm" data-tip="재생 / 일시정지 (Space)" aria-label="재생 또는 일시정지">
               <svg><use href="#i-play"/></svg>
             </button>
             <span id="qlTimeCur" class="ql-time">0:00</span>
@@ -1244,23 +1245,23 @@
             <span id="qlTimeDur" class="ql-time">0:00</span>
             <span class="glass-sep float-hide"></span>
             <button id="qlSpeedBtn" type="button" class="ql-txt-btn float-hide" data-tip="재생 속도">1.0x</button>
-            <button id="qlMuteBtn" type="button" class="ql-ico" data-tip="음소거 (M)" aria-label="음소거">
+            <button id="qlMuteBtn" type="button" class="uk-icon-btn uk-icon-btn-sm" data-tip="음소거 (M)" aria-label="음소거">
               <svg><use href="#i-vol"/></svg>
             </button>
-            <button id="qlFloatEditBtn" type="button" class="ql-ico float-only" title="미니 편집" aria-label="미니 편집">
+            <button id="qlFloatEditBtn" type="button" class="uk-icon-btn uk-icon-btn-sm float-only" title="미니 편집" aria-label="미니 편집">
               <svg><use href="#i-edited"/></svg>
             </button>
-            <button id="qlFloatSimilarBtn" type="button" class="ql-ico float-only" title="유사 영상" aria-label="유사 영상">
+            <button id="qlFloatSimilarBtn" type="button" class="uk-icon-btn uk-icon-btn-sm float-only" title="유사 영상" aria-label="유사 영상">
               <svg><use href="#i-search"/></svg>
             </button>
-            <button id="qlCaptureBtn" type="button" class="ql-ico float-hide" data-tip="현재 프레임 캡처 (Shift+S)" aria-label="프레임 캡처">
+            <button id="qlCaptureBtn" type="button" class="uk-icon-btn uk-icon-btn-sm float-hide" data-tip="현재 프레임 캡처 (Shift+S)" aria-label="프레임 캡처">
               <svg><use href="#i-cam"/></svg>
             </button>
             <span class="glass-sep float-hide"></span>
-            <button id="qlVideoZoomOut" type="button" class="ql-ico tiny float-hide" data-tip="축소" aria-label="축소">−</button>
+            <button id="qlVideoZoomOut" type="button" class="uk-icon-btn uk-icon-btn-xs float-hide" data-tip="축소" aria-label="축소">−</button>
             <button id="qlVideoZoomReset" type="button" class="ql-zoom-readout float-hide" data-tip="줌 초기화 (100%)">100%</button>
-            <button id="qlVideoZoomIn" type="button" class="ql-ico tiny float-hide" data-tip="확대" aria-label="확대">+</button>
-            <a id="qlVideoDownload" class="ql-ico float-hide" data-tip="다운로드" aria-label="다운로드" download>
+            <button id="qlVideoZoomIn" type="button" class="uk-icon-btn uk-icon-btn-xs float-hide" data-tip="확대" aria-label="확대">+</button>
+            <a id="qlVideoDownload" class="uk-icon-btn uk-icon-btn-sm float-hide" data-tip="다운로드" aria-label="다운로드" download>
               <svg><use href="#i-download"/></svg>
             </a>
           </div>
@@ -1343,7 +1344,7 @@
                   <button id="edSaveOverwriteBtn" type="button" class="dock-seg-btn" data-save-mode="overwrite">원본</button>
                   <button id="edSaveCopyBtn" type="button" class="dock-seg-btn active" data-save-mode="copy">사본</button>
                 </div>
-                <button id="edExportBtn" type="button" class="btn-accent dock-export-btn video-only-tool">내보내기</button>
+                <button id="edExportBtn" type="button" class="uk-btn uk-btn-primary dock-export-btn video-only-tool">내보내기</button>
                 <div id="edAudioDirectBar" class="ed-audio-direct-bar audio-only-tool">
                   <div class="ed-audio-fmt-seg" role="group" aria-label="오디오 형식">
                     <button type="button" class="ed-audio-fmt-btn active" data-a-audio-fmt="mp3">MP3</button>
@@ -1360,7 +1361,7 @@
                 <div id="edSegmentsList" class="ed-segments-list" aria-label="유지 구간 목록"></div>
               </div>
               <div id="qlEditTimeline" class="dock-row dock-timeline-row">
-                <button id="edPlayBtn" type="button" class="ql-ico" aria-label="재생/일시정지"><svg><use href="#i-play"/></svg></button>
+                <button id="edPlayBtn" type="button" class="uk-icon-btn uk-icon-btn-sm" aria-label="재생/일시정지"><svg><use href="#i-play"/></svg></button>
                 <input id="edTrimStartInput" type="text" class="trim-time-input" aria-label="시작 시간" title="시작 시간 (예: 0:01.5)" value="0:00" />
                 <div id="edTrimTrack" class="ed-trim-track">
                   <div id="edTrimRange" class="ed-trim-range"></div>
@@ -1389,7 +1390,7 @@
           <textarea id="qlNoteInput" rows="2" placeholder="현재 시점에 메모 추가…" maxlength="2000"></textarea>
           <div class="ql-note-form-foot">
             <span id="qlNoteAtBadge" class="note-at-badge">@ 0:00</span>
-            <button type="submit" class="btn-accent tiny">저장</button>
+            <button type="submit" class="uk-btn uk-btn-primary uk-btn-xs">저장</button>
           </div>
         </form>
         <div id="qlNotesList" class="ql-notes-list"></div>
@@ -1399,7 +1400,7 @@
       <aside id="qlInfoDrawer" class="ql-drawer ql-info-drawer" hidden aria-label="파일 정보">
         <div class="ql-drawer-head">
           <h2>파일 정보</h2>
-          <button id="qlInfoCloseBtn" type="button" class="icon-btn tiny" aria-label="닫기"><svg><use href="#i-x"/></svg></button>
+          <button id="qlInfoCloseBtn" type="button" class="uk-icon-btn uk-icon-btn-xs" aria-label="닫기"><svg><use href="#i-x"/></svg></button>
         </div>
         <div id="qlInfoBody" class="ql-info-body"></div>
       </aside>
@@ -1409,8 +1410,8 @@
         <div class="ql-drawer-head">
           <h2>프레임</h2>
           <div class="ql-drawer-actions">
-            <button id="qlDrawerCaptureBtn" type="button" class="btn-ghost tiny">현재 캡처</button>
-            <button id="qlDrawerSheetBtn" type="button" class="btn-ghost tiny">12컷 시트</button>
+            <button id="qlDrawerCaptureBtn" type="button" class="uk-btn uk-uk-btn uk-btn-ghost uk-btn-xs">현재 캡처</button>
+            <button id="qlDrawerSheetBtn" type="button" class="uk-btn uk-uk-btn uk-btn-ghost uk-btn-xs">12컷 시트</button>
           </div>
         </div>
         <div id="qlFramesList" class="ql-frames-list"></div>
@@ -1439,7 +1440,7 @@
       <div id="qlSimilarPopover" class="ql-similar-popover" hidden role="dialog" aria-label="유사 영상">
         <div class="ql-similar-head">
           <span class="ql-similar-title">유사 영상</span>
-          <button id="qlSimilarCloseBtn" type="button" class="ql-ico tiny" aria-label="닫기"><svg><use href="#i-x"/></svg></button>
+          <button id="qlSimilarCloseBtn" type="button" class="uk-icon-btn uk-icon-btn-xs" aria-label="닫기"><svg><use href="#i-x"/></svg></button>
         </div>
         <div id="qlSimilarStrip" class="ql-similar-strip"></div>
       </div>
@@ -1463,17 +1464,17 @@
   </div>
 
   <!-- Lightweight Click-Outside Modal Sheets -->
-  <div id="modalLayer" class="modal-layer" hidden>
-    <div id="modalCard" class="modal-card" role="dialog" aria-modal="true"></div>
+  <div id="modalLayer" class="uk-modal-layer modal-layer" hidden>
+    <div id="modalCard" class="uk-popover-dialog modal-card" role="dialog" aria-modal="true"></div>
   </div>
 
   <!-- Toast Stack (text + camera capture mini-thumbnail toasts) -->
-  <div id="toastStack" class="toast-stack" aria-live="polite"></div>
+  <div id="toastStack" class="uk-toast-stack toast-stack" aria-live="polite"></div>
 
   <script defer src="/static/api.js"></script>
   <script defer src="/static/shutter.js"></script>
   <script defer src="/static/gallery-zoom.js"></script>
-  <script defer src="/static/ui-shared.js"></script>
+  <script defer src="/static/ui-kit/ui-kit.js"></script>
   <script defer src="/static/drop-files.js"></script>
   <script defer src="/static/filters.js"></script>
   <script defer src="/static/taskbar.js"></script>

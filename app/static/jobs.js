@@ -330,7 +330,7 @@
         if (item.kind === "studio" && isActive(item.status)) {
           var cancelTop = document.createElement("button");
           cancelTop.type = "button";
-          cancelTop.className = "btn-danger-ghost job-reedit-btn";
+          cancelTop.className = "uk-btn uk-btn-danger-ghost job-reedit-btn";
           cancelTop.textContent = "취소";
           cancelTop.addEventListener("click", function (ev) {
             ev.stopPropagation();
@@ -344,7 +344,7 @@
         if (item.kind === "studio" && item.hasSnapshot && !isActive(item.status)) {
           var reeditTop = document.createElement("button");
           reeditTop.type = "button";
-          reeditTop.className = "btn-accent job-reedit-btn";
+          reeditTop.className = "uk-btn uk-btn-primary job-reedit-btn";
           reeditTop.textContent = "다시 편집";
           reeditTop.title = "이 내보내기 당시의 편집을 새 프로젝트로 엽니다 (지금 편집은 그대로 보관됩니다)";
           reeditTop.addEventListener("click", function (ev) {
@@ -407,7 +407,7 @@
           if (item.kind === "draft") {
             var resumeBtn = document.createElement("button");
             resumeBtn.type = "button";
-            resumeBtn.className = "btn-accent tiny";
+            resumeBtn.className = "uk-btn uk-btn-primary uk-btn-xs";
             resumeBtn.textContent = "이어서 편집";
             resumeBtn.addEventListener("click", function (ev) {
               ev.stopPropagation();
@@ -417,7 +417,7 @@
 
             var dropBtn = document.createElement("button");
             dropBtn.type = "button";
-            dropBtn.className = "btn-danger-ghost";
+            dropBtn.className = "uk-btn uk-btn-danger-ghost";
             dropBtn.textContent = "임시저장 삭제";
             dropBtn.addEventListener("click", function (ev) {
               ev.stopPropagation();
@@ -427,7 +427,7 @@
           } else if (item.kind === "edit" && isActive(item.status)) {
             var cancelBtn = document.createElement("button");
             cancelBtn.type = "button";
-            cancelBtn.className = "btn-danger-ghost";
+            cancelBtn.className = "uk-btn uk-btn-danger-ghost";
             cancelBtn.textContent = "작업 취소";
             cancelBtn.addEventListener("click", function (ev) {
               ev.stopPropagation();
@@ -437,7 +437,7 @@
           } else if (item.kind === "edit" && item.status === "failed") {
             var retryBtn = document.createElement("button");
             retryBtn.type = "button";
-            retryBtn.className = "btn-accent tiny";
+            retryBtn.className = "uk-btn uk-btn-primary uk-btn-xs";
             retryBtn.textContent = "재시도";
             retryBtn.addEventListener("click", function (ev) {
               ev.stopPropagation();
@@ -447,7 +447,7 @@
           } else if (item.mediaId && (item.status === "done" || item.status === "duplicate")) {
             var openBtn = document.createElement("button");
             openBtn.type = "button";
-            openBtn.className = "btn-accent tiny";
+            openBtn.className = "uk-btn uk-btn-primary uk-btn-xs";
             openBtn.textContent = "영상 열기";
             openBtn.addEventListener("click", function (ev) {
               ev.stopPropagation();

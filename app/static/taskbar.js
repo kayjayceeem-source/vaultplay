@@ -189,7 +189,7 @@
         if (isAct && typeof opts.onCancelDownload === "function") {
           var cBtn = document.createElement("button");
           cBtn.type = "button";
-          cBtn.className = "btn-ghost tiny";
+          cBtn.className = "uk-btn uk-uk-btn uk-btn-ghost uk-btn-xs";
           cBtn.textContent = "취소";
           cBtn.addEventListener("click", function (ev) {
             ev.stopPropagation();
@@ -199,7 +199,7 @@
         } else if ((job.status === "failed" || job.status === "canceled") && typeof opts.onRetryDownload === "function") {
           var rBtn = document.createElement("button");
           rBtn.type = "button";
-          rBtn.className = "btn-ghost tiny";
+          rBtn.className = "uk-btn uk-uk-btn uk-btn-ghost uk-btn-xs";
           rBtn.textContent = "재시도";
           rBtn.addEventListener("click", function (ev) {
             ev.stopPropagation();
@@ -736,14 +736,14 @@
         acts.className = "jobs-min-acts";
         var restoreBtn = document.createElement("button");
         restoreBtn.type = "button";
-        restoreBtn.className = "btn-accent tiny";
+        restoreBtn.className = "uk-btn uk-btn-primary uk-btn-xs";
         restoreBtn.textContent = "복원";
         restoreBtn.addEventListener("click", function () {
           if (typeof opts.onRestore === "function") opts.onRestore(snap);
         });
         var closeBtn = document.createElement("button");
         closeBtn.type = "button";
-        closeBtn.className = "btn-ghost tiny";
+        closeBtn.className = "uk-btn uk-uk-btn uk-btn-ghost uk-btn-xs";
         closeBtn.textContent = "닫기";
         closeBtn.addEventListener("click", function () {
           if (typeof opts.onRemove === "function") opts.onRemove(snap.mediaId);

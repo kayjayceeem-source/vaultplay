@@ -28,8 +28,8 @@ def _register(vp_env, path: Path, owner_id: int | None = None, name: str | None 
 
 
 def test_version_is_1_2_1_2(vp_env) -> None:
-    assert __version__ == "1.4.0"
-    assert vp_env["client"].get("/healthz").json()["version"] == "1.4.0"
+    assert __version__ == "1.5.0"
+    assert vp_env["client"].get("/healthz").json()["version"] == "1.5.0"
 
 
 def test_frame_capture_creates_library_photo(vp_env, tmp_path: Path) -> None:

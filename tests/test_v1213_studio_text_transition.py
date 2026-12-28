@@ -31,15 +31,15 @@ PREVIEW = Path("/workspace/kp-v1213-preview")
 # ---------------------------------------------------------------- unit / API
 
 def test_version_and_unique_patch_notes(vp_env) -> None:
-    assert __version__ == "1.4.0"
-    assert (ROOT / "VERSION").read_text().strip() == "1.4.0"
+    assert __version__ == "1.5.0"
+    assert (ROOT / "VERSION").read_text().strip() == "1.5.0"
     versions = [n["version"] for n in PATCH_NOTES]
     assert versions[0] == __version__
     assert len(versions) == len(set(versions)), versions
     assert "1.2.1.1" in versions and "1.2.1.2" in versions
     login_client(vp_env["client"])
     notes = vp_env["client"].get("/api/system/patch-notes").json()["notes"]
-    assert notes[0]["version"] == "1.4.0"
+    assert notes[0]["version"] == "1.5.0"
 
 
 def test_overlay_color_and_opacity_validation() -> None:

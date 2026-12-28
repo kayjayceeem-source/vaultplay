@@ -13,9 +13,20 @@
 (function () {
   "use strict";
 
-  var MAX_TOTAL_BYTES = 150 * 1024 * 1024; // 150 MiB total cap
-  var MAX_ITEM_BYTES = 25 * 1024 * 1024;   // 25 MiB single-video cap
-  var MAX_ITEMS = 12;
+  var HARD_MAX_BYTES = 512 * 1024 * 1024;  // 512 MiB hard ceiling (never exceeded)
+  var LOW_RAM_BYTES = 256 * 1024 * 1024;   // 256 MiB cap for <= 4 GB RAM devices
+
+  function computeBudgetBytes(deviceMemoryGb) {
+    var mem = typeof deviceMemoryGb === "number" && isFinite(deviceMemoryGb) && deviceMemoryGb > 0
+      ? deviceMemoryGb
+      : (typeof navigator !== "undefined" && typeof navigator.deviceMemory === "number" ? navigator.deviceMemory : 8);
+    if (mem <= 4) return LOW_RAM_BYTES;
+    return HARD_MAX_BYTES;
+  }
+
+  var MAX_TOTAL_BYTES = Math.min(HARD_MAX_BYTES, computeBudgetBytes());
+  var MAX_ITEM_BYTES = MAX_TOTAL_BYTES >= HARD_MAX_BYTES ? (64 * 1024 * 1024) : (40 * 1024 * 1024);
+  var MAX_ITEMS = MAX_TOTAL_BYTES >= HARD_MAX_BYTES ? 32 : 20;
 
   // Map preserves insertion order: oldest at front, most-recently-used at back.
   var entries = new Map(); // mediaId -> { objectUrl, size, sourceUrl }

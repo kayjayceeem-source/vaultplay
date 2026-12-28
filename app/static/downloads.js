@@ -923,7 +923,7 @@
       if (job.status === "queued" || job.status === "downloading" || job.status === "sleeping") {
         var pBtn = document.createElement("button");
         pBtn.type = "button";
-        pBtn.className = "btn-ghost tiny dl-pause-btn";
+        pBtn.className = "uk-btn uk-uk-btn uk-btn-ghost uk-btn-xs dl-pause-btn";
         pBtn.textContent = "일시정지";
         pBtn.addEventListener("click", function () { pauseJob(job.id); });
         acts.appendChild(pBtn);
@@ -931,7 +931,7 @@
       if (job.status === "paused" || job.status === "sleeping") {
         var resBtn = document.createElement("button");
         resBtn.type = "button";
-        resBtn.className = "btn-accent tiny dl-resume-btn";
+        resBtn.className = "uk-btn uk-btn-primary uk-btn-xs dl-resume-btn";
         resBtn.textContent = "재개";
         resBtn.addEventListener("click", function () { resumeJob(job.id); });
         acts.appendChild(resBtn);
@@ -939,7 +939,7 @@
       if (isActive(job.status) || job.status === "paused" || job.status === "sleeping") {
         var cBtn = document.createElement("button");
         cBtn.type = "button";
-        cBtn.className = "btn-ghost tiny";
+        cBtn.className = "uk-btn uk-uk-btn uk-btn-ghost uk-btn-xs";
         cBtn.textContent = "취소";
         cBtn.addEventListener("click", function () { cancelJob(job.id); });
         acts.appendChild(cBtn);
@@ -947,7 +947,7 @@
         if (job.status === "done" && job.media_ids && job.media_ids.length) {
           var openBtn = document.createElement("button");
           openBtn.type = "button";
-          openBtn.className = "btn-ghost tiny";
+          openBtn.className = "uk-btn uk-uk-btn uk-btn-ghost uk-btn-xs";
           openBtn.textContent = "열기";
           openBtn.addEventListener("click", function () {
             onOpenQuickLook(job.media_ids[0]);
@@ -957,14 +957,14 @@
         if (job.status === "failed" || job.status === "canceled") {
           var rBtn = document.createElement("button");
           rBtn.type = "button";
-          rBtn.className = "btn-ghost tiny";
+          rBtn.className = "uk-btn uk-uk-btn uk-btn-ghost uk-btn-xs";
           rBtn.textContent = "재시도";
           rBtn.addEventListener("click", function () { retryJob(job.id); });
           acts.appendChild(rBtn);
         }
         var dBtn = document.createElement("button");
         dBtn.type = "button";
-        dBtn.className = "icon-btn tiny";
+        dBtn.className = "uk-icon-btn uk-icon-btn-xs";
         dBtn.title = "기록 삭제";
         dBtn.setAttribute("aria-label", "기록 삭제");
         dBtn.innerHTML = '<svg><use href="#i-x"/></svg>';

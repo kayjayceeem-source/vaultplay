@@ -1169,7 +1169,7 @@
     writeLocalDraft();
     ensureValidSelection();
     if (hooks && typeof hooks.onBadgeChange === "function") {
-      hooks.onBadgeChange(project.clips.length + project.audioClips.length);
+      hooks.onBadgeChange(cachedProjectsList.length > 0 ? cachedProjectsList.length : ((project.clips.length + project.audioClips.length) > 0 ? 1 : 0));
     }
     render();
   }
@@ -1306,7 +1306,7 @@
   function persistDraft() {
     writeLocalDraft();
     if (hooks && typeof hooks.onBadgeChange === "function") {
-      hooks.onBadgeChange(project.clips.length + project.audioClips.length);
+      hooks.onBadgeChange(cachedProjectsList.length > 0 ? cachedProjectsList.length : ((project.clips.length + project.audioClips.length) > 0 ? 1 : 0));
     }
     // Debounced server-side auto-save into the active project
     if (saveTimer) clearTimeout(saveTimer);
@@ -3805,6 +3805,10 @@
       return;
     }
     window.VP_API.listStudioProjects().then(function (res) {
+      var pList = res && Array.isArray(res.items) ? res.items : (res && Array.isArray(res.projects) ? res.projects : null);
+      if (pList && hooks && typeof hooks.onBadgeChange === "function") {
+        hooks.onBadgeChange(pList.length);
+      }
       cachedProjectsList = (res && res.items) || [];
       projectsListLoading = false;
       if (studioSubView === "projects") renderProjectsListDom();

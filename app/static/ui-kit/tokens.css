@@ -1,0 +1,155 @@
+/* ==========================================================================
+   Quiet Glass UI Kit — Design Tokens (v1.5.0)
+   70% Clean Modern Minimal + 30% Subtle Liquid Glass
+   Standalone, framework-agnostic, Light + Dark parity.
+   Drop-in ready for KeepPlay, log-freely, and future services.
+   ========================================================================== */
+
+:root,
+html[data-theme="light"] {
+  /* Typography & Motion */
+  --uk-font: var(--font, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Apple SD Gothic Neo", "Noto Sans KR", system-ui, sans-serif);
+  --uk-ease-fast: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --uk-ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --uk-dur-fast: 140ms;
+  --uk-dur-fade: 180ms;
+
+  /* Radii */
+  --uk-radius-xs: 7px;
+  --uk-radius-sm: 10px;
+  --uk-radius-md: 14px;
+  --uk-radius-lg: 18px;
+  --uk-radius-pill: 999px;
+
+  /* Accent (inherits host --theme when available) */
+  --uk-accent: var(--theme, #2563eb);
+  --uk-accent-deep: var(--theme-deep, #1d4ed8);
+  --uk-accent-fg: var(--theme-fg, #ffffff);
+  --uk-accent-soft: var(--theme-soft, rgba(37, 99, 235, 0.14));
+
+  /* Semantic Colors */
+  --uk-fg: var(--fg, #111318);
+  --uk-fg-muted: var(--fg-muted, #555c68);
+  --uk-fg-subtle: var(--fg-subtle, #808794);
+  --uk-danger: var(--danger, #e11d48);
+  --uk-danger-soft: var(--danger-soft, rgba(225, 29, 72, 0.11));
+  --uk-ok: var(--ok, #16a34a);
+  --uk-ok-soft: var(--ok-soft, rgba(22, 163, 74, 0.13));
+
+  /* 30% Subtle Liquid Glass Surfaces (floating & nav layers ONLY; blur stays FIXED) */
+  --uk-blur: blur(18px) saturate(165%);
+  --uk-blur-subtle: blur(14px) saturate(150%);
+  --uk-glass-bg: color-mix(in srgb, var(--uk-accent) 4%, rgba(255, 255, 255, 0.72));
+  --uk-glass-bg-elevated: color-mix(in srgb, var(--uk-accent) 3%, rgba(255, 255, 255, 0.84));
+  --uk-glass-bg-solid: color-mix(in srgb, var(--uk-accent) 3%, #ffffff);
+  --uk-glass-border: rgba(15, 23, 42, 0.095);
+  --uk-glass-border-hover: rgba(15, 23, 42, 0.18);
+  --uk-glass-specular: inset 0 1px 0 rgba(255, 255, 255, 0.78);
+  --uk-glass-shadow: 0 18px 46px rgba(15, 23, 42, 0.13), 0 2px 8px rgba(15, 23, 42, 0.05);
+  --uk-pop-shadow: 0 16px 40px rgba(15, 23, 42, 0.16), 0 1px 4px rgba(15, 23, 42, 0.07);
+
+  /* Hover-Responsive Translucency for Controls */
+  --uk-ctl-opacity-rest: 0.86;
+  --uk-ctl-opacity-hover: 1;
+  --uk-ctl-bg-rest: rgba(15, 23, 42, 0.045);
+  --uk-ctl-bg-hover: rgba(15, 23, 42, 0.09);
+  --uk-ctl-border-rest: rgba(15, 23, 42, 0.085);
+  --uk-ctl-border-hover: rgba(15, 23, 42, 0.17);
+
+  /* Icon-Only Button Subtle Frosted "Slight LED Backlight" Soft Glow */
+  --uk-icon-bg-rest: rgba(15, 23, 42, 0.035);
+  --uk-icon-bg-hover: radial-gradient(circle at 50% 42%, rgba(255, 255, 255, 0.92) 0%, color-mix(in srgb, var(--uk-accent) 14%, rgba(255, 255, 255, 0.62)) 72%, rgba(15, 23, 42, 0.05) 100%);
+  --uk-icon-glow-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.95), 0 0 0 1px color-mix(in srgb, var(--uk-accent) 22%, rgba(15, 23, 42, 0.10)), 0 2px 10px color-mix(in srgb, var(--uk-accent) 16%, transparent);
+
+  /* Segmented Control, Slider, Input */
+  --uk-seg-track: rgba(15, 23, 42, 0.065);
+  --uk-seg-pill: #ffffff;
+  --uk-seg-pill-shadow: 0 2px 8px rgba(15, 23, 42, 0.11), 0 0.5px 1px rgba(15, 23, 42, 0.07);
+  --uk-slider-track: rgba(15, 23, 42, 0.14);
+  --uk-slider-thumb: #ffffff;
+  --uk-slider-thumb-border: rgba(15, 23, 42, 0.16);
+  --uk-field-bg: rgba(15, 23, 42, 0.04);
+  --uk-field-border: rgba(15, 23, 42, 0.12);
+
+  /* Tooltip */
+  --uk-tip-bg: rgba(15, 20, 28, 0.88);
+  --uk-tip-fg: #f8fafc;
+  --uk-tip-border: rgba(255, 255, 255, 0.14);
+
+  /* Z-index Scale */
+  --uk-z-topbar: 20;
+  --uk-z-dock: 45;
+  --uk-z-popover: 90;
+  --uk-z-toast: 110;
+  --uk-z-tip: 130;
+}
+
+/* Dark Mode + Dark Surface Parity (Studio & QuickView) */
+html[data-theme="dark"],
+.uk-surface-dark,
+.kp-surface-dark,
+.studio-view,
+.ql-overlay {
+  --uk-fg: #f3f4f6;
+  --uk-fg-muted: #a4acb8;
+  --uk-fg-subtle: #788292;
+
+  --uk-glass-bg: rgba(22, 26, 34, 0.68);
+  --uk-glass-bg-elevated: rgba(26, 31, 41, 0.82);
+  --uk-glass-bg-solid: #1a1f29;
+  --uk-glass-border: rgba(255, 255, 255, 0.13);
+  --uk-glass-border-hover: rgba(255, 255, 255, 0.24);
+  --uk-glass-specular: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  --uk-glass-shadow: 0 22px 58px rgba(0, 0, 0, 0.54), 0 2px 10px rgba(0, 0, 0, 0.28);
+  --uk-pop-shadow: 0 18px 46px rgba(0, 0, 0, 0.56), 0 1px 4px rgba(0, 0, 0, 0.34);
+
+  --uk-ctl-opacity-rest: 0.82;
+  --uk-ctl-opacity-hover: 1;
+  --uk-ctl-bg-rest: rgba(255, 255, 255, 0.075);
+  --uk-ctl-bg-hover: rgba(255, 255, 255, 0.155);
+  --uk-ctl-border-rest: rgba(255, 255, 255, 0.12);
+  --uk-ctl-border-hover: rgba(255, 255, 255, 0.25);
+
+  /* Dark-surface soft frosted LED backlight glow (subtle, never harsh neon) */
+  --uk-icon-bg-rest: rgba(255, 255, 255, 0.045);
+  --uk-icon-bg-hover: radial-gradient(circle at 50% 42%, rgba(255, 255, 255, 0.24) 0%, color-mix(in srgb, var(--uk-accent) 22%, rgba(255, 255, 255, 0.10)) 68%, rgba(255, 255, 255, 0.04) 100%);
+  --uk-icon-glow-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.30), 0 0 0 1px rgba(255, 255, 255, 0.18), 0 0 14px color-mix(in srgb, var(--uk-accent) 24%, rgba(255, 255, 255, 0.14));
+
+  --uk-seg-track: rgba(255, 255, 255, 0.08);
+  --uk-seg-pill: rgba(255, 255, 255, 0.94);
+  --uk-seg-pill-shadow: 0 2px 10px rgba(0, 0, 0, 0.34);
+  --uk-slider-track: rgba(255, 255, 255, 0.20);
+  --uk-slider-thumb: #ffffff;
+  --uk-slider-thumb-border: rgba(255, 255, 255, 0.35);
+  --uk-field-bg: rgba(255, 255, 255, 0.07);
+  --uk-field-border: rgba(255, 255, 255, 0.15);
+
+  --uk-tip-bg: rgba(12, 15, 22, 0.92);
+  --uk-tip-fg: #f8fafc;
+  --uk-tip-border: rgba(255, 255, 255, 0.18);
+}
+
+/* Automatic Software-Rendering & Reduced-Transparency Fallback */
+html.uk-reduced-glass,
+html.uk-reduced-glass .uk-surface-dark,
+html.uk-reduced-glass .studio-view,
+html.uk-reduced-glass .ql-overlay {
+  --uk-blur: none;
+  --uk-blur-subtle: none;
+  --uk-glass-bg: var(--uk-glass-bg-solid);
+  --uk-glass-bg-elevated: var(--uk-glass-bg-solid);
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  :root,
+  html[data-theme="light"],
+  html[data-theme="dark"],
+  .uk-surface-dark,
+  .studio-view,
+  .ql-overlay {
+    --uk-blur: none;
+    --uk-blur-subtle: none;
+    --uk-glass-bg: var(--uk-glass-bg-solid);
+    --uk-glass-bg-elevated: var(--uk-glass-bg-solid);
+  }
+}

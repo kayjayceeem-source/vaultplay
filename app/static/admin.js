@@ -96,12 +96,12 @@
       foot.className = "modal-foot";
       var cancelBtn = document.createElement("button");
       cancelBtn.type = "button";
-      cancelBtn.className = "btn-ghost";
+      cancelBtn.className = "uk-btn uk-btn-ghost";
       cancelBtn.textContent = "취소";
       cancelBtn.addEventListener("click", function () { if (opts.closeModal) opts.closeModal(); });
       var saveBtn = document.createElement("button");
       saveBtn.type = "submit";
-      saveBtn.className = "btn-accent";
+      saveBtn.className = "uk-btn uk-btn-primary";
       saveBtn.textContent = "계정 생성";
       foot.appendChild(cancelBtn);
       foot.appendChild(saveBtn);
@@ -195,12 +195,12 @@
       foot.className = "modal-foot";
       var cancelBtn = document.createElement("button");
       cancelBtn.type = "button";
-      cancelBtn.className = "btn-ghost";
+      cancelBtn.className = "uk-btn uk-btn-ghost";
       cancelBtn.textContent = "취소";
       cancelBtn.addEventListener("click", function () { if (opts.closeModal) opts.closeModal(); });
       var saveBtn = document.createElement("button");
       saveBtn.type = "submit";
-      saveBtn.className = "btn-accent";
+      saveBtn.className = "uk-btn uk-btn-primary";
       saveBtn.textContent = "저장";
       foot.appendChild(cancelBtn);
       foot.appendChild(saveBtn);
@@ -257,12 +257,12 @@
       foot.className = "modal-foot";
       var cancelBtn = document.createElement("button");
       cancelBtn.type = "button";
-      cancelBtn.className = "btn-ghost";
+      cancelBtn.className = "uk-btn uk-btn-ghost";
       cancelBtn.textContent = "취소";
       cancelBtn.addEventListener("click", function () { if (opts.closeModal) opts.closeModal(); });
       var saveBtn = document.createElement("button");
       saveBtn.type = "submit";
-      saveBtn.className = "btn-accent";
+      saveBtn.className = "uk-btn uk-btn-primary";
       saveBtn.textContent = "재설정";
       foot.appendChild(cancelBtn);
       foot.appendChild(saveBtn);
@@ -406,14 +406,14 @@
 
           var qBtn = document.createElement("button");
           qBtn.type = "button";
-          qBtn.className = "btn-ghost tiny";
+          qBtn.className = "uk-btn uk-uk-btn uk-btn-ghost uk-btn-xs";
           qBtn.textContent = "용량 변경";
           qBtn.addEventListener("click", function () { openQuotaModal(u); });
           acts.appendChild(qBtn);
 
           var pBtn = document.createElement("button");
           pBtn.type = "button";
-          pBtn.className = "btn-ghost tiny";
+          pBtn.className = "uk-btn uk-uk-btn uk-btn-ghost uk-btn-xs";
           pBtn.textContent = "비밀번호 재설정";
           pBtn.addEventListener("click", function () { openPasswordModal(u); });
           acts.appendChild(pBtn);
@@ -421,7 +421,7 @@
           if (!curUser || curUser.id !== u.id) {
             var tBtn = document.createElement("button");
             tBtn.type = "button";
-            tBtn.className = "btn-ghost tiny";
+            tBtn.className = "uk-btn uk-uk-btn uk-btn-ghost uk-btn-xs";
             tBtn.textContent = u.is_active ? "비활성화" : "활성화";
             tBtn.addEventListener("click", function () {
               window.VP_API.patchAdminUser(u.id, { is_active: !u.is_active }).then(function () {

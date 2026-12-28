@@ -110,7 +110,7 @@
       actions.className = "kp-merge-actions";
       var mergeBtn = document.createElement("button");
       mergeBtn.type = "button";
-      mergeBtn.className = "kp-btn kp-btn-primary kp-btn-sm";
+      mergeBtn.className = "uk-btn uk-btn-primary uk-btn-sm";
       mergeBtn.textContent = "병합";
       mergeBtn.addEventListener("click", function () {
         mergeBtn.disabled = true;
@@ -124,7 +124,7 @@
       });
       var dismissBtn = document.createElement("button");
       dismissBtn.type = "button";
-      dismissBtn.className = "kp-btn kp-btn-ghost kp-btn-sm";
+      dismissBtn.className = "uk-btn uk-uk-btn uk-btn-ghost uk-btn-sm";
       dismissBtn.textContent = "건너뛰기";
       dismissBtn.addEventListener("click", function () {
         state.dismissedSuggestions.add(s.target_id + ":" + s.source_id);
@@ -228,7 +228,7 @@
       nameInp.maxLength = 120;
       var saveBtn = document.createElement("button");
       saveBtn.type = "button";
-      saveBtn.className = "kp-btn kp-btn-primary kp-btn-sm";
+      saveBtn.className = "uk-btn uk-btn-primary uk-btn-sm";
       saveBtn.textContent = "저장";
       function doSaveName() {
         saveBtn.disabled = true;
