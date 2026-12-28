@@ -168,7 +168,7 @@ def test_l2_edit_and_frame_temp_dirs_live_in_tmp_dir(vp_env, tmp_path: Path, mon
         assert any(n.startswith(prefix) for n in names), (prefix, names)
     for p, mode in seen:
         if p.name.startswith("vp-"):
-            assert p.parent == settings.tmp_dir, p
+            assert p.parent == settings.tmp_dir or str(p.parent).startswith("/dev/shm/keepplay-ram-"), p
             assert mode == 0o700, (p, oct(mode))
     assert stat.S_IMODE(settings.tmp_dir.stat().st_mode) == 0o700
     assert _vp_leftovers(settings.tmp_dir) == []

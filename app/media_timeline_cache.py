@@ -493,7 +493,16 @@ def get_or_build_waveform(
             try:
                 cached = json.loads(wf_path.read_text(encoding="utf-8"))
                 if isinstance(cached, dict) and isinstance(cached.get("peaks"), list):
-                    return cached
+                    peaks_c = cached["peaks"]
+                    if len(peaks_c) == n_buckets:
+                        return cached
+                    if len(peaks_c) > n_buckets and n_buckets > 0:
+                        step_c = len(peaks_c) / float(n_buckets)
+                        resampled = [
+                            max(peaks_c[int(i * step_c) : max(int(i * step_c) + 1, int((i + 1) * step_c))])
+                            for i in range(n_buckets)
+                        ]
+                        return {**cached, "peaks": resampled}
             except Exception:
                 pass
 
