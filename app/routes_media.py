@@ -23,6 +23,7 @@ from .media_timeline_cache import (
     get_or_build_keyframes,
     get_or_build_waveform,
     invalidate_media_timeline_cache,
+    remove_legacy_plaintext_filmstrip_for_media,
     validate_media_id_strict,
 )
 from .ingest import asset_path
@@ -1121,6 +1122,7 @@ def delete_media(
                     "UPDATE media_items SET deleted_at = ? WHERE id = ? AND owner_id = ?",
                     (now, media_id, user.id),
                 )
+        remove_legacy_plaintext_filmstrip_for_media(settings.vault_dir, user.id, media_id)
         sem = getattr(request.app.state, "semantic_service", None)
         if sem is not None:
             sem.remove_media(user.id, media_id)
@@ -1660,7 +1662,7 @@ def get_media_filmstrip(
         content=data,
         media_type="image/jpeg",
         headers={
-            "Cache-Control": "private, max-age=300",
+            "Cache-Control": "private, no-store",
             "X-Filmstrip-Frames": str(frames),
             "X-Filmstrip-Width": str(tile_w),
             "X-Filmstrip-Height": str(tile_h),

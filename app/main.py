@@ -94,6 +94,8 @@ def create_app(
         purge_stale_temp(cfg)
         from .ram_staging import cleanup_stale_ram_roots
         cleanup_stale_ram_roots()
+        from .media_timeline_cache import purge_legacy_plaintext_filmstrips
+        purge_legacy_plaintext_filmstrips(cfg.vault_dir)
         edit_worker.start()
         studio_warmup.start()
         studio_worker.start()

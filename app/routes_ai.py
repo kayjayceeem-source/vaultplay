@@ -199,7 +199,8 @@ def scan_missing_ai(
     engine = _require_unlocked(request)
     res = engine.scan_missing_for_owner(user.id, max_items=50)
     response.headers.update(NO_STORE_HEADERS)
-    return {"ok": True, **res}
+    # v1.3.1: tell the UI when optional face/OCR engines are missing instead of a silent "0개".
+    return {"ok": True, **res, **engine.engine_availability()}
 
 
 @router.post("/ai/recluster")

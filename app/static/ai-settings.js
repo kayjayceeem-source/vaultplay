@@ -73,7 +73,31 @@
       addStatusCard("검출된 얼굴", (st.faces_detected || 0) + "개");
       addStatusCard("인물 그룹", (st.people_count || 0) + "명");
       addStatusCard("벡터 인덱스", st.vector_backend || "numpy-f16-atomic");
+      renderEngineNotice(statusGrid.parentNode, st);
       addStatusCard("유휴 자동 해제", (st.idle_unload_seconds || 300) + "초 (" + (st.gpu_available ? "GPU 가능" : "CPU 모드") + ")");
+    }
+
+    // v1.3.1: visible Korean notice when optional face/OCR packages or models are missing.
+    function renderEngineNotice(host, st) {
+      if (!host) return;
+      var old = host.querySelector(".kp-ai-engine-notice");
+      if (old) old.remove();
+      var msgs = (st && st.engine_messages) || [];
+      if (!msgs.length) return;
+      var box = document.createElement("div");
+      box.className = "kp-ai-engine-notice";
+      box.setAttribute("role", "status");
+      msgs.forEach(function (m) {
+        var line = document.createElement("div");
+        line.textContent = m;
+        box.appendChild(line);
+      });
+      host.insertBefore(box, statusGrid);
+    }
+
+    function engineWarning(res) {
+      var msgs = (res && res.engine_messages) || [];
+      return msgs.length ? msgs.join(" · ") : "";
     }
 
     function refresh() {
@@ -119,7 +143,9 @@
         scanBtn.disabled = true;
         api.scanMissingAi()
           .then(function (res) {
-            toast("누락 스캔 완료 (OCR " + (res.ocr_processed || 0) + "건 · 얼굴 " + (res.faces_detected || 0) + "개)", false);
+            var warn = engineWarning(res);
+            if (warn) toast(warn, true);
+            else toast("누락 스캔 완료 (OCR " + (res.ocr_processed || 0) + "건 · 얼굴 " + (res.faces_detected || 0) + "개)", false);
             return api.getAiStatus().then(renderStatus);
           })
           .catch(function (err) { toast((err && err.message) || "스캔 실패", true); })

@@ -766,4 +766,24 @@ class AISearchEngine:
             "gpu_available": check_vram_available(),
             "idle_unload_seconds": int(ai_cfg["idle_unload_seconds"]),
             "ocr_mode": str(ai_cfg["ocr_mode"]),
+            **self.engine_availability(),
+        }
+
+    def engine_availability(self) -> dict[str, Any]:
+        """Report whether optional face/OCR engines can run, with Korean guidance when not."""
+        face_reason = getattr(self.face_backend, "unavailable_reason", None)
+        if face_reason is None and not hasattr(self.face_backend, "unavailable_reason"):
+            face_ok = True
+        else:
+            face_ok = face_reason is None
+        ocr_ok = bool(getattr(self.ocr_backend, "available", True))
+        messages: list[str] = []
+        if not face_ok:
+            messages.append(f"얼굴 스캔을 사용할 수 없습니다: {face_reason} 설치 방법: python tools/install_ai.py")
+        if not ocr_ok:
+            messages.append("텍스트 인식(OCR)을 사용할 수 없습니다: rapidocr-onnxruntime가 설치되어 있지 않습니다. 설치 방법: python tools/install_ai.py")
+        return {
+            "face_engine_available": bool(face_ok),
+            "ocr_engine_available": ocr_ok,
+            "engine_messages": messages,
         }

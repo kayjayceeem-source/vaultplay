@@ -90,3 +90,12 @@ sudo mkdir -p /etc/systemd/system/vaultplay.service.d
 sudo cp deploy/systemd/40-keepplay-ram-staging.conf /etc/systemd/system/vaultplay.service.d/
 sudo systemctl daemon-reload && sudo systemctl restart vaultplay.service
 ```
+
+## 선택 AI 기능 (얼굴 스캔 · 스마트 OCR)
+
+```bash
+.venv/bin/python tools/install_ai.py          # requirements-ai.txt 설치 + 얼굴 모델(yunet.onnx, sface.onnx) 내려받기 및 SHA-256 검증
+.venv/bin/python tools/install_ai.py --check  # 설치 여부만 확인
+```
+
+구성요소나 모델이 없으면 인물 화면과 AI 설정 화면에 한국어 안내가 표시됩니다.

@@ -3272,3 +3272,168 @@
 .st-timed-blur-box.mosaic {
   background: repeating-conic-gradient(rgba(255, 255, 255, 0.12) 0% 25%, rgba(0, 0, 0, 0.18) 0% 50%) 50% / 10px 10px;
 }
+
+/* ===== v1.3.1: compact audio waveform editor + confirm/cancel/match actions ===== */
+.st-inline-wave {
+  gap: 8px;
+  padding: 10px 12px 10px;
+  min-height: 0;
+}
+.st-inline-wave-head {
+  align-items: center;
+  gap: 8px;
+}
+.st-inline-wave-kicker {
+  font-size: 11px;
+}
+.st-inline-wave-title {
+  margin-top: 0;
+  font-size: 14px;
+}
+.st-inline-wave-sub {
+  margin-top: 1px;
+  font-size: 11.5px;
+}
+.st-inline-wave .st-stage-seg-btn {
+  height: 26px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+.st-inline-wave-shell {
+  min-height: 112px;
+  padding: 18px 8px 10px;
+  border-radius: 12px;
+}
+.st-inline-wave-controls {
+  gap: 8px;
+  flex-wrap: nowrap;
+}
+.st-inline-wave .st-inline-play {
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+}
+.st-wave-time-badges {
+  gap: 4px;
+  flex-wrap: nowrap;
+}
+.st-inline-wave .st-wave-time-badge {
+  padding: 3px 8px;
+  gap: 4px;
+}
+.st-inline-wave .st-wave-time-badge-label {
+  font-size: 10.5px;
+}
+.st-inline-wave .st-wave-time-badge-value {
+  font-size: 12px;
+}
+.st-inline-wave-switches {
+  gap: 4px;
+}
+.st-inline-wave .st-switch {
+  height: 28px;
+  font-size: 11.5px;
+  padding: 0 4px 0 9px;
+}
+.st-inline-wave-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+.st-wave-action-btn {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface-card);
+  color: var(--fg);
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.st-wave-action-btn:hover {
+  border-color: var(--theme);
+}
+.st-wave-action-btn.icon {
+  width: 30px;
+  padding: 0;
+  font-size: 14px;
+}
+.st-wave-action-btn.primary {
+  background: var(--theme);
+  border-color: var(--theme);
+  color: #ffffff;
+}
+@media (max-width: 900px) {
+  .st-inline-wave-controls {
+    flex-wrap: wrap;
+  }
+}
+
+/* v1.3.1: SVG play/pause icons in Studio transport and waveform preview */
+.st-tr-play svg,
+.st-inline-play svg {
+  display: block;
+  width: 14px;
+  height: 14px;
+}
+
+/* v1.3.1: audio clip trim handles on the timeline */
+.st-audio-trim {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 10px;
+  cursor: ew-resize;
+  z-index: 3;
+  opacity: 0;
+  background: rgba(255, 255, 255, 0.55);
+  touch-action: none;
+}
+.st-audio-trim.left { left: 0; border-radius: 6px 0 0 6px; }
+.st-audio-trim.right { right: 0; border-radius: 0 6px 6px 0; }
+.st-audio-trim::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 2px;
+  height: 14px;
+  margin: -7px 0 0 -1px;
+  border-radius: 2px;
+  background: #4c1d95;
+}
+.st-nle-audio-clip:hover .st-audio-trim,
+.st-nle-audio-clip.selected .st-audio-trim {
+  opacity: 1;
+}
+
+/* v1.3.1: direct URL -> MP3 row inside the Studio Add Audio popover */
+.st-audio-url-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.st-audio-url-row .st-text-input {
+  flex: 1;
+  min-width: 0;
+}
+.st-audio-url-label {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: rgba(255, 255, 255, 0.72);
+}
+
+/* v1.3.1: keep the waveform editor compact instead of stretching to fill the Stage */
+.st-nle-preview-wrap > .st-inline-wave {
+  flex: 0 0 auto;
+  align-self: stretch;
+}
+.st-inline-wave-shell {
+  flex: 0 0 auto;
+  height: 124px;
+  min-height: 124px;
+}

@@ -562,9 +562,12 @@ def test_v130_m2a_playwright_e2e_and_screenshots(tmp_path: Path):
             add_clip_btn = page.locator("button:has-text('+ 미디어 추가')").first
             if add_clip_btn.is_visible():
                 add_clip_btn.click()
-                page.wait_for_selector('[data-st-modal="picker"]', state="visible", timeout=5000)
+                # v1.3.1: "+ 미디어 추가" opens the Library in picker mode instead of a popup.
+                page.wait_for_selector("#studioPickerBanner", state="visible", timeout=5000)
                 page.wait_for_timeout(300)
                 page.screenshot(path=str(preview_dir / "45-m2a-studio-add-clip-dark-popover.png"))
+                page.click("#studioPickerCancel")
+                page.wait_for_selector("#studioView", state="visible", timeout=8000)
 
             assert not xss_triggered, f"XSS dialog triggered: {xss_triggered}"
             browser.close()

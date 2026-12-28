@@ -69,11 +69,16 @@ class FaceBackend(Protocol):
 
 
 class OnnxFaceBackend:
-    """Optional ONNX Runtime face detector/embedder (YuNet MIT + SFace/AuraFace-v1 Apache-2.0).
+    """Optional face detector/embedder: YuNet (MIT) detection + SFace (Apache-2.0) embeddings.
 
-    Gracefully returns empty detections when ONNX Runtime or pinned weights are not installed,
-    keeping turnkey git-clone and CI runs zero-dependency.
+    Runs through OpenCV's FaceDetectorYN / FaceRecognizerSF (which use ONNX Runtime internally
+    or OpenCV's own DNN). Model files are read from models_dir as yunet.onnx and sface.onnx
+    (installed by tools/install_ai.py). When OpenCV, ONNX Runtime, or the model files are
+    missing, detection returns [] and `unavailable_reason` explains why in Korean so the UI
+    can tell the user instead of silently finding zero faces.
     """
+
+    DETECT_MAX_SIDE = 1280
 
     def __init__(self, models_dir: Path | None = None) -> None:
         self.models_dir = models_dir
@@ -81,19 +86,106 @@ class OnnxFaceBackend:
         self._det_session: Any = None
         self._rec_session: Any = None
 
+    def _model_path(self, name: str) -> Path | None:
+        if not self.models_dir:
+            return None
+        candidate = Path(self.models_dir) / name
+        return candidate if candidate.is_file() else None
+
     @property
-    def available(self) -> bool:
+    def unavailable_reason(self) -> str | None:
+        """Return None when face scanning can run, otherwise a short Korean explanation."""
+        try:
+            import cv2  # type: ignore[import-not-found]
+        except Exception:
+            return "얼굴 인식 구성요소(opencv)가 설치되어 있지 않습니다."
+        if not hasattr(cv2, "FaceDetectorYN") or not hasattr(cv2, "FaceRecognizerSF"):
+            return "설치된 opencv 버전이 얼굴 인식을 지원하지 않습니다."
         try:
             import onnxruntime  # type: ignore[import-not-found] # noqa: F401
-            return bool(self.models_dir and (self.models_dir / "yunet.onnx").exists())
         except Exception:
-            return False
+            return "얼굴 인식 구성요소(onnxruntime)가 설치되어 있지 않습니다."
+        if self._model_path("yunet.onnx") is None or self._model_path("sface.onnx") is None:
+            return "얼굴 인식 모델 파일(yunet.onnx, sface.onnx)이 없습니다."
+        return None
+
+    @property
+    def available(self) -> bool:
+        return self.unavailable_reason is None
+
+    def _ensure_models(self) -> tuple[Any, Any] | None:
+        if self._det_session is not None and self._rec_session is not None:
+            return self._det_session, self._rec_session
+        if not self.available:
+            return None
+        import cv2  # type: ignore[import-not-found]
+
+        det_path = self._model_path("yunet.onnx")
+        rec_path = self._model_path("sface.onnx")
+        try:
+            self._det_session = cv2.FaceDetectorYN.create(str(det_path), "", (320, 320), 0.6, 0.3, 5000)
+            self._rec_session = cv2.FaceRecognizerSF.create(str(rec_path), "")
+        except Exception:
+            self._det_session = None
+            self._rec_session = None
+            return None
+        return self._det_session, self._rec_session
 
     def detect_and_embed(self, image: Image.Image, *, min_score: float = 0.7) -> list[DetectedFace]:
-        # Optional ONNX path only activates when pinned .onnx files exist on disk.
-        if not self.available:
+        with self._lock:
+            models = self._ensure_models()
+            if models is None:
+                return []
+            detector, recognizer = models
+            try:
+                return self._detect_locked(detector, recognizer, image, min_score)
+            except Exception:
+                return []
+
+    def _detect_locked(self, detector: Any, recognizer: Any, image: Image.Image, min_score: float) -> list[DetectedFace]:
+        import cv2  # type: ignore[import-not-found]
+
+        rgb = image.convert("RGB")
+        full_w, full_h = rgb.size
+        scale = min(1.0, self.DETECT_MAX_SIDE / float(max(full_w, full_h)))
+        if scale < 1.0:
+            rgb = rgb.resize((max(1, int(full_w * scale)), max(1, int(full_h * scale))), Image.Resampling.BILINEAR)
+        bgr = cv2.cvtColor(np.asarray(rgb), cv2.COLOR_RGB2BGR)
+        height, width = bgr.shape[:2]
+        detector.setScoreThreshold(float(max(0.05, min(0.99, min_score))))
+        detector.setInputSize((width, height))
+        _retval, faces = detector.detect(bgr)
+        if faces is None:
             return []
-        return []
+
+        results: list[DetectedFace] = []
+        for face in faces:
+            score = float(face[14])
+            if score < min_score:
+                continue
+            x, y, w, h = (float(v) for v in face[:4])
+            try:
+                aligned = recognizer.alignCrop(bgr, face)
+                feature = recognizer.feature(aligned)
+            except Exception:
+                continue
+            embedding = np.asarray(feature, dtype=np.float32).ravel()
+            norm = float(np.linalg.norm(embedding))
+            if not np.isfinite(norm) or norm <= 0:
+                continue
+            nx = max(0.0, min(1.0, x / width))
+            ny = max(0.0, min(1.0, y / height))
+            results.append(
+                DetectedFace(
+                    bbox_x=nx,
+                    bbox_y=ny,
+                    bbox_w=max(0.0, min(1.0 - nx, w / width)),
+                    bbox_h=max(0.0, min(1.0 - ny, h / height)),
+                    score=score,
+                    embedding=embedding / norm,
+                )
+            )
+        return results
 
     def unload(self) -> None:
         with self._lock:

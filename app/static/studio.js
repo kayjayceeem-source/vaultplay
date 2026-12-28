@@ -27,6 +27,18 @@
   var activeModal = null;
   var activeWaveSurfer = null;
   var stageMode = "video"; // "video" | "audio" — which editor the main Stage shows
+  var audioEditSnapshot = null; // v1.3.1: audio clip values captured when the waveform editor opens (for 취소)
+
+  // v1.3.1: crisp inline SVG transport icons. Text glyphs like "❚❚" render as stacked
+  // horizontal bars in some fonts, so play/pause always use SVG rectangles.
+  var ICON_PLAY_SVG = '<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" focusable="false"><path d="M7.5 5.5v13l11-6.5z" fill="currentColor"/></svg>';
+  var ICON_PAUSE_SVG = '<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" focusable="false"><rect x="6" y="4" width="4" height="16" rx="1" fill="currentColor"/><rect x="14" y="4" width="4" height="16" rx="1" fill="currentColor"/></svg>';
+  function setPlayPauseIcon(btn, playing) {
+    if (!btn) return;
+    btn.innerHTML = playing ? ICON_PAUSE_SVG : ICON_PLAY_SVG;
+    btn.setAttribute("aria-label", playing ? "일시정지" : "재생");
+  }
+
   var ytState = { open: false, kind: "audio", url: "", busy: false, status: "", error: false };
   var keyHandlerBound = false;
   var activeProjectId = null; // server studio_projects.id this editor is auto-saving into
@@ -365,7 +377,7 @@
     if (!d.slotA.paused) d.slotA.pause();
     if (!d.slotB.paused) d.slotB.pause();
     if (!d.bgm.paused) d.bgm.pause();
-    if (nleRefs.playBtn) nleRefs.playBtn.textContent = "▶";
+    setPlayPauseIcon(nleRefs.playBtn, false);
   }
 
   function startPlayback() {
@@ -373,7 +385,7 @@
     if (!lay.items.length || lay.total <= 0) return;
     if (playheadSec >= lay.total - 0.05) playheadSec = 0;
     isPlaying = true;
-    if (nleRefs.playBtn) nleRefs.playBtn.textContent = "❚❚";
+    setPlayPauseIcon(nleRefs.playBtn, true);
     var hit = clipAtTimelineTime(playheadSec);
     if (!hit) { stopPlayback(); return; }
     syncDeckToHit(hit, { seek: true, play: true });
@@ -1559,6 +1571,146 @@
     };
   }
 
+  function buildAudioUrlImportRow(onImported) {
+    var wrap = document.createElement("div");
+    wrap.className = "st-audio-url-wrap";
+    wrap.id = "stAudioUrlImport";
+    var label = document.createElement("div");
+    label.className = "st-audio-url-label";
+    label.textContent = "링크로 음악 추가 (유튜브 → MP3)";
+    var row = document.createElement("div");
+    row.className = "st-audio-url-row";
+    var input = document.createElement("input");
+    input.type = "url";
+    input.className = "st-text-input";
+    input.id = "stAudioUrlInput";
+    input.placeholder = "유튜브 링크 붙여넣기";
+    input.setAttribute("aria-label", "음악 링크");
+    var btn = document.createElement("button");
+    btn.type = "button";
+    btn.id = "stAudioUrlGoBtn";
+    btn.className = "st-pill-btn primary small";
+    btn.textContent = "MP3 받기";
+    var status = document.createElement("div");
+    status.className = "st-yt-status";
+    status.id = "stAudioUrlStatus";
+    status.hidden = true;
+
+    function start() {
+      var url = input.value.trim();
+      if (!url || btn.disabled) return;
+      var startGen = window.VP_API.getSessionGen ? window.VP_API.getSessionGen() : 0;
+      btn.disabled = true;
+      input.disabled = true;
+      btn.textContent = "받는 중...";
+      status.hidden = false;
+      status.className = "st-yt-status";
+      status.textContent = "링크에서 음악만 안전하게 내려받아 보관함에 저장하는 중...";
+      // Reuses the existing Studio YouTube importer (SSRF guards, quotas, encryption).
+      window.VP_API.importStudioYoutube(url, "audio").then(function (res) {
+        if (window.VP_API.getSessionGen && window.VP_API.getSessionGen() !== startGen) return;
+        var item = res && res.item;
+        if (!item) throw new Error("가져온 항목 정보가 없습니다.");
+        onImported(item);
+      }).catch(function (err) {
+        if (window.VP_API.getSessionGen && window.VP_API.getSessionGen() !== startGen) return;
+        status.className = "st-yt-status error";
+        status.textContent = (err && err.message) || "링크에서 음악을 가져오지 못했습니다.";
+      }).finally(function () {
+        btn.disabled = false;
+        input.disabled = false;
+        btn.textContent = "MP3 받기";
+      });
+    }
+    btn.addEventListener("click", start);
+    input.addEventListener("keydown", function (ev) {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        start();
+      }
+    });
+    row.appendChild(input);
+    row.appendChild(btn);
+    wrap.appendChild(label);
+    wrap.appendChild(row);
+    wrap.appendChild(status);
+    return wrap;
+  }
+
+  // v1.3.1: "미디어 추가" switches to the full Library in picker mode (Option 1).
+  function requestLibraryPicker() {
+    if (!hooks || typeof hooks.onPickFromLibrary !== "function") {
+      openMediaPickerModal({ mode: "video", tab: "library" });
+      return;
+    }
+    stopPlayback();
+    flushActiveNow().catch(function () { return null; });
+    hooks.onPickFromLibrary({
+      projectId: activeProjectId,
+      title: (project.title || "편집실 프로젝트").trim() || "편집실 프로젝트",
+    });
+  }
+
+  // Called by the Library picker when the user confirms a selection.
+  function appendPickedItems(items, projectId) {
+    var valid = (items || []).filter(function (it) { return it && it.id && !it.deleted_at; });
+    if (!valid.length) return Promise.resolve(false);
+    if (!projectId || projectId === activeProjectId) {
+      studioSubView = "editor";
+      appendItems(valid);
+      return Promise.resolve(true);
+    }
+    var gen = window.VP_API.getSessionGen ? window.VP_API.getSessionGen() : 0;
+    var uid = currentUserId;
+    return flushActiveNow().catch(function () { return null; }).then(function () {
+      if (!sessionIsCurrent(gen, uid)) return null;
+      return window.VP_API.openStudioProject(projectId);
+    }).then(function (opened) {
+      if (!opened || !sessionIsCurrent(gen, uid)) return false;
+      adoptProject(opened.state, opened.id);
+      studioSubView = "editor";
+      appendItems(valid);
+      return true;
+    }).catch(function () {
+      studioSubView = "editor";
+      appendItems(valid);
+      return true;
+    });
+  }
+
+  // Send-to-Studio from the Library: open a NEW project (default) or a chosen existing one.
+  function receiveItemsFromLibrary(items, opts) {
+    var valid = (items || []).filter(function (it) { return it && it.id && !it.deleted_at; });
+    if (!valid.length) return Promise.resolve(false);
+    var targetId = opts && opts.projectId ? String(opts.projectId) : null;
+    if (currentUserId === null && opts && opts.userId !== undefined && opts.userId !== null) {
+      currentUserId = opts.userId;
+    }
+    var gen = window.VP_API.getSessionGen ? window.VP_API.getSessionGen() : 0;
+    var uid = currentUserId;
+    // Studio may not be mounted yet; adopt the signed-in user id from the app shell.
+    return flushActiveNow().catch(function () { return null; }).then(function () {
+      if (targetId) return window.VP_API.openStudioProject(targetId);
+      return window.VP_API.createStudioProject();
+    }).then(function (proj) {
+      if (!proj) return false;
+      if (window.VP_API.getSessionGen && window.VP_API.getSessionGen() !== gen) return false;
+      if (uid !== null && currentUserId !== uid) return false;
+      adoptProject(proj.state, proj.id);
+      studioSubView = "editor";
+      appendItems(valid);
+      if (!targetId) {
+        var first = valid[0];
+        if ((!project.title || project.title === "새 편집 프로젝트") && first && first.title) {
+          project.title = String(first.title).slice(0, 100);
+          persistDraft();
+        }
+      }
+      toast(targetId ? "선택한 프로젝트에 추가했습니다" : "새 편집 프로젝트로 열었습니다", false, "studio-add");
+      return true;
+    });
+  }
+
   function openMediaPickerModal(opts, anchorEl) {
     closeModal();
     closePopover();
@@ -1669,6 +1821,15 @@
     upBtn.className = "st-pill-btn small st-picker-upload-btn";
     uploadRow.appendChild(upBtn);
     card.appendChild(uploadRow);
+
+    // v1.3.1: paste a YouTube link directly in Add Audio -> safe audio-only import -> BGM track.
+    if (mode === "audio") {
+      card.appendChild(buildAudioUrlImportRow(function (item) {
+        closeModal();
+        if (hooks && typeof hooks.onMediaCreated === "function") hooks.onMediaCreated();
+        addAudioClipAndEdit(item);
+      }));
+    }
 
     var body = document.createElement("div");
     body.style.display = "flex";
@@ -1837,8 +1998,21 @@
     stageMode = "video";
   }
 
+  function snapshotAudioClip(clip) {
+    return {
+      uid: clip.uid,
+      in_sec: Number(clip.in_sec) || 0,
+      out_sec: Number(clip.out_sec) || 0,
+      fade_in: Number(clip.fade_in) || 0,
+      fade_out: Number(clip.fade_out) || 0,
+      volume: typeof clip.volume === "number" ? clip.volume : 0.8,
+      muted: !!clip.muted,
+    };
+  }
+
   function showAudioStage(clip) {
     if (!clip) return;
+    audioEditSnapshot = snapshotAudioClip(clip);
     selected.track = "audio";
     selected.uid = clip.uid;
     stageMode = "audio";
@@ -2007,7 +2181,7 @@
     playBtn.type = "button";
     playBtn.className = "st-play-circle st-inline-play";
     playBtn.id = "stInlineWavePlay";
-    playBtn.textContent = "▶";
+    setPlayPauseIcon(playBtn, false);
     playBtn.setAttribute("aria-label", "선택한 구간만 듣기");
 
     var badges = document.createElement("div");
@@ -2044,9 +2218,57 @@
       render();
     }, "stWaveFadeOutToggle"));
 
+    // If the waveform is shown for a different clip than the one opened, re-snapshot it.
+    if (!audioEditSnapshot || audioEditSnapshot.uid !== clip.uid) {
+      audioEditSnapshot = snapshotAudioClip(clip);
+    }
+
+    var actions = document.createElement("div");
+    actions.className = "st-inline-wave-actions";
+
+    var matchBtn = document.createElement("button");
+    matchBtn.type = "button";
+    matchBtn.className = "st-wave-action-btn";
+    matchBtn.id = "stWaveMatchVideoBtn";
+    matchBtn.textContent = "현재 영상 길이에 맞추기";
+    matchBtn.title = "배경음악 길이를 현재 편집 영상 전체 길이에 맞춥니다";
+    matchBtn.addEventListener("click", function () {
+      matchAudioClipToVideoLength(clip);
+      render();
+    });
+
+    var cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "st-wave-action-btn icon";
+    cancelBtn.id = "stWaveCancelBtn";
+    cancelBtn.textContent = "✕";
+    cancelBtn.title = "취소 · 파형을 열었을 때로 되돌리기";
+    cancelBtn.setAttribute("aria-label", "취소");
+    cancelBtn.addEventListener("click", function () { cancelAudioWaveEdit(clip); });
+
+    var confirmBtn = document.createElement("button");
+    confirmBtn.type = "button";
+    confirmBtn.className = "st-wave-action-btn icon primary";
+    confirmBtn.id = "stWaveConfirmBtn";
+    confirmBtn.textContent = "✓";
+    confirmBtn.title = "적용";
+    confirmBtn.setAttribute("aria-label", "적용");
+    confirmBtn.addEventListener("click", function () {
+      audioEditSnapshot = null;
+      persistDraft();
+      showVideoStage();
+      render();
+      toast("배경음악 편집을 적용했습니다");
+    });
+
+    actions.appendChild(matchBtn);
+    actions.appendChild(cancelBtn);
+    actions.appendChild(confirmBtn);
+
     ctrls.appendChild(playBtn);
     ctrls.appendChild(badges);
     ctrls.appendChild(switches);
+    ctrls.appendChild(actions);
     panel.appendChild(ctrls);
     mon.appendChild(panel);
 
@@ -2089,7 +2311,7 @@
         barWidth: 3,
         barGap: 2,
         barRadius: 3,
-        height: 148,
+        height: 84,
         normalize: true,
         url: clip.stream_url || ("/api/media/" + encodeURIComponent(clip.media_id) + "/stream"),
         plugins: regionsPlugin ? [regionsPlugin] : [],
@@ -2129,8 +2351,8 @@
         }
         paintTrim();
       });
-      wsInst.on("play", function () { playBtn.textContent = "❚❚"; });
-      wsInst.on("pause", function () { playBtn.textContent = "▶"; });
+      wsInst.on("play", function () { setPlayPauseIcon(playBtn, true); });
+      wsInst.on("pause", function () { setPlayPauseIcon(playBtn, false); });
       wsInst.on("timeupdate", function (t) {
         if (t >= (clip.out_sec || totalDur) && wsInst.isPlaying()) wsInst.pause();
       });
@@ -2160,6 +2382,56 @@
     } catch (_err) {
       sub.textContent = "파형 미리보기를 준비하지 못했습니다. 오른쪽 설정에서 구간을 조절할 수 있어요.";
     }
+  }
+
+  // Set the clip's kept length to the video timeline length, clamped to the audio source.
+  function matchAudioClipToVideoLength(clip) {
+    if (!clip) return;
+    var videoLen = totalTimelineDuration();
+    var srcDur = Math.max(0.2, Number(clip.duration_sec) || 0.2);
+    if (!(videoLen > 0)) {
+      toast("맞출 영상이 없습니다. 먼저 영상이나 사진을 추가해 주세요.", true);
+      return;
+    }
+    pushUndo();
+    var start = Math.max(0, Math.min(Number(clip.in_sec) || 0, srcDur - 0.2));
+    var target = Math.min(videoLen, srcDur);
+    var end = start + target;
+    if (end > srcDur) {
+      // Not enough audio after the start point: extend backwards from the end of the source.
+      end = srcDur;
+      start = Math.max(0, srcDur - target);
+    }
+    clip.in_sec = Number(start.toFixed(2));
+    clip.out_sec = Number(end.toFixed(2));
+    persistDraft();
+    if (videoLen > srcDur + 0.05) {
+      toast("오디오가 영상보다 짧아 오디오 전체 길이(" + fmtSec1(srcDur) + ")로 맞췄습니다");
+    } else {
+      toast("배경음악 길이를 영상 길이(" + fmtSec1(videoLen) + ")에 맞췄습니다");
+    }
+  }
+
+  function cancelAudioWaveEdit(clip) {
+    var snap = audioEditSnapshot;
+    if (clip && snap && snap.uid === clip.uid) {
+      var changed = clip.in_sec !== snap.in_sec || clip.out_sec !== snap.out_sec
+        || (Number(clip.fade_in) || 0) !== snap.fade_in || (Number(clip.fade_out) || 0) !== snap.fade_out
+        || clip.volume !== snap.volume || !!clip.muted !== snap.muted;
+      if (changed) {
+        pushUndo();
+        clip.in_sec = snap.in_sec;
+        clip.out_sec = snap.out_sec;
+        clip.fade_in = snap.fade_in;
+        clip.fade_out = snap.fade_out;
+        clip.volume = snap.volume;
+        clip.muted = snap.muted;
+        persistDraft();
+      }
+    }
+    audioEditSnapshot = null;
+    showVideoStage();
+    render();
   }
 
   function buildStageModeSwitch() {
@@ -2505,6 +2777,52 @@
       window.addEventListener("pointerup", onUp);
     });
     ob.addEventListener("click", function (ev) { ev.stopPropagation(); });
+  }
+
+  // Timeline audio trim: left edge moves the source start (in_sec), right edge moves the end (out_sec).
+  // Audio clips are laid out back-to-back, so the clip's left edge on the timeline stays put.
+  function bindAudioClipTrim(handle, ab, clip, clipStartSec, edge) {
+    handle.addEventListener("pointerdown", function (ev) {
+      if (ev.button !== 0) return;
+      ev.stopPropagation();
+      ev.preventDefault();
+      var startX = ev.clientX;
+      var origIn = Math.max(0, Number(clip.in_sec) || 0);
+      var srcDur = Math.max(0.2, Number(clip.duration_sec) || (Number(clip.out_sec) || 1));
+      var origOut = Math.min(srcDur, Math.max(origIn + 0.1, Number(clip.out_sec) || srcDur));
+      selected.track = "audio";
+      selected.uid = clip.uid;
+      var pushed = false;
+      function onMove(me) {
+        var dt = (me.clientX - startX) / pxPerSec;
+        if (!pushed && Math.abs(me.clientX - startX) < 2) return;
+        if (!pushed) {
+          pushUndo();
+          pushed = true;
+        }
+        if (edge === "left") {
+          var ni = Math.max(0, Math.min(origOut - 0.2, origIn + dt));
+          clip.in_sec = Number(ni.toFixed(2));
+        } else {
+          var no = Math.max(origIn + 0.2, Math.min(srcDur, origOut + dt));
+          clip.out_sec = Number(no.toFixed(2));
+        }
+        var d = audioClipDuration(clip);
+        ab.style.width = Math.max(36, d * pxPerSec).toFixed(1) + "px";
+        var lbl = ab.querySelector(".st-audio-clip-label");
+        if (lbl) lbl.textContent = "♪ " + (clip.title || "오디오") + " (" + d.toFixed(1) + "s)";
+        syncAudioTrimReadouts(clip);
+      }
+      function onUp() {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        if (pushed) persistDraft();
+        render();
+      }
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+    });
+    handle.addEventListener("click", function (ev) { ev.stopPropagation(); });
   }
 
   function bindOverlayBlockTrim(handle, ob, ov, stS, enS, edge, canvas) {
@@ -3913,7 +4231,7 @@
         ebtn.type = "button";
         ebtn.className = "st-primary-btn";
         ebtn.textContent = "+ 미디어 추가";
-        ebtn.addEventListener("click", function () { openMediaPickerModal({ mode: "video", tab: "library" }, ebtn); });
+        ebtn.addEventListener("click", function () { requestLibraryPicker(); });
         emp.appendChild(ep);
         emp.appendChild(ebtn);
         stage.appendChild(emp);
@@ -3938,7 +4256,7 @@
       playBtn.className = "st-tr-play";
       playBtn.id = "stPlayPauseBtn";
       playBtn.title = "재생 / 일시정지 (Space)";
-      playBtn.textContent = isPlaying ? "❚❚" : "▶";
+      setPlayPauseIcon(playBtn, isPlaying);
       playBtn.disabled = project.clips.length === 0;
       playBtn.addEventListener("click", togglePlayback);
       nleRefs.playBtn = playBtn;
@@ -4297,6 +4615,15 @@
         ev.stopPropagation();
         selectClipItem("audio", a.uid);
         render();
+      });
+      // v1.3.1: drag the left/right edges to trim or extend this audio clip.
+      ["left", "right"].forEach(function (edge) {
+        var h = document.createElement("span");
+        h.className = "st-audio-trim " + edge;
+        h.setAttribute("data-audio-trim", edge);
+        h.title = edge === "left" ? "끌어서 시작 부분 조절" : "끌어서 길이 조절";
+        bindAudioClipTrim(h, ab, a, aCursor, edge);
+        ab.appendChild(h);
       });
       aLane.appendChild(ab);
       aCursor += ad;
@@ -4976,7 +5303,7 @@
         b1.type = "button";
         b1.className = "st-pop-menu-item";
         b1.textContent = "영상 / 사진 추가";
-        b1.addEventListener("click", function () { closePopover(); openMediaPickerModal({ mode: "video", tab: "library" }, addBtn); });
+        b1.addEventListener("click", function () { closePopover(); requestLibraryPicker(); });
         var b2 = document.createElement("button");
         b2.type = "button";
         b2.className = "st-pop-menu-item";
@@ -5288,6 +5615,10 @@
     clearSession: clearSession,
     clearWarmup: clearWarmup,
     appendItems: appendItems,
+    appendPickedItems: appendPickedItems,
+    receiveItemsFromLibrary: receiveItemsFromLibrary,
+    getActiveProjectId: function () { return activeProjectId; },
+    flushActive: function () { return flushActiveNow(); },
     flushDraft: function () { persistDraft(); return cloneProject(project); },
     restoreJobSnapshot: function (snap, skipped) {
       if (!containerEl) { pendingSnapshot = { snapshot: snap, skippedCount: skipped || 0 }; return; }

@@ -306,14 +306,26 @@
         var studioBtn = document.createElement("button");
         studioBtn.type = "button";
         studioBtn.className = "card-act-btn";
-        studioBtn.title = "편집실에 추가";
-        studioBtn.setAttribute("aria-label", "편집실에 추가");
+        studioBtn.title = "편집실로 보내기 (새 프로젝트)";
+        studioBtn.setAttribute("aria-label", "편집실로 보내기");
         studioBtn.innerHTML = '<svg><use href="#i-studio"/></svg>';
         studioBtn.addEventListener("click", function (ev) {
           ev.stopPropagation();
           if (typeof opts.onAddToStudio === "function") opts.onAddToStudio(item);
         });
         acts.appendChild(studioBtn);
+
+        var studioMoreBtn = document.createElement("button");
+        studioMoreBtn.type = "button";
+        studioMoreBtn.className = "card-act-btn card-studio-more-btn";
+        studioMoreBtn.title = "기존 프로젝트에 추가";
+        studioMoreBtn.setAttribute("aria-label", "기존 프로젝트에 추가");
+        studioMoreBtn.textContent = "▾";
+        studioMoreBtn.addEventListener("click", function (ev) {
+          ev.stopPropagation();
+          if (typeof opts.onAddToStudioExisting === "function") opts.onAddToStudioExisting(item, studioMoreBtn);
+        });
+        acts.appendChild(studioMoreBtn);
 
         if (!isAudio) {
         var editBtn = document.createElement("button");

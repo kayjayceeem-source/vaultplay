@@ -180,6 +180,54 @@ def _probe_duration_sec(src_path: Path) -> float:
         return 0.0
 
 
+def remove_legacy_plaintext_filmstrip_for_media(vault_dir: Path, owner_id: int, media_id: str) -> None:
+    """Delete a pre-fix plaintext filmstrip.jpg for one media item (e.g. when it moves to trash)."""
+    try:
+        root = (Path(vault_dir).parent / ".timeline_cache").resolve()
+        mdir = _media_cache_dir(root, owner_id, media_id)
+    except (ValueError, OSError):
+        return
+    if mdir.is_dir():
+        _remove_legacy_plaintext_filmstrip(mdir)
+
+
+def purge_legacy_plaintext_filmstrips(vault_dir: Path) -> int:
+    """Startup sweep: delete every legacy plaintext filmstrip.jpg under the timeline cache.
+
+    Only walks <vault parent>/.timeline_cache/<owner>/<media>/ and never follows symlinks.
+    Returns the number of files removed.
+    """
+    root = (Path(vault_dir).parent / ".timeline_cache")
+    if not root.is_dir() or root.is_symlink():
+        return 0
+    removed = 0
+    try:
+        owner_dirs = list(root.iterdir())
+    except OSError:
+        return 0
+    for odir in owner_dirs:
+        if odir.is_symlink() or not odir.is_dir():
+            continue
+        try:
+            media_dirs = list(odir.iterdir())
+        except OSError:
+            continue
+        for mdir in media_dirs:
+            if mdir.is_symlink() or not mdir.is_dir():
+                continue
+            legacy = mdir / LEGACY_FILMSTRIP_PLAIN_NAME
+            try:
+                if legacy.is_file() and not legacy.is_symlink():
+                    legacy.unlink()
+                    removed += 1
+                elif legacy.is_symlink():
+                    legacy.unlink()
+                    removed += 1
+            except OSError:
+                pass
+    return removed
+
+
 def _filmstrip_asset_id(clean_id: str) -> str:
     """Distinct LFMEv2 context so a filmstrip blob cannot be swapped with another asset."""
     return f"filmstrip_{clean_id}"

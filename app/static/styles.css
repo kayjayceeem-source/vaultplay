@@ -6062,3 +6062,169 @@ html[data-theme="dark"] .dl-fmt-badge.is-audio { color: #fbbf24; }
 }
 .kp-ai-select { min-width: 230px; }
 .kp-ai-actions-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+
+/* v1.3.1: notice shown when optional face/OCR engines are not installed */
+.kp-ai-engine-notice {
+  margin: 0 0 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, #f59e0b 45%, transparent);
+  background: color-mix(in srgb, #f59e0b 12%, transparent);
+  color: var(--fg);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+/* ===== v1.3.1: Library Picker Mode for Studio media adding ===== */
+.studio-picker-banner {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 1200;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 52px;
+  padding: 8px 18px;
+  background: var(--theme, #7c3aed);
+  color: #ffffff;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.28);
+  font-size: 14px;
+  font-weight: 700;
+}
+.studio-picker-banner[hidden] { display: none; }
+.studio-picker-icon { font-size: 18px; }
+.studio-picker-count {
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.22);
+  font-size: 12.5px;
+}
+.studio-picker-spacer { flex: 1; }
+.studio-picker-cancel,
+.studio-picker-done {
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  font-weight: 750;
+  cursor: pointer;
+}
+.studio-picker-cancel {
+  background: transparent;
+  color: #ffffff;
+}
+.studio-picker-done {
+  background: #ffffff;
+  color: #111318;
+  border-color: #ffffff;
+}
+.studio-picker-done:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+body.studio-picker-active {
+  padding-top: 52px;
+}
+body.studio-picker-active .app-shell {
+  outline: 4px solid var(--theme, #7c3aed);
+  outline-offset: -4px;
+}
+.media-card.studio-picker-selected .media-thumb-wrap {
+  outline: 3px solid var(--theme, #7c3aed);
+  outline-offset: -3px;
+}
+.studio-picker-badge {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 6;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 7px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--theme, #7c3aed);
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 800;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+}
+body.studio-picker-active .media-card {
+  cursor: pointer;
+}
+
+/* v1.3.1: split chevron for optional existing Studio project */
+.studio-split-chevron {
+  padding: 0 8px !important;
+  margin-left: -6px;
+  border-top-left-radius: 0 !important;
+  border-bottom-left-radius: 0 !important;
+}
+.card-studio-more-btn {
+  font-size: 11px;
+  line-height: 1;
+}
+.studio-target-pop {
+  position: fixed;
+  z-index: 1300;
+  width: 250px;
+  max-height: 320px;
+  overflow: auto;
+  padding: 8px;
+  border-radius: 14px;
+  background: var(--surface-card, #1c1f27);
+  color: var(--fg, #f3f4f6);
+  border: 1px solid var(--line, rgba(255,255,255,0.12));
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.35);
+}
+.studio-target-pop-head {
+  padding: 4px 8px 8px;
+  font-size: 12px;
+  font-weight: 750;
+  color: var(--fg-muted, #9ca3af);
+}
+.studio-target-pop-item {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 9px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+.studio-target-pop-item:hover {
+  background: color-mix(in srgb, var(--theme, #7c3aed) 14%, transparent);
+}
+.studio-target-pop-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 650;
+}
+.studio-target-pop-meta,
+.studio-target-pop-empty {
+  font-size: 11.5px;
+  color: var(--fg-muted, #9ca3af);
+  white-space: nowrap;
+}
+
+/* v1.3.1: internal thumbnail drags must not start a native image drag */
+.media-card img,
+.media-card video,
+.ql-photo-img,
+#quickLookOverlay img,
+#quickLookOverlay video,
+.studio-view img,
+.studio-view video {
+  -webkit-user-drag: none;
+  user-select: none;
+}

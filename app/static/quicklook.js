@@ -2447,6 +2447,16 @@
             },
           });
         }
+        if (currentMedia && !String(currentMedia.id || "").startsWith("studio-preview-")) {
+          menuItems.push({ label: "편집실로 보내기 (새 프로젝트)", action: function () {
+            var m = currentMedia;
+            closeCompletely();
+            if (typeof hooks.onSendToStudio === "function") hooks.onSendToStudio(m, null);
+          }});
+          menuItems.push({ label: "기존 편집 프로젝트에 추가…", action: function () {
+            if (typeof hooks.onSendToStudio === "function") hooks.onSendToStudio(currentMedia, photoMoreBtn);
+          }});
+        }
         if (menuItems.length) openOverflowMenu(menuItems);
       });
     }
@@ -2464,6 +2474,14 @@
             }).catch(function () {});
           }},
           { label: "컬렉션에 추가", action: function () { if (typeof hooks.onPickCollections === "function") hooks.onPickCollections([currentMedia.id]); } },
+          { label: "편집실로 보내기 (새 프로젝트)", action: function () {
+            var m = currentMedia;
+            closeCompletely();
+            if (typeof hooks.onSendToStudio === "function") hooks.onSendToStudio(m, null);
+          }},
+          { label: "기존 편집 프로젝트에 추가…", action: function () {
+            if (typeof hooks.onSendToStudio === "function") hooks.onSendToStudio(currentMedia, videoMoreBtn);
+          }},
           { label: "휴지통으로 이동", danger: true, action: function () {
             var m = currentMedia;
             closeCompletely();

@@ -530,7 +530,9 @@
       scanBtn.addEventListener("click", function () {
         scanBtn.disabled = true;
         api.scanMissingAi().then(function (res) {
-          toast("스캔 완료 (얼굴 " + (res.faces_detected || 0) + "개 · OCR " + (res.ocr_processed || 0) + "건)", false);
+          var engineMsgs = (res && res.engine_messages) || [];
+          if (engineMsgs.length) toast(engineMsgs.join(" · "), true);
+          else toast("스캔 완료 (얼굴 " + (res.faces_detected || 0) + "개 · OCR " + (res.ocr_processed || 0) + "건)", false);
           refresh();
         }).catch(function (err) {
           toast((err && err.message) || "스캔 실패", true);

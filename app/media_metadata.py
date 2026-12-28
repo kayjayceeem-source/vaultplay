@@ -279,7 +279,8 @@ def ensure_media_exif(
     asset_id = str(row["video_asset_id"] or "")
     if not asset_id:
         return {}, existing_taken, str(existing_cam or "")
-    enc_path = settings.assets_dir / f"{asset_id}.lfme"
+    # Encrypted originals live in the vault as <asset_id>.lfme2 (see ingest.asset_path).
+    enc_path = settings.vault_dir / f"{asset_id}.lfme2"  # same layout as ingest.asset_path
     if not enc_path.is_file():
         return {}, existing_taken, str(existing_cam or "")
 
