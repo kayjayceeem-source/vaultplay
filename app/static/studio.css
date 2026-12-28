@@ -3437,3 +3437,97 @@
   height: 124px;
   min-height: 124px;
 }
+
+/* v1.3.1 (t4181u): audio waveform editor docked directly above the timeline layers.
+   The video preview stays visible above it and shrinks through the flex layout. */
+.st-nle-shell > .st-inline-wave {
+  flex: 0 0 auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  min-height: 0;
+  padding: 8px 14px 8px;
+  background: #12141a;
+  color: #f4f5f7;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+.st-nle-shell > .st-inline-wave .st-inline-wave-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.st-nle-shell > .st-inline-wave .st-inline-wave-meta {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+.st-nle-shell > .st-inline-wave .st-inline-wave-kicker {
+  color: #93c5fd;
+  white-space: nowrap;
+}
+.st-nle-shell > .st-inline-wave .st-inline-wave-title {
+  margin-top: 0;
+  font-size: 12.5px;
+  color: #f4f5f7;
+}
+.st-nle-shell > .st-inline-wave .st-inline-wave-sub {
+  margin-top: 0;
+  color: rgba(255, 255, 255, 0.55);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.st-nle-shell > .st-inline-wave .st-inline-wave-shell {
+  flex: 0 0 auto;
+  height: 84px;
+  min-height: 84px;
+  padding: 16px 8px 6px;
+  border-radius: 10px;
+  background: #0b0d12;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+.st-nle-shell > .st-inline-wave .st-wave-dim {
+  background: rgba(255, 255, 255, 0.08);
+}
+.st-nle-shell > .st-inline-wave .st-inline-wave-controls {
+  flex-wrap: nowrap;
+  gap: 8px;
+}
+.st-nle-shell > .st-inline-wave .st-wave-time-badge {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.1);
+}
+.st-nle-shell > .st-inline-wave .st-wave-time-badge-label {
+  color: rgba(255, 255, 255, 0.6);
+}
+.st-nle-shell > .st-inline-wave .st-wave-time-badge-value {
+  color: #f4f5f7;
+}
+.st-nle-shell > .st-inline-wave .st-switch {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.1);
+  color: #e5e7eb;
+}
+.st-nle-shell > .st-inline-wave .st-wave-action-btn {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.12);
+  color: #f4f5f7;
+}
+.st-nle-shell > .st-inline-wave .st-wave-action-btn:hover {
+  border-color: var(--theme);
+}
+.st-nle-shell > .st-inline-wave .st-wave-action-btn.primary {
+  background: var(--theme);
+  border-color: var(--theme);
+  color: #ffffff;
+}
+.studio-view .st-nle-stage {
+  transition: flex-basis 0.18s ease;
+}
+@media (max-width: 900px) {
+  .st-nle-shell > .st-inline-wave .st-inline-wave-controls {
+    flex-wrap: wrap;
+  }
+}

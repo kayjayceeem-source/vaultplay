@@ -26,7 +26,7 @@
   var pendingOverlayLane = null;
   var activeModal = null;
   var activeWaveSurfer = null;
-  var stageMode = "video"; // "video" | "audio" — which editor the main Stage shows
+  var stageMode = "video"; // "video" | "audio" — "audio" docks the waveform editor above the timeline
   var audioEditSnapshot = null; // v1.3.1: audio clip values captured when the waveform editor opens (for 취소)
 
   // v1.3.1: crisp inline SVG transport icons. Text glyphs like "❚❚" render as stacked
@@ -2031,7 +2031,7 @@
     var ac = makeAudioClip(item, { fade_out: 1.5 });
     project.audioClips.push(ac);
     persistDraft();
-    toast("오디오를 배경음악 트랙에 넣었습니다 · 위 파형에서 구간을 바로 다듬을 수 있어요");
+    toast("오디오를 배경음악 트랙에 넣었습니다 · 타임라인 위 파형에서 구간을 바로 다듬을 수 있어요");
     showAudioStage(ac);
   }
 
@@ -2109,8 +2109,9 @@
     if (insp) insp.textContent = fmtClock(clip.in_sec) + " ~ " + fmtClock(clip.out_sec);
   }
 
-  function buildInlineAudioStage(mon, clip) {
-    mon.classList.add("audio-mode");
+  // v1.3.1 (t4181u): the waveform editor is a compact dock placed above the timeline,
+  // so the video preview stays visible while audio is edited. Returns the panel element.
+  function buildInlineAudioStage(clip) {
     var panel = document.createElement("div");
     panel.className = "st-inline-wave";
     panel.id = "stInlineWaveEditor";
@@ -2134,27 +2135,7 @@
     meta.appendChild(title);
     meta.appendChild(sub);
 
-    var seg = document.createElement("div");
-    seg.className = "st-stage-seg";
-    seg.setAttribute("role", "tablist");
-    var vidTab = document.createElement("button");
-    vidTab.type = "button";
-    vidTab.className = "st-stage-seg-btn";
-    vidTab.id = "stStageVideoTab";
-    vidTab.textContent = "영상 미리보기";
-    vidTab.addEventListener("click", function () {
-      showVideoStage();
-      render();
-    });
-    var audTab = document.createElement("button");
-    audTab.type = "button";
-    audTab.className = "st-stage-seg-btn active";
-    audTab.id = "stStageAudioTab";
-    audTab.textContent = "오디오 파형";
-    seg.appendChild(vidTab);
-    seg.appendChild(audTab);
     head.appendChild(meta);
-    head.appendChild(seg);
     panel.appendChild(head);
 
     var waveShell = document.createElement("div");
@@ -2276,8 +2257,6 @@
     ctrls.appendChild(switches);
     ctrls.appendChild(actions);
     panel.appendChild(ctrls);
-    mon.appendChild(panel);
-
     var totalDur = Math.max(0.2, Number(clip.duration_sec) || 1);
     var gestureUndoPushed = false;
 
@@ -2291,8 +2270,8 @@
       dimR.style.width = Math.max(0, 100 - rp) + "%";
       badgeStart.textContent = fmtClock(start);
       badgeEnd.textContent = fmtClock(end);
-      badgeStart.style.left = "calc(" + lp + "% + 22px)";
-      badgeEnd.style.left = "calc(" + rp + "% - 22px)";
+      badgeStart.style.left = "calc(" + lp + "% + 46px)";
+      badgeEnd.style.left = "calc(" + rp + "% - 46px)";
       var sv = panel.querySelector("#stWaveStartVal");
       var ev = panel.querySelector("#stWaveEndVal");
       var dv = panel.querySelector("#stWaveDurVal");
@@ -2305,7 +2284,7 @@
 
     if (!window.WaveSurfer) {
       sub.textContent = "파형을 불러오지 못했습니다. 오른쪽 설정에서 구간을 조절할 수 있어요.";
-      return;
+      return panel;
     }
     try {
       var regionsPlugin = window.WaveSurfer.Regions ? window.WaveSurfer.Regions.create() : null;
@@ -2317,7 +2296,7 @@
         barWidth: 3,
         barGap: 2,
         barRadius: 3,
-        height: 84,
+        height: 58,
         normalize: true,
         url: clip.stream_url || ("/api/media/" + encodeURIComponent(clip.media_id) + "/stream"),
         plugins: regionsPlugin ? [regionsPlugin] : [],
@@ -2388,6 +2367,7 @@
     } catch (_err) {
       sub.textContent = "파형 미리보기를 준비하지 못했습니다. 오른쪽 설정에서 구간을 조절할 수 있어요.";
     }
+    return panel;
   }
 
   // Set the clip's kept length to the video timeline length, clamped to the audio source.
@@ -2451,10 +2431,12 @@
     seg.appendChild(vidTab);
     var audTab = document.createElement("button");
     audTab.type = "button";
-    audTab.className = "st-stage-seg-btn";
+    audTab.className = "st-stage-seg-btn" + (stageMode === "audio" ? " active" : "");
     audTab.id = "stStageAudioTab";
     audTab.textContent = "오디오 파형";
-    audTab.addEventListener("click", function () {
+    audTab.setAttribute("aria-pressed", stageMode === "audio" ? "true" : "false");
+    audTab.addEventListener("click", function (ev) {
+      ev.stopPropagation(); // the tab sits on the stage, whose click toggles video playback
       var target = getSelectedAudioClip() || project.audioClips[0] || null;
       if (target) showAudioStage(target);
     });
@@ -4198,11 +4180,9 @@
     var mon = document.createElement("div");
     mon.className = "st-nle-preview-wrap";
 
-    var audioStageClip = stageMode === "audio" ? getSelectedAudioClip() : null;
-    if (audioStageClip) {
-      buildInlineAudioStage(mon, audioStageClip);
-    } else {
-      stageMode = "video";
+    // The video preview is always rendered; audio editing docks below it (see audioDockClip).
+    var audioDockClip = stageMode === "audio" ? getSelectedAudioClip() : null;
+    stageMode = audioDockClip ? "audio" : "video";
       var stage = document.createElement("div");
       stage.className = "st-nle-stage";
       if (activeVisual) {
@@ -4289,10 +4269,12 @@
       trans.appendChild(nextBtn);
       trans.appendChild(tc);
       mon.appendChild(trans);
-    }
     shell.appendChild(mon);
 
     if (ytState.open) shell.appendChild(buildYoutubeInlineBar());
+
+    // Docked audio waveform editor: directly above the timeline layers, below preview + transport.
+    if (audioDockClip) shell.appendChild(buildInlineAudioStage(audioDockClip));
 
     // 3. Unified NLE Multi-Track Timeline (Seamlessly attached to the Preview Frame!)
     var nle = document.createElement("section");
@@ -5611,6 +5593,8 @@
     redoStack = [];
     activeProjectId = null;
     currentUserId = null;
+    stageMode = "video";
+    audioEditSnapshot = null;
     if (deck) {
       if (deck.slotA && deck.slotA.video) deck.slotA.video.remove();
       if (deck.slotB && deck.slotB.video) deck.slotB.video.remove();

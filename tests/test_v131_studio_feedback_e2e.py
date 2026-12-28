@@ -194,6 +194,27 @@ def test_studio_audio_waveform_controls_pause_icon_and_trim_handles(kp_page) -> 
     assert page.locator("#stWaveCancelBtn").is_visible()
     panel_box = page.locator("#stInlineWaveEditor").bounding_box()
     assert panel_box and panel_box["height"] < 330, panel_box
+
+    # t4181u: the video preview stays visible while the waveform editor is docked
+    # directly above the timeline layers (below the preview and transport bar).
+    stage = page.locator("#studioView .st-nle-stage")
+    assert stage.count() == 1 and stage.is_visible(), "video preview must stay visible during audio editing"
+    preview_media = page.locator("#studioView .st-nle-stage video, #studioView .st-nle-stage img")
+    assert preview_media.count() >= 1 and preview_media.first.is_visible(), "preview media must stay visible"
+    assert page.locator("#studioView .st-nle-preview-wrap #stInlineWaveEditor").count() == 0, "editor must not replace the preview"
+    stage_box = stage.bounding_box()
+    transport_box = page.locator("#studioView .st-nle-transport").bounding_box()
+    timeline_box = page.locator("#studioView .st-nle-timeline").bounding_box()
+    assert stage_box and transport_box and timeline_box
+    assert stage_box["height"] > 120, stage_box
+    assert stage_box["y"] + stage_box["height"] <= transport_box["y"] + 1, (stage_box, transport_box)
+    assert transport_box["y"] + transport_box["height"] <= panel_box["y"] + 1, (transport_box, panel_box)
+    assert panel_box["y"] + panel_box["height"] <= timeline_box["y"] + 1, (panel_box, timeline_box)
+    assert timeline_box["y"] - (panel_box["y"] + panel_box["height"]) < 3, "editor must sit directly above the timeline"
+    bg = page.evaluate("getComputedStyle(document.querySelector('#stInlineWaveEditor')).backgroundColor")
+    rgb = [int(v) for v in bg[bg.index("(") + 1:bg.index(")")].split(",")[:3]]
+    assert max(rgb) < 80, f"docked editor should use the dark Studio surface, got {bg}"
+    open_stage_height = stage_box["height"]
     page.screenshot(path=str(SHOTS / "01-studio-audio-waveform-compact.png"))
 
     before = page.locator("#stWaveDurVal").inner_text()
@@ -206,6 +227,18 @@ def test_studio_audio_waveform_controls_pause_icon_and_trim_handles(kp_page) -> 
     page.click("#stWaveCancelBtn")
     page.wait_for_timeout(500)
     assert page.locator("#stInlineWaveEditor").count() == 0
+    closed_stage_height = page.locator("#studioView .st-nle-stage").bounding_box()["height"]
+    assert closed_stage_height > open_stage_height + 60, (open_stage_height, closed_stage_height)
+
+    # Confirm also closes the dock and restores the full preview height.
+    page.click("#stStageAudioTab")
+    page.wait_for_selector("#stInlineWaveEditor", timeout=5000)
+    page.wait_for_timeout(500)
+    assert page.locator("#studioView .st-nle-stage").is_visible()
+    page.click("#stWaveConfirmBtn")
+    page.wait_for_timeout(500)
+    assert page.locator("#stInlineWaveEditor").count() == 0
+    assert page.locator("#studioView .st-nle-stage").bounding_box()["height"] > open_stage_height + 60
 
     # Trim handles on the audio clip
     clip = page.locator(".st-nle-audio-clip").first
