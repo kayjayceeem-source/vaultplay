@@ -1303,6 +1303,27 @@
       syncEditUi();
     }
 
+    // F015/F018: the photo viewer must own a history entry and a layer like the video
+    // viewer, so browser Back closes the viewer/editor instead of leaving the app.
+    function registerPhotoViewerNav() {
+      if (window.UIKit && window.UIKit.nav) window.UIKit.nav.pushState("quicklook-photo");
+      if (window.UIKit && window.UIKit.layers) {
+        window.UIKit.layers.push({
+          id: "quicklook",
+          kind: "viewer",
+          isOpen: function () { return !overlay.hidden && mode !== "floating"; },
+          onClose: function () {
+            if (mode === "photo-edit" && photoEditorApi && typeof photoEditorApi.closeOpenPanels === "function" && photoEditorApi.closeOpenPanels()) {
+              return false;
+            }
+            if (mode === "editor" || mode === "photo-edit") return requestExitCurrentEdit();
+            closeCompletely();
+            return true;
+          },
+        });
+      }
+    }
+
     function openPhoto(items, startIndex) {
       currentPhotoMedia = null;
       photoCropActive = false;
@@ -1321,6 +1342,7 @@
       floatChrome.hidden = true;
       photoStage.hidden = false;
       videoStage.hidden = true;
+      if (overlay.hidden) registerPhotoViewerNav();
       overlay.hidden = false;
       renderPhoto();
     }
@@ -1653,6 +1675,7 @@
       floatChrome.hidden = true;
       videoStage.hidden = true;
       photoStage.hidden = false;
+      if (overlay.hidden) registerPhotoViewerNav();
       overlay.hidden = false;
 
       mode = opts.enterEdit ? "photo-edit" : "photo";
@@ -1709,6 +1732,9 @@
           kind: "viewer",
           isOpen: function () { return !overlay.hidden && mode !== "floating"; },
           onClose: function () {
+            if (mode === "photo-edit" && photoEditorApi && typeof photoEditorApi.closeOpenPanels === "function" && photoEditorApi.closeOpenPanels()) {
+              return false;
+            }
             if (mode === "editor" || mode === "photo-edit") return requestExitCurrentEdit();
             closeCompletely();
             return true;
