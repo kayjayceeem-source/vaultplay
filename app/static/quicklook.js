@@ -1351,8 +1351,26 @@
       seekTrack.setAttribute("role", isEditor ? "group" : "slider");
     }
 
+    var cancelPendingTrimSeek = null;
+    var edTrimKeyboard = null;
+    var edTrimLoop = null;
+    function isVideoTrimEditing() {
+      return !!(currentMedia && !isAudioMedia(currentMedia) && overlay && !overlay.hidden &&
+        overlay.classList.contains("editing-mode"));
+    }
+    function resetTrimPreview() {
+      if (edTrimKeyboard) edTrimKeyboard.reset();
+      if (edTrimLoop) edTrimLoop.reset();
+    }
+
     function setVideoUiMode(isEditor) {
       placeEditorControls(isEditor);
+      if (isEditor || currentMedia) {
+        overlay.classList.toggle("uk-quick-video-edit", !!(isEditor && currentMedia && !isAudioMedia(currentMedia)));
+      } else {
+        overlay.classList.remove("uk-quick-video-edit");
+      }
+      if (!isEditor) resetTrimPreview();
       if (!isEditor) {
         if (edFilmstripRaf) {
           cancelAnimationFrame(edFilmstripRaf);
@@ -1959,7 +1977,8 @@
       cropActive = false;
       photoCropActive = false;
       floatingEditing = false;
-      overlay.classList.remove("editing-mode");
+      resetTrimPreview();
+      overlay.classList.remove("editing-mode", "uk-quick-video-edit");
       overlay.classList.remove("audio-mode");
       placeEditorControls(false);
       if (edFilmstripRaf) {
@@ -2274,6 +2293,7 @@
         edStateSummary.textContent = summarizeEdit(editState, dur);
       }
       updateTrimVisuals();
+      if (edTrimLoop) edTrimLoop.sync();
       if (isAudioMedia(currentMedia)) {
         if (audioEditorApi && typeof audioEditorApi.syncUi === "function") audioEditorApi.syncUi();
       } else {
@@ -2295,11 +2315,12 @@
       if (edTrimPlayhead) edFrameTimeline.setPlayhead(pPct, { viewStart: 0, viewDuration: 100, width: 100 });
       if (overlay.classList.contains("editing-mode")) updateEdPlayheadTime();
       if (edTrimStartInput && document.activeElement !== edTrimStartInput) {
-        edTrimStartInput.value = fmtSecPrecise(editState.trimStart);
+        edTrimStartInput.value = window.FrameTimeline.formatTrimTime(editState.trimStart);
       }
       if (edTrimEndInput && document.activeElement !== edTrimEndInput) {
-        edTrimEndInput.value = fmtSecPrecise(editState.trimEnd || dur);
+        edTrimEndInput.value = window.FrameTimeline.formatTrimTime(editState.trimEnd || dur);
       }
+      if (typeof edTrimKeyboard !== "undefined" && edTrimKeyboard) edTrimKeyboard.refresh();
     }
 
     function getCropRatioValue(id) {
@@ -2327,6 +2348,11 @@
         }
         try { videoEl.currentTime = target; } catch (_e) {}
       }
+      cancelPendingTrimSeek = function () {
+        if (trimSeekRaf) cancelAnimationFrame(trimSeekRaf);
+        trimSeekRaf = 0;
+        pendingTrimSec = null;
+      };
       function startHandle(which, e) {
         e.stopPropagation();
         e.preventDefault();
@@ -2404,6 +2430,44 @@
     var currentNotes = [];
     var currentFrames = [];
 
+
+    edTrimKeyboard = edFrameTimeline.bindTrimKeyboard({
+      startHandle: edTrimStartHandle,
+      endHandle: edTrimEndHandle,
+      enabled: isVideoTrimEditing,
+      getState: function () {
+        return {
+          start: editState.trimStart,
+          end: editState.trimEnd || videoEl.duration || (currentMedia && currentMedia.duration_sec) || 0,
+          duration: videoEl.duration || (currentMedia && currentMedia.duration_sec) || 0,
+          fps: getEdFps()
+        };
+      },
+      onChange: function (edge, value, recordUndo) {
+        if (cancelPendingTrimSeek) cancelPendingTrimSeek();
+        if (recordUndo) pushUndo();
+        editState[edge === "start" ? "trimStart" : "trimEnd"] = value;
+        videoEl.pause();
+        videoEl.currentTime = value;
+        if (edZoom > 1.01 && (value < edViewStart || value > edViewStart + getEdViewDuration())) {
+          edViewStart = value < edViewStart ? value : value - getEdViewDuration();
+          clampEdViewStart();
+        }
+        syncEditUi();
+      }
+    });
+    edTrimLoop = edFrameTimeline.bindTrimLoop({
+      video: videoEl,
+      enabled: isVideoTrimEditing,
+      getRange: function () {
+        return {
+          start: editState.trimStart,
+          end: editState.trimEnd,
+          duration: currentMedia && currentMedia.duration_sec
+        };
+      },
+      onLoop: function () { updateTrimVisuals(); }
+    });
 
     function fmtInfoBytes(bytes) {
       var n = Number(bytes) || 0;
@@ -2847,8 +2911,10 @@
     }
 
     function togglePlay() {
-      if (videoEl.paused) videoEl.play().catch(function () {});
-      else videoEl.pause();
+      if (videoEl.paused) {
+        if (edTrimLoop) edTrimLoop.prepare();
+        videoEl.play().catch(function () {});
+      } else videoEl.pause();
     }
 
     videoEl.addEventListener("play", function () { syncPlayIcons(); setIdleAutoFade(); if (window.UIKit && window.UIKit.probeVideoHwDecode) window.UIKit.probeVideoHwDecode(); });

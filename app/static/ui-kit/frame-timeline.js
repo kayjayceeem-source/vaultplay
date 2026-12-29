@@ -178,7 +178,215 @@
     return handle;
   }
 
+  function formatTrimTime(sec) {
+    var ms = Math.round(Math.max(0, Number(sec) || 0) * 1000);
+    var minutes = Math.floor(ms / 60000);
+    var seconds = (ms % 60000) / 1000;
+    return minutes + ":" + (seconds < 10 ? "0" : "") + seconds.toFixed(3);
+  }
+
+  function bindTrimKeyboard(o) {
+    var grabbed = null;
+    var visibleHandle = null;
+    var tip = node("div", "uk-frame-time-tip");
+    tip.setAttribute("role", "tooltip");
+    tip.setAttribute("data-testid", "frame-timeline-time-tip");
+    tip.hidden = true;
+    var handles = [o.startHandle, o.endHandle];
+
+    function edgeOf(h) { return h === o.startHandle ? "start" : "end"; }
+    function hide() {
+      tip.hidden = true;
+      visibleHandle = null;
+    }
+    function refresh() {
+      if (!o.enabled()) {
+        grabbed = null;
+        hide();
+        return;
+      }
+      var h = grabbed || handles.find(function (item) { return document.activeElement === item; });
+      if (!h) {
+        hide();
+        return;
+      }
+      var state = o.getState();
+      var value = edgeOf(h) === "start" ? state.start : state.end;
+      var fps = state.fps || 30;
+      if (!tip.isConnected) document.body.appendChild(tip);
+      tip.textContent = (edgeOf(h) === "start" ? "시작 " : "끝 ") + formatTrimTime(value);
+      tip.hidden = false;
+      visibleHandle = h;
+      var rect = h.getBoundingClientRect();
+      var width = tip.offsetWidth;
+      var center = rect.left + rect.width / 2;
+      tip.style.left = clamp(center - width / 2, 4, Math.max(4, window.innerWidth - width - 4)) + "px";
+      tip.style.top = Math.max(4, rect.top - tip.offsetHeight - 6) + "px";
+      h.setAttribute("aria-valuetext", formatTrimTime(value));
+      h.dataset.fps = String(fps);
+    }
+    handles.forEach(function (h) {
+      h.removeAttribute("title");
+      h.setAttribute("role", "slider");
+      h.setAttribute("aria-keyshortcuts", "ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight");
+      h.addEventListener("focus", refresh);
+      h.addEventListener("blur", function () { if (!grabbed) hide(); });
+      h.addEventListener("pointerdown", function (e) {
+        if (!o.enabled() || (e.button !== undefined && e.button !== 0)) return;
+        grabbed = h;
+        h.focus({ preventScroll: true });
+        refresh();
+      }, true);
+    });
+    function release() {
+      if (!grabbed) return;
+      grabbed = null;
+      refresh();
+    }
+    window.addEventListener("pointerup", release);
+    window.addEventListener("pointercancel", release);
+    window.addEventListener("keydown", function (e) {
+      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+      if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing || !o.enabled()) return;
+      var h = grabbed || handles.find(function (item) { return item === e.target || item.contains(e.target); });
+      if (!h) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      var state = o.getState();
+      var duration = Number(state.duration);
+      if (!(duration > 0)) return;
+      var fps = Number(state.fps) > 0 ? Number(state.fps) : 30;
+      var edge = edgeOf(h);
+      var current = edge === "start" ? state.start : (state.end || duration);
+      var delta = (e.shiftKey ? 1 : 1 / fps) * (e.key === "ArrowRight" ? 1 : -1);
+      var gap = Math.min(1 / fps, duration);
+      var low = edge === "start" ? 0 : Math.min(duration, state.start + gap);
+      var high = edge === "start" ? Math.max(0, (state.end || duration) - gap) : duration;
+      var next = clamp(current + delta, low, high);
+      next = Number(next.toFixed(6));
+      if (Math.abs(next - current) > 0.0000001) {
+        o.onChange(edge, next, !grabbed && !e.repeat);
+      }
+      refresh();
+    }, true);
+    return {
+      refresh: function () { if (visibleHandle || grabbed) refresh(); },
+      reset: function () { grabbed = null; hide(); }
+    };
+  }
+
+  // Only runs while a trimmed video is playing; pause and exit stop all callbacks.
+  function bindTrimLoop(o) {
+    var video = o.video;
+    var raf = 0;
+    var timer = 0;
+    var videoFrame = 0;
+
+    function range() {
+      var r = o.getRange();
+      var duration = Number(video.duration) || Number(r.duration) || 0;
+      var start = Math.max(0, Number(r.start) || 0);
+      var end = Number(r.end) || duration;
+      if (duration > 0) end = Math.min(end, duration);
+      return { start: start, end: end };
+    }
+    function active() {
+      if (!o.enabled()) return false;
+      var r = range();
+      return r.end > r.start;
+    }
+    function stop() {
+      if (raf) cancelAnimationFrame(raf);
+      if (timer) clearTimeout(timer);
+      if (videoFrame && video.cancelVideoFrameCallback) video.cancelVideoFrameCallback(videoFrame);
+      raf = 0;
+      timer = 0;
+      videoFrame = 0;
+    }
+    function correct() {
+      if (!active()) return;
+      var r = range();
+      if (video.currentTime < r.start - 0.001 || video.currentTime >= r.end) {
+        video.currentTime = r.start;
+        if (o.onLoop) o.onLoop();
+      }
+    }
+    function scheduleEnd() {
+      if (timer) clearTimeout(timer);
+      timer = 0;
+      if (!active() || video.paused) return;
+      var r = range();
+      var rate = Math.abs(video.playbackRate) || 1;
+      var remaining = (r.end - video.currentTime) / rate;
+      // Check the boundary between animation frames as well.
+      if (remaining > 0 && remaining < 0.05) {
+        timer = setTimeout(function () {
+          timer = 0;
+          if (active() && !video.paused) correct();
+        }, Math.max(0, remaining * 1000));
+      }
+    }
+    function check() {
+      if (!active()) {
+        stop();
+        return;
+      }
+      if (video.paused) return;
+      correct();
+      scheduleEnd();
+    }
+    function tick() {
+      raf = 0;
+      if (!active() || video.paused) return;
+      check();
+      if (active() && !video.paused) raf = requestAnimationFrame(tick);
+    }
+    function frameCheck() {
+      videoFrame = 0;
+      if (!active() || video.paused) return;
+      check();
+      if (active() && !video.paused && video.requestVideoFrameCallback) {
+        videoFrame = video.requestVideoFrameCallback(frameCheck);
+      }
+    }
+    function sync() {
+      if (!active()) {
+        stop();
+        return;
+      }
+      if (video.paused) {
+        stop();
+        return;
+      }
+      check();
+      if (!raf) raf = requestAnimationFrame(tick);
+      if (!videoFrame && video.requestVideoFrameCallback) {
+        videoFrame = video.requestVideoFrameCallback(frameCheck);
+      }
+    }
+    function prepare() {
+      if (active()) correct();
+    }
+    video.addEventListener("play", sync);
+    video.addEventListener("playing", sync);
+    video.addEventListener("timeupdate", function () { if (active() && !video.paused) check(); });
+    video.addEventListener("seeked", function () { if (active() && !video.paused) sync(); });
+    video.addEventListener("ratechange", sync);
+    video.addEventListener("pause", stop);
+    video.addEventListener("emptied", stop);
+    video.addEventListener("ended", function (e) {
+      stop();
+      if (!active()) return;
+      e.stopImmediatePropagation();
+      video.currentTime = range().start;
+      if (o.onLoop) o.onLoop();
+      video.play().catch(function () {});
+    }, true);
+    return { sync: sync, prepare: prepare, reset: stop };
+  }
+
   // 프레임 타임라인 (FrameTimeline): one timeline for Studio and Quick Edit.
+
   function node(tag, classes, id) {
     var el = document.createElement(tag);
     if (classes) el.className = classes;
@@ -274,6 +482,8 @@
       },
 
       createTrimHandle: createTrimHandle,
+      bindTrimKeyboard: bindTrimKeyboard,
+      bindTrimLoop: bindTrimLoop,
 
       // A clip contains one frame track and, when requested, its trim handles.
       createClip: function (clip) {
@@ -359,6 +569,7 @@
   });
 
   window.VaultPlayTimelineRuler = {
+    formatTrimTime: formatTrimTime,
     timeToX: timeToX,
     xToTime: xToTime,
     pickTickStep: pickTickStep,

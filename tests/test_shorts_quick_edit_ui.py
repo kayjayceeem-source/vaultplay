@@ -134,7 +134,7 @@ def test_quick_edit_shares_player_controls_and_filmstrip(shorts, viewer):
         assert dock["y"] + dock["height"] <= stage["y"] + stage["height"] + 1
         assert dock["x"] >= stage["x"] and dock["x"] + dock["width"] <= stage["x"] + stage["width"] + 1
 
-        for control in ("#edBackToPlayerBtn", "#qlVideoTitle", "#edSaveOverwriteBtn", "#edSaveCopyBtn", "#edExportBtn"):
+        for control in ("#edBackToPlayerBtn", "#qlVideoTitle", "#edSaveCopyBtn", "#edExportBtn"):
             assert page.locator(f".uk-edit-header {control}").is_visible(), control
         groups = page.locator("#edToolsBar > [role=group]")
         assert groups.count() == 3
@@ -149,7 +149,7 @@ def test_quick_edit_shares_player_controls_and_filmstrip(shorts, viewer):
                     assert page.locator("#edSegmentsBar").is_hidden()
                 else:
                     assert page.locator("#edCropAspectBar").is_hidden()
-                    assert page.locator("#edContextRow #edSegmentsBar").is_visible()
+                    assert page.locator("#edContextRow .uk-player-trim-inputs").is_visible()
                 assert page.locator("#edContextRow #qlSpeedBtn").is_visible()
                 active = page.locator(f'[data-testid="video-tool-{tool}"]')
                 # A crop started by opening the tool remains highlighted.

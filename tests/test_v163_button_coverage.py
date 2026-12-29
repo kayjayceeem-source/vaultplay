@@ -43,6 +43,24 @@ DESTRUCTIVE_CONFIRM_ONLY = {
 # behind live external states. Any new button added to index.html NOT in clicked and NOT here
 # will fail the coverage gate.
 ALLOWLIST: dict[str, str] = {
+    "btn-edsaveoverwrite": "Moved out of video Quick Edit; advanced editing uses Studio (test_frame_timeline)",
+    "btn-mp3-192k": "Moved out of video Quick Edit; advanced editing uses Studio (test_frame_timeline)",
+    "btn-m4a-aac": "Moved out of video Quick Edit; advanced editing uses Studio (test_frame_timeline)",
+    "btn-edvideoaudiosave": "Moved out of video Quick Edit; advanced editing uses Studio (test_frame_timeline)",
+    "btn-edvideoaudiodl": "Moved out of video Quick Edit; advanced editing uses Studio (test_frame_timeline)",
+    "btn-color-preset-btn-6": "Moved out of video Quick Edit; advanced editing uses Studio (test_frame_timeline)",
+    "btn-color-preset-btn-7": "Moved out of video Quick Edit; advanced editing uses Studio (test_frame_timeline)",
+    "btn-color-preset-btn-8": "Moved out of video Quick Edit; advanced editing uses Studio (test_frame_timeline)",
+    "btn-color-preset-btn-9": "Moved out of video Quick Edit; advanced editing uses Studio (test_frame_timeline)",
+    "btn-color-preset-btn-10": "Moved out of video Quick Edit; advanced editing uses Studio (test_frame_timeline)",
+    "btn-edcolorreset": "Moved out of video Quick Edit; advanced editing uses Studio (test_frame_timeline)",
+    "btn-edtoolcolor": "Moved out of video Quick Edit; advanced editing uses Studio (test_frame_timeline)",
+    "btn-edtoolcapture": "Moved out of video Quick Edit; advanced editing uses Studio (test_frame_timeline)",
+    "btn-edtoolextractaudio": "Moved out of video Quick Edit; advanced editing uses Studio (test_frame_timeline)",
+    "video-tool-auto-crop": "Moved out of video Quick Edit; advanced editing uses Studio (test_frame_timeline)",
+    "btn-edkeyframesnap": "Moved out of video Quick Edit; advanced editing uses Studio (test_frame_timeline)",
+    "btn-edlosslessmode": "Moved out of video Quick Edit; advanced editing uses Studio (test_frame_timeline)",
+    "btn-edaddsegment": "Moved out of video Quick Edit; advanced editing uses Studio (test_frame_timeline)",
     "btn-uk-btn": "Hidden password-visibility or UIKit template button not shown in default login form",
     "btn-uk-btn-2": "Hidden template button inside modal scaffold",
     "btn-upload": "Triggers native OS file picker dialog (covered by workflow W1 set_input_files)",
@@ -644,18 +662,14 @@ def test_all_ui_entrypoints_real_click_and_coverage_gate(tmp_path: Path) -> None
         try_click("ql-video-edit", wait_ms=350)
         check_no_unstamped_visible()
         for tid in (
-            "video-tool-trim", "btn-edkeyframesnap", "btn-edlosslessmode", "btn-edaddsegment",
+            "video-tool-trim",
             "ed-zoom-in", "ed-zoom-out", "ed-zoom-fit", "ql-video-play",
             "video-tool-crop", "btn-crop-ar-btn-2", "btn-9-16-2", "btn-16-9-2", "btn-1-1-2", "btn-4-5-2", "btn-4-3-2",
-            "video-tool-auto-crop",
-            "btn-edtoolcolor", "btn-color-preset-btn-6", "btn-color-preset-btn-7",
-            "btn-color-preset-btn-8", "btn-color-preset-btn-9", "btn-color-preset-btn-10", "btn-edcolorreset",
             "video-tool-rotate", "video-edit-undo", "video-edit-redo",
             "btn-edtoolfliph", "btn-edtoolflipv",
-            "video-tool-mute", "btn-edtoolcapture",
-            "btn-edtoolextractaudio", "btn-mp3-192k", "btn-m4a-aac",
+            "video-tool-mute",
             "btn-edtoolreset",
-            "video-edit-compare-original", "btn-edsaveoverwrite", "btn-edsavecopy",
+            "video-edit-compare-original", "btn-edsavecopy",
             "btn-edquality", "btn-edmore",
         ):
             try_click(tid, wait_ms=50)

@@ -87,6 +87,6 @@ Previously paused Shorts remain paused. "편집실에서 열기" explicitly open
 Shorts and QuickView use the same editor markup. In edit mode, the existing
 player control bar moves into one glass dock below the video, and its seek control
 contains a single clip timeline. The timeline reuses Studio's cached filmstrip,
-shared ruler and trim handles from timeline-ruler.js. The playhead moves from
+shared ruler and trim handles from ui-kit/frame-timeline.js. The playhead moves from
 left to right, as it does in the existing player. Returning to playback restores
 the original control bar.

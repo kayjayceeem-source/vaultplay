@@ -1578,3 +1578,47 @@ html #quickLookOverlay.editing-mode :is(#edDockShell, .uk-edit-header) button:no
   background: var(--uk-player-progress);
   color: var(--uk-player-surface);
 }
+
+/* Precise trim feedback; fixed positioning keeps it outside clipped timeline tracks. */
+.uk-frame-time-tip {
+  position: fixed;
+  z-index: 10000;
+  padding: 3px 7px;
+  border-radius: 6px;
+  background: rgba(24, 24, 27, 0.94);
+  color: #fff;
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.22);
+}
+.uk-frame-timeline-track {
+  min-width: 0;
+  width: 100%;
+}
+#quickLookOverlay.editing-mode #edTrimTrack .uk-trim-edge:focus-visible {
+  outline: 2px solid var(--uk-player-fg, #fff);
+  outline-offset: 1px;
+}
+.uk-frame-timeline--quick #edDragTimeBadge {
+  display: none;
+}
+
+/* Advanced video edits remain available through "편집실에서 열기". */
+html #quickLookOverlay.uk-quick-video-edit :is(
+  #edToolColor, #edToolCapture, #edToolExtractAudio, #edColorPopup,
+  #edAudioExtractPanel, #edSegmentsBar, #edSaveOverwriteBtn, #edAutoCropBtn
+) {
+  display: none !important;
+}
+@container quick-edit (max-width: 820px) {
+  #quickLookOverlay.editing-mode .uk-edit-header #edOpenStudioBtn {
+    display: inline-flex;
+    flex: none;
+    font-size: 11px;
+    white-space: nowrap;
+  }
+}
