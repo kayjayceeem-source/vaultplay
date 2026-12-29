@@ -3535,11 +3535,18 @@
 /* v1.4.0: instant filmstrip tile preview while scrubbing unbuffered ranges */
 .st-scrub-preview {
   position: absolute;
-  inset: 0;
   z-index: 4;
   pointer-events: none;
-  background-repeat: no-repeat;
+  overflow: hidden;
+  contain: layout paint;
   background-color: #000;
+}
+
+.st-scrub-preview-tile {
+  position: absolute;
+  pointer-events: none;
+  overflow: hidden;
+  background-repeat: no-repeat;
 }
 
 /* ===== v1.5.0 Quiet Glass UI Kit Parity for Studio Dark Mode ===== */
