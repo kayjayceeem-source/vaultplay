@@ -187,7 +187,7 @@ def test_people_merge_thumbnails_keep_aspect_ratio(server, theme):
             page.click('[data-testid="login-submit"]')
             page.wait_for_selector("#appShell:not([hidden])", timeout=15000)
             page.locator('[data-testid="nav-people"]').click()
-            page.locator("#peopleMergeBanner").get_by_role("button", name="비교하기").click()
+            page.locator("#peopleMergeBanner").get_by_role("button", name="비교하기", exact=True).click()
             dialog = page.locator(".kp-compare-dialog")
             expect(dialog.locator(".kp-compare-media-grid img")).to_have_count(24)
             # Make every tile visible once so lazy images load.
@@ -249,7 +249,7 @@ def test_people_merge_thumbnails_keep_aspect_ratio(server, theme):
             # Narrow screens still use the same layout without horizontal overflow.
             page.locator("#personDetailBackBtn").click()
             page.set_viewport_size({"width": 390, "height": 844})
-            page.locator("#peopleMergeBanner").get_by_role("button", name="비교하기").click()
+            page.locator("#peopleMergeBanner").get_by_role("button", name="비교하기", exact=True).click()
             expect(page.locator(".kp-compare-dialog .kp-compare-media")).to_have_count(24)
             check(".kp-compare-dialog .kp-compare-media", 24)
             overflow = page.locator(".kp-compare-media-grid").evaluate_all(
