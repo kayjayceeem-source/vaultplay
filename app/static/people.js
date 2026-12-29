@@ -251,15 +251,17 @@
     function buildCompareMediaTile(item) {
       var tile = document.createElement("button");
       tile.type = "button";
-      tile.className = "kp-compare-media";
+      tile.className = "media-card kp-compare-media";
       var isVideo = String(item.mime_type || "").indexOf("video/") === 0;
       var thumbWrap = document.createElement("span");
-      thumbWrap.className = "kp-compare-media-thumb";
+      thumbWrap.className = "media-thumb-wrap";
       var img = document.createElement("img");
+      img.className = "media-thumb-img";
       img.src = "/api/media/" + encodeURIComponent(item.id) + "/thumb";
       img.alt = item.title || item.source_name || "";
       img.loading = "lazy";
       thumbWrap.appendChild(img);
+      window.VP_VIEWS.applyPeopleCardAspect(tile, item, img);
       var badge = document.createElement("span");
       badge.className = "kp-compare-media-badge";
       badge.textContent = isVideo ? (formatDuration(item.duration_sec) || "영상") : "사진";
@@ -305,7 +307,7 @@
       side.appendChild(countEl);
 
       var grid = document.createElement("div");
-      grid.className = "kp-compare-media-grid";
+      grid.className = "media-grid media-grid-exact kp-compare-media-grid";
       var loading = document.createElement("div");
       loading.className = "kp-compare-loading";
       loading.textContent = "사진·영상 불러오는 중…";
@@ -681,21 +683,21 @@
         sortPersonItems(data.items || []).forEach(function (item) {
           var card = document.createElement("button");
           card.type = "button";
-          var pw = Number(item.width) || 4;
-          var ph = Number(item.height) || 3;
-          var pPortrait = ph > pw && pw > 0;
-          var pAr = Math.max(0.55, Math.min(2.2, pw / Math.max(1, ph)));
-          card.className = "kp-person-media-card" + (pPortrait ? " portrait" : "");
-          card.style.setProperty("--ar", pAr.toFixed(4));
+          card.className = "media-card";
+          var thumbWrap = document.createElement("span");
+          thumbWrap.className = "media-thumb-wrap";
           var img = document.createElement("img");
+          img.className = "media-thumb-img";
           img.src = "/api/media/" + encodeURIComponent(item.id) + "/thumb";
           img.alt = item.title || "";
           img.loading = "lazy";
-          card.appendChild(img);
+          thumbWrap.appendChild(img);
+          window.VP_VIEWS.applyPeopleCardAspect(card, item, img);
           var cap = document.createElement("span");
           cap.className = "kp-person-media-title";
           cap.textContent = item.title || item.source_name || "";
-          card.appendChild(cap);
+          thumbWrap.appendChild(cap);
+          card.appendChild(thumbWrap);
           card.setAttribute("data-testid", "person-media-card");
           card.addEventListener("click", function () {
             onOpenMedia(item, data.items || []);
