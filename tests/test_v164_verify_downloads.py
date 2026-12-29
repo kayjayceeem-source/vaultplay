@@ -349,7 +349,7 @@ def test_f128_taskbar_does_not_cover_trash_and_progress_matches(tmp_path: Path, 
                 const hit = document.elementFromPoint(tr.left + tr.width / 2, tr.top + tr.height / 2);
                 return {overlap, clickable: !!hit && t.contains(hit)};
             }""")
-            assert not state["overlap"] && state["clickable"], f"F128: activity panel covers trash menu: {state}"
+            assert not state["overlap"] and state["clickable"], f"F128: activity panel covers trash menu: {state}"
 
         page.locator("#activityBtn").click()
         panel.wait_for(state="visible", timeout=5000)

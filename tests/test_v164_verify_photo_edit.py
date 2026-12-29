@@ -151,7 +151,7 @@ def test_f033_minimized_edit_close_button_closes_immediately(tmp_path: Path) -> 
         # "Immediately": the tile is gone and no discard question blocks it... but a dirty
         # draft may legitimately ask. Record whether a confirm appeared.
         page.wait_for_function(
-            "() => document.querySelectorAll('#activityPopover [data-activity-key^="draft:"]').length === 0 || (!document.getElementById('modalLayer').hidden)",
+            """() => document.querySelectorAll('#activityPopover [data-activity-key^="draft:"]').length === 0 || (!document.getElementById('modalLayer').hidden)""",
             timeout=5000,
         )
         asked = page.evaluate("() => !document.getElementById('modalLayer').hidden")
