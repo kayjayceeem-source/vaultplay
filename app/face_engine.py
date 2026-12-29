@@ -385,6 +385,7 @@ def detect_and_store_faces_for_frames(
     dedup_max_distance: float = 0.425,
     expected_asset_id: str | None = None,
     expected_reset_gen: int | None = None,
+    only_if_unscanned: bool = False,
 ) -> list[dict[str, Any]]:
     """Detect faces across 1+ full-res frames, apply 3-gate quality filter, dedup same-person,
     encrypt crops into vault_dir, commit atomically with overwrite/trash recheck, and set face_scanned_at.
@@ -491,7 +492,7 @@ def detect_and_store_faces_for_frames(
         with db_conn(db_path) as con:
             con.execute("BEGIN IMMEDIATE")
             current = con.execute(
-                "SELECT video_asset_id, deleted_at FROM media_items WHERE id = ? AND owner_id = ?",
+                "SELECT video_asset_id, deleted_at, face_scanned_at FROM media_items WHERE id = ? AND owner_id = ?",
                 (media_id, int(owner_id)),
             ).fetchone()
             stale = (
@@ -499,6 +500,9 @@ def detect_and_store_faces_for_frames(
                 or current["deleted_at"] is not None
                 or str(current["video_asset_id"] or "") != str(expected_asset_id or "")
             )
+            # A background scan must not replace faces (and their people) saved by another scan.
+            if only_if_unscanned and current is not None and current["face_scanned_at"] is not None:
+                stale = True
             if not stale and expected_reset_gen is not None:
                 # L1: a face reset that happened after this scan started invalidates the result.
                 if read_face_reset_gen(con, int(owner_id)) != int(expected_reset_gen):

@@ -625,25 +625,27 @@ class AISearchEngine:
             release_staging_workdir(token)
         return frames
 
-    def run_faces_for_media(self, owner_id: int, media_id: str, *, auto_cluster: bool = True) -> list[dict[str, Any]]:
+    def run_faces_for_media(
+        self, owner_id: int, media_id: str, *, auto_cluster: bool = True, only_if_unscanned: bool = False,
+    ) -> list[dict[str, Any]]:
         """Detect & encrypt face crops for a media item (multi-point full-res for videos), then cluster."""
         key = self.master_key
         if key is None:
             raise RuntimeError("Vault is locked")
         ai_cfg = get_ai_settings(self.settings.db_path, owner_id)
         with db_conn(self.settings.db_path) as con:
+            captured_reset_gen = read_face_reset_gen(con, int(owner_id))
             row = con.execute(
-                "SELECT id, owner_id, mime_type, duration_sec, video_asset_id, thumb_asset_id "
+                "SELECT id, owner_id, mime_type, duration_sec, video_asset_id, thumb_asset_id, face_scanned_at "
                 "FROM media_items WHERE id = ? AND owner_id = ? AND deleted_at IS NULL",
                 (media_id, int(owner_id)),
             ).fetchone()
         if row is None:
             raise LookupError("미디어를 찾을 수 없습니다.")
+        if only_if_unscanned and row["face_scanned_at"] is not None:
+            return []
         expected_asset_id = str(row["video_asset_id"] or "")
         media_type = self._mime_to_kind(row["mime_type"])
-        # L1: remember the reset generation before any decoding/detection starts.
-        with db_conn(self.settings.db_path) as con:
-            captured_reset_gen = read_face_reset_gen(con, int(owner_id))
 
         frames: list[bytes] = []
         if media_type == "video":
@@ -672,6 +674,7 @@ class AISearchEngine:
                 dedup_max_distance=max_dist * 0.85,
                 expected_asset_id=expected_asset_id,
                 expected_reset_gen=captured_reset_gen,
+                only_if_unscanned=only_if_unscanned,
             )
 
         if auto_cluster and faces:
@@ -762,7 +765,8 @@ class AISearchEngine:
                 self._attempted_faces.setdefault(oid, set()).add(mid)
             faces_attempted += 1
             try:
-                detected = self.run_faces_for_media(owner_id, mid, auto_cluster=False)
+                # The queue is a snapshot; another scan may have finished this item meanwhile.
+                detected = self.run_faces_for_media(owner_id, mid, auto_cluster=False, only_if_unscanned=True)
             except Exception:
                 continue
             faces_detected += len(detected)
