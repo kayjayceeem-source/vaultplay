@@ -665,22 +665,19 @@
       document.head.appendChild(link);
     }
 
+    // v1.6.2: warm the HTTP cache without <link rel=preload>, which warns when unused.
+    function warmStaticAsset(url) {
+      if (typeof fetch === "function") fetch(url, { credentials: "same-origin" }).catch(function () {});
+    }
+
     function prewarmEditor(kind) {
       if (!kind || editorPrewarmed[kind] || editorPromises[kind]) return;
       editorPrewarmed[kind] = true;
       if (!editorCssPrewarmed && !editorCssLoaded) {
         editorCssPrewarmed = true;
-        var lcss = document.createElement("link");
-        lcss.rel = "preload";
-        lcss.as = "style";
-        lcss.href = versionedStatic("editor.css");
-        document.head.appendChild(lcss);
+        warmStaticAsset(versionedStatic("editor.css"));
       }
-      var ljs = document.createElement("link");
-      ljs.rel = "preload";
-      ljs.as = "script";
-      ljs.href = versionedStatic("editor-" + kind + ".js");
-      document.head.appendChild(ljs);
+      warmStaticAsset(versionedStatic("editor-" + kind + ".js"));
     }
 
 
@@ -2997,9 +2994,14 @@
           applyVideoEditTransform();
         };
         if (nextEditing) {
+          // v1.6.2: show the mini editor immediately; tool bindings arrive when the module loads.
+          applyToggle();
           exitFullscreenSafe().then(function () {
             return ensureEditor(isAudioMedia(currentMedia) ? "audio" : "video");
-          }).then(applyToggle).catch(function (err) {
+          }).then(function () {
+            // Tools are bound by ensureEditor; do not re-toggle if the user already left edit.
+            if (floatingEditing) applyVideoEditTransform();
+          }).catch(function (err) {
             if (typeof hooks.onToast === "function") hooks.onToast((err && err.message) || "편집기 로딩 실패", true);
           });
         } else {

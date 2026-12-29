@@ -1273,12 +1273,9 @@
       { file: "vendor/wavesurfer/regions.min.js", as: "script" },
       { file: "studio.js", as: "script" },
     ];
+    // v1.6.2: <link rel=preload> warned when Studio was never opened; fetch warms the HTTP cache quietly.
     assets.forEach(function (a) {
-      var link = document.createElement("link");
-      link.rel = "preload";
-      link.as = a.as;
-      link.href = studioAssetUrl(a.file);
-      document.head.appendChild(link);
+      if (typeof fetch === "function") fetch(studioAssetUrl(a.file), { credentials: "same-origin" }).catch(function () {});
     });
   }
 
@@ -1887,7 +1884,7 @@
     viewCount.textContent = state.items.length + "개";
     if (empty) {
       empty.hidden = state.items.length > 0;
-      if (state.items.length === 0 && state.view === "library" && state.q && state.q.trim()) {
+      if (state.items.length === 0 && state.view === "library" && state.search && state.search.trim()) {
         var et = empty.querySelector(".empty-title");
         if (et) et.textContent = "결과 없음";
       } else if (state.view === "library") {
@@ -3034,6 +3031,10 @@
     closeStudioTargetPopover();
     // v1.5.1 review L3: the duplicate cleanup overlay lives on document.body.
     if (duplicatesCtrl) duplicatesCtrl.close();
+    // v1.6.2 N2: the compress modal belongs to the view it was opened from.
+    if (window.VaultPlayCompressUI && typeof window.VaultPlayCompressUI.closeModal === "function") {
+      window.VaultPlayCompressUI.closeModal();
+    }
     // Picker mode lives in the Library (and Collections opened from it). Leaving those
     // views abandons the pick without adding anything. startStudioPicker sets studioPicker
     // before calling switchView("library"), so entering the Library keeps it.

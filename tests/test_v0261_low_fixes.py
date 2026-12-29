@@ -112,7 +112,8 @@ def _links(db_path: Path, collection_id: str, media_id: str) -> int:
         )
 
 
-def test_trashed_duplicate_reupload_does_not_link_invisible_item(vp_env):
+def test_trashed_duplicate_reupload_restores_and_links(vp_env):
+    """v1.6.2: re-uploading a trashed file restores it, then files it like any duplicate."""
     client = vp_env["client"]
     csrf = login_client(client)
     db_path = vp_env["settings"].db_path
@@ -131,33 +132,14 @@ def test_trashed_duplicate_reupload_does_not_link_invisible_item(vp_env):
     assert dup.status_code == 200, dup.text
     body = dup.json()
     assert body["duplicate"] is True and body["media_id"] == mid
-    assert body["in_trash"] is True
-    assert body["added_to_collections"] == []
-    assert body["target_collection"] is None
-    assert body["detail"] == TRASH_DETAIL
-    assert _links(db_path, target, mid) == 0
-
-    dup_folder = _upload(client, csrf, "t-again.png", data, folder_name="휴지통폴더")
-    assert dup_folder.status_code == 200, dup_folder.text
-    body = dup_folder.json()
-    assert body["in_trash"] is True
-    assert body["added_to_collections"] == []
-    assert body["detail"] == TRASH_DETAIL
-    cols = client.get("/api/collections").json()["items"]
-    assert [c for c in cols if c["name"] == "휴지통폴더"] == []
+    assert body["in_trash"] is False
+    assert body["restored"] is True
+    assert "복원" in body["detail"]
+    assert _links(db_path, target, mid) == 1
     with db_conn(db_path) as con:
-        n = con.execute(
-            "SELECT COUNT(*) FROM collection_items WHERE media_id = ? AND collection_id = ?",
-            (mid, target),
-        ).fetchone()[0]
+        deleted = con.execute("SELECT deleted_at FROM media_items WHERE id = ?", (mid,)).fetchone()[0]
         total_media = con.execute("SELECT COUNT(*) FROM media_items").fetchone()[0]
-    assert n == 0
+    assert deleted is None
     assert total_media == 1
 
-    # After restoring, the same duplicate upload links normally again.
-    restored = client.post(f"/api/media/{mid}/restore", headers=h)
-    assert restored.status_code == 200, restored.text
-    again = _upload(client, csrf, "t-again.png", data, collection_id=target)
-    assert again.status_code == 200, again.text
-    assert again.json()["in_trash"] is False
-    assert _links(db_path, target, mid) == 1
+

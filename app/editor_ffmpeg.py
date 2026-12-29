@@ -713,10 +713,11 @@ def extract_and_replace_poster(
 
     if thumb_cache is not None and old_thumb_aid and old_thumb_aid != new_thumb_aid:
         thumb_cache.evict_asset(owner_id, old_thumb_aid)
-    try:
-        asset_path(settings.vault_dir, old_thumb_aid).unlink(missing_ok=True)
-    except OSError:
-        pass
+    # v1.6.2 N1: legacy compressed copies may share this thumbnail; delete only if unused.
+    if old_thumb_aid and old_thumb_aid != new_thumb_aid:
+        from .asset_refs import unlink_unreferenced_assets
+        with db_conn(settings.db_path) as con:
+            unlink_unreferenced_assets(con, settings.vault_dir, [old_thumb_aid])
 
     return {
         "ok": True,

@@ -25,6 +25,7 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -113,7 +114,8 @@ def _make_sample_video(path: Path, width: int = 360, height: int = 640, duration
             "-f", "lavfi", "-i", f"testsrc2=size={width}x{height}:rate=24:duration={duration}",
             "-f", "lavfi", "-i", f"sine=frequency={freq}:duration={duration}",
             "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
-            "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", str(path),
+            "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart",
+            "-metadata", f"comment=kp-live-check-{uuid.uuid4().hex}", str(path),
         ],
         check=True,
     )
@@ -125,7 +127,8 @@ def _make_sample_audio(path: Path, duration: int = 4) -> Path:
         [
             "ffmpeg", "-y", "-v", "error",
             "-f", "lavfi", "-i", f"sine=frequency=523:duration={duration}",
-            "-c:a", "aac", "-b:a", "96k", str(path),
+            "-c:a", "aac", "-b:a", "96k",
+            "-metadata", f"comment=kp-live-check-{uuid.uuid4().hex}", str(path),
         ],
         check=True,
     )
@@ -137,6 +140,10 @@ def _make_sample_photo(path: Path, width: int = 600, height: int = 400) -> Path:
     for x in range(width // 2, width):
         for y in range(height // 2):
             img.putpixel((x, y), (230, 140, 40))
+    # Unique per run so a leftover copy in Trash is never matched as a duplicate.
+    rnd = uuid.uuid4().bytes
+    for i in range(8):
+        img.putpixel((i, height - 1), (rnd[i], rnd[i + 8], rnd[i]))
     img.save(path, format="JPEG", quality=90)
     return path
 
@@ -539,19 +546,27 @@ def run_check(base_url: str, username: str, password: str, out_dir: Path, ssh_ho
 
             # 8. Search (intent: gibberish returns 0, valid search has no duplicate date headers)
             def step_search():
-                fill_tid("search-input", "zzqxv")
-                page.wait_for_timeout(450)
-                gib_cnt = page.locator('#mediaGrid [data-testid="media-card"]').count()
+                visible_cards = '#mediaGrid [data-testid="media-card"]:visible'
+                # Wait for the response of this query: live search can take longer than a fixed 450 ms,
+                # and the previous library cards stay on screen until the answer arrives.
+                with page.expect_response(lambda r: "/api/v1/media?" in r.url and "q=zzqxv" in r.url, timeout=15000):
+                    fill_tid("search-input", "zzqxv")
+                page.wait_for_timeout(250)
+                gib_cnt = page.locator(visible_cards).count()
                 assert gib_cnt == 0, f"gibberish search 'zzqxv' returned {gib_cnt} primary cards"
-                fill_tid("search-input", "lc_portrait")
-                page.wait_for_timeout(450)
-                cnt = page.locator('#mediaGrid [data-testid="media-card"]').count()
+                empty_title = page.locator("#libraryEmpty .empty-title").inner_text().strip()
+                assert page.locator("#libraryEmpty").is_visible(), "0-result search must show the empty state"
+                assert empty_title == "결과 없음", f"0-result search empty title was {empty_title!r}"
+                with page.expect_response(lambda r: "/api/v1/media?" in r.url and "q=lc_portrait" in r.url, timeout=15000):
+                    fill_tid("search-input", "lc_portrait")
+                page.wait_for_timeout(250)
+                cnt = page.locator(visible_cards).count()
                 assert cnt >= 1, "expected at least 1 search match for lc_portrait"
                 date_keys = page.evaluate("""() => Array.from(document.querySelectorAll('#mediaGrid .media-date-header[data-date-key]')).map(e => e.getAttribute('data-date-key'))""")
                 assert len(date_keys) == len(set(date_keys)), f"duplicate date group headers: {date_keys}"
                 fill_tid("search-input", "")
                 page.wait_for_timeout(350)
-                return {"gibberish_cards": gib_cnt, "matched_cards": cnt, "unique_date_groups": len(date_keys)}
+                return {"gibberish_cards": gib_cnt, "empty_title": empty_title, "matched_cards": cnt, "unique_date_groups": len(date_keys)}
 
             run_step("search", step_search)
 

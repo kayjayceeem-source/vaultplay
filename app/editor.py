@@ -852,6 +852,8 @@ class EditWorker:
             now = utc_now_iso()
             mime_type = "video/mp4" if out_ext == ".mp4" else ("video/webm" if out_ext == ".webm" else str(src["mime_type"]))
             old_assets_to_unlink: list[Path] = []
+            old_asset_ids_to_unlink: list[str] = []
+            old_preview_cache_paths: list[Path] = []
 
             if params.save_mode == "copy":
                 new_media_id = uuid.uuid4().hex
@@ -893,21 +895,20 @@ class EditWorker:
                 result_media_id = new_media_id
             else:
                 # Atomic replace: preserve original source_sha256 and mark edited_at!
-                old_assets_to_unlink = [
-                    asset_path(vault_dir, str(src["video_asset_id"])),
-                    asset_path(vault_dir, str(src["thumb_asset_id"])),
-                    asset_path(vault_dir, str(src["preview_asset_id"])),
+                old_asset_ids_to_unlink = [
+                    str(src["video_asset_id"]),
+                    str(src["thumb_asset_id"]),
+                    str(src["preview_asset_id"]),
                 ]
+                old_assets_to_unlink = []
                 # The streaming proxy was made from the old original; drop it and
                 # let the background proxy worker rebuild from the new content.
                 old_proxy_aid = proxy_asset_id(src["proxy_relpath"] if "proxy_relpath" in src.keys() else None)
                 if old_proxy_aid:
-                    old_assets_to_unlink.append(asset_path(vault_dir, old_proxy_aid))
+                    old_asset_ids_to_unlink.append(str(old_proxy_aid))
                 # v0.2.3 cached HD / upgraded-sm previews are keyed by the old preview id.
                 from .preview_hd import preview_cache_paths
-                old_assets_to_unlink.extend(
-                    preview_cache_paths(vault_dir, str(src["preview_asset_id"]))
-                )
+                old_preview_cache_paths = preview_cache_paths(vault_dir, str(src["preview_asset_id"]))
                 with db_conn(self.settings.db_path) as con:
                     cur = con.execute(
                         "UPDATE media_items SET "
@@ -969,6 +970,16 @@ class EditWorker:
                     old_p.unlink(missing_ok=True)
                 except OSError:
                     pass
+            # v1.6.2 N1: legacy compressed copies may share thumb/preview assets; keep files another row uses.
+            if old_asset_ids_to_unlink:
+                from .asset_refs import asset_is_referenced, unlink_unreferenced_assets
+                with db_conn(self.settings.db_path) as con:
+                    unlink_unreferenced_assets(con, vault_dir, old_asset_ids_to_unlink)
+                    old_preview_aid = str(src["preview_asset_id"])
+                    preview_still_used = asset_is_referenced(con, old_preview_aid)
+                if not preview_still_used:
+                    for cached in old_preview_cache_paths:
+                        cached.unlink(missing_ok=True)
 
             self._update_job(
                 job_id,

@@ -205,6 +205,36 @@ def test_m2_startup_purge_removes_stale_compress_dirs(tmp_path: Path):
     purge_stale_temp(app.state.settings)
     assert not stale.exists() and not stale2.exists()
 
+    # N3: the dirs startup removes must be the ones compress / detect-crop actually create,
+    # i.e. under settings.tmp_dir. Record where those work dirs are created.
+    import tempfile as _tempfile
+
+    created: list[Path] = []
+    real_mkdtemp = _tempfile.mkdtemp
+
+    def spy_mkdtemp(*a, **k):
+        path = real_mkdtemp(*a, **k)
+        created.append(Path(path))
+        return path
+
+    src = tmp_path / "n3.mp4"
+    _make_high_bitrate_video(src, dur=2.0)
+    client = _login(app)
+    try:
+        item = _upload(client, src)
+        _tempfile.mkdtemp = spy_mkdtemp
+        try:
+            assert client.post(f"/api/media/{item['id']}/compress", json={"save_mode": "copy"}).status_code == 200
+            assert client.post(f"/api/media/{item['id']}/detect-crop").status_code == 200
+        finally:
+            _tempfile.mkdtemp = real_mkdtemp
+    finally:
+        client.__exit__(None, None, None)
+    work = [c for c in created if c.name.startswith(("vp-comp-", "vp-cropdet-"))]
+    assert len(work) >= 2, f"compress/detect-crop work dirs not observed: {[c.name for c in created]}"
+    for c in work:
+        assert c.parent.resolve() == root.resolve(), f"work dir outside settings.tmp_dir: {c}"
+
 
 # ---------------------------------------------------------------- M3
 @pytest.mark.parametrize("change", ["asset", "trash"])

@@ -89,16 +89,16 @@ def _pixel_variance(img: Image.Image, box: tuple[int, int, int, int]) -> float:
 
 
 def test_version_and_unique_patch_notes(vp_env) -> None:
-    assert __version__ == "1.6.1"
-    assert (ROOT / "VERSION").read_text().strip() == "1.6.1"
+    assert __version__ == "1.6.2"
+    assert (ROOT / "VERSION").read_text().strip() == "1.6.2"
     versions = [n["version"] for n in PATCH_NOTES]
-    assert versions[0] == "1.6.1"
+    assert versions[0] == "1.6.2"
     assert len(versions) == len(set(versions)), versions
     for prev in ("1.2.1.3", "1.2.1.2", "1.2.1.1"):
         assert prev in versions
     login_client(vp_env["client"])
     notes = vp_env["client"].get("/api/system/patch-notes").json()["notes"]
-    assert notes[0]["version"] == "1.6.1"
+    assert notes[0]["version"] == "1.6.2"
 
 
 def test_cap_edit_dimensions_enforces_edge_and_total_pixels() -> None:

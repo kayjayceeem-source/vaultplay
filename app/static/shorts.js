@@ -167,6 +167,8 @@
       var curId = histIdx >= 0 && history[histIdx] ? history[histIdx].id : null;
       var nxt = nextFromDeck(curId);
       if (!nxt) return;
+      // v1.6.2: with a single Short there is nowhere to go; keep playing instead of restarting.
+      if (pool.length === 1 && curId && nxt.id === curId) return;
       history.push(nxt);
       histIdx = history.length - 1;
       showItem(nxt);

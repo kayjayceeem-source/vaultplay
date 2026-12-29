@@ -309,6 +309,19 @@ async def _stream_multipart_file(request: Request, sink: _MultipartFileSink) -> 
         parser.close()
 
 
+def _restore_if_trashed(db_path, owner_id: int, media_id: str) -> bool:
+    """Clear deleted_at when the duplicate is in Trash. Returns True if it was restored."""
+    from .db import db_write_conn
+
+    with db_write_conn(db_path) as con:
+        cur = con.execute(
+            "UPDATE media_items SET deleted_at = NULL "
+            "WHERE id = ? AND owner_id = ? AND deleted_at IS NOT NULL",
+            (media_id, owner_id),
+        )
+        return cur.rowcount == 1
+
+
 @router.post("/api/v1/media/upload", status_code=201)
 @router.post("/api/media/upload", status_code=201)
 async def upload_media(
@@ -382,6 +395,17 @@ async def upload_media(
             find_duplicate_by_source_sha256, settings.db_path, user.id, sha256_hex
         )
         if existing_id is not None:
+            # v1.6.2: re-uploading a file that sits in Trash restores it, so the upload
+            # does not look lost. Filing below then links it like any other duplicate.
+            restored = await anyio.to_thread.run_sync(
+                _restore_if_trashed, settings.db_path, user.id, existing_id
+            )
+            if restored:
+                from .proxy import notify_proxy_workers
+                notify_proxy_workers(existing_id)
+                sem = getattr(request.app.state, "semantic_service", None)
+                if sem is not None:
+                    sem.invalidate_owner(user.id)
             # A duplicate dropped onto a collection still joins that collection.
             target, added, in_trash = await anyio.to_thread.run_sync(
                 lambda: file_uploaded_media(
@@ -398,13 +422,14 @@ async def upload_media(
             detail = "이미 보관함에 있는 동일한 원본 영상입니다."
             if target is not None and target.name:
                 detail = f"이미 보관함에 있어 «{target.name}» 컬렉션에 추가했습니다."
-            if in_trash:
-                detail = "휴지통에 있는 동일한 파일입니다. 휴지통에서 복원해 주세요."
+            if restored:
+                detail = "휴지통에 같은 파일이 있어 복원했습니다."
             return JSONResponse(
                 status_code=200,
                 content={
                     "duplicate": True,
                     "in_trash": in_trash,
+                    "restored": restored,
                     "media_id": existing_id,
                     "detail": detail,
                     "item": item,
