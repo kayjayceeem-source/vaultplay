@@ -154,12 +154,19 @@ def test_delayed_shorts_response_does_not_overwrite_next_account(tmp_path: Path,
         after = page.evaluate(
             """() => {
               window.__shortsObserver.disconnect();
-              return {...window.__readShorts(), leaks: window.__shortsLeaks};
+              return {
+                ...window.__readShorts(),
+                leaks: window.__shortsLeaks,
+                playerVisible: !document.getElementById("shortsPlayerWrap").hidden,
+                emptyVisible: !document.getElementById("shortsEmpty").hidden,
+              };
             }"""
         )
         assert after["leaks"] == []
         assert after["title"] == before["title"]
         assert after["ids"] == before["ids"]
+        assert after["playerVisible"] is True
+        assert after["emptyVisible"] is False
         _assert_private(page, ids["A"])
 
 

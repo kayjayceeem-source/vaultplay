@@ -210,6 +210,13 @@ def test_next_account_renders_library_viewer_and_shorts_without_reload(tmp_path:
                 _navigate(page, "logout")
                 page.wait_for_selector("#loginUsername", state="visible")
                 _assert_private(page, ids[previous])
+                html = page.evaluate("document.documentElement.outerHTML")
+                assert f"photo_{previous}_" not in html
+                assert f"short_{previous}_" not in html
+                page.wait_for_function(
+                    """() => [...document.querySelectorAll("video")].every(v =>
+                         v.paused && v.buffered.length === 0)"""
+                )
                 logout_title = page.locator("#shortsTitle").text_content()
                 assert page.evaluate(
                     """() => [...document.querySelectorAll(
