@@ -1430,7 +1430,8 @@
           } : null,
           save_mode: st.saveMode === "overwrite" ? "overwrite" : "copy",
         };
-        window.VP_API.editPhoto(media.id, payload).then(function (updated) {
+        function doSave() {
+          window.VP_API.editPhoto(media.id, payload).then(function (updated) {
           ctx.removeMinimizedEdit(media.id);
           closeSubPanels();
           blurActive = false;
@@ -1444,9 +1445,22 @@
           if (ctx.hooks && typeof ctx.hooks.onToast === "function") {
             ctx.hooks.onToast(err.message || "사진 저장 실패", true);
           }
-        }).finally(function () {
-          el.photoSaveBtn.disabled = false;
-        });
+          }).finally(function () {
+            el.photoSaveBtn.disabled = false;
+          });
+        }
+        if (payload.save_mode === "overwrite" && window.UIKit && typeof window.UIKit.confirmDialog === "function") {
+          window.UIKit.confirmDialog({
+            title: "원본 덮어쓰기 확인",
+            message: "원본 사진을 편집 결과로 덮어씁니다. 되돌릴 수 없어요. 계속할까요?",
+            confirmLabel: "덮어쓰기",
+            danger: true,
+            onConfirm: doSave,
+            onCancel: function () { el.photoSaveBtn.disabled = false; },
+          });
+        } else {
+          doSave();
+        }
       });
     }
 

@@ -604,6 +604,10 @@
   });
 
   var quickLook = window.VP_QUICKLOOK.create({
+    onToggleFavorite: function (item) {
+      if (!item || !item.id) return;
+      optimisticToggleFavorite(item);
+    },
     onOpenPerson: function (personId) {
       switchView("people");
       if (peopleCtrl && typeof peopleCtrl.openPerson === "function") {
@@ -3003,7 +3007,7 @@
       if (!item || !item.id) return;
       optimisticToggleFavorite(item);
     },
-    onOpenQuickLook: function (item) {
+    onOpenFull: function (item) {
       if (item) openMediaItem(item);
     },
     onBack: function () {
