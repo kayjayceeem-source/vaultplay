@@ -1902,5 +1902,5 @@ html #quickLookOverlay.uk-quick-video-edit :is(
 /* v1.6.4: in Studio the toast sits below the Studio top bar instead of covering it. */
 .app-shell.studio-mode ~ .toast-stack,
 body:has(.app-shell.studio-mode) .toast-stack {
-  top: 76px;
+  top: 118px;
 }

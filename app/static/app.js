@@ -2304,6 +2304,7 @@
           updateSimilarBanner(items.length);
         }).catch(function (err) {
           if (sSeq !== mediaLoadSeq) return;
+          setMediaLoading(false);
           showToast((err && err.message) || "유사 영상을 불러오지 못했습니다", true);
         });
       }
@@ -2358,7 +2359,10 @@
         if (libraryEmpty) libraryEmpty.hidden = state.items.length > 0;
       }
     }).catch(function (err) {
-      if (seq !== mediaLoadSeq || !loadSession() || (err && err.name === "AbortError")) return;
+      // Only the newest request may clear the loading state; a newer request owns it.
+      if (seq !== mediaLoadSeq) return;
+      setMediaLoading(false);
+      if (!loadSession() || (err && err.name === "AbortError")) return;
       showToast(err.message || "목록을 불러오지 못했습니다", true);
     });
   }
@@ -3838,6 +3842,7 @@
     studioProjectCount = 0;
     updateStudioNavBadge(0);
     cancelMediaLoad();
+    setMediaLoading(false); // N2: do not leave the previous session's loading state behind
     closeCollectionContextMenu(); // v0.2.6.1 (I3): drop any open collection menu on logout / 401
     clearStudioTransientUi(); // v1.3.1 review L2: picker banner + project popover live on document.body
     if (duplicatesCtrl) duplicatesCtrl.close(); // v1.5.1 review L3: drop previous user's duplicate list on logout / 401

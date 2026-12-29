@@ -394,8 +394,16 @@ def test_m2a_security_review_regressions_m1_l1_l2_i1_i2_i3(vp_env, tmp_path: Pat
 
     # M1: pause right before worker transitions job to downloading -> status MUST stay 'paused' & resume returns 200
     worker = app.state.download_worker
+    # N1: keep the job queued until the test pauses it. Otherwise the worker can
+    # start yt-dlp, fail, and make pause return 409.
+    scheduled = []
+    original_schedule = worker._schedule_job
+    worker._schedule_job = lambda *a, **kw: scheduled.append(a[0] if a else kw.get("job_id"))
     job = worker.enqueue(owner_id=vp_env["uid1"], url="https://example.com/m1-race", preset="best", options={})
     jid = job["id"]
+    with db_conn(vp_env["settings"].db_path) as con:
+        queued = str(con.execute("SELECT status FROM download_jobs WHERE id = ?", (jid,)).fetchone()["status"])
+    assert queued == "queued", f"job left queued before pause, got {queued}"
     rp = client.post(f"/api/downloads/{jid}/pause", headers=h)
     assert rp.status_code == 200 and (rp.json().get("status") == "paused" or rp.json().get("job", {}).get("status") == "paused")
     # Simulate worker running _process_job after pause was committed
@@ -405,6 +413,7 @@ def test_m2a_security_review_regressions_m1_l1_l2_i1_i2_i3(vp_env, tmp_path: Pat
     assert st == "paused", f"M1 regression: status overwritten to {st}"
     rr = client.post(f"/api/downloads/{jid}/resume", headers=h)
     assert rr.status_code == 200, rr.text
+    worker._schedule_job = original_schedule
 
     # L1 + I1: 300KB stderr does NOT deadlock (no 504), AND private IP item URL is filtered out (I1)
     script = (
