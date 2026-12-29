@@ -485,7 +485,7 @@ def test_shorts_blackout_transition_preserves_preload(shorts):
     assert switched and switched[0]["preloaded"]
     assert result["reloads"] == 0
     assert samples[-1]["opacity"] == 0
-    // The new video and its controls both fade in rather than appearing in a hard cut.
+    # The new video and its controls both fade in rather than appearing in a hard cut.
     assert any(0 < x["opacity"] < 1 for x in switched), switched
     assert any(0 < x["controls"] < 1 for x in switched), switched
     assert samples[-1]["controls"] == 1
