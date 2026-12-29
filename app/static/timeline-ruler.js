@@ -112,6 +112,71 @@
     return step;
   }
 
+  // Shared clip frames for Studio and Quick Edit. Frames keep their natural
+  // 16:9 ratio; changing a clip or dragging a handle never stretches the sprite.
+  function createClipFilmstrip(url, isVideo) {
+    var strip = document.createElement("div");
+    strip.className = "uk-clip-filmstrip st-nle-filmstrip" + (isVideo ? " continuous" : "");
+    strip.style.backgroundImage = 'url("' + url + '")';
+    return strip;
+  }
+
+  // Sample the same cached sprite across the visible portion of one clip.
+  function renderClipFrames(container, opts) {
+    var signature = JSON.stringify(opts);
+    if (container.dataset.renderKey === signature) return;
+    container.dataset.renderKey = signature;
+    container.textContent = "";
+    if (!opts.url) {
+      container.dataset.state = "loading";
+      return;
+    }
+    var height = Math.max(1, opts.height || 48);
+    var width = Math.max(1, opts.width || 300);
+    var frames = Math.max(1, opts.frames || 12);
+    var baseCols = Math.max(1, Math.round(width / (height * 160 / 90)));
+    var zoom = Math.max(1, opts.zoom || 1);
+    var cols = zoom > 1.01
+      ? Math.min(40, Math.max(baseCols + 1, Math.round(baseCols * Math.min(2, Math.sqrt(zoom)))))
+      : baseCols;
+    var cellWidth = width / cols;
+    var scale = Math.max(cellWidth / 160, height / 90);
+    var drawW = 160 * scale;
+    var drawH = 90 * scale;
+    var frag = document.createDocumentFragment();
+    for (var i = 0; i < cols; i++) {
+      var t = opts.viewStart + ((i + 0.5) / cols) * opts.viewDuration;
+      var idx = Math.min(frames - 1, Math.max(0, Math.floor((t / Math.max(0.001, opts.duration)) * frames)));
+      var cell = document.createElement("div");
+      cell.className = "uk-clip-frame ed-trim-filmstrip-cell";
+      cell.dataset.sampleSec = t.toFixed(3);
+      cell.dataset.frameIdx = String(idx);
+      cell.style.backgroundImage = 'url("' + opts.url + '")';
+      cell.style.backgroundSize = (frames * drawW).toFixed(2) + "px " + drawH.toFixed(2) + "px";
+      cell.style.backgroundPosition =
+        (-idx * drawW - (drawW - cellWidth) / 2).toFixed(2) + "px " +
+        (-(drawH - height) / 2).toFixed(2) + "px";
+      frag.appendChild(cell);
+    }
+    container.appendChild(frag);
+    container.dataset.state = "ready";
+    container.dataset.sampleSpan = opts.viewDuration.toFixed(3);
+  }
+
+  function clearClipFrames(container) {
+    if (!container) return;
+    container.textContent = "";
+    delete container.dataset.renderKey;
+    delete container.dataset.state;
+    delete container.dataset.sampleSpan;
+  }
+
+  function decorateTrimHandle(handle, edge) {
+    handle.classList.add("uk-trim-edge", "st-trim-edge", edge);
+    handle.setAttribute("data-trim-edge", edge);
+    return handle;
+  }
+
   window.VaultPlayTimelineRuler = {
     timeToX: timeToX,
     xToTime: xToTime,
@@ -119,5 +184,9 @@
     snapTime: snapTime,
     formatTickTime: formatTickTime,
     renderRuler: renderRuler,
+    createClipFilmstrip: createClipFilmstrip,
+    renderClipFrames: renderClipFrames,
+    clearClipFrames: clearClipFrames,
+    decorateTrimHandle: decorateTrimHandle,
   };
 })();

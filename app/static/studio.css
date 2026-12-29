@@ -1888,29 +1888,8 @@
   cursor: col-resize;
 }
 
-.st-ruler-tick {
-  position: absolute;
-  bottom: 0;
-  width: 1px;
-  height: 6px;
-  background: var(--line-strong);
-  pointer-events: none;
-}
 
-.st-ruler-tick.major {
-  height: 11px;
-  background: var(--fg-subtle);
-}
 
-.st-ruler-lbl {
-  position: absolute;
-  top: -13px;
-  left: 3px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 10px;
-  color: var(--fg-subtle);
-  white-space: nowrap;
-}
 
 /* Continuous red vertical Playhead across Ruler + Video + Audio */
 .st-nle-playhead {
@@ -1969,16 +1948,6 @@
   z-index: 4;
 }
 
-.st-nle-filmstrip {
-  position: absolute;
-  inset: 0;
-  border-radius: 5px;
-  background-size: auto 100%;
-  background-repeat: repeat-x;
-  background-position: left center;
-  opacity: 0.86;
-  overflow: hidden;
-}
 
 .st-nle-clip-meta {
   position: absolute;
@@ -2013,36 +1982,9 @@
 }
 
 /* Draggable Left & Right Edge Trim Handles on Selected Clip */
-.st-trim-edge {
-  position: absolute;
-  top: -1px;
-  bottom: -1px;
-  width: 9px;
-  background: var(--theme);
-  cursor: ew-resize;
-  z-index: 8;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
 
-.st-trim-edge.left {
-  left: -2px;
-  border-radius: 6px 0 0 6px;
-}
 
-.st-trim-edge.right {
-  right: -2px;
-  border-radius: 0 6px 6px 0;
-}
 
-.st-trim-edge::after {
-  content: "";
-  width: 2px;
-  height: 18px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.9);
-}
 
 /* Subtle 18px Transition Seam Hotspot right ON the boundary */
 .st-seam-btn {
@@ -3100,12 +3042,6 @@
   align-items: center;
   justify-content: center;
   font-weight: 700;
-}
-.st-nle-filmstrip.continuous {
-  background-repeat: repeat-x;
-  background-size: auto 100%;
-  background-position: left center;
-  opacity: 0.78;
 }
 .st-wave-canvas.video-subwave {
   position: absolute;

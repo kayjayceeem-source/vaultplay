@@ -4681,10 +4681,7 @@
         ? window.VP_API.mediaFilmstripUrl(c.media_id)
         : c.thumb_url;
       if (fsUrl) {
-        var strip = document.createElement("div");
-        strip.className = "st-nle-filmstrip" + (!c.is_photo ? " continuous" : "");
-        strip.style.backgroundImage = 'url("' + fsUrl + '")';
-        block.appendChild(strip);
+        block.appendChild(window.VaultPlayTimelineRuler.createClipFilmstrip(fsUrl, !c.is_photo));
       }
       if (!c.is_photo && c.media_id) {
         var vWave = document.createElement("canvas");
@@ -4713,8 +4710,7 @@
       if (isSel && !c.is_photo) {
         ["left", "right"].forEach(function (edge) {
           var handle = document.createElement("div");
-          handle.className = "st-trim-edge " + edge;
-          handle.setAttribute("data-trim-edge", edge);
+          window.VaultPlayTimelineRuler.decorateTrimHandle(handle, edge);
           handle.title = edge === "left" ? "드래그해 시작 지점 자르기" : "드래그해 끝 지점 자르기";
           handle.addEventListener("pointerdown", function (ev) {
             ev.stopPropagation();

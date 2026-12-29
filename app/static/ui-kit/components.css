@@ -906,3 +906,659 @@ html.uk-reduced-glass .uk-player-glass.uk-player-glass {
   overflow-wrap: anywhere;
   text-align: left;
 }
+
+
+/* ===== Shared clip timeline (Studio + Shorts/QuickView Quick Edit) ===== */
+.st-ruler-tick,
+.uk-clip-ruler-tick {
+  position: absolute;
+  bottom: 0;
+  width: 1px;
+  height: 6px;
+  background: var(--line-strong);
+  pointer-events: none;
+}
+
+.st-ruler-tick.major,
+.uk-clip-ruler-tick.major {
+  height: 11px;
+  background: var(--fg-subtle);
+}
+
+.st-ruler-lbl,
+.uk-clip-ruler-lbl {
+  position: absolute;
+  top: -13px;
+  left: 3px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+  color: var(--fg-subtle);
+  white-space: nowrap;
+}
+
+.st-nle-filmstrip,
+.uk-clip-filmstrip {
+  position: absolute;
+  inset: 0;
+  border-radius: 5px;
+  background-size: auto 100%;
+  background-repeat: repeat-x;
+  background-position: left center;
+  opacity: 0.86;
+  overflow: hidden;
+}
+
+.st-trim-edge,
+.uk-trim-edge {
+  position: absolute;
+  top: -1px;
+  bottom: -1px;
+  width: 9px;
+  background: var(--theme);
+  cursor: ew-resize;
+  z-index: 8;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.st-trim-edge.left,
+.uk-trim-edge.left {
+  left: -2px;
+  border-radius: 6px 0 0 6px;
+}
+
+.st-trim-edge.right,
+.uk-trim-edge.right {
+  right: -2px;
+  border-radius: 0 6px 6px 0;
+}
+
+.st-trim-edge::after,
+.uk-trim-edge::after {
+  content: "";
+  width: 2px;
+  height: 18px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.9);
+}
+
+.st-nle-filmstrip.continuous,
+.uk-clip-filmstrip.continuous {
+  background-repeat: repeat-x;
+  background-size: auto 100%;
+  background-position: left center;
+  opacity: 0.78;
+}
+
+.uk-clip-frame {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 100%;
+  overflow: hidden;
+  background-repeat: no-repeat;
+}
+
+/* ===== Shared Quick Edit: one header and one dock attached below the video ===== */
+#quickLookOverlay.editing-mode .uk-edit-header,
+#quickLookOverlay.editing-mode #edDockShell.uk-edit-dock {
+  --uk-glass-bg-solid: var(--uk-player-surface);
+  --uk-glass-border: var(--uk-player-border);
+  --uk-glass-border-hover: var(--uk-player-border);
+  --uk-fg: var(--uk-player-fg);
+  background: color-mix(in srgb, var(--uk-player-surface) 88%, transparent);
+  color: var(--uk-player-fg);
+  border: 1px solid var(--uk-player-border);
+  backdrop-filter: var(--uk-blur-subtle);
+  -webkit-backdrop-filter: var(--uk-blur-subtle);
+  box-sizing: border-box;
+}
+#quickLookOverlay.editing-mode:not(.floating-mode) #qlVideoStage {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  padding: 62px 12px 12px;
+  background: var(--uk-player-canvas);
+  container-type: inline-size;
+  container-name: quick-edit;
+}
+#quickLookOverlay.editing-mode:not(.floating-mode) #qlVideoStage > .ql-top-left {
+  top: 10px;
+  left: 12px;
+  right: 12px;
+  width: auto;
+  max-width: none;
+  z-index: 30;
+}
+#quickLookOverlay.editing-mode:not(.floating-mode) > .ql-sheet .ql-top-right {
+  display: none;
+}
+#quickLookOverlay.editing-mode #qlVideoStage > .ql-top-left > .uk-edit-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  max-width: none;
+  min-height: 44px;
+  padding: 5px 8px;
+  border-radius: var(--uk-radius-md);
+}
+#quickLookOverlay.editing-mode .uk-edit-header #qlVideoTitle {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--uk-player-fg);
+  font-size: 14px;
+  font-weight: 620;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+#quickLookOverlay.editing-mode .uk-edit-header #edBackToPlayerBtn {
+  order: -3;
+}
+#quickLookOverlay.editing-mode .uk-edit-header #qlVideoTitle {
+  order: -2;
+}
+.uk-player-header-actions,
+.uk-player-tool-group,
+.uk-player-trim-inputs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+#quickLookOverlay.editing-mode #qlVideoStage > #qlVideoViewport {
+  position: relative;
+  inset: auto;
+  flex: 1 1 0;
+  width: 100%;
+  height: auto;
+  min-height: 0;
+  border: 0;
+  border-radius: var(--uk-radius-md) var(--uk-radius-md) 0 0;
+}
+#quickLookOverlay.editing-mode:not(.floating-mode) #qlVideoStage > #qlVideoViewport,
+#shortsView #quickLookOverlay.editing-mode:not(.floating-mode) #qlVideoStage > #qlVideoViewport {
+  background: var(--uk-player-canvas);
+}
+#quickLookOverlay.editing-mode:not(.floating-mode) #qlVideoStage > .ql-bottom-center {
+  position: relative;
+  inset: auto;
+  transform: none;
+  display: flex;
+  flex: 0 0 auto;
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  z-index: 25;
+}
+#quickLookOverlay.editing-mode #qlEditDock {
+  position: relative;
+  width: 100%;
+  max-width: none;
+  align-items: stretch;
+  gap: 0;
+}
+#quickLookOverlay.editing-mode #edDockShell.uk-edit-dock {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  width: 100%;
+  padding: 6px 10px;
+  border-radius: 0 0 var(--uk-radius-md) var(--uk-radius-md);
+  box-shadow: none;
+  container-type: inline-size;
+  container-name: edit-dock;
+}
+#quickLookOverlay.editing-mode #edDockShell #qlPlayControls {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+  padding: 2px 0;
+  gap: 9px;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  color: var(--uk-player-fg);
+}
+#quickLookOverlay.editing-mode #edDockShell #qlPlayControls .ql-time {
+  color: var(--uk-player-fg);
+}
+#quickLookOverlay.editing-mode #edDockShell #qlSeekTrack {
+  display: block;
+  flex: 1 1 0;
+  height: auto;
+  min-width: 0;
+}
+#quickLookOverlay.editing-mode #edDockShell #qlSeekTrack::before {
+  content: none;
+  display: none;
+}
+
+/* Main tools: edit | audio | history */
+#quickLookOverlay.editing-mode #edDockShell #edToolsBar {
+  display: flex;
+  flex-wrap: nowrap !important;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0 0;
+  border: 0;
+  border-top: 1px solid var(--uk-player-border);
+  min-width: 0;
+  overflow: visible;
+}
+#quickLookOverlay.editing-mode #edDockShell #edToolsBar > .uk-player-tool-group + .uk-player-tool-group {
+  padding-left: 8px;
+  border-left: 1px solid var(--uk-player-border);
+}
+#quickLookOverlay.editing-mode #edDockShell #edToolsBar .dock-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: auto;
+  height: 30px;
+  min-height: 30px;
+  padding: 0 7px;
+  border: 1px solid transparent;
+  border-radius: var(--uk-radius-xs);
+  font-size: 12px;
+  white-space: nowrap;
+  box-shadow: none;
+}
+#quickLookOverlay.editing-mode #edDockShell #edToolsBar .dock-btn svg,
+#quickLookOverlay.editing-mode .uk-edit-header .uk-btn svg,
+#quickLookOverlay.editing-mode .uk-edit-header .uk-icon-btn svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+}
+
+/* One contextual row under the main tools. */
+#quickLookOverlay.editing-mode #edDockShell #edContextRow {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 32px;
+  padding: 0;
+  color: var(--uk-player-fg);
+  font-size: 12px;
+}
+#quickLookOverlay.editing-mode #edDockShell #edSegmentsBar,
+#quickLookOverlay.editing-mode #edDockShell #edTimelineZoomBar {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap !important;
+  gap: 4px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  min-width: 0;
+}
+#quickLookOverlay.editing-mode #edDockShell #edSegmentsBar {
+  flex: 0 1 auto;
+}
+#quickLookOverlay.editing-mode #edDockShell #edTimelineZoomBar {
+  flex: none;
+}
+#quickLookOverlay.editing-mode #edDockShell .uk-player-trim-inputs {
+  margin-left: auto;
+  color: var(--uk-player-fg);
+}
+#quickLookOverlay.editing-mode #edDockShell #edSegmentsList {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow-x: auto;
+}
+#quickLookOverlay.editing-mode #edDockShell #edSegmentsList .ed-seg-empty {
+  display: none;
+}
+
+/* Shared segmented options, without nested blur. */
+#quickLookOverlay.editing-mode .uk-seg.dock-save-seg,
+#quickLookOverlay.editing-mode .uk-seg.ed-crop-aspect-pill {
+  display: inline-flex;
+  position: static;
+  align-items: center;
+  flex: none;
+  gap: 2px;
+  padding: 2px;
+  margin: 0;
+  border: 1px solid var(--uk-player-border);
+  border-radius: var(--uk-radius-sm);
+  background: var(--uk-player-hover);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: none;
+}
+#quickLookOverlay.editing-mode .uk-seg .uk-seg-item {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 26px;
+  min-height: 0;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--uk-radius-xs);
+  font-size: 12px;
+  white-space: nowrap;
+  box-shadow: none;
+}
+
+/* Readable text and active states in both themes. */
+html #quickLookOverlay.editing-mode :is(#edDockShell, #edHeaderActions) :is(button, input, span),
+html #quickLookOverlay.editing-mode .uk-edit-header :is(button, span) {
+  color: var(--uk-player-fg);
+}
+html #quickLookOverlay.editing-mode :is(#edDockShell, .uk-edit-header) :is(.uk-btn, .uk-icon-btn, .uk-seg-item, #qlSpeedBtn) {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  opacity: 1;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+html #quickLookOverlay.editing-mode .uk-edit-header :is(.uk-btn, .uk-icon-btn) {
+  height: 32px;
+}
+html #quickLookOverlay.editing-mode :is(#edDockShell, .uk-edit-header) button:not(:disabled):hover {
+  background: color-mix(in srgb, var(--uk-player-fg) 10%, transparent);
+}
+html #quickLookOverlay.editing-mode :is(#edDockShell, .uk-edit-header) button:is(.active, [aria-pressed="true"]) {
+  background: var(--uk-player-progress);
+  border-color: transparent;
+  color: var(--uk-player-surface);
+  font-weight: 650;
+}
+html #quickLookOverlay.editing-mode :is(#edDockShell, .uk-edit-header) button:is(.active, [aria-pressed="true"]) * {
+  color: inherit;
+}
+html #quickLookOverlay.editing-mode :is(#edDockShell, .uk-edit-header) button.uk-btn-primary {
+  background: #2563eb;
+  color: #ffffff;
+  border-color: transparent;
+}
+html #quickLookOverlay.editing-mode :is(#edDockShell, .uk-edit-header) button.uk-btn-primary:hover {
+  background: #1d4ed8;
+}
+html #quickLookOverlay.editing-mode :is(#edDockShell, .uk-edit-header) button:disabled {
+  opacity: 0.45;
+}
+#quickLookOverlay.editing-mode #edStateBadge {
+  background: var(--uk-player-hover);
+  flex: none;
+}
+html #quickLookOverlay.editing-mode #edDockShell .trim-time-input {
+  width: 58px;
+  height: 26px;
+  box-sizing: border-box;
+  padding: 2px 4px;
+  border: 1px solid var(--uk-player-border);
+  border-radius: var(--uk-radius-xs);
+  background: var(--uk-player-surface);
+  color: var(--uk-player-fg);
+  font-size: 12px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+#quickLookOverlay.editing-mode #edDockShell #qlSpeedBtn {
+  flex: none;
+  width: auto;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--uk-player-border);
+  border-radius: var(--uk-radius-xs);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+#quickLookOverlay.editing-mode #edDockShell :is(#edZoomLabel, #edDragTimeBadge) {
+  opacity: 1;
+  white-space: nowrap;
+}
+#quickLookOverlay.editing-mode #edDockShell #edSegmentsList .ed-seg-chip {
+  background: var(--uk-player-hover);
+  flex: none;
+}
+
+/* Single clip track inside the player's existing seek control. */
+#quickLookOverlay.editing-mode #edTimelineViewport {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  width: 100%;
+  min-width: 0;
+  padding: 0 2px;
+  box-sizing: border-box;
+}
+#quickLookOverlay.editing-mode #edTimelineRuler {
+  position: relative;
+  flex: none;
+  width: 100%;
+  height: 19px;
+  overflow: hidden;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+html #quickLookOverlay.editing-mode #edTimelineRuler .st-ruler-tick {
+  background: color-mix(in srgb, var(--uk-player-fg) 35%, transparent);
+  height: 4px;
+}
+html #quickLookOverlay.editing-mode #edTimelineRuler .st-ruler-tick.major {
+  background: var(--uk-player-muted);
+  height: 6px;
+}
+html #quickLookOverlay.editing-mode #edTimelineRuler .st-ruler-lbl {
+  top: -13px;
+  left: 2px;
+  line-height: 13px;
+  color: var(--uk-player-muted);
+}
+html #quickLookOverlay.editing-mode #edTimelineRuler .st-ruler-tick:first-child .st-ruler-lbl {
+  left: 0;
+}
+#quickLookOverlay.editing-mode #edTrimTrack {
+  position: relative;
+  display: block;
+  flex: none;
+  width: 100%;
+  height: 48px;
+  border-radius: 6px;
+  background: var(--uk-player-hover);
+  touch-action: none;
+}
+#quickLookOverlay.editing-mode #edTrimTrack::before {
+  content: none;
+  display: none;
+}
+#quickLookOverlay.editing-mode #edTrimFilmstrip {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  opacity: 1;
+  overflow: hidden;
+  border-radius: inherit;
+  pointer-events: none;
+  background: var(--uk-player-hover);
+}
+html #quickLookOverlay.editing-mode #edTrimRange {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  height: auto;
+  box-sizing: border-box;
+  background: transparent !important;
+  border-top: 2px solid var(--theme, #2563eb);
+  border-bottom: 2px solid var(--theme, #2563eb);
+  border-radius: 0;
+  pointer-events: none;
+  z-index: 3;
+}
+#quickLookOverlay.editing-mode #edTrimTrack .uk-trim-edge {
+  top: 0;
+  bottom: 0;
+  right: auto;
+  width: 11px;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  margin: 0;
+  background: var(--theme, #2563eb);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.65);
+  transform: none;
+  cursor: ew-resize;
+  touch-action: none;
+  z-index: 8;
+}
+#quickLookOverlay.editing-mode #edTrimStartHandle {
+  border-radius: 6px 0 0 6px;
+}
+#quickLookOverlay.editing-mode #edTrimEndHandle {
+  transform: translateX(-100%);
+  border-radius: 0 6px 6px 0;
+}
+#quickLookOverlay.editing-mode #edTrimPlayhead {
+  position: absolute;
+  top: 0;
+  bottom: -1px;
+  width: 2px;
+  margin-left: -1px;
+  background: #fff;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+  z-index: 7;
+}
+html #quickLookOverlay.editing-mode #edPlayheadTime {
+  display: none;
+}
+#quickLookOverlay.editing-mode #edTimelineScrollBar {
+  width: 100%;
+  height: 10px;
+}
+
+/* Current time sits directly below the moving playhead. */
+#quickLookOverlay.editing-mode #edTimelineViewport {
+  padding-bottom: 17px;
+  position: relative;
+}
+html #quickLookOverlay.editing-mode #edTrimPlayhead #edPlayheadTime {
+  display: block;
+  position: absolute;
+  top: calc(100% + 2px);
+  left: 0;
+  transform: translateX(-50%);
+  font-size: 10.5px;
+  line-height: 15px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  font-weight: 650;
+  color: var(--uk-player-fg);
+}
+html #quickLookOverlay.editing-mode #edTrimPlayhead #edPlayheadTime[data-edge="start"] {
+  transform: none;
+}
+html #quickLookOverlay.editing-mode #edTrimPlayhead #edPlayheadTime[data-edge="end"] {
+  transform: translateX(-100%);
+}
+
+/* Optional tool popups do not change the dock's height. */
+#quickLookOverlay.editing-mode #qlEditDock > #edAudioExtractPanel,
+#quickLookOverlay.editing-mode #qlEditDock > #edColorPopup {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  right: 8px;
+  margin: 0;
+  z-index: 12;
+  max-width: calc(100% - 16px);
+  box-sizing: border-box;
+}
+#edFloatingSaveSlot {
+  display: none;
+}
+
+/* Use shared tooltips; narrower docks show icons only. */
+@container edit-dock (max-width: 1080px) {
+  #quickLookOverlay.editing-mode #edDockShell #edToolsBar .dock-lbl {
+    display: none;
+  }
+  #quickLookOverlay.editing-mode #edDockShell #edToolsBar .dock-btn {
+    min-width: 30px;
+    padding: 0 6px;
+  }
+}
+@container edit-dock (max-width: 700px) {
+  #quickLookOverlay.editing-mode #edDockShell #edContextRow {
+    gap: 3px;
+    overflow-x: auto;
+  }
+  #quickLookOverlay.editing-mode #edDockShell .uk-seg .uk-seg-item,
+  #quickLookOverlay.editing-mode #edDockShell #edSegmentsBar .uk-btn {
+    padding-left: 4px;
+    padding-right: 4px;
+    font-size: 11px;
+  }
+  #quickLookOverlay.editing-mode #edDockShell #qlTimeCur {
+    display: none;
+  }
+}
+@container quick-edit (max-width: 820px) {
+  #quickLookOverlay.editing-mode .uk-edit-header :is(#edOpenStudioBtn, #edMinBtn, #edStateBadge) {
+    display: none;
+  }
+}
+@container quick-edit (max-width: 560px) {
+  #quickLookOverlay.editing-mode .uk-edit-header > .uk-btn span {
+    display: none;
+  }
+  #quickLookOverlay.editing-mode .uk-edit-header #edMoreBtn {
+    display: none;
+  }
+}
+
+/* Floating mini-player hides the header, so save/export move into its dock. */
+#quickLookOverlay.editing-mode.floating-mode #edFloatingSaveSlot:not(:empty) {
+  display: flex;
+  justify-content: flex-end;
+}
+#quickLookOverlay.editing-mode.floating-mode #edDockShell.uk-edit-dock {
+  padding: 4px 6px;
+  border-radius: 13px;
+}
+#quickLookOverlay.editing-mode.floating-mode #edDockShell #edToolsBar .dock-lbl {
+  display: none;
+}
+#quickLookOverlay.editing-mode.floating-mode #edDockShell #edToolsBar {
+  gap: 4px;
+}
+#quickLookOverlay.editing-mode.floating-mode #edDockShell #edToolsBar .dock-btn {
+  flex: 0 0 24px;
+  width: 24px;
+  min-width: 24px;
+  height: 25px;
+  min-height: 25px;
+  padding: 0;
+}
+#quickLookOverlay.editing-mode.floating-mode #edDockShell #edToolsBar > .uk-player-tool-group {
+  gap: 2px;
+}
+#quickLookOverlay.editing-mode.floating-mode #edDockShell #edToolsBar > .uk-player-tool-group + .uk-player-tool-group {
+  padding-left: 4px;
+}
+#quickLookOverlay.editing-mode.floating-mode #edTrimTrack {
+  height: 32px;
+}
+#quickLookOverlay.editing-mode.floating-mode #edDockShell #qlPlayControls {
+  overflow: hidden;
+}
