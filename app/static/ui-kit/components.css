@@ -1891,3 +1891,16 @@ html #quickLookOverlay.uk-quick-video-edit :is(
   align-items: stretch;
   min-width: 0;
 }
+
+/* v1.6.4: quick-edit header keeps back + title on the left and
+   원본/사본 + 편집실에서 열기 + 내보내기 + 더보기 on the right.
+   Rare actions live in the 더보기 menu. */
+#quickLookOverlay.editing-mode .uk-edit-header-rare {
+  display: none !important;
+}
+
+/* v1.6.4: in Studio the toast sits below the Studio top bar instead of covering it. */
+.app-shell.studio-mode ~ .toast-stack,
+body:has(.app-shell.studio-mode) .toast-stack {
+  top: 76px;
+}

@@ -114,7 +114,7 @@ def coll_by_name(page, name):
 
 def wait_uploads_idle(page, expected_done):
     page.wait_for_function(
-        """(n) => { const t = document.querySelectorAll('#sidebarTaskbarList .taskbar-item, #sidebarTaskbarList > *');
+        """(n) => { const t = document.querySelectorAll('#activityList .taskbar-item, #activityList > *');
              return true; }""",
         arg=expected_done,
     )

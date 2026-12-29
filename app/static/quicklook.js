@@ -3767,8 +3767,15 @@
     if (edMoreBtn) {
       edMoreBtn.addEventListener("click", function (e) {
         e.stopPropagation();
+        var qualityLabel = edQualityBtn ? ("내보내기 화질: " + edQualityBtn.textContent.trim()) : "내보내기 화질";
         openOverflowMenu([
+          { label: "원본 보기 (누르고 있기 대신 전환)", action: function () {
+            videoComparingOriginal = !videoComparingOriginal;
+            applyVideoEditTransform();
+          }},
+          { label: qualityLabel, action: function () { if (edQualityBtn) edQualityBtn.click(); } },
           { label: "편집 최소화", action: minimizeCurrentEdit },
+          { label: "취소", action: function () { requestExitCurrentEdit(); } },
           { label: "편집 취소 (변경 버리기)", danger: true, action: function () {
             if (currentMedia) {
               removeMinimizedEdit(currentMedia.id);

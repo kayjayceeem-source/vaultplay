@@ -73,7 +73,7 @@ def _login_as(page, base_url: str, username: str, password: str) -> None:
 def _upload_ui_text(page) -> str:
     """All text in the sidebar taskbar plus the upload queue popup (even if hidden)."""
     parts = []
-    for sel in ("#sidebarTaskbarList", "#uploadQueueList"):
+    for sel in ("#activityList", "#uploadQueueList"):
         parts.append(page.locator(sel).text_content() or "")
     return "\n".join(parts)
 
@@ -93,8 +93,8 @@ def verify_upload_completion_and_logout_isolation(browser, base_url: str, settin
     # I3: a normal upload must leave "암호화 중" and reach the completed state.
     _login_as(page, base_url, "alice-e2e", "AlicePass123!")
     page.set_input_files("#uploadFileInput", str(photo))
-    page.wait_for_selector('#sidebarTaskbarList .tb-tile[data-upload-batch="1"]', timeout=10000)
-    page.click('#sidebarTaskbarList .tb-tile[data-upload-batch="1"]')
+    page.wait_for_selector('#activityList [data-activity-key^="upload:"]', timeout=10000)
+    page.click('#activityList [data-activity-key^="upload:"]')
     page.wait_for_selector("#uploadQueuePopover:not([hidden])", timeout=3000)
     page.wait_for_function(
         """() => {
@@ -125,7 +125,7 @@ def verify_upload_completion_and_logout_isolation(browser, base_url: str, settin
     slow = fixtures / "alice-slow-inflight.png"
     _make_gradient_img(slow, 300, 220, (200, 120, 80), (60, 40, 90))
     page.set_input_files("#uploadFileInput", str(slow))
-    page.wait_for_selector('#sidebarTaskbarList .tb-tile[data-upload-batch="1"]', timeout=10000)
+    page.wait_for_selector('#activityList [data-activity-key^="upload:"]', timeout=10000)
 
     page.click("#logoutBtn")
     page.wait_for_selector("#loginView:not([hidden])", timeout=5000)
@@ -133,7 +133,7 @@ def verify_upload_completion_and_logout_isolation(browser, base_url: str, settin
     release.set()
     page.wait_for_timeout(2500)
 
-    tile = page.locator('#sidebarTaskbarList .tb-tile[data-upload-batch="1"]')
+    tile = page.locator('#activityList [data-activity-key^="upload:"]')
     if tile.count() > 0:
         tile.first.click()
         page.wait_for_timeout(300)
@@ -141,7 +141,7 @@ def verify_upload_completion_and_logout_isolation(browser, base_url: str, settin
     leaked += page.locator("#jobsTrayList").text_content() or ""
     leaked += page.locator("#jobsViewList").text_content() or ""
     assert "alice-slow-inflight" not in leaked, "previous user's upload filename leaked to next user"
-    assert page.locator('#sidebarTaskbarList .tb-tile[data-upload-batch="1"]').count() == 0, (
+    assert page.locator('#activityList [data-activity-key^="upload:"]').count() == 0, (
         "bob's taskbar shows an upload tile from alice"
     )
     assert page.locator("#uploadQueuePopover").is_hidden(), "upload queue popup reopened for bob"
@@ -414,10 +414,11 @@ def run_e2e() -> None:
                 page.screenshot(path=str(SHOTS_DIR / "04-full-edit-bottom-dock.png"))
 
                 # Minimize fullscreen edit -> verify Sidebar Taskbar Stage Manager tile (NO 3 dots!) + live crop & trim preview
-                page.click("#edMinBtn")
-                page.wait_for_selector(f'#sidebarTaskbarList .tb-tile[data-min-media="{media_ids[0]}"]', timeout=5000)
+                page.click("#edMoreBtn")
+                page.click("#qlOverflowMenu button:has-text(\"편집 최소화\")")
+                page.wait_for_selector(f'#jobsMinimizedList .jobs-min-card[data-jobs-min-media="{media_ids[0]}"]', timeout=5000)
                 tile_info = page.evaluate(f"""() => {{
-                    const t = document.querySelector('#sidebarTaskbarList .tb-tile[data-min-media="{media_ids[0]}"]');
+                    const t = document.querySelector('#jobsMinimizedList .jobs-min-card[data-jobs-min-media="{media_ids[0]}"]');
                     return {{
                         restoreMode: t.getAttribute('data-restore-mode'),
                         hasCropRect: !!t.querySelector('.tb-crop-rect'),
@@ -605,15 +606,15 @@ def run_e2e() -> None:
 
                 # Minimize from Mini-Player -> verify restoreMode === "mini"
                 page.click("#qlFloatMinBtn")
-                page.wait_for_selector(f'#sidebarTaskbarList .tb-tile[data-min-media="{media_ids[1]}"]', timeout=5000)
-                assert page.get_attribute(f'#sidebarTaskbarList .tb-tile[data-min-media="{media_ids[1]}"]', "data-restore-mode") == "mini"
+                page.wait_for_selector(f'#jobsMinimizedList .jobs-min-card[data-jobs-min-media="{media_ids[1]}"]', timeout=5000)
+                assert page.get_attribute(f'#jobsMinimizedList .jobs-min-card[data-jobs-min-media="{media_ids[1]}"]', "data-restore-mode") == "mini"
 
                 # Test OS-style restore: clicking mini tile restores Floating Mini-Player!
-                page.click(f'#sidebarTaskbarList .tb-tile[data-min-media="{media_ids[1]}"]')
+                page.click(f'#jobsMinimizedList .jobs-min-card[data-jobs-min-media="{media_ids[1]}"]')
                 page.wait_for_selector("#quickLookOverlay.floating-mode", timeout=5000)
                 # Minimize it back so taskbar shows 2 rich tiles for Screenshot 01!
                 page.click("#qlFloatMinBtn")
-                page.wait_for_selector(f'#sidebarTaskbarList .tb-tile[data-min-media="{media_ids[1]}"]', timeout=5000)
+                page.wait_for_selector(f'#jobsMinimizedList .jobs-min-card[data-jobs-min-media="{media_ids[1]}"]', timeout=5000)
 
                 # Checklist #4: Test sidebar drag resize (wider -> double-click reset)
                 sb_before = page.locator("#sidebar").bounding_box()["width"]
@@ -642,7 +643,7 @@ def run_e2e() -> None:
 
                 # Polish: taskbar caption sits fully above the mini trim timeline (no overlap).
                 caption_check = page.evaluate("""() => {
-                    const stages = Array.from(document.querySelectorAll('#sidebarTaskbarList .tb-tile-stage.has-trim'));
+                    const stages = Array.from(document.querySelectorAll('#jobsMinimizedList .tb-tile-stage.has-trim'));
                     return stages.map(st => {
                         const sum = st.querySelector('.tb-tile-summary');
                         const bar = st.querySelector('.tb-trim-bar');
@@ -727,9 +728,9 @@ def run_e2e() -> None:
                     dt.items.add(new File(['hello'], 'readme.txt', { type: 'text/plain' }));
                     window.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, cancelable: true }));
                 }""")
-                page.wait_for_selector('#sidebarTaskbarList .tb-tile[data-upload-batch="1"]', timeout=5000)
+                page.wait_for_selector('#activityList [data-activity-key^="upload:"]', timeout=5000)
                 # Clicking Upload tile opens floating #uploadQueuePopover WITHOUT switching away from library!
-                page.click('#sidebarTaskbarList .tb-tile[data-upload-batch="1"]')
+                page.click('#activityList [data-activity-key^="upload:"]')
                 page.wait_for_selector("#uploadQueuePopover:not([hidden])", timeout=3000)
                 assert not page.locator("#libraryView").is_hidden(), "Clicking upload tile must NOT navigate away from library"
                 err_txt = page.locator("#uploadQueueList .upq-error").first.text_content()
@@ -810,7 +811,8 @@ def run_e2e() -> None:
                 assert edit_pink["sheet"] != edit_before["sheet"], f"Sheet backdrop did not follow accent change: {edit_before} -> {edit_pink}"
                 page.screenshot(path=str(SHOTS_DIR / "12-themed-edit-mode-pink.png"))
                 page.evaluate("() => document.documentElement.setAttribute('data-accent', 'green')")
-                page.click("#edMinBtn")
+                page.click("#edMoreBtn")
+                page.click("#qlOverflowMenu button:has-text(\"편집 최소화\")")
                 page.wait_for_timeout(500)
 
                 # Checklist #9: Dark Mode Contrast Check + Screenshot 07

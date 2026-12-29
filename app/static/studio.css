@@ -3683,3 +3683,21 @@ html[data-theme="light"] .studio-view .st-primary-btn:disabled {
   }
   .studio-view .st-nle-tb-group { flex: 0 0 auto; }
 }
+
+/* v1.6.4: at narrow widths keep the Studio top bar on one visible row without
+   horizontal scrolling, so 보관함에 내보내기 and the activity button stay reachable. */
+@media (max-width: 1180px) {
+  .studio-view .st-topbar {
+    overflow-x: visible;
+    flex-wrap: wrap;
+  }
+  .studio-view .st-topbar-left,
+  .studio-view .st-topbar-right {
+    flex-wrap: wrap;
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .studio-view .st-title-input {
+    min-width: 120px;
+  }
+}

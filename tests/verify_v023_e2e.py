@@ -365,7 +365,8 @@ def main() -> None:
                     page.locator(".media-card .card-act-btn[title='편집']").nth(i).click(force=True)
                     page.wait_for_selector("#edToolsBar:not([hidden])")
                     page.click("#edToolMute")
-                    page.click("#edMinBtn")
+                    page.click("#edMoreBtn")
+                    page.click("#qlOverflowMenu button:has-text(\"편집 최소화\")")
                     page.wait_for_timeout(320)
 
                 visible_pills = page.locator("#minDock .min-pill").count()
@@ -508,7 +509,8 @@ def main() -> None:
                     page.locator(".media-card .card-act-btn[title='편집']").nth(i).click(force=True)
                     page.wait_for_selector("#edToolsBar:not([hidden])")
                     page.click("#edToolMute")
-                    page.click("#edMinBtn")
+                    page.click("#edMoreBtn")
+                    page.click("#qlOverflowMenu button:has-text(\"편집 최소화\")")
                     page.wait_for_timeout(320)
 
                 a_dock = page.locator("#minDock .min-pill").count()

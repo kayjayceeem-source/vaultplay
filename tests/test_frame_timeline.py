@@ -169,7 +169,8 @@ def test_trim_loop_restarts_at_end_of_video_and_stops_after_exit(shorts):
     }""", timeout=10000)
 
     page.locator("#qlVideoEl").evaluate("v => v.pause()")
-    page.locator("#edCancelBtn").click()
+    page.locator("#edMoreBtn").click()
+    page.locator("#qlOverflowMenu button", has_text="취소").filter(has_not_text="버리기").first.click()
     discard = page.get_by_role("button", name="버리기", exact=True)
     try:
         discard.wait_for(state="visible", timeout=500)

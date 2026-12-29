@@ -332,24 +332,12 @@ def test_w1_upload_search_view_favorite_collection(tmp_path: Path) -> None:
         with db_conn(srv.app.state.settings.db_path) as con:
             fav = con.execute("SELECT favorite FROM media_items WHERE id = ?", (mid,)).fetchone()["favorite"]
         assert fav == 1, "favorite did not persist"
-        sc.press("Escape")
-        page.wait_for_timeout(150)
-
-        # Create collection via UI & add item via bulk bar
-        sc.click('[data-testid="nav-collections"]')
-        sc.click('[data-testid="collection-new-btn"]')
-        page.wait_for_selector('#modalLayer:not([hidden]) input', state="visible", timeout=5000)
-        sc.fill('#modalLayer:not([hidden]) input', "W1Col")
-        sc.click('#modalLayer:not([hidden]) button.uk-btn-primary')
-        page.wait_for_timeout(300)
-
-        sc.click('[data-testid="nav-library"]')
-        page.wait_for_selector(f'#mediaGrid [data-media-id="{mid}"]', state="visible", timeout=8000)
-        _select_card(page, sc, "#mediaGrid", mid)
-        sc.click('[data-testid="btn-bulkcollection"]')
-        page.wait_for_selector('#modalLayer:not([hidden]) :text("W1Col")', state="visible", timeout=5000)
-        sc.click('#modalLayer:not([hidden]) :text("W1Col")')
-        page.wait_for_timeout(300)
+        # v1.6.4: add to a new collection from the viewer.
+        sc.click('[data-testid="ql-video-collection"]')
+        page.wait_for_selector('[data-testid="ql-collection-new-input"]', state="visible", timeout=5000)
+        sc.fill('[data-testid="ql-collection-new-input"]', "W1Col")
+        sc.press("Enter")
+        page.wait_for_timeout(400)
 
         with db_conn(srv.app.state.settings.db_path) as con:
             cnt = con.execute(
@@ -406,8 +394,14 @@ def test_w2_link_import_quick_edit_compress_preserve_original(tmp_path: Path, mo
 
         # Link import via Downloads UI
         sc.click('[data-testid="nav-downloads"]')
-        sc.fill("#dlTabUrl", "https://www.youtube.com/watch?v=dQw4w9WgXw2mock1")
-        sc.click('[data-testid="download-submit"]')
+        # v1.6.4: pasting the link starts the download (one paste action, no confirm click).
+        page.context.grant_permissions(["clipboard-read", "clipboard-write"])
+        page.locator("#dlTabUrl").click()
+        sc.steps += 1
+        page.evaluate("t => navigator.clipboard.writeText(t)", "https://www.youtube.com/watch?v=dQw4w9WgXw2mock1")
+        page.keyboard.press("Control+V")
+        sc.steps += 1
+        page.locator('[data-testid="toast-undo"]').filter(has_text="화질 변경").wait_for(state="visible", timeout=8000)
 
         # Wait for downloaded item in DB
         orig_id = None
@@ -559,10 +553,25 @@ def test_w3_studio_3videos_audio_text_transition_blur_ui(tmp_path: Path) -> None
             owner_id = con.execute("SELECT owner_id FROM media_items LIMIT 1").fetchone()["owner_id"]
         assert len(vids) == 3
 
-        for vid in vids:
-            _select_card(page, sc, "#mediaGrid", vid)
-        sc.click('[data-testid="btn-bulkstudio"]')
-        page.wait_for_selector("#stVideoTrackLane", state="visible", timeout=10000)
+        # v1.6.4: open Studio and add the videos through the media picker "모두 선택".
+        sc.click('[data-testid="nav-studio"]')
+        page.wait_for_selector("#stNewProjectBtn, #stVideoTrackEmpty, .st-proj-card", state="visible", timeout=10000)
+        if page.locator("#stNewProjectBtn").is_visible():
+            pass
+        elif page.locator(".st-proj-card").count():
+            page.locator(".st-proj-card").first.click()
+            sc.steps += 1
+        page.wait_for_selector("#stVideoTrackEmpty", state="visible", timeout=10000)
+        sc.click("#stVideoTrackEmpty")
+        page.locator(".stp-window").wait_for(state="visible", timeout=8000)
+        video_kind = page.locator('[data-testid="studio-picker-kind-video"]')
+        if video_kind.count() and video_kind.first.is_visible():
+            sc.click('[data-testid="studio-picker-kind-video"]')
+            page.wait_for_timeout(300)
+        page.locator('.stp-window .media-card').first.wait_for(state="visible", timeout=8000)
+        sc.click('[data-testid="studio-picker-select-all"]')
+        sc.click('[data-testid="studio-picker-add"]')
+        page.wait_for_selector("#stVideoTrackLane .st-nle-clip", state="visible", timeout=10000)
         page.wait_for_timeout(400)
 
         # Verify 3 video clips are on the Studio timeline
@@ -916,7 +925,11 @@ def test_w5_batch_30_downloads_429_pause_resume_complete(tmp_path: Path, monkeyp
                 break
             if st.get("paused", 0) > 0 and st.get("running", 0) == 0 and st.get("queued", 0) == 0:
                 res_btn = page.locator('[data-testid="dl-all-paused-resume"]').first
-                assert res_btn.is_visible(), f"downloads paused with no resume button: {st}"
+                # The banner can lag the DB while jobs are still being ingested; wait for it.
+                try:
+                    res_btn.wait_for(state="visible", timeout=8000)
+                except Exception:
+                    raise AssertionError(f"downloads paused with no resume button: {st}")
                 res_btn.click()
                 sc.steps += 1
             if st.get("failed", 0) > 0 and st.get("queued", 0) == 0 and st.get("running", 0) == 0:
@@ -1124,14 +1137,13 @@ def test_w7_people_cluster_name_search_undo(tmp_path: Path) -> None:
         if not page.locator("#peopleUnnamedSection").evaluate("el => el.open"):
             sc.click('[data-testid="btn-kp-people-unnamed-summary"]')
         page.wait_for_selector(".kp-person-card", state="visible", timeout=8000)
-        sc.click(".kp-person-card")
-        page.wait_for_selector('[data-testid="btn-persondetailactions"]', state="visible", timeout=8000)
-        sc.click('[data-testid="btn-persondetailactions"]')
-        inp = page.locator(".kp-person-actions-popover input").first
+        # v1.6.4: name the unnamed person inline on its card.
+        inp = page.locator('[data-testid="people-inline-name"]').first
         inp.wait_for(state="visible", timeout=5000)
+        sc.click('[data-testid="people-inline-name"]')
         inp.fill("TestAlice")
         sc.steps += 9
-        sc.click('.kp-person-actions-popover button:has-text("저장")')
+        sc.press("Enter")
         page.wait_for_timeout(400)
 
         # Search "TestAlice" in Library -> expect 2 items

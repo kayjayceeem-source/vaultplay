@@ -196,8 +196,9 @@ def test_quick_edit_shares_player_controls_and_filmstrip(shorts, viewer):
         page.locator("#edToolReset").click()
     finally:
         page.unroute("**/api/media/*/filmstrip*", hold)
-        if page.locator("#quickLookOverlay").is_visible() and page.locator("#edCancelBtn").is_visible():
-            page.locator("#edCancelBtn").click()
+        if page.locator("#quickLookOverlay").is_visible() and page.locator("#edMoreBtn").is_visible():
+            page.locator("#edMoreBtn").click()
+            page.locator("#qlOverflowMenu button", has_text="취소").filter(has_not_text="버리기").first.click()
             discard = page.get_by_role("button", name="버리기", exact=True)
             try:
                 discard.wait_for(state="visible", timeout=300)
