@@ -61,7 +61,7 @@ def test_session_survives_page_reload(vp_env) -> None:
     reload_page = client.get("/")
     assert reload_page.status_code == 200
     assert 'data-has-session="1"' in reload_page.text
-    assert reload_page.headers["cache-control"] == "private, no-store"
+    assert reload_page.headers["cache-control"] == "private, no-store, no-transform"  # v1.6.3
 
     me = client.get("/api/auth/me")
     assert me.status_code == 200

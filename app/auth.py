@@ -428,6 +428,14 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
 
     async def dispatch(self, request: Request, call_next: Callable) -> Response:
         response = await call_next(request)
+        # v1.6.3: stop Cloudflare from rewriting HTML (Web Analytics beacon injection).
+        ctype = response.headers.get("content-type", "")
+        if ctype.lower().startswith("text/html"):
+            cc = response.headers.get("Cache-Control", "")
+            directives = [d.strip() for d in cc.split(",") if d.strip()]
+            if not any(d.lower() == "no-transform" for d in directives):
+                directives.append("no-transform")
+            response.headers["Cache-Control"] = ", ".join(directives)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "no-referrer")

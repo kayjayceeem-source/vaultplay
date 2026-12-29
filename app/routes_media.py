@@ -963,7 +963,11 @@ def empty_trash(
     settings = request.app.state.settings
     asset_ids: list[str] = []
     trash_cache_paths: list[Path] = []
-    with db_conn(settings.db_path) as con:
+    # v1.6.3 L2: decide and delete in one write transaction. A re-upload that restores
+    # an item between the listing and the delete used to lose its OCR/AI rows while
+    # the item itself survived. BEGIN IMMEDIATE blocks that restore until we commit,
+    # and only rows actually deleted here get their derived data purged.
+    with db_write_conn(settings.db_path) as con:
         rows = con.execute(
             "SELECT id, video_asset_id, thumb_asset_id, preview_asset_id, proxy_relpath "
             "FROM media_items WHERE owner_id = ? AND deleted_at IS NOT NULL",
@@ -986,17 +990,17 @@ def empty_trash(
         ).fetchall()
         asset_ids.extend(str(fr["asset_id"]) for fr in frame_rows)
         trashed_ids = [str(r["id"]) for r in rows]
-        deleted_count = len(rows)
+        deleted_count = 0
+        if trashed_ids:
+            cur = con.execute(
+                "DELETE FROM media_items WHERE owner_id = ? AND deleted_at IS NOT NULL",
+                (user.id,),
+            )
+            deleted_count = cur.rowcount
     ai_eng = getattr(request.app.state, "ai_engine", None)
     if ai_eng is not None:
         for tid in trashed_ids:
             ai_eng.purge_media(user.id, tid)
-    if deleted_count:
-        with db_conn(settings.db_path) as con:
-            con.execute(
-                "DELETE FROM media_items WHERE owner_id = ? AND deleted_at IS NOT NULL",
-                (user.id,),
-            )
 
     with db_conn(settings.db_path) as con:
         unlink_unreferenced_assets(con, settings.vault_dir, asset_ids)
@@ -1132,10 +1136,10 @@ def get_thumb(
     etag_suffix = "w" if wants_webp else "j"
 
     etag = '"' + hashlib.sha256(f"{media_id}:{thumb_aid}:{etag_suffix}".encode()).hexdigest()[:32] + '"'
-    if ver is not None and ver == thumb_aid:
-        cache = "private, max-age=31536000, immutable"
-    else:
-        cache = "private, max-age=86400"
+    # v1.6.3 privacy: never let the browser keep decrypted thumbnails on disk.
+    # A shared browser profile is used by several accounts, and a stored copy
+    # could be shown to the next account without the server re-checking ownership.
+    cache = "private, no-store"
     cache_headers = {"Cache-Control": cache, "ETag": etag, "Vary": "Cookie, Accept"}
     inm = request.headers.get("if-none-match", "")
     if inm and _if_none_match_matches(inm, etag):

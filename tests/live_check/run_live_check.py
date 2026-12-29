@@ -907,6 +907,34 @@ def run_check(base_url: str, username: str, password: str, out_dir: Path, ssh_ho
 
             run_step("manual_downloads_controls", step_manual_downloads_controls)
 
+            # v1.6.3 privacy: only one live test account exists, so check that logout
+            # leaves no rendered media of the previous session, and that logging back
+            # in shows only this account's items after the list arrives.
+            def step_logout_leaves_no_thumbnails():
+                close_overlays_and_selection()
+                click_tid("nav-library")
+                page.locator('#mediaGrid [data-testid="media-card"]').first.wait_for(state="visible", timeout=10000)
+                before = page.locator('#mediaGrid [data-testid="media-card"]').count()
+                page.locator("#logoutBtn").click()
+                clicks_ref[0] += 1
+                page.locator('[data-testid="login-username"]').wait_for(state="visible", timeout=10000)
+                leftover = page.evaluate(
+                    """() => document.querySelectorAll('[data-media-id], img[src*="/thumb"], img[src*="/thumbnail"],'
+                      + ' video[src*="/api/media"], img[src^="blob:"], video[src^="blob:"]').length"""
+                )
+                assert leftover == 0, f"{leftover} media nodes from the previous session remain after logout"
+                fill_tid("login-username", username)
+                fill_tid("login-password", password)
+                with page.expect_response(lambda r: "/api/auth/login" in r.url):
+                    click_tid("login-submit")
+                page.locator('[data-testid="nav-library"]').wait_for(state="visible", timeout=15000)
+                page.locator('#mediaGrid [data-testid="media-card"]').first.wait_for(state="visible", timeout=10000)
+                after = page.locator('#mediaGrid [data-testid="media-card"]').count()
+                assert after == before, f"library count changed after re-login: {before} -> {after}"
+                return {"cards_before_logout": before, "leftover_after_logout": leftover, "cards_after_relogin": after}
+
+            run_step("logout_leaves_no_thumbnails", step_logout_leaves_no_thumbnails)
+
             # SAFE CLEANUP: soft-trash ONLY script-created media, delete ONLY script-created collections.
             cleaned_media = 0
             if created_media_ids:
@@ -917,6 +945,16 @@ def run_check(base_url: str, username: str, password: str, out_dir: Path, ssh_ho
                 )
                 if r_cl.ok:
                     cleaned_media = int(r_cl.json().get("trashed") or 0)
+            # v1.6.3 I2: samples are unique per run, so leaving them in Trash piles up.
+            # Permanently delete ONLY the ids this script created, with the confirm header.
+            purged_media = 0
+            for mid in dict.fromkeys(created_media_ids):
+                rp = page.request.delete(
+                    f"{base_url}/api/media/{mid}?permanent=true",
+                    headers={**api_headers(), "X-Confirm-Destructive": "1"},
+                )
+                if rp.ok:
+                    purged_media += 1
             cleaned_cols = 0
             for cid in created_collection_ids:
                 rc = page.request.delete(f"{base_url}/api/collections/{cid}", headers=api_headers())

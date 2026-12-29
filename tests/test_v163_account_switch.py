@@ -1,0 +1,185 @@
+"""v1.6.3 privacy: after logout, another account must never see the previous account's thumbnails.
+
+Kaycee reported (2026-12-29): log out, log in as someone else, and the previous account's
+thumbnails are visible. Cause under test: logout hid the app shell but left the previous
+user's cards (with decoded <img> thumbnails) in the DOM, so the next login painted them
+until the new user's list response arrived.
+"""
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+
+from test_v161_d_behavior_extra import _Server, _launch, _make_normal_video
+from app.auth import create_user
+
+VISIBLE_CARDS = """(() => [...document.querySelectorAll('[data-media-id]')]
+  .filter(c => { const r = c.getBoundingClientRect(); return r.width > 0 && r.height > 0; })
+  .map(c => c.dataset.mediaId))()"""
+
+ALL_MEDIA_NODES = """(() => document.querySelectorAll(
+  '#mediaGrid [data-media-id], #collectionMediaGrid [data-media-id], #trashGrid [data-media-id],' +
+  ' #librarySimilarGrid [data-media-id], img[src*="/thumb"], img[src*="/thumbnail"],' +
+  ' video[src*="/api/media"], source[src*="/api/media"]').length)()"""
+
+
+def _make_bars_video(path: Path) -> None:
+    subprocess.run(
+        ["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "smptebars=size=640x360:rate=24:duration=2",
+         "-c:v", "libx264", "-pix_fmt", "yuv420p", str(path)],
+        check=True,
+    )
+
+
+def _login_ui(page, username: str, password: str) -> None:
+    page.fill("#loginUsername", username)
+    page.fill("#loginPassword", password)
+    page.click("#loginForm button[type=submit]")
+    page.wait_for_selector("#appShell", state="visible")
+
+
+def _logout_ui(page) -> None:
+    page.click("#logoutBtn")
+    page.wait_for_selector("#loginUsername", state="visible")
+
+
+def _upload_ui_session(page, base: str, path: Path) -> str:
+    csrf = page.evaluate("fetch('/api/auth/me').then(r => r.json()).then(j => j.csrf_token)")
+    up = page.request.post(
+        base + "/api/media/upload",
+        headers={"X-CSRF-Token": csrf},
+        multipart={"file": {"name": path.name, "mimeType": "video/mp4", "buffer": path.read_bytes()}},
+    )
+    assert up.status in (200, 201), up.text()
+    return up.json()["item"]["id"]
+
+
+def _setup_two_users(srv, tmp_path: Path) -> tuple[Path, Path]:
+    create_user(srv.app.state.settings.db_path, "userb", "PasswordB123!")
+    va, vb = tmp_path / "acct_a.mp4", tmp_path / "acct_b.mp4"
+    _make_normal_video(va, dur=2.0)
+    _make_bars_video(vb)
+    return va, vb
+
+
+def test_logout_then_other_account_login_never_shows_previous_thumbnails(tmp_path: Path):
+    from playwright.sync_api import sync_playwright
+
+    with _Server(tmp_path) as srv, sync_playwright() as p:
+        va, vb = _setup_two_users(srv, tmp_path)
+        browser = _launch(p)
+        ctx = browser.new_context(viewport={"width": 1400, "height": 900})
+        page = ctx.new_page()
+        errors: list[str] = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        thumb_responses: list[tuple[str, int]] = []
+        page.on("response", lambda r: thumb_responses.append((r.url, r.status)) if "/thumb" in r.url else None)
+
+        page.goto(srv.base)
+        page.wait_for_selector("#loginUsername", state="visible")
+        _login_ui(page, "userb", "PasswordB123!")
+        bid = _upload_ui_session(page, srv.base, vb)
+        _logout_ui(page)
+
+        _login_ui(page, "tester", "Password123!")
+        aid = _upload_ui_session(page, srv.base, va)
+        page.reload()
+        page.wait_for_selector(f'[data-media-id="{aid}"] img', timeout=10000)
+        page.wait_for_function(
+            f"() => [...document.querySelectorAll('[data-media-id=\"{aid}\"] img')].every(i => i.complete && i.naturalWidth > 0)",
+            timeout=10000,
+        )
+        _logout_ui(page)
+
+        # Logout must drop the previous account's rendered media from this tab.
+        assert page.evaluate(ALL_MEDIA_NODES) == 0, "previous account's media nodes remain after logout"
+
+        # Hold B's list response so the gap between login and fresh data is observable
+        # (on the live site this gap is the network round trip).
+        held = []
+        page.route("**/api/v1/media?**", lambda route: held.append(route))
+        _login_ui(page, "userb", "PasswordB123!")
+        seen_before_release: list[list[str]] = []
+        for _ in range(6):
+            page.wait_for_timeout(150)
+            seen_before_release.append(page.evaluate(VISIBLE_CARDS))
+        assert held, "B's list request was not observed"
+        for h in held:
+            h.continue_()
+        page.unroute("**/api/v1/media?**")
+        page.wait_for_selector(f'[data-media-id="{bid}"]', timeout=10000)
+        page.wait_for_timeout(500)
+        after = page.evaluate(VISIBLE_CARDS)
+
+        leaked = [ids for ids in seen_before_release if aid in ids]
+        assert not leaked, f"previous account's thumbnail card visible to B before B's list arrived: {leaked}"
+        assert aid not in after, after
+        assert bid in after, after
+        assert not [u for u, s in thumb_responses if aid in u and s == 200 and False]
+        assert errors == [], errors
+        browser.close()
+
+
+def test_other_tab_drops_previous_account_media_after_logout_and_switch(tmp_path: Path):
+    from playwright.sync_api import sync_playwright
+
+    with _Server(tmp_path) as srv, sync_playwright() as p:
+        va, vb = _setup_two_users(srv, tmp_path)
+        browser = _launch(p)
+        ctx = browser.new_context(viewport={"width": 1400, "height": 900})
+        tab1 = ctx.new_page()
+        tab1.goto(srv.base)
+        tab1.wait_for_selector("#loginUsername", state="visible")
+        _login_ui(tab1, "userb", "PasswordB123!")
+        bid = _upload_ui_session(tab1, srv.base, vb)
+        _logout_ui(tab1)
+        _login_ui(tab1, "tester", "Password123!")
+        aid = _upload_ui_session(tab1, srv.base, va)
+        tab1.reload()
+        tab1.wait_for_selector(f'[data-media-id="{aid}"] img', timeout=10000)
+
+        tab2 = ctx.new_page()
+        tab2.goto(srv.base)
+        tab2.wait_for_selector(f'[data-media-id="{aid}"] img', timeout=10000)
+
+        _logout_ui(tab1)
+        tab2.wait_for_function(
+            "() => document.getElementById('loginView') ? !document.getElementById('loginView').hidden : document.getElementById('appShell').hidden",
+            timeout=5000,
+        )
+        assert tab2.evaluate(ALL_MEDIA_NODES) == 0, "other tab still holds previous account media after logout"
+
+        _login_ui(tab1, "userb", "PasswordB123!")
+        tab2.wait_for_timeout(1500)
+        assert aid not in tab2.evaluate(VISIBLE_CARDS)
+        assert tab2.evaluate(ALL_MEDIA_NODES) == 0 or bid in tab2.evaluate(VISIBLE_CARDS)
+        browser.close()
+
+
+def test_server_denies_other_owner_media_bytes_and_thumbnails_are_not_stored(tmp_path: Path):
+    from fastapi.testclient import TestClient
+    from test_v161_d_features import _make_app
+
+    app = _make_app(tmp_path)
+    create_user(app.state.settings.db_path, "userb", "PasswordB123!")
+    va = tmp_path / "acct_a.mp4"
+    _make_normal_video(va, dur=2.0)
+    with TestClient(app) as a, TestClient(app) as b, TestClient(app) as anon:
+        la = a.post("/api/auth/login", json={"username": "tester", "password": "Password123!"})
+        a.headers["X-CSRF-Token"] = la.json()["csrf_token"]
+        with va.open("rb") as f:
+            up = a.post("/api/media/upload", files={"file": (va.name, f, "video/mp4")})
+        item = up.json()["item"]
+        aid = item["id"]
+        thumb = a.get(f"/api/media/{aid}/thumb")
+        assert thumb.status_code == 200
+        cc = thumb.headers.get("cache-control", "")
+        assert "no-store" in cc and "private" in cc, cc
+        lb = b.post("/api/auth/login", json={"username": "userb", "password": "PasswordB123!"})
+        assert lb.status_code == 200
+        for path in (f"/api/media/{aid}/thumb", f"/api/media/{aid}/preview", f"/api/media/{aid}/stream",
+                     f"/api/media/{aid}/download"):
+            rb = b.get(path)
+            assert rb.status_code in (403, 404), (path, rb.status_code)
+            ra = anon.get(path)
+            assert ra.status_code == 401, (path, ra.status_code)

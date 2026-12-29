@@ -108,7 +108,7 @@ def test_thumb_v_param_r_fallback_webp_etag_and_owner_isolation(vp_env, tmp_path
     r_webp = client.get(f"/api/media/{media_id}/thumb?v={thumb_rev}", headers={"Accept": "image/webp,*/*"})
     assert r_webp.status_code == 200
     assert r_webp.headers["content-type"] == "image/webp"
-    assert "immutable" in r_webp.headers["cache-control"]
+    assert r_webp.headers["cache-control"] == "private, no-store"  # v1.6.3 privacy
     assert "Accept" in r_webp.headers["vary"]
     assert "Cookie" in r_webp.headers["vary"]
     etag_w = r_webp.headers["etag"]
@@ -117,7 +117,7 @@ def test_thumb_v_param_r_fallback_webp_etag_and_owner_isolation(vp_env, tmp_path
     r_legacy = client.get(f"/api/media/{media_id}/thumb?r={thumb_rev}", headers={"Accept": "image/jpeg"})
     assert r_legacy.status_code == 200
     assert r_legacy.headers["content-type"] == "image/jpeg"
-    assert "immutable" in r_legacy.headers["cache-control"]
+    assert r_legacy.headers["cache-control"] == "private, no-store"  # v1.6.3 privacy
     etag_j = r_legacy.headers["etag"]
     assert etag_w != etag_j
     assert len(r_webp.content) < len(r_legacy.content)
@@ -134,10 +134,10 @@ def test_thumb_v_param_r_fallback_webp_etag_and_owner_isolation(vp_env, tmp_path
     )
     assert r_304j.status_code == 304
 
-    # 4. Unversioned request is NOT immutable
+    # 4. Unversioned request is private and not stored either (v1.6.3)
     r_unver = client.get(f"/api/media/{media_id}/thumb", headers={"Accept": "image/webp"})
     assert r_unver.status_code == 200
-    assert "immutable" not in r_unver.headers["cache-control"]
+    assert r_unver.headers["cache-control"] == "private, no-store"
 
     # 5. Collection cover URLs use ?v= instead of ?r=
     col = client.post("/api/collections", json={"name": "ThumbCol"}, headers={"X-CSRF-Token": csrf}).json()

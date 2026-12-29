@@ -60,6 +60,8 @@ def _stream_rotation(stream: dict[str, Any]) -> int:
 logger = logging.getLogger("vaultplay.compress")
 
 MIN_SAVINGS_PCT = 15.0
+# Upper bound of actual/estimated output size observed on mock samples (max 1.43).
+ESTIMATE_HIGH_FACTOR = 1.45
 
 _NVENC_CACHE: dict[str, bool] = {}
 
@@ -106,6 +108,8 @@ def estimate_compression_row(row: dict[str, Any], codec: str = "h264") -> dict[s
             "codec": codec_norm,
             "current_bytes": plain_size,
             "estimated_bytes": plain_size,
+            "estimated_bytes_low": plain_size,
+            "estimated_bytes_high": plain_size,
             "savings_bytes": 0,
             "savings_pct": 0.0,
             "skip": True,
@@ -121,8 +125,15 @@ def estimate_compression_row(row: dict[str, Any], codec: str = "h264") -> dict[s
     savings_bytes = max(0, plain_size - est_bytes)
     savings_pct = round((savings_bytes / plain_size) * 100.0, 1) if plain_size > 0 else 0.0
     skip = savings_pct < MIN_SAVINGS_PCT
+    # v1.6.3: the formula under-estimates real output (mock: actual/estimate 1.15-1.43).
+    # Sample encoding would need to decrypt each source, which is not cheap for a
+    # batch estimate, so report a range instead of a single optimistic number.
+    est_low = est_bytes
+    est_high = int(min(plain_size, round(est_bytes * ESTIMATE_HIGH_FACTOR)))
     return {
         "media_id": row["id"],
+        "estimated_bytes_low": est_low,
+        "estimated_bytes_high": est_high,
         "title": row.get("title") or "",
         "codec": codec_norm,
         "current_bytes": plain_size,

@@ -232,9 +232,9 @@ def test_thumbnail_cache_headers_and_304(vp_env, tmp_path: Path) -> None:
         rev = con.execute("SELECT thumb_asset_id FROM media_items WHERE id=?", (mid,)).fetchone()[0]
     r = client.get(f"/api/media/{mid}/thumb?v={rev}")
     assert r.status_code == 200
-    assert r.headers["cache-control"] == "private, max-age=31536000, immutable"
+    assert r.headers["cache-control"] == "private, no-store"  # v1.6.3 privacy: thumbnails are never stored
     r2 = client.get(f"/api/media/{mid}/thumb")
-    assert r2.headers["cache-control"] == "private, max-age=86400"
+    assert r2.headers["cache-control"] == "private, no-store"
     etag = r2.headers["etag"]
     r3 = client.get(f"/api/media/{mid}/thumb", headers={"If-None-Match": etag})
     assert r3.status_code == 304
@@ -247,7 +247,7 @@ def test_head_root_and_session_attribute(vp_env) -> None:
     client = vp_env["client"]
     r = client.head("/")
     assert r.status_code == 200
-    assert r.headers["cache-control"] == "private, no-store"
+    assert r.headers["cache-control"] == "private, no-store, no-transform"  # v1.6.3: no Cloudflare HTML rewrite
     from app import __version__
     assert client.get("/healthz").json()["version"] == __version__
     login_client(client)

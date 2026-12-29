@@ -30,6 +30,7 @@ from .ingest import (
     sanitize_ingest_error,
 )
 from .upload_collections import (
+    owned_media_exists,
     MAX_COLLECTION_ID_LEN,
     file_uploaded_media,
     find_owned_collection,
@@ -342,16 +343,11 @@ async def upload_media(
 
     if _declared_length_exceeds(request, limit):
         return _too_large_response()
-    # Up-front per-user storage quota check using declared Content-Length when available.
-    raw_len = request.headers.get("content-length")
-    declared_bytes = 0
-    if raw_len:
-        try:
-            declared_bytes = max(0, int(raw_len.strip()))
-        except ValueError:
-            declared_bytes = 0
-    with db_conn(settings.db_path) as con:
-        enforce_user_quota(con, user.id, declared_bytes)
+    # v1.6.3 L1: no up-front quota rejection here. A user whose quota is full may be
+    # re-uploading a file that sits in Trash, which restores it and adds no bytes.
+    # The quota is enforced below, after the hash shows the file is new.
+    # Trade-off: a full user now uploads the body (bounded by max_upload_bytes)
+    # before receiving 413.
 
     # v0.2.6 collection-as-folder: validate the target before reading the body so
     # a bad target never leaves a stored upload behind. Unknown and other users'
@@ -407,37 +403,49 @@ async def upload_media(
                 if sem is not None:
                     sem.invalidate_owner(user.id)
             # A duplicate dropped onto a collection still joins that collection.
-            target, added, in_trash = await anyio.to_thread.run_sync(
-                lambda: file_uploaded_media(
-                    settings.db_path,
-                    user.id,
-                    existing_id,
-                    target_collection_id=target_collection_id,
-                    folder_name=folder_name,
+            # v1.6.3 I1: if the matched item is permanently deleted meanwhile, filing or
+            # loading it fails or returns None; store the upload as a new item instead
+            # of answering 500.
+            item = None
+            target, added, in_trash = None, [], False
+            try:
+                target, added, in_trash = await anyio.to_thread.run_sync(
+                    lambda: file_uploaded_media(
+                        settings.db_path,
+                        user.id,
+                        existing_id,
+                        target_collection_id=target_collection_id,
+                        folder_name=folder_name,
+                    )
                 )
-            )
-            item = await anyio.to_thread.run_sync(
-                _load_serialized_item, settings.db_path, user.id, existing_id
-            )
-            detail = "이미 보관함에 있는 동일한 원본 영상입니다."
-            if target is not None and target.name:
-                detail = f"이미 보관함에 있어 «{target.name}» 컬렉션에 추가했습니다."
-            if restored:
-                detail = "휴지통에 같은 파일이 있어 복원했습니다."
-            return JSONResponse(
-                status_code=200,
-                content={
-                    "duplicate": True,
-                    "in_trash": in_trash,
-                    "restored": restored,
-                    "media_id": existing_id,
-                    "detail": detail,
-                    "item": item,
-                    "target_collection": target.as_dict() if target else None,
-                    "added_to_collections": [c.as_dict() for c in added],
-                },
-                headers=NO_STORE_HEADERS,
-            )
+                item = await anyio.to_thread.run_sync(
+                    _load_serialized_item, settings.db_path, user.id, existing_id
+                )
+            except Exception:
+                if owned_media_exists(settings.db_path, user.id, existing_id):
+                    raise
+            if item is None:
+                existing_id = None
+            if existing_id is not None:
+                detail = "이미 보관함에 있는 동일한 원본 영상입니다."
+                if target is not None and target.name:
+                    detail = f"이미 보관함에 있어 «{target.name}» 컬렉션에 추가했습니다."
+                if restored:
+                    detail = "휴지통에 같은 파일이 있어 복원했습니다."
+                return JSONResponse(
+                    status_code=200,
+                    content={
+                        "duplicate": True,
+                        "in_trash": in_trash,
+                        "restored": restored,
+                        "media_id": existing_id,
+                        "detail": detail,
+                        "item": item,
+                        "target_collection": target.as_dict() if target else None,
+                        "added_to_collections": [c.as_dict() for c in added],
+                    },
+                    headers=NO_STORE_HEADERS,
+                )
 
         # Enforce exact user storage quota before encrypting a new (non-duplicate) file.
         with db_conn(settings.db_path) as con:

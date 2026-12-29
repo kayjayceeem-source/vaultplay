@@ -395,14 +395,31 @@ def test_multiuser_quotas_and_admin_security(kp_env):
         dad_csrf, dad_me = _login(dad_client, "dad", "DadPass1234!")
         dad_h = {"X-CSRF-Token": dad_csrf}
         assert dad_me["user"]["effective_quota_bytes"] == 100
-        # Upload rejected with 413
-        with open(mp3_file, "rb") as fh:
+        # Upload rejected with 413. v1.6.3 L1: the quota is checked after hashing, so a
+        # NEW file is needed here; re-sending the already stored MP3 is a duplicate and
+        # adds no bytes (and would restore it if it were in Trash).
+        import subprocess
+        other_mp3 = Path(mp3_file).with_name("another_new.mp3")
+        subprocess.run(
+            ["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=880:duration=3",
+             "-c:a", "libmp3lame", "-b:a", "128k", str(other_mp3)],
+            check=True,
+        )
+        with open(other_mp3, "rb") as fh:
             up_blocked = dad_client.post(
                 "/api/media/upload",
                 files={"file": ("another.mp3", fh, "audio/mpeg")},
                 headers=dad_h,
             )
         assert up_blocked.status_code == 413
+        # A duplicate of an item already in the library is reported, not rejected.
+        with open(mp3_file, "rb") as fh:
+            up_dup = dad_client.post(
+                "/api/media/upload",
+                files={"file": ("another.mp3", fh, "audio/mpeg")},
+                headers=dad_h,
+            )
+        assert up_dup.status_code == 200 and up_dup.json().get("duplicate") is True
         # Download enqueue also rejected with 413
         dl_blocked = dad_client.post(
             "/api/downloads",

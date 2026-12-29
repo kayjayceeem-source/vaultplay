@@ -69,12 +69,16 @@ def estimate_batch_compression(
     items = [estimate_compression_row(dict(r), codec=payload.codec) for r in rows]
     cur_b = sum(i["current_bytes"] for i in items)
     est_b = sum(i["estimated_bytes"] for i in items)
+    est_low = sum(i.get("estimated_bytes_low", i["estimated_bytes"]) for i in items)
+    est_high = sum(i.get("estimated_bytes_high", i["estimated_bytes"]) for i in items)
     sav_b = max(0, cur_b - est_b)
     sav_pct = round((sav_b / cur_b) * 100.0, 1) if cur_b > 0 else 0.0
     return {
         "items": items,
         "total_current_bytes": cur_b,
         "total_estimated_bytes": est_b,
+        "total_estimated_bytes_low": est_low,
+        "total_estimated_bytes_high": est_high,
         "total_savings_bytes": sav_b,
         "total_savings_pct": sav_pct,
     }

@@ -20,6 +20,16 @@
     return n + " B";
   }
 
+  // v1.6.3: show the estimate as "about low–high" because the formula runs low.
+  function fmtEstimateRange(data) {
+    var low = data.total_estimated_bytes_low;
+    var high = data.total_estimated_bytes_high;
+    if (typeof low !== "number" || typeof high !== "number" || high <= low) {
+      return fmtBytes(data.total_estimated_bytes);
+    }
+    return fmtBytes(low) + "–" + fmtBytes(high);
+  }
+
   function showToast(msg, kind) {
     if (window.VaultPlayUI && typeof window.VaultPlayUI.toast === "function") {
       window.VaultPlayUI.toast(msg, kind || "info");
@@ -50,7 +60,7 @@
       } else {
         summaryEl.textContent =
           "대상 " + items.length + "개 · 현재 " + fmtBytes(data.total_current_bytes) +
-          " → 예상 " + fmtBytes(data.total_estimated_bytes) +
+          " → 예상 약 " + fmtEstimateRange(data) +
           " (약 " + (data.total_savings_pct || 0) + "% / " + fmtBytes(data.total_savings_bytes) + " 절약)";
         if (runBtn) runBtn.disabled = false;
       }

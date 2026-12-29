@@ -1,0 +1,166 @@
+"""v1.6.3: v1.6.2 review backlog L1, L2, I1 and the compression estimate range."""
+from __future__ import annotations
+
+import threading
+from pathlib import Path
+
+import app.routes_export as routes_export
+import app.routes_media as routes_media
+from app.db import db_conn, db_write_conn
+from test_v161_d_features import _make_app, _upload
+from test_v161_review_fixes import CONFIRM, _login, _row
+from test_v161_d_behavior_extra import _make_normal_video
+
+
+def _set_quota(app, user_id: int, quota_bytes: int) -> None:
+    with db_write_conn(app.state.settings.db_path) as con:
+        con.execute(
+            "INSERT INTO user_quotas (user_id, quota_bytes, updated_at) VALUES (?, ?, datetime('now')) "
+            "ON CONFLICT(user_id) DO UPDATE SET quota_bytes = excluded.quota_bytes",
+            (user_id, quota_bytes),
+        )
+
+
+def _uid(app) -> int:
+    with db_conn(app.state.settings.db_path) as con:
+        return int(con.execute("SELECT id FROM users WHERE username = 'tester'").fetchone()[0])
+
+
+def test_l1_full_quota_reupload_of_trashed_file_restores_it(tmp_path: Path):
+    app = _make_app(tmp_path)
+    src = tmp_path / "quota_again.mp4"
+    _make_normal_video(src, dur=2.0)
+    client = _login(app)
+    try:
+        mid = _upload(client, src)["id"]
+        assert client.delete(f"/api/media/{mid}").status_code == 200
+        _set_quota(app, _uid(app), 1)  # quota is full
+        with src.open("rb") as fh:
+            r = client.post("/api/media/upload", files={"file": ("quota_again.mp4", fh, "video/mp4")})
+        assert r.status_code == 200, (r.status_code, r.text)
+        assert r.json().get("restored") is True, r.json()
+        assert _row(app, mid)["deleted_at"] is None
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_l1_full_quota_still_rejects_a_new_file(tmp_path: Path):
+    app = _make_app(tmp_path)
+    src = tmp_path / "quota_new.mp4"
+    _make_normal_video(src, dur=2.0)
+    client = _login(app)
+    try:
+        _set_quota(app, _uid(app), 1)
+        with src.open("rb") as fh:
+            r = client.post("/api/media/upload", files={"file": ("quota_new.mp4", fh, "video/mp4")})
+        assert r.status_code == 413, (r.status_code, r.text)
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_i1_duplicate_deleted_during_restore_falls_back_to_new_item(tmp_path: Path, monkeypatch):
+    app = _make_app(tmp_path)
+    src = tmp_path / "race.mp4"
+    _make_normal_video(src, dur=2.0)
+    client = _login(app)
+    try:
+        mid = _upload(client, src)["id"]
+        real_restore = routes_export._restore_if_trashed
+
+        def restore_then_vanish(db_path, owner_id, media_id):
+            result = real_restore(db_path, owner_id, media_id)
+            # Simulate a permanent delete landing between lookup and load.
+            with db_write_conn(db_path) as con:
+                con.execute("DELETE FROM media_items WHERE id = ?", (media_id,))
+            return result
+
+        monkeypatch.setattr(routes_export, "_restore_if_trashed", restore_then_vanish)
+        with src.open("rb") as fh:
+            r = client.post("/api/media/upload", files={"file": ("race.mp4", fh, "video/mp4")})
+        assert r.status_code == 201, (r.status_code, r.text)
+        new_id = r.json()["item"]["id"]
+        assert new_id != mid
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_l2_empty_trash_does_not_purge_item_restored_meanwhile(tmp_path: Path, monkeypatch):
+    """A restore that lands while empty_trash runs must keep the item and its derived rows."""
+    app = _make_app(tmp_path)
+    src = tmp_path / "empty_race.mp4"
+    _make_normal_video(src, dur=2.0)
+    client = _login(app)
+    try:
+        mid = _upload(client, src)["id"]
+        assert client.delete(f"/api/media/{mid}").status_code == 200
+        db_path = app.state.settings.db_path
+        uid = _uid(app)
+        with db_write_conn(db_path) as con:
+            con.execute(
+                "INSERT OR REPLACE INTO media_ocr (media_id, owner_id, text, updated_at) "
+                "VALUES (?, ?, 'race', datetime('now'))",
+                (mid, uid),
+            )
+
+        def restore() -> None:
+            with db_write_conn(db_path) as con:
+                con.execute("UPDATE media_items SET deleted_at = NULL WHERE id = ?", (mid,))
+
+        # Old order purged derived data before deleting rows: a restore landing just
+        # before the purge kept the row but lost its OCR. Hook the purge call.
+        ai = getattr(app.state, "ai_engine", None)
+        assert ai is not None
+        real_purge = ai.purge_media
+
+        def purge_with_restore(owner_id, media_id):
+            restore()
+            return real_purge(owner_id, media_id)
+
+        monkeypatch.setattr(ai, "purge_media", purge_with_restore)
+
+        # New order deletes inside one write transaction first. A restore that starts
+        # just before that transaction must either win (item kept intact) or lose
+        # (item deleted); it must never leave a live item without its OCR.
+        real_write = routes_media.db_write_conn
+        fired = []
+
+        def write_with_restore(path):
+            if not fired:
+                fired.append(True)
+                t = threading.Thread(target=restore, daemon=True)
+                t.start()
+                t.join(0.3)  # waits if the write lock is already held
+            return real_write(path)
+
+        monkeypatch.setattr(routes_media, "db_write_conn", write_with_restore)
+        r = client.post("/api/trash/empty", headers=CONFIRM)
+        assert r.status_code == 200, r.text
+        with db_conn(db_path) as con:
+            row = con.execute("SELECT deleted_at FROM media_items WHERE id = ?", (mid,)).fetchone()
+            ocr = con.execute("SELECT 1 FROM media_ocr WHERE media_id = ?", (mid,)).fetchone()
+        if row is not None:
+            assert ocr is not None, "item survived empty_trash but its OCR rows were purged"
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_estimate_reports_about_range_that_contains_actual_size(tmp_path: Path):
+    from test_v161_d_features import _make_high_bitrate_video
+
+    app = _make_app(tmp_path)
+    src = tmp_path / "est.mp4"
+    _make_high_bitrate_video(src, dur=3.0)
+    client = _login(app)
+    try:
+        mid = _upload(client, src)["id"]
+        est = client.post("/api/media/compress/estimate", json={"media_ids": [mid], "codec": "h264"}).json()
+        low = est["total_estimated_bytes_low"]
+        high = est["total_estimated_bytes_high"]
+        assert low == est["total_estimated_bytes"]
+        assert high > low
+        res = client.post(f"/api/media/{mid}/compress", json={"save_mode": "copy"}).json()
+        actual = res.get("after_bytes")
+        if actual and not res.get("skipped"):
+            assert low <= actual <= high, (low, actual, high)
+    finally:
+        client.__exit__(None, None, None)

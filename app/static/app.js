@@ -3645,6 +3645,74 @@
   })();
 
   // ===== AUTH & BOOT =====
+  // v1.6.3 privacy: remove every rendered card and media element that belongs to
+  // the signed-in account. Logout only hid the app shell before, so the previous
+  // account's decoded thumbnails stayed in the DOM and were painted for the next
+  // account until its own list response arrived.
+  var ACCOUNT_MEDIA_CONTAINERS = [
+    "mediaGrid", "collectionMediaGrid", "collectionsGrid", "trashGrid",
+    "librarySimilarGrid", "framesGalleryGrid", "peopleNamedGrid",
+    "peopleUnnamedGrid", "personDetailGrid", "dlDoneList", "dlActiveList",
+    "qlSimilarStrip", "qlFramesList", "sidebarCollectionsList",
+  ];
+
+  function clearRenderedMediaFromDom() {
+    ACCOUNT_MEDIA_CONTAINERS.forEach(function (id) {
+      var el = document.getElementById(id);
+      if (el) el.textContent = "";
+    });
+    document.querySelectorAll("img, video, audio, source").forEach(function (el) {
+      var src = el.getAttribute("src") || "";
+      if (src.indexOf("/api/") === -1 && src.indexOf("blob:") !== 0) return;
+      el.removeAttribute("src");
+      if (typeof el.load === "function" && el.tagName !== "IMG") {
+        try { el.load(); } catch (_e) {}
+      }
+      if (el.tagName !== "SOURCE" && el.parentNode && el.closest(".ql-overlay, #shortsView, .studio-view")) {
+        el.remove();
+      }
+    });
+  }
+
+  // v1.6.3 privacy: other tabs of the same browser share the session cookie.
+  // When one tab logs out or another account logs in, every other tab must drop
+  // the previous account's screen instead of keeping it until reload.
+  var sessionChannel = null;
+  try {
+    if (typeof BroadcastChannel === "function") sessionChannel = new BroadcastChannel("kp-session");
+  } catch (_e) { sessionChannel = null; }
+
+  function announceSessionChange(kind, userId) {
+    var msg = { kind: kind, userId: userId === undefined || userId === null ? null : String(userId) };
+    if (sessionChannel) {
+      try { sessionChannel.postMessage(msg); } catch (_e) {}
+    }
+    try { localStorage.setItem("vp_session_signal", JSON.stringify({ kind: kind, at: Date.now(), nonce: Math.random() })); } catch (_e) {}
+  }
+
+  function onOtherTabSessionChange(msg) {
+    if (!msg || !msg.kind) return;
+    if (msg.kind === "logout") {
+      if (state.user) showLogin();
+      return;
+    }
+    if (msg.kind === "login") {
+      var myId = state.user && state.user.id !== undefined ? String(state.user.id) : null;
+      if (myId !== null && myId === msg.userId) return;
+      // Reload so this tab boots from the current cookie: either the new account
+      // or the login screen. Nothing from the previous account stays on screen.
+      window.location.reload();
+    }
+  }
+
+  if (sessionChannel) {
+    sessionChannel.onmessage = function (ev) { onOtherTabSessionChange(ev.data); };
+  }
+  window.addEventListener("storage", function (ev) {
+    if (ev.key !== "vp_session_signal" || !ev.newValue || sessionChannel) return;
+    try { onOtherTabSessionChange(JSON.parse(ev.newValue)); } catch (_e) {}
+  });
+
   // Wipe every trace of the signed-in user's edit sessions from this browser tab.
   function clearUserScopedState() {
     userSessionGen++;
@@ -3676,6 +3744,9 @@
     if (adminNavBtn) adminNavBtn.hidden = true;
     savePendingStudioAppend([]);
     markMediaCacheDirty();
+    clearRenderedMediaFromDom(); // v1.6.3 privacy: no previous account thumbnails survive logout
+    lastRenderedCacheKey = "";
+    lastRenderedSignature = "";
     appShell.classList.remove("studio-mode");
     if (sidebarQuotaBox) sidebarQuotaBox.hidden = true;
     state.user = null;
@@ -3699,6 +3770,7 @@
   }
 
   function showLogin() {
+    var wasSignedIn = !!state.user;
     if (window.VP_GALLERY_ZOOM && typeof window.VP_GALLERY_ZOOM.setUserScope === "function") {
       window.VP_GALLERY_ZOOM.setUserScope("");
     }
@@ -3710,6 +3782,7 @@
     appShell.hidden = true;
     loginView.hidden = false;
     if (window.UIKit && window.UIKit.nav) window.UIKit.nav.reset("login");
+    if (wasSignedIn) announceSessionChange("logout", null);
   }
 
   function enterApp(user) {
@@ -3733,8 +3806,10 @@
         return false;
       });
     }
+    clearRenderedMediaFromDom();
     state.user = user || null;
     var uid = user && user.id !== undefined ? user.id : null;
+    announceSessionChange("login", uid);
     hydrateStudioDraftFromServer();
     jobsMgr.bindUser(uid);
     quickLook.bindUser(uid);
