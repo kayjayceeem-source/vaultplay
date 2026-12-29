@@ -1,4 +1,4 @@
-/* VaultPlay v0.2.4 Sidebar Taskbar (Stage Manager Mini-Window Tiles + Single-Slot Upload Tile & Floating Queue Popup). */
+/* KeepPlay top-bar activity center: downloads, uploads, and editing jobs in one popover. */
 (function () {
   "use strict";
 
@@ -17,44 +17,6 @@
 
     var downloadJobs = []; // recent + active download jobs
     var downloadCounts = { active: 0, paused: 0, allPaused: false, completed: 0, failed: 0 };
-
-    function computeDownloadSummary() {
-      if (!downloadJobs.length && !downloadCounts.active) return null;
-      var active = downloadCounts.active || 0;
-      var done = 0;
-      var failed = 0;
-      var sumPct = 0;
-      var actCnt = 0;
-      downloadJobs.forEach(function (j) {
-        if (j.status === "queued" || j.status === "paused" || j.status === "downloading" || j.status === "ingesting") {
-          actCnt += 1;
-          sumPct += clamp(Number(j.progress_pct) || 0, 0, 100);
-        } else if (j.status === "done") {
-          done += 1;
-        } else if (j.status === "failed" || j.status === "canceled") {
-          failed += 1;
-        }
-      });
-      var effActive = Math.max(active, actCnt);
-      var runningCnt = 0;
-      var pausedCnt = 0;
-      downloadJobs.forEach(function (j) {
-        if (j.status === "downloading" || j.status === "ingesting" || j.status === "queued" || j.status === "sleeping") runningCnt += 1;
-        else if (j.status === "paused") pausedCnt += 1;
-      });
-      var allPausedOnly = (runningCnt === 0 && (pausedCnt > 0 || !!downloadCounts.allPaused) && effActive > 0);
-      var pct = actCnt > 0 ? (sumPct / actCnt) : (effActive > 0 ? (allPausedOnly ? 0 : 10) : 100);
-      return {
-        total: Math.max(downloadJobs.length, effActive),
-        active: effActive,
-        running: runningCnt,
-        paused: pausedCnt,
-        allPausedOnly: allPausedOnly,
-        done: Math.max(done, downloadCounts.completed || 0),
-        failed: Math.max(failed, downloadCounts.failed || 0),
-        pct: pct,
-      };
-    }
 
     function computeUploadSummary() {
       if (!uploadItems.length) return null;

@@ -950,7 +950,7 @@
     function refreshAll() { return refresh(); }
 
     function knownDownloadJobs() {
-      var jobs = activeJobs.concat(historyJobs);
+      var jobs = activeJobs.concat(historyJobs, activityJobs || []);
       Object.keys(expandedBatches).forEach(function (bid) {
         var st = expandedBatches[bid];
         if (st && st.data && Array.isArray(st.data.items)) jobs = jobs.concat(st.data.items);
@@ -2294,7 +2294,7 @@
         retryGroup.forEach(function (rec) { addCombined(Object.assign({}, rec.current, { id: rec.anchor })); });
         activityJobs.forEach(addCombined);
       }
-      activeJobs.concat(historyJobs.slice(0, 8)).forEach(addCombined);
+      activeJobs.concat(historyJobs).forEach(addCombined);
       onTaskbarSync(combined, {
         active: counts.active,
         paused: counts.paused,
