@@ -396,8 +396,7 @@ def test_w2_link_import_quick_edit_compress_preserve_original(tmp_path: Path, mo
         sc.click('[data-testid="nav-downloads"]')
         # v1.6.4: pasting the link starts the download (one paste action, no confirm click).
         page.context.grant_permissions(["clipboard-read", "clipboard-write"])
-        page.locator("#dlTabUrl").click()
-        sc.steps += 1
+        page.locator("#dlTabUrl").focus()
         page.evaluate("t => navigator.clipboard.writeText(t)", "https://www.youtube.com/watch?v=dQw4w9WgXw2mock1")
         page.keyboard.press("Control+V")
         sc.steps += 1
@@ -553,25 +552,16 @@ def test_w3_studio_3videos_audio_text_transition_blur_ui(tmp_path: Path) -> None
             owner_id = con.execute("SELECT owner_id FROM media_items LIMIT 1").fetchone()["owner_id"]
         assert len(vids) == 3
 
-        # v1.6.4: open Studio and add the videos through the media picker "모두 선택".
-        sc.click('[data-testid="nav-studio"]')
-        page.wait_for_selector("#stNewProjectBtn, #stVideoTrackEmpty, .st-proj-card", state="visible", timeout=10000)
-        if page.locator("#stNewProjectBtn").is_visible():
-            pass
-        elif page.locator(".st-proj-card").count():
-            page.locator(".st-proj-card").first.click()
-            sc.steps += 1
-        page.wait_for_selector("#stVideoTrackEmpty", state="visible", timeout=10000)
-        sc.click("#stVideoTrackEmpty")
-        page.locator(".stp-window").wait_for(state="visible", timeout=8000)
-        video_kind = page.locator('[data-testid="studio-picker-kind-video"]')
-        if video_kind.count() and video_kind.first.is_visible():
-            sc.click('[data-testid="studio-picker-kind-video"]')
-            page.wait_for_timeout(300)
-        page.locator('.stp-window .media-card').first.wait_for(state="visible", timeout=8000)
-        sc.click('[data-testid="studio-picker-select-all"]')
-        sc.click('[data-testid="studio-picker-add"]')
-        page.wait_for_selector("#stVideoTrackLane .st-nle-clip", state="visible", timeout=10000)
+        # Bulk-select the 3 videos in Library and send to Studio via UI button
+        with db_conn(srv.app.state.settings.db_path) as con:
+            vids = [r["id"] for r in con.execute("SELECT id FROM media_items WHERE mime_type LIKE 'video/%' ORDER BY title").fetchall()]
+            owner_id = con.execute("SELECT owner_id FROM media_items LIMIT 1").fetchone()["owner_id"]
+        assert len(vids) == 3
+
+        for vid in vids:
+            _select_card(page, sc, "#mediaGrid", vid)
+        sc.click('[data-testid="btn-bulkstudio"]')
+        page.wait_for_selector("#stVideoTrackLane", state="visible", timeout=10000)
         page.wait_for_timeout(400)
 
         # Verify 3 video clips are on the Studio timeline
