@@ -49,6 +49,7 @@
     var controls = null;
     var isOpen = false;
     var userPaused = false;
+    var inlineEditing = null;
 
     function currentItem() { return histIdx >= 0 ? history[histIdx] : null; }
 
@@ -423,8 +424,14 @@
     }
 
     function close() {
-      pause();
       isOpen = false;
+      if (inlineEditing) {
+        inlineEditing = null;
+        viewEl.classList.remove("shorts-editing");
+        stageEl.inert = false;
+        if (typeof opts.onCloseEdit === "function") opts.onCloseEdit();
+      }
+      pause();
       if (controls) controls.clear();
       clearTimeout(endHintTimer);
       if (endHintEl) endHintEl.hidden = true;
@@ -512,6 +519,7 @@
       if (ev.ctrlKey || ev.metaKey || ev.altKey || ev.isComposing) return;
       var target = ev.target;
       var tag = target && target.tagName ? target.tagName.toLowerCase() : "";
+      if (inlineEditing) return;
       if (controls && (controls.externalOverlayOpen() || controls.dialogOpen())) return;
       if (target && target.isContentEditable) return;
       var key = shortcutKey(ev);
@@ -523,12 +531,58 @@
       if (controls && transitionPhase !== "out") controls.wake();
     });
 
+    function finishInlineEdit(session) {
+      if (inlineEditing !== session) return;
+      inlineEditing = null;
+      viewEl.classList.remove("shorts-editing");
+      stageEl.inert = false;
+      if (!isOpen) return;
+      var v = session.video;
+      if (currentItem() && currentItem().id === session.item.id && v === activeVideo()) {
+        if (Math.abs(v.currentTime - session.time) > 0.01) v.currentTime = session.time;
+        userPaused = !session.wasPlaying;
+        if (session.wasPlaying) v.play().catch(function () {});
+        else v.pause();
+      }
+      if (controls) {
+        controls.syncPause();
+        controls.wake();
+      }
+      var editButton = document.getElementById("shortsEditBtn");
+      if (editButton && !viewEl.hidden) editButton.focus({ preventScroll: true });
+    }
+
     function callItem(name) {
       var cur = currentItem();
       if (!cur || typeof opts[name] !== "function") return;
       if (name === "onEdit") {
+        if (inlineEditing) return;
+        var v = activeVideo();
+        var session = {
+          item: cur,
+          video: v,
+          time: v ? v.currentTime : 0,
+          wasPlaying: !!(v && !v.paused && !userPaused)
+        };
         userPaused = true;
         pause();
+        inlineEditing = session;
+        viewEl.classList.add("shorts-editing");
+        if (controls) controls.stopTimer();
+        var opened = opts.onEdit(cur, {
+          host: viewEl,
+          currentTime: session.time,
+          onClose: function () { finishInlineEdit(session); }
+        });
+        if (opened !== false) {
+          // The editor is a sibling of the stage, so only the underlying Shorts controls are inert.
+          stageEl.inert = true;
+        } else {
+          finishInlineEdit(session);
+          return;
+        }
+        if (controls) controls.syncPause();
+        return;
       }
       opts[name](cur);
       if (controls) controls.syncPause();

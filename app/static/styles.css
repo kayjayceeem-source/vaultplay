@@ -6381,6 +6381,24 @@ body.studio-picker-active .media-card {
 #shortsView .shorts-modal [data-uk-tip]::after { display: none; }
 #shortsView .uk-btn:disabled { opacity: 0.45; cursor: default; }
 
+/* Reuse the existing Quick Edit overlay inside the Shorts view. */
+#shortsView #quickLookOverlay.ql-shorts-inline {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  padding: 0;
+  border-radius: inherit;
+  background: var(--uk-player-canvas);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  user-select: initial;
+}
+#shortsView #quickLookOverlay.ql-shorts-inline > .ql-sheet {
+  width: 100%;
+  height: 100%;
+  border-radius: 12px;
+}
+
 @container shorts (max-width: 850px) {
   .shorts-frame { --shorts-frame-width: min(calc((100cqh - 116px) * var(--shorts-ratio, 0.5625)), calc(100cqw - 190px)); }
   .shorts-player-wrap { grid-template-columns: minmax(0, auto) auto; justify-content: center; column-gap: 8px; }

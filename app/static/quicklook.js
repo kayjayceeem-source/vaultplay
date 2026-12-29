@@ -147,6 +147,38 @@
 
   function createQuickLook(hooks) {
     var overlay = document.getElementById("quickLookOverlay");
+    var inlineEdit = null;
+    var inlineHome = overlay ? overlay.parentNode : null;
+    var inlineNext = overlay ? overlay.nextSibling : null;
+
+    function mountInlineEdit(options) {
+      inlineEdit = {
+        onClose: options.onClose,
+        host: options.host
+      };
+      options.host.appendChild(overlay);
+      overlay.classList.add("ql-shorts-inline");
+      var back = document.getElementById("edBackToPlayerBtn");
+      var label = back && back.querySelector("span");
+      if (label) label.textContent = "쇼츠로";
+      return inlineEdit;
+    }
+
+    function unmountInlineEdit() {
+      if (!inlineEdit) return;
+      var session = inlineEdit;
+      inlineEdit = null;
+      qlOpenGen += 1;
+      if (inlineHome) {
+        if (inlineNext && inlineNext.parentNode === inlineHome) inlineHome.insertBefore(overlay, inlineNext);
+        else inlineHome.appendChild(overlay);
+      }
+      overlay.classList.remove("ql-shorts-inline");
+      var back = document.getElementById("edBackToPlayerBtn");
+      var label = back && back.querySelector("span");
+      if (label) label.textContent = "플레이어로";
+      if (typeof session.onClose === "function") session.onClose();
+    }
     var sheet = document.getElementById("quickLookSheet");
 
     // Photo elements
@@ -1304,6 +1336,7 @@
     }
 
     function openPhoto(items, startIndex) {
+      if (inlineEdit) closeCompletely();
       currentPhotoMedia = null;
       photoCropActive = false;
       if (mode === "floating") closeCompletely();
@@ -1616,6 +1649,7 @@
     }
 
     function openVaultPhoto(media, opts) {
+      if (inlineEdit) closeCompletely();
       opts = opts || {};
       if (mode === "floating") closeCompletely();
       currentPhotoMedia = media;
@@ -1678,6 +1712,8 @@
 
     function openVideo(media, opts) {
       opts = opts || {};
+      if (inlineEdit) closeCompletely();
+      var editSession = opts.inlineHost ? mountInlineEdit(opts.inlineHost) : null;
       if (mode === "floating" && currentMedia && currentMedia.id !== media.id) {
         detachVideo();
       }
@@ -1702,7 +1738,7 @@
       if (vZoomReset) vZoomReset.hidden = isAudio;
       if (vZoomIn) vZoomIn.hidden = isAudio;
       syncFavButtons(media);
-      if (window.UIKit && window.UIKit.nav) window.UIKit.nav.pushState("quicklook-video");
+      if (!inlineEdit && window.UIKit && window.UIKit.nav) window.UIKit.nav.pushState("quicklook-video");
       if (window.UIKit && window.UIKit.layers) {
         window.UIKit.layers.push({
           id: "quicklook",
@@ -1811,9 +1847,19 @@
         exitFullscreenSafe().then(function () {
           return ensureEditor(isAudio ? "audio" : "video");
         }).then(function () {
+          if (editSession && inlineEdit !== editSession) return;
           setVideoUiMode(true);
           applyVideoEditTransform();
-        }).catch(function () { setVideoUiMode(true); });
+        }).catch(function () {
+          if (editSession && inlineEdit !== editSession) return;
+          setVideoUiMode(true);
+        });
+        if (editSession) {
+          videoEl.pause();
+          if (videoEl.getAttribute("src") && videoEl.readyState >= 1) {
+            videoEl.currentTime = opts.currentTime || 0;
+          }
+        }
         if (opts.currentTime) {
           videoEl.addEventListener("loadedmetadata", function onMeta() {
             videoEl.removeEventListener("loadedmetadata", onMeta);
@@ -1864,6 +1910,7 @@
       floatingEditing = false;
       overlay.classList.remove("editing-mode");
       overlay.classList.remove("audio-mode");
+      unmountInlineEdit();
       if (qlAudioCover) qlAudioCover.hidden = true;
       if (hooks && hooks.getEqualizer) {
         var eqStop = hooks.getEqualizer();
@@ -3060,6 +3107,10 @@
     }
 
     function exitVideoEditClean() {
+      if (inlineEdit) {
+        closeCompletely();
+        return;
+      }
       if (window.UIKit && window.UIKit.layers) window.UIKit.layers.pop("quicklook-editor");
       mode = "video";
       cropActive = false;
@@ -3678,6 +3729,7 @@
       getMinimizedCount: function () { return minimizedEdits.length; },
       bindUser: bindDockUser,
       clearSession: clearDockSession,
+      closeInlineEdit: function () { if (inlineEdit) closeCompletely(); },
       computeLockedCropBox: computeLockedCropBox,
     };
   }

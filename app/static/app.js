@@ -3010,8 +3010,17 @@
     onOpenFull: function (item) {
       if (item) openMediaItem(item);
     },
-    onEdit: function (item) {
-      if (item) openMediaItem(item, { enterEdit: true });
+    onEdit: function (item, inline) {
+      if (!item || !inline) return false;
+      quickLook.openVideo(item, {
+        enterEdit: true,
+        currentTime: inline.currentTime,
+        inlineHost: { host: inline.host, onClose: inline.onClose }
+      });
+      return true;
+    },
+    onCloseEdit: function () {
+      quickLook.closeInlineEdit();
     },
     onAddToCollection: function (item) {
       if (item) openCollectionPickerModal([item.id]);
