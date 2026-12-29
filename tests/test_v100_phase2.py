@@ -341,45 +341,53 @@ def test_smart_youtube_pacing_and_429_backoff(tmp_path: Path):
     assert "--sleep-interval" in cmd_batch and "--max-sleep-interval" in cmd_batch and "--sleep-requests" not in cmd_batch
 
     # Simulate HTTP 429 failure -> exponential cooldown 60s -> 180s
-    def _fail_429(**_kw):
+    calls: list[str] = []
+
+    def _fail_429(**kw):
+        calls.append(kw["url"])
         raise RuntimeError("ERROR: HTTP Error 429: Too Many Requests")
 
-    worker.set_runner(_fail_429)
-    j1 = worker.enqueue(owner_id=uid, url="https://www.youtube.com/watch?v=rate1", preset="mp3")
-    for _ in range(50):
-        jobs = worker.list_jobs(uid)
-        if jobs and jobs[0]["status"] == "sleeping":
-            break
-        time.sleep(0.05)
-    assert "429" in worker.list_jobs(uid)[0]["error_message"]
-    assert 55.0 <= worker.get_youtube_cooldown_remaining() <= 60.0
+    # list_jobs() orders by created_at, which has one-second precision.
+    # Wait on the specific job instead of trusting jobs[0].
+    def wait_sleeping(job):
+        deadline = time.monotonic() + 10.0
+        last = None
+        while time.monotonic() < deadline:
+            last = next((j for j in worker.list_jobs(uid) if j["id"] == job["id"]), None)
+            if last and last["status"] == "sleeping":
+                return last
+            time.sleep(0.05)
+        raise AssertionError(f"job {job['id']} did not enter sleeping state: {last}")
 
-    # Immediate second YT job during cooldown is blocked cleanly without calling runner
-    called = {"n": 0}
-    def _should_not_run(**_kw):
-        called["n"] += 1
-    worker.set_runner(_should_not_run)
-    worker.enqueue(owner_id=uid, url="https://www.youtube.com/watch?v=rate2", preset="mp3")
-    for _ in range(50):
-        jobs = worker.list_jobs(uid)
-        if len(jobs) == 2 and jobs[0]["status"] == "sleeping":
-            break
-        time.sleep(0.05)
-    assert called["n"] == 0
-    assert "잠시 휴식" in worker.list_jobs(uid)[0]["error_message"]
+    try:
+        worker.set_runner(_fail_429)
+        j1 = worker.enqueue(owner_id=uid, url="https://www.youtube.com/watch?v=rate1", preset="mp3")
+        assert "429" in wait_sleeping(j1)["error_message"]
+        assert 55.0 <= worker.get_youtube_cooldown_remaining() <= 60.0
 
-    # Advance mock clock past 60s -> next 429 bumps cooldown to 180s
-    clock["t"] += 61.0
-    assert worker.get_youtube_cooldown_remaining() == 0.0
-    worker.set_runner(_fail_429)
-    j3 = worker.enqueue(owner_id=uid, url="https://www.youtube.com/watch?v=rate3", preset="mp3")
-    for _ in range(50):
-        by_id = {j["id"]: j for j in worker.list_jobs(uid)}
-        if j3["id"] in by_id and by_id[j3["id"]]["status"] == "sleeping":
-            break
-        time.sleep(0.05)
-    assert 175.0 <= worker.get_youtube_cooldown_remaining() <= 180.0
-    worker.stop()
+        # Immediate second YT job during cooldown is blocked cleanly without calling runner
+        called = {"n": 0}
+        def _should_not_run(**_kw):
+            called["n"] += 1
+        worker.set_runner(_should_not_run)
+        j2 = worker.enqueue(owner_id=uid, url="https://www.youtube.com/watch?v=rate2", preset="mp3")
+        blocked = wait_sleeping(j2)
+        assert called["n"] == 0
+        assert "잠시 휴식" in blocked["error_message"]
+
+        # Advance mock clock past 60s -> next 429 bumps cooldown to 180s
+        clock["t"] += 61.0
+        assert worker.get_youtube_cooldown_remaining() == 0.0
+        worker.set_runner(_fail_429)
+        j3 = worker.enqueue(owner_id=uid, url="https://www.youtube.com/watch?v=rate3", preset="mp3")
+        wait_sleeping(j3)
+        assert calls == [
+            "https://www.youtube.com/watch?v=rate1",
+            "https://www.youtube.com/watch?v=rate3",
+        ]
+        assert 175.0 <= worker.get_youtube_cooldown_remaining() <= 180.0
+    finally:
+        worker.stop()
 
 
 # ---------------------------------------------------------------------------
