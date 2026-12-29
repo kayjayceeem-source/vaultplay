@@ -3021,8 +3021,9 @@ body.sidebar-resizing .sidebar {
   background: var(--theme) !important;
 }
 
-/* Floating Mini-Player Unified Bottom Controls + Compact Icon-Only Edit Dock */
-   "미니 편집" / "유사 영상" buttons into the default QuickView player bar.
+/* Floating Mini-Player Unified Bottom Controls + Compact Icon-Only Edit Dock.
+   Prevent mini-player-only "미니 편집" / "유사 영상" buttons from leaking
+   into the default QuickView player bar.
    Scope by the QuickView overlay so these rules win on specificity, not order. */
 .ql-overlay .float-only { display: none; }
 .ql-overlay.floating-mode .float-only { display: inline-flex; }
@@ -3903,6 +3904,11 @@ html[data-theme="dark"] .dl-fmt-badge.is-audio { color: #fbbf24; }
   color: var(--fg-muted);
 }
 .dl-job-row.status-failed .dl-job-sub { color: #dc2626; }
+/* F132: failure styling targets the classes rendered by downloads.js. */
+.dl-job-row.is-failed .dl-job-meta,
+.dl-job-row.is-failed .dl-job-err,
+.dl-thumb-card.is-failed .dl-thumb-sub { color: var(--danger); }
+.dl-job-row.is-failed { box-shadow: inset 3px 0 0 var(--danger); }
 .dl-job-actions {
   display: flex;
   align-items: center;
@@ -4066,6 +4072,12 @@ html[data-theme="dark"] .dl-fmt-badge.is-audio { color: #fbbf24; }
 .ql-overlay.audio-mode #qlCaptureBtn,
 .ql-overlay.audio-mode #qlQualityBtn,
 .ql-overlay.audio-mode #qlShortsNav {
+  display: none !important;
+}
+
+/* F133: the floating-mode "similar videos" button is video-only; .uk-icon-btn's
+   hide it explicitly whenever the current item is audio. */
+.ql-overlay.audio-mode #qlFloatSimilarBtn {
   display: none !important;
 }
 
@@ -5315,11 +5327,12 @@ html[data-theme="dark"] .dl-fmt-badge.is-audio { color: #fbbf24; }
   color: rgba(255, 255, 255, 0.9);
 }
 
-/* v1.3.0: Full QuickView fills ~80% of the desktop viewport; photos scale up to fit the stage. */
+/* v1.3.0: Full QuickView on desktop; photos scale up to fit the stage.
+   F059: the viewer uses 88% of the viewport (audit target 85-90%). */
 @media (min-width: 861px) {
   .ql-overlay:not(.floating-mode):not(.editing-mode):not(:has(#qlPhotoEditDock:not([hidden]))) .ql-sheet {
-    width: 80vw;
-    height: 80vh;
+    width: 88vw;
+    height: 88vh;
     border-radius: 20px;
     box-shadow:
       0 30px 90px rgba(0, 0, 0, 0.55),
@@ -6461,7 +6474,7 @@ html[data-theme="light"] .ql-overlay .ed-compare-pill {
 }
 .ql-overlay.editing-mode:not(.floating-mode) .ql-viewport,
 .ql-overlay:not(.floating-mode):has(#qlPhotoEditDock:not([hidden])) .ql-viewport {
-  bottom: 210px;
+  bottom: 226px;
   top: 56px;
 }
 

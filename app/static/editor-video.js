@@ -343,6 +343,9 @@
       }
       syncAudioPanelRange();
       if (ctx.isCropActive() && !isAudio) renderCropBox();
+      // F041: reset (and undo/redo) replace the edit state, so the kept-segment chips
+      // must be redrawn from the current state.
+      renderSegmentsUi();
     }
 
     // Bind crop drag
@@ -693,18 +696,7 @@
           window.VP_API.getMediaKeyframes(media.id).then(function (res) {
             cachedKeyframesMediaId = media.id;
             cachedKeyframes = Array.isArray(res && res.keyframes) ? res.keyframes : [];
-            if (cachedKeyframes.length) {
-              var durK = el.videoEl.duration || (media && media.duration_sec) || 0;
-              var origStart = st.trimStart || 0;
-              var origEnd = st.trimEnd || durK;
-              var nextStart = snapStartToKeyframe(origStart);
-              var nextEnd = snapEndToKeyframe(origEnd, durK);
-              if (nextEnd - nextStart >= 0.2) {
-                st.trimStart = nextStart;
-                st.trimEnd = nextEnd;
-              }
-              ctx.syncEditUi();
-            }
+            renderSegmentsUi();
           }).catch(function () {});
         }
         renderSegmentsUi();

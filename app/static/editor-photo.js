@@ -836,9 +836,19 @@
       });
     }
 
+    // F037: drawing a blur is use of the blur tool, not an outside click.
+    // Closing the panel here would move the photo in the middle of the stroke.
+    function isBlurDrawingSurface(target) {
+      return blurActive && !!target && (
+        (!!el.photoBlurCanvas && el.photoBlurCanvas.contains(target)) ||
+        (!!el.photoBlurRectsLayer && el.photoBlurRectsLayer.contains(target))
+      );
+    }
+
     // Standing UX dismissal rule: clicking outside blur popup dismisses popup cleanly
     document.addEventListener("pointerdown", function (ev) {
       if (ctx.getMode() !== "photo-edit") return;
+      if (isBlurDrawingSurface(ev.target)) return;
       if (blurPopupOpen && el.photoBlurPopup && !el.photoBlurPopup.hidden) {
         var inPop = el.photoBlurPopup.contains(ev.target);
         var inBtn = el.photoToolBlur && el.photoToolBlur.contains(ev.target);
@@ -1134,6 +1144,7 @@
           };
         }
         syncUi();
+        syncColorControls(); // F035: refresh undo/redo enabled state after rotate
       });
     }
     if (el.photoToolFlipH) {
@@ -1143,6 +1154,7 @@
         st.flipH = !st.flipH;
         ctx.applyPhotoEditTransform();
         syncUi();
+        syncColorControls(); // F035: refresh undo/redo enabled state after flip
       });
     }
     if (el.photoToolFlipV) {
@@ -1152,6 +1164,7 @@
         st.flipV = !st.flipV;
         ctx.applyPhotoEditTransform();
         syncUi();
+        syncColorControls(); // F035: refresh undo/redo enabled state after flip
       });
     }
     function doPhotoUndo() {
@@ -1191,6 +1204,7 @@
         if (!pn.open || !pn.el) return;
         if (pn.el.contains(tgt)) return;
         if (pn.btn && pn.btn.contains && pn.btn.contains(tgt)) return;
+        if (pn.el === el.photoBlurPopup && isBlurDrawingSurface(tgt)) return;
         pn.close();
         changed = true;
       });
@@ -1472,6 +1486,16 @@
     });
 
     ctx.registerPhotoEditor({
+      // F023: Esc / Back closes an open tool panel (color, blur, tilt) before the editor.
+      closeOpenPanels: function () {
+        if (!colorPopupOpen && !blurPopupOpen && !tiltActive) return false;
+        colorPopupOpen = false;
+        blurPopupOpen = false;
+        tiltActive = false;
+        syncUi();
+        syncColorControls();
+        return true;
+      },
       syncUi: function () { syncUi(); syncColorControls(); },
       scheduleCropRender: schedulePhotoCropRender,
     });

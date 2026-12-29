@@ -1550,6 +1550,7 @@
       thumb_rev: it.thumb_rev || "",
       width: it.width || 0,
       height: it.height || 0,
+      fps: Number(it.fps) || 0, // F049: export estimate follows the source fps
     };
   }
 
@@ -3101,14 +3102,29 @@
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
         showTimelineSnapGuide(canvas, null);
-        selectedOverlayUid = ov.uid;
+        // F048: clicking again on overlapping overlay blocks cycles to the next one underneath.
+        var pickUid = ov.uid;
+        if (!moved && selectedOverlayUid === ov.uid) {
+          var ovSpan = function (o) {
+            var s0 = Math.max(0, Number(o.start_sec) || 0);
+            return [s0, Math.max(s0 + 0.5, Number(o.end_sec) || (s0 + 3))];
+          };
+          var me = ovSpan(ov);
+          var stack = (project.overlays || []).filter(function (o) {
+            var sp = ovSpan(o);
+            return sp[0] < me[1] - 0.01 && me[0] < sp[1] - 0.01;
+          });
+          var at = stack.indexOf(ov);
+          if (stack.length > 1 && at >= 0) pickUid = stack[(at + 1) % stack.length].uid;
+        }
+        selectedOverlayUid = pickUid;
         persistDraft();
         render();
         seekTimeline(playheadSec, { play: false });
         if (!moved) {
           undoStack.pop(); // click without movement is not an edit
           var anchor = document.getElementById("stOverlayPopBtn");
-          if (anchor) openOverlayInspectorPopover(anchor, ov.uid, false);
+          if (anchor) openOverlayInspectorPopover(anchor, pickUid, false);
         }
       }
       window.addEventListener("pointermove", onMove);
@@ -4455,11 +4471,22 @@
           var dur = Math.max(1, totalTimelineDuration());
           var resMap = { "720p": [1280, 720], "1080p": [1920, 1080], "4k": [3840, 2160] };
           var wh = resMap[project.resolution] || [1920, 1080];
-          var srcFps = 30;
-          for (var fi = 0; fi < (project.clips || []).length; fi++) {
-            var cf = Number(project.clips[fi] && project.clips[fi].fps);
-            if (cf && cf > 1 && cf <= 240) { srcFps = Math.round(cf); break; }
+          var firstClip = (project.clips || []).filter(function (c) { return c && !c.is_photo; })[0];
+          var known = Number(firstClip && firstClip.fps);
+          var fpsReady;
+          if (known && known > 1 && known <= 240) {
+            fpsReady = Promise.resolve(Math.round(known));
+          } else if (firstClip && firstClip.media_id && window.VP_API && window.VP_API.getMedia) {
+            // Older projects saved before clips carried fps: read it from the source item.
+            fpsReady = window.VP_API.getMedia(firstClip.media_id).then(function (m) {
+              var f = Number(m && (m.fps || (m.item && m.item.fps)));
+              if (f && f > 1 && f <= 240) { firstClip.fps = f; return Math.round(f); }
+              return 30;
+            }).catch(function () { return 30; });
+          } else {
+            fpsReady = Promise.resolve(30);
           }
+          fpsReady.then(function (srcFps) {
           var fpsNum = project.fps === "original" ? srcFps : Number(project.fps || srcFps);
           window.VP_API.estimateStudioSize({
             duration_sec: Number(dur.toFixed(2)),
@@ -4475,6 +4502,7 @@
             }
           }).catch(function () {
             estBadge.textContent = "예상 용량 계산 불가";
+          });
           });
         }
 
@@ -5126,7 +5154,7 @@
           function onUp() {
             window.removeEventListener("pointermove", onMove);
             window.removeEventListener("pointerup", onUp);
-            if (moved) { pushHistory("블러 구간 이동"); persistDraft(); render(); }
+            if (moved) { pushUndo("블러 구간 이동"); persistDraft(); render(); }
           }
           window.addEventListener("pointermove", onMove);
           window.addEventListener("pointerup", onUp);
@@ -5151,7 +5179,7 @@
             function onUp() {
               window.removeEventListener("pointermove", onMove);
               window.removeEventListener("pointerup", onUp);
-              pushHistory("블러 구간 조절"); persistDraft(); render();
+              pushUndo("블러 구간 조절"); persistDraft(); render();
             }
             window.addEventListener("pointermove", onMove);
             window.addEventListener("pointerup", onUp);
@@ -5177,7 +5205,7 @@
         var s = cIn;
         var e = Math.min(cOut, Math.max(cIn + 0.5, cIn + Math.min(3, (cOut - cIn) * 0.5)));
         targetClip.timed_blurs.push({ start: Number(s.toFixed(2)), end: Number(e.toFixed(2)), x: 0.35, y: 0.35, w: 0.3, h: 0.3, strength: 16, mode: "blur" });
-        pushHistory("구간 블러 추가"); persistDraft(); render();
+        pushUndo("구간 블러 추가"); persistDraft(); render();
       });
       blurLane.appendChild(blurEmpty);
     }
@@ -6032,6 +6060,12 @@
   function handleKeydown(ev) {
     if (!containerEl || containerEl.hidden || activeModal) return;
     if (ev.key === "Escape") {
+      // F026: Esc closes the recent-projects popover.
+      if (projectsOpen) {
+        projectsOpen = false;
+        render();
+        return;
+      }
       closePopover();
       if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
       return;

@@ -1468,7 +1468,21 @@
     if (inCol && (!target || !target.collectionId)) return false;
     if (state.search || state.keywordQuery) return false;
     var sort = state.sort || (state.filters && state.filters.sort) || "newest";
-    return sort === "newest";
+    if (sort !== "newest") return false;
+    // F077: with a filter on, the upload response is not enough to know whether
+    // the new item matches (dates, size, collection state), so let the server
+    // re-list the filtered view instead of inserting it blindly.
+    return !hasActiveLibraryFilter();
+  }
+
+  function hasActiveLibraryFilter() {
+    var f = state.filters || {};
+    var lists = ["kinds", "orientations", "qualities", "states"];
+    if (lists.some(function (k) { return Array.isArray(f[k]) && f[k].length > 0; })) return true;
+    var vals = ["date_from", "date_to", "min_duration", "max_duration", "min_size_mb", "max_size_mb", "camera", "tag", "collection_id"];
+    if (vals.some(function (k) { return f[k] !== undefined && f[k] !== null && f[k] !== ""; })) return true;
+    if (peopleCtrl && state.view === "library" && peopleCtrl.getSelectedPersonIds().length) return true;
+    return false;
   }
 
   function syncActiveMediaCache() {
@@ -3251,7 +3265,7 @@
       if (!list.length) return;
       ev.preventDefault();
       list.forEach(function (it) { if (it && it.id) state.selectedIds.add(it.id); });
-      if (typeof syncSelectionUi === "function") syncSelectionUi();
+      syncBulkBar();  // F102: syncSelectionUi never existed, so the bulk bar stayed hidden after Ctrl+A
       if (state.view === "trash") {
         if (trashGrid) trashGrid.querySelectorAll(".media-card[data-media-id]").forEach(function (n) { n.classList.add("selected"); });
       } else {

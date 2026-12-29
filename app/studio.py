@@ -1105,7 +1105,21 @@ DEFAULT_PROJECT_TITLES = {"", "새 편집 프로젝트", "편집실 프로젝트
 
 
 def derive_export_title(req: "StudioRenderRequest") -> str:
-    """Auto filename/title: customized project title, else the first clip's title."""
+    """Auto filename/title: customized project title, else the first clip's title.
+
+    F050: the saved video carries an "(편집)" mark, like quick-edit copies.
+    """
+    return _with_edit_mark(_derive_export_base_title(req))
+
+
+def _with_edit_mark(title: str) -> str:
+    title = title.strip()
+    if title.endswith("(편집)"):
+        return title[:120]
+    return title[:113].rstrip() + " (편집)"
+
+
+def _derive_export_base_title(req: "StudioRenderRequest") -> str:
     title = (req.title or "").strip()
     if title not in DEFAULT_PROJECT_TITLES:
         return title[:120]

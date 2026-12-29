@@ -497,7 +497,7 @@
         // F108: right-click opens the same person management menu.
         if (!p.name) return;
         ev.preventDefault();
-        openPersonActionsPopover(card, p);
+        openPersonActionsPopover(card, { person: p });  // F108: menu reads personData.person
       });
       var cell = document.createElement("div");
       cell.className = "kp-person-cell";

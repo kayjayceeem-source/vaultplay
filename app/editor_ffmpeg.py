@@ -596,7 +596,10 @@ def _build_ffmpeg_command(
     maxrate_bps = max(400_000, int(round(base_vbps * pixel_ratio * 1.10)))
     # I2: a corrupt or crafted bit_rate must not lift the cap without bound.
     maxrate_bps = min(maxrate_bps, _absolute_video_maxrate_bps(br_info["width"] or 1920, br_info["height"] or 1080))
-    bufsize_bps = maxrate_bps * 2
+    # F045: a 2x VBV buffer let short edited copies (a few seconds) overshoot the cap
+    # by ~1.38x source_bps * pixel_ratio. A 0.5x buffer keeps the overshoot near the cap
+    # (measured SSIM 0.990 vs 0.995 on a synthetic 720p clip).
+    bufsize_bps = max(200_000, maxrate_bps // 2)
 
     use_nvenc = encoder == "h264_nvenc"
     if use_nvenc:
