@@ -205,10 +205,14 @@ def test_quick_edit_shares_player_controls_and_filmstrip(shorts, viewer):
             except Exception:
                 pass
 
-    page.locator("#quickLookOverlay").wait_for(state="hidden")
-    # Returning to the library player restores the original seek bar and speed control.
-    page.locator('[data-testid="nav-library"]').click()
-    page.locator("#mediaGrid .media-card").first.click()
+    if viewer == "shorts":
+        page.locator("#quickLookOverlay").wait_for(state="hidden")
+        # Returning to the library player restores the original seek bar and speed control.
+        page.locator('[data-testid="nav-library"]').click()
+        page.locator("#mediaGrid .media-card").first.click()
+    else:
+        # In QuickView, cancelling returns directly to the same player.
+        page.locator("#quickLookOverlay.editing-mode").wait_for(state="hidden")
     page.locator("#qlPlayControls").wait_for(state="visible")
     assert page.locator(".ql-bottom-center > #qlPlayControls #qlSpeedBtn").count() == 1
     assert page.locator("#qlSeekTrack").get_attribute("role") == "slider"
