@@ -230,11 +230,10 @@
       $("shortsMuteIcon").setAttribute("href", muted ? "#i-mute" : "#i-vol");
     }
 
-    function syncItem(next, position, total, hasPrevious, muted) {
+    function syncItem(next, hasPrevious, muted) {
       item = next;
       closeDialog(false);
       setText("shortsDate", dateText(item.taken_at || item.ingested_at || item.created_at));
-      setText("shortsPosition", position + " / " + total);
       $("shortsPrevBtn").disabled = !hasPrevious;
       var ratio = Number(item.width) / Number(item.height);
       $("shortsFrame").style.setProperty("--shorts-ratio", String(ratio > 0 ? ratio : 9 / 16));
@@ -249,7 +248,7 @@
       closeDialog(false);
       stopTimer();
       item = null;
-      ["shortsDate", "shortsPosition", "shortsInfoList"].forEach(function (id) { $(id).textContent = ""; });
+      ["shortsDate", "shortsInfoList"].forEach(function (id) { $(id).textContent = ""; });
       $("shortsSeek").value = "0";
       $("shortsSeek").removeAttribute("aria-valuetext");
       $("shortsSeek").style.removeProperty("--uk-player-progress-value");
