@@ -20,7 +20,7 @@ from .config import make_private_tempdir
 from .crypto import decrypt_range, read_header
 from .db import db_conn
 from .naming import build_content_disposition
-from .quotas import enforce_user_quota
+from .quotas import enforce_user_quota, get_remaining_quota_bytes
 from .photo_edit import ImageTooLargeError
 from .ingest import (
     ALLOWED_EXTS,
@@ -323,6 +323,48 @@ def _restore_if_trashed(db_path, owner_id: int, media_id: str) -> bool:
         return cur.rowcount == 1
 
 
+# The app sends one file part; multipart headers and an optional title are small.
+# This allowance keeps files that exactly fit, and duplicate files, from being
+# rejected only because Content-Length also counts multipart framing.
+_UPLOAD_MULTIPART_ALLOWANCE = 64 * 1024
+
+
+def _reject_over_quota_upload_before_body(request: Request, db_path: Path, owner_id: int) -> None:
+    """Reject uploads that cannot fit and cannot match an existing (or trashed) item.
+
+    Possible duplicates are still received because only their hash can confirm a
+    match. Edited items may retain the original hash with a different stored size,
+    so their original size is unknown here. The exact quota check runs after hashing.
+    """
+    raw = request.headers.get("content-length")
+    if raw is None:
+        return
+    try:
+        declared = int(raw.strip())
+    except ValueError:
+        return
+    if declared <= 0:
+        return
+
+    with db_conn(db_path) as con:
+        remaining = get_remaining_quota_bytes(con, owner_id)
+        if remaining is None or declared <= remaining:
+            return
+        if remaining > 0 and declared - _UPLOAD_MULTIPART_ALLOWANCE <= remaining:
+            return
+        possible_duplicate = con.execute(
+            """
+            SELECT 1 FROM media_items
+            WHERE owner_id = ? AND source_sha256 IS NOT NULL AND source_sha256 != ''
+              AND (edited_at IS NOT NULL OR (plain_size < ? AND plain_size >= ?))
+            LIMIT 1
+            """,
+            (owner_id, declared, declared - _UPLOAD_MULTIPART_ALLOWANCE),
+        ).fetchone()
+        if possible_duplicate is None:
+            enforce_user_quota(con, owner_id, declared)
+
+
 @router.post("/api/v1/media/upload", status_code=201)
 @router.post("/api/media/upload", status_code=201)
 async def upload_media(
@@ -343,12 +385,6 @@ async def upload_media(
 
     if _declared_length_exceeds(request, limit):
         return _too_large_response()
-    # v1.6.3 L1: no up-front quota rejection here. A user whose quota is full may be
-    # re-uploading a file that sits in Trash, which restores it and adds no bytes.
-    # The quota is enforced below, after the hash shows the file is new.
-    # Trade-off: a full user now uploads the body (bounded by max_upload_bytes)
-    # before receiving 413.
-
     # v0.2.6 collection-as-folder: validate the target before reading the body so
     # a bad target never leaves a stored upload behind. Unknown and other users'
     # collections both answer 404.
@@ -357,6 +393,8 @@ async def upload_media(
         with db_conn(settings.db_path) as con:
             if find_owned_collection(con, user.id, target_collection_id) is None:
                 raise HTTPException(status_code=404, detail="컬렉션을 찾을 수 없습니다.")
+
+    _reject_over_quota_upload_before_body(request, settings.db_path, user.id)
 
     tmpdir = make_private_tempdir(settings, "vp-upload-")
     tmp_root = Path(tmpdir)

@@ -229,3 +229,56 @@ def test_sample_estimate_files_are_private_during_encoding_check(tmp_path: Path,
     finally:
         os.umask(previous_umask)
         client.__exit__(None, None, None)
+
+
+def test_full_quota_rejects_large_new_upload_before_reading_body(tmp_path: Path, monkeypatch):
+    from starlette.requests import Request
+
+    app = _make_app(tmp_path)
+    src = tmp_path / "quota_early.mp4"
+    _make_normal_video(src, dur=2.0)
+    # An MP4 free box makes the fixture larger than normal multipart overhead.
+    padding = 128 * 1024
+    with src.open("ab") as fh:
+        fh.write((padding + 8).to_bytes(4, "big") + b"free" + b"\0" * padding)
+    original = src.read_bytes()
+    client = _login(app)
+    try:
+        mid = _upload(client, src)["id"]
+        _set_quota(app, _uid(app), 1)
+
+        reads: list[int] = []
+        real_stream = Request.stream
+
+        async def tracked_stream(self):
+            async for chunk in real_stream(self):
+                reads.append(len(chunk))
+                yield chunk
+
+        monkeypatch.setattr(Request, "stream", tracked_stream)
+        new_file = original + (padding + 8).to_bytes(4, "big") + b"free" + b"\0" * padding
+        for url in ("/api/media/upload", "/api/v1/media/upload"):
+            r = client.post(url, files={"file": ("new.mp4", new_file, "video/mp4")})
+            assert r.status_code == 413, (r.status_code, r.text)
+        assert reads == [], f"rejected upload still read {sum(reads)} body bytes"
+        assert list(app.state.settings.tmp_dir.glob("vp-upload-*")) == []
+
+        # Duplicate restoration must still work for a user whose quota is full.
+        assert client.delete(f"/api/media/{mid}").status_code == 200
+        restored = client.post("/api/media/upload", files={"file": ("same.mp4", original, "video/mp4")})
+        assert restored.status_code == 200, restored.text
+        assert restored.json()["restored"] is True
+
+        # A new file that exactly fits must not fail because of multipart headers.
+        different = tmp_path / "quota_exact.mp4"
+        _make_normal_video(different, dur=2.5)
+        with different.open("ab") as fh:
+            fh.write((padding + 8).to_bytes(4, "big") + b"free" + b"\0" * padding)
+        _set_quota(app, _uid(app), len(original) + different.stat().st_size)
+        exact = client.post(
+            "/api/media/upload",
+            files={"file": ("exact.mp4", different.read_bytes(), "video/mp4")},
+        )
+        assert exact.status_code == 201, exact.text
+    finally:
+        client.__exit__(None, None, None)
