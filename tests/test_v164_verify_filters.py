@@ -226,3 +226,204 @@ def test_f079_collect_in_uncollected_filter(tmp_path: Path) -> None:
                    what="item added to collection")
         wait_cards(page, [b])
         browser.close()
+
+
+def search(page, text):
+    box_ = page.locator('[data-testid="search-input"]')
+    box_.fill(text)
+    box_.press("Enter")
+
+
+def empty_text(page) -> str:
+    return page.evaluate("() => { const e = document.getElementById('libraryEmpty'); return e && !e.hidden ? e.innerText.trim() : ''; }")
+
+
+def scroll_top(page) -> float:
+    return page.evaluate("() => { const m = document.getElementById('mainArea') || document.scrollingElement; return Math.max(window.scrollY, m.scrollTop); }")
+
+
+# ── F077: uploads while a filter is on appear only if they match ─────────────
+
+def test_f077_upload_respects_active_filter(tmp_path: Path) -> None:
+    with _Server(tmp_path) as srv, sync_playwright() as p:
+        browser = _launch(p)
+        page = browser.new_page(viewport={"width": 1440, "height": 900})
+        api = login_ui(page, srv.base)
+        audio = up_audio(api, tmp_path, uid("mus"))
+        reload_app(page)
+        page.locator('[data-testid="btn-chip-4"]').click()  # 음악
+        wait_cards(page, [audio])
+        from PIL import Image
+        ph = tmp_path / f"{uid('newphoto')}.png"
+        _make_photo(ph)
+        before = {r["id"] for r in db_rows(srv, "SELECT id FROM media_items")}
+        page.locator("#uploadFileInput").set_input_files(str(ph))
+        new = wait_until(page, lambda: [r["id"] for r in db_rows(srv, "SELECT id FROM media_items") if r["id"] not in before],
+                         timeout=30, what="upload stored")
+        # Give the UI the chance to (wrongly) insert the photo, then check it did not.
+        page.wait_for_function("id => !!document.querySelector('#mediaGrid')", arg=new[0], timeout=5000)
+        wait_cards(page, [audio])
+        page.locator('[data-testid="btn-chip"]').click()  # 전체
+        wait_cards(page, [audio, new[0]])
+        browser.close()
+
+
+# ── F080: a late older list response must not overwrite newer results ────────
+
+def test_f080_late_response_does_not_overwrite_newer_filter(tmp_path: Path) -> None:
+    with _Server(tmp_path) as srv, sync_playwright() as p:
+        browser = _launch(p)
+        page = browser.new_page(viewport={"width": 1440, "height": 900})
+        api = login_ui(page, srv.base)
+        photo = up_photo(api, tmp_path, uid("lp"))
+        video = up_video(api, tmp_path, uid("lv"), dur=2.0)
+        reload_app(page)
+        # Simulate a response that was already on its way when the newer filter
+        # started: the app aborts the old request, so strip the abort signal and
+        # hold the photo answer until the test releases it.
+        page.evaluate("""() => {
+            const orig = window.fetch;
+            window.__photoHeld = 0;
+            window.__photoDone = 0;
+            window.__releasePhoto = null;
+            window.fetch = function (input, init) {
+                const url = String(input && input.url ? input.url : input);
+                if (url.includes('/api/v1/media') && url.includes('kinds=photo')) {
+                    const opts = Object.assign({}, init || {});
+                    delete opts.signal;
+                    return orig.call(this, input, opts).then(resp => new Promise(resolve => {
+                        window.__photoHeld++;
+                        window.__releasePhoto = () => { window.__photoDone++; resolve(resp); };
+                    }));
+                }
+                return orig.call(this, input, init);
+            };
+        }""")
+        page.locator('[data-testid="btn-chip-3"]').click()  # 사진 (held)
+        page.wait_for_function("() => window.__photoHeld === 1", timeout=10000)
+        page.locator('[data-testid="btn-chip-2"]').click()  # 영상 (newer)
+        wait_cards(page, [video])
+        page.evaluate("() => window.__releasePhoto()")
+        page.wait_for_function("() => window.__photoDone === 1", timeout=5000)
+        # Wait for the released response to be processed by the page.
+        page.evaluate("() => new Promise(res => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(res, 0))))")
+        wait_cards(page, [video])
+        assert photo not in ids_of(page), "F080: late photo response replaced the newer video results"
+        browser.close()
+
+
+# ── F081: moving between views keeps showing which filters are on ────────────
+
+def test_f081_active_filter_visible_after_view_change(tmp_path: Path) -> None:
+    with _Server(tmp_path) as srv, sync_playwright() as p:
+        browser = _launch(p)
+        page = browser.new_page(viewport={"width": 1440, "height": 900})
+        api = login_ui(page, srv.base)
+        photo = up_photo(api, tmp_path, uid("vp"))
+        up_video(api, tmp_path, uid("vv"), dur=2.0)
+        reload_app(page)
+        pick(page, "kinds", "photo")
+        wait_cards(page, [photo])
+        close_filters(page)
+        nav(page, "nav-collections")
+        nav(page, "nav-library")
+        page.wait_for_selector("#mediaGrid", state="visible", timeout=8000)
+        shown_ids = ids_of(page)
+        c = chips(page)
+        print("F081", shown_ids, c)
+        if shown_ids == {photo}:
+            assert "사진" in c, f"F081: photo filter still applied but no chip shows it: {c}"
+        else:
+            assert "사진" not in c, f"F081: chip shows a filter that is not applied: {c} {shown_ids}"
+        browser.close()
+
+
+# ── F085: changing a filter scrolls back to the top ──────────────────────────
+
+def test_f085_filter_change_scrolls_to_top(tmp_path: Path) -> None:
+    with _Server(tmp_path) as srv, sync_playwright() as p:
+        browser = _launch(p)
+        page = browser.new_page(viewport={"width": 1280, "height": 600})
+        api = login_ui(page, srv.base)
+        photos = [up_photo(api, tmp_path, uid(f"sp{i}")) for i in range(40)]
+        reload_app(page)
+        wait_cards(page, photos)
+        page.mouse.move(600, 400)
+        page.mouse.wheel(0, 4000)
+        wait_until(page, lambda: scroll_top(page) > 200, what="scrolled down")
+        page.locator('[data-testid="btn-chip-3"]').click()
+        wait_until(page, lambda: scroll_top(page) < 5, what="F085: filter change returns to top")
+        browser.close()
+
+
+# ── F086: loading indicator while results are pending ────────────────────────
+
+def test_f086_loading_indicator_while_waiting(tmp_path: Path) -> None:
+    with _Server(tmp_path) as srv, sync_playwright() as p:
+        browser = _launch(p)
+        page = browser.new_page(viewport={"width": 1440, "height": 900})
+        api = login_ui(page, srv.base)
+        photo = up_photo(api, tmp_path, uid("ldp"))
+        up_video(api, tmp_path, uid("ldv"), dur=2.0)
+        reload_app(page)
+        gate = threading.Event()
+
+        def slow(route):
+            gate.wait(15)
+            route.continue_()
+
+        page.route("**/api/v1/media?*kinds=photo*", slow)
+        page.locator('[data-testid="btn-chip-3"]').click()
+        page.wait_for_function(
+            """() => { const g = document.getElementById('mediaGrid');
+                 if (g.classList.contains('is-loading')) return true;
+                 return Array.from(document.querySelectorAll('[aria-busy=true], .loading-indicator, .list-loading')).some(e => e.getClientRects().length); }""",
+            timeout=5000)
+        gate.set()
+        wait_cards(page, [photo])
+        page.wait_for_function("() => !document.getElementById('mediaGrid').classList.contains('is-loading')", timeout=5000)
+        browser.close()
+
+
+# ── F088 / F090 / F094: search with no match shows a fitting empty message ───
+
+def test_f088_f090_f094_search_results_and_empty_message(tmp_path: Path) -> None:
+    with _Server(tmp_path) as srv, sync_playwright() as p:
+        browser = _launch(p)
+        page = browser.new_page(viewport={"width": 1440, "height": 900})
+        api = login_ui(page, srv.base)
+        hit = up_photo(api, tmp_path, "zzqx_beach_sunset_" + uid("s"))
+        miss = up_photo(api, tmp_path, uid("mountain"))
+        reload_app(page)
+        search(page, "beach_sunset")
+        wait_cards(page, [hit])
+        assert miss not in ids_of(page), "F090: unrelated item in search results"
+        word = "nomatch" + uid("w").replace("_", "")
+        search(page, word)
+        wait_cards(page, [])
+        page.wait_for_function("() => { const e = document.getElementById('libraryEmpty'); return e && !e.hidden; }", timeout=5000)
+        txt = empty_text(page)
+        print("F088 empty", txt)
+        assert txt, "F088: no empty-state message for a search with no results"
+        assert "영상" not in txt.split("\n")[0], f"F094: empty message says videos on the all view: {txt!r}"
+        browser.close()
+
+
+# ── F089: '#travel' search equals the travel tag filter ──────────────────────
+
+def test_f089_hashtag_search_equals_tag_filter(tmp_path: Path) -> None:
+    with _Server(tmp_path) as srv, sync_playwright() as p:
+        browser = _launch(p)
+        page = browser.new_page(viewport={"width": 1440, "height": 900})
+        api = login_ui(page, srv.base)
+        tagged = up_photo(api, tmp_path, uid("tg"))
+        other = up_photo(api, tmp_path, uid("ot"))
+        api.patch(f"/api/media/{tagged}", {"tags": ["travel"]})
+        reload_app(page)
+        search(page, "#travel")
+        wait_cards(page, [tagged])
+        by_search = ids_of(page)
+        api_tag = set(api.media_ids(tag="travel"))
+        print("F089", by_search, api_tag, other)
+        assert by_search == api_tag == {tagged}, f"F089: #travel search {by_search} vs tag filter {api_tag}"
+        browser.close()
