@@ -198,10 +198,22 @@ def test_l3_bulk_trash_sets_no_store_and_invalidates(vp_env, monkeypatch):
             seen.append(media_id)
 
     vp_env["app"].state.studio_warmup = Warm()
-    r = client.post("/api/media/bulk-trash", json={"media_ids": ["abc"]}, headers={"X-CSRF-Token": csrf})
+    # v1.6.1 R2: only IDs that actually changed are invalidated; unknown IDs are ignored.
+    from app.db import db_write_conn
+    from app.auth import utc_now_iso
+
+    now = utc_now_iso()
+    with db_write_conn(vp_env["settings"].db_path) as con:
+        con.execute(
+            "INSERT INTO media_items (id, owner_id, title, source_name, video_asset_id, thumb_asset_id, preview_asset_id, mime_type, duration_sec, width, height, fps, codec, plain_size, ingested_at, created_at) "
+            "VALUES ('real-1', ?, 'clip', 'clip.mp4', 'v', 't', 'p', 'video/mp4', 5, 640, 360, 30, 'h264', 1000, ?, ?)",
+            (vp_env["user_id"], now, now),
+        )
+    r = client.post("/api/media/bulk-trash", json={"media_ids": ["real-1", "abc"]}, headers={"X-CSRF-Token": csrf})
     assert r.status_code == 200
+    assert r.json()["trashed"] == 1
     assert "no-store" in r.headers.get("cache-control", "")
-    assert seen == ["abc"]
+    assert seen == ["real-1"]
 
 
 def test_i2_maxrate_has_resolution_absolute_cap():

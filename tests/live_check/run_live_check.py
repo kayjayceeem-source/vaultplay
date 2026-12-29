@@ -578,6 +578,198 @@ def run_check(base_url: str, username: str, password: str, out_dir: Path, ssh_ho
 
             run_step("esc_back_cancel", step_esc_back_cancel)
 
+            def close_overlays_and_selection():
+                for _ in range(3):
+                    if page.locator("#quickLookOverlay:not([hidden])").count() == 0:
+                        break
+                    if page.locator('[data-testid="ql-close"]').is_visible():
+                        page.locator('[data-testid="ql-close"]').click()
+                    else:
+                        page.keyboard.press("Escape")
+                    page.wait_for_timeout(250)
+                    if page.locator('[data-testid="confirm-ok"]').is_visible():
+                        page.locator('[data-testid="confirm-ok"]').click()
+                        page.wait_for_timeout(250)
+                if page.locator('[data-testid="bulk-clear"]').is_visible():
+                    page.locator('[data-testid="bulk-clear"]').click()
+                    page.wait_for_timeout(200)
+
+            # M1. Library grid (manual check 01): cards render, every date header is unique, a 1-item day is not stretched.
+            def step_manual_library_grid():
+                close_overlays_and_selection()
+                click_tid("nav-library")
+                page.locator('[data-testid="media-card"]').first.wait_for(state="visible", timeout=10000)
+                cards = page.locator('#mediaGrid [data-testid="media-card"]').count()
+                assert cards >= 1, "library shows no cards"
+                keys = page.evaluate("""() => Array.from(document.querySelectorAll('#mediaGrid .media-date-header[data-date-key]')).map(e => e.getAttribute('data-date-key'))""")
+                assert len(keys) == len(set(keys)), f"duplicate date headers: {keys}"
+                stretched = page.evaluate("""() => {
+                    const grid = document.getElementById('mediaGrid').getBoundingClientRect();
+                    return Array.from(document.querySelectorAll('#mediaGrid [data-testid="media-card"]')).filter(c => {
+                        const r = c.getBoundingClientRect();
+                        const img = c.querySelector('img');
+                        if (!img || !img.naturalWidth || !img.naturalHeight) return false;
+                        const cardAr = r.width / Math.max(1, r.height);
+                        const natAr = img.naturalWidth / img.naturalHeight;
+                        return r.width > grid.width * 0.8 && Math.abs(cardAr - natAr) / natAr > 0.25;
+                    }).length;
+                }""")
+                assert stretched == 0, f"{stretched} card(s) stretched across the row"
+                version = page.locator('[data-testid="sidebar-version"]').inner_text()
+                return {"cards": cards, "date_groups": len(keys), "stretched_cards": stretched, "version_label": version}
+
+            run_step("manual_library_grid", step_manual_library_grid)
+
+            # M3. Discard dialog + next item opens a clean editor (manual checks 03a-03c).
+            def step_manual_discard_next_clean():
+                close_overlays_and_selection()
+                click_tid("nav-library")
+                target = page.locator(f'[data-testid="media-card"][data-media-id="{m_l1["id"]}"]').first
+                target.scroll_into_view_if_needed()
+                target.click()
+                clicks_ref[0] += 1
+                page.wait_for_timeout(800)
+                page.locator('[data-testid="ql-video-edit"]').wait_for(state="visible", timeout=10000)
+                click_tid("ql-video-edit")
+                page.locator('[data-testid="video-tool-rotate"]').wait_for(state="visible", timeout=10000)
+                click_tid("video-tool-rotate")
+                page.wait_for_timeout(200)
+                click_tid("video-edit-cancel")
+                dlg_ok = page.locator('[data-testid="confirm-ok"]')
+                dlg_ok.wait_for(state="visible", timeout=5000)
+                dlg_text = page.locator('[data-testid="confirm-ok"]').inner_text()
+                page.locator('[data-testid="confirm-cancel"]').click()
+                page.wait_for_timeout(200)
+                still_editing = page.evaluate("() => document.getElementById('quickLookOverlay').classList.contains('editing-mode')")
+                assert still_editing, "'계속 편집' should keep edit mode"
+                click_tid("video-edit-cancel")
+                dlg_ok.wait_for(state="visible", timeout=5000)
+                dlg_ok.click()
+                page.wait_for_timeout(400)
+                # Move to the next item and open its editor: rotation from the discarded edit must not carry over.
+                if not page.locator("#quickLookOverlay:not([hidden])").count():
+                    page.locator(f'[data-testid="media-card"][data-media-id="{m_l1["id"]}"]').first.click()
+                    page.wait_for_timeout(400)
+                press_key("ArrowRight")
+                page.wait_for_timeout(600)
+                if page.locator("#quickLookOverlay:not([hidden])").count():
+                    if page.locator('[data-testid="ql-close"]').is_visible():
+                        click_tid("ql-close")
+                    else:
+                        page.keyboard.press("Escape")
+                    page.wait_for_timeout(300)
+                # The arrow target may be audio or a photo; the clean-editor check needs a video, so open lc_land2.
+                page.locator(f'[data-testid="media-card"][data-media-id="{m_l2["id"]}"]').first.click()
+                clicks_ref[0] += 1
+                page.locator("#quickLookOverlay:not([hidden])").wait_for(state="visible", timeout=10000)
+                page.locator('[data-testid="ql-video-edit"]').wait_for(state="visible", timeout=10000)
+                click_tid("ql-video-edit")
+                page.locator('[data-testid="video-tool-rotate"]').wait_for(state="visible", timeout=10000)
+                page.wait_for_timeout(300)
+                state = page.evaluate("""() => {
+                    const v = document.getElementById('qlVideoEl');
+                    const t = getComputedStyle(v).transform;
+                    const active = document.querySelector('[data-testid="video-tool-rotate"]').classList.contains('active');
+                    return { transform: t, rotateActive: active };
+                }""")
+                rotated = state["rotateActive"]
+                if state["transform"] and state["transform"] != "none":
+                    vals = [float(x) for x in state["transform"][state["transform"].find("(") + 1:-1].split(",")]
+                    if len(vals) >= 2 and (abs(vals[0]) < 0.99 or abs(vals[1]) > 0.01):
+                        rotated = True
+                assert not rotated, f"next item editor kept previous rotation: {state}"
+                if page.locator('[data-testid="ql-close"]').is_visible():
+                    click_tid("ql-close")
+                return {"discard_dialog": True, "discard_label": dlg_text, "next_editor_clean": True}
+
+            run_step("manual_discard_next_clean", step_manual_discard_next_clean)
+
+            # M4. Viewer wheel zoom and 100% reset (manual checks 04a-04b).
+            def step_manual_viewer_zoom():
+                close_overlays_and_selection()
+                click_tid("nav-library")
+                page.locator(f'[data-testid="media-card"][data-media-id="{m_l2["id"]}"]').first.click()
+                page.locator("#quickLookOverlay:not([hidden])").wait_for(state="visible", timeout=10000)
+                page.wait_for_timeout(600)
+                readout = page.locator('[data-testid="ql-video-zoom-reset"]')
+                assert readout.is_visible(), "zoom readout/100% button missing"
+                before = readout.inner_text()
+                vid = page.locator("#qlVideoEl").bounding_box()
+                page.mouse.move(vid["x"] + vid["width"] / 2, vid["y"] + vid["height"] / 2)
+                for _ in range(3):
+                    page.mouse.wheel(0, -200)
+                    page.wait_for_timeout(120)
+                page.wait_for_timeout(300)
+                zoomed = readout.inner_text()
+                assert zoomed != before and not zoomed.startswith("100%"), f"wheel did not zoom: {before} -> {zoomed}"
+                readout.click()
+                page.wait_for_timeout(300)
+                reset = readout.inner_text()
+                assert reset.startswith("100%"), f"100% button did not reset zoom: {reset}"
+                if page.locator('[data-testid="ql-close"]').is_visible():
+                    click_tid("ql-close")
+                return {"before": before, "after_wheel": zoomed, "after_reset": reset}
+
+            run_step("manual_viewer_zoom", step_manual_viewer_zoom)
+
+            # M6 + M9. Trash: soft-trash shows undo toast; undo restores; permanent delete asks first (cancel only).
+            def step_manual_trash_undo_confirm():
+                close_overlays_and_selection()
+                click_tid("nav-library")
+    # Cards have no trash button; the viewer '더보기' menu does.
+                card = page.locator(f'[data-testid="media-card"][data-media-id="{m_aud["id"]}"]').first
+                card.wait_for(state="visible", timeout=10000)
+                card.click()
+                page.locator("#quickLookOverlay:not([hidden])").wait_for(state="visible", timeout=10000)
+                page.locator("#qlVideoMoreBtn").click()
+                clicks_ref[0] += 1
+                item = page.locator(".ql-menu-item", has_text="휴지통으로 이동").first
+                item.wait_for(state="visible", timeout=5000)
+                item.click()
+                clicks_ref[0] += 1
+                page.wait_for_timeout(800)
+                undo = page.locator('[data-testid="toast-undo"]')
+                undo_seen = undo.count() > 0 and undo.first.is_visible()
+                assert undo_seen, "moving to trash from the viewer must show an undo toast"
+                if undo_seen:
+                    undo.first.click()
+                    page.wait_for_timeout(700)
+                    back = page.request.get(f"{base_url}/api/media/{m_aud['id']}")
+                    assert back.ok and not (back.json().get("item") or back.json()).get("deleted_at"), "undo did not restore the item"
+                    r = page.request.post(f"{base_url}/api/media/bulk-trash", headers=api_headers(), data=json.dumps({"media_ids": [m_aud["id"]]}))
+                    assert r.ok
+                click_tid("nav-trash")
+                perm = page.locator(f'[data-testid="media-card"][data-media-id="{m_aud["id"]}"] [data-testid="trash-permanent-delete"]').first
+                perm.wait_for(state="visible", timeout=10000)
+                perm.click()
+                ok = page.locator('[data-testid="confirm-ok"]')
+                ok.wait_for(state="visible", timeout=5000)
+                confirm_text = page.locator("body").inner_text()
+                assert "영구 삭제" in confirm_text
+                page.locator('[data-testid="confirm-cancel"]').click()
+                page.wait_for_timeout(400)
+                still = page.locator(f'[data-testid="media-card"][data-media-id="{m_aud["id"]}"]').count()
+                assert still >= 1, "cancel must keep the item in trash"
+                # restore the test item so cleanup state is unchanged
+                rr = page.request.post(f"{base_url}/api/media/{m_aud['id']}/restore", headers=api_headers(), data="{}")
+                assert rr.ok, rr.text()
+                click_tid("nav-library")
+                return {"undo_toast_checked": undo_seen, "permanent_delete_confirm": True, "cancel_kept_item": True}
+
+            run_step("manual_trash_undo_confirm", step_manual_trash_undo_confirm)
+
+            # M7. Downloads view (manual check 07): input ready and '전체 일시정지' visible even with nothing active.
+            def step_manual_downloads_controls():
+                close_overlays_and_selection()
+                click_tid("nav-downloads")
+                page.locator('[data-testid="download-url-input"]').wait_for(state="visible", timeout=10000)
+                pause_all = page.locator('[data-testid="dl-pause-all"]')
+                assert pause_all.is_visible(), "'전체 일시정지' is not visible on the downloads view"
+                click_tid("nav-library")
+                return {"download_input": True, "pause_all_visible": True}
+
+            run_step("manual_downloads_controls", step_manual_downloads_controls)
+
             # SAFE CLEANUP: soft-trash ONLY script-created media, delete ONLY script-created collections.
             cleaned_media = 0
             if created_media_ids:

@@ -488,9 +488,13 @@ def test_semantic_search_per_user_isolation_and_fallback(tmp_path: Path):
         # Semantic query "잔잔한" does not appear in "Midnight Melody", yet returns mid_a ONLY (never bob's mid_b!)
         r_sem = client.get("/api/media?q=잔잔한")
         assert r_sem.status_code == 200
-        ids = [it["id"] for it in r_sem.json()["items"]]
-        assert mid_a in ids
-        assert mid_b not in ids
+        # v1.6.1 A3: semantic-only hits are separated into similar_items, never mixed into primary items.
+        body_sem = r_sem.json()
+        ids = [it["id"] for it in body_sem["items"]]
+        similar_ids = [it["id"] for it in body_sem.get("similar_items", [])]
+        assert mid_a not in ids
+        assert mid_a in similar_ids
+        assert mid_b not in ids and mid_b not in similar_ids
 
         # Admin reindex endpoint works
         r_re = client.post("/api/admin/semantic/reindex", headers={"X-CSRF-Token": csrf_a})

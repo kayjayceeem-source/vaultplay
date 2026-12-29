@@ -5,7 +5,8 @@
   var currentIds = [];
 
   function csrfHeaders() {
-    var tok = (window.VaultPlayAPI && window.VaultPlayAPI.getCsrfToken) ? window.VaultPlayAPI.getCsrfToken() : "";
+    var api = window.VP_API || window.VaultPlayAPI;
+    var tok = (api && api.getCsrfToken) ? api.getCsrfToken() : "";
     var h = { "Content-Type": "application/json" };
     if (tok) h["X-CSRF-Token"] = tok;
     return h;

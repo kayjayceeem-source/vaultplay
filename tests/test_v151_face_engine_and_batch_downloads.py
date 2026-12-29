@@ -160,9 +160,9 @@ def _insert_media(
 # ===== 1. Patch notes & version =====
 def test_v151_version_and_unique_patch_notes():
     ver = (Path(__file__).resolve().parent.parent / "VERSION").read_text(encoding="utf-8").strip()
-    assert ver == "1.6.0"
+    assert ver == "1.6.1"
     versions = [p["version"] for p in PATCH_NOTES]
-    assert versions[0] == "1.6.0"
+    assert versions[0] == "1.6.1"
     assert "1.5.0" in versions
     assert len(versions) == len(set(versions)), "PATCH_NOTES must have unique version strings"
 

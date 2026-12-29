@@ -22,7 +22,7 @@ def _probe_video_dims(path: Path) -> tuple[int, int, float]:
     res = subprocess.run(
         [
             "ffprobe", "-v", "error", "-select_streams", "v:0",
-            "-show_entries", "stream=width,height:format=duration",
+            "-show_entries", "stream=width,height:stream_side_data=rotation:stream_tags=rotate:format=duration",
             "-of", "json", str(path),
         ],
         capture_output=True, text=True, timeout=15, check=False,
@@ -31,9 +31,31 @@ def _probe_video_dims(path: Path) -> tuple[int, int, float]:
         data = _json.loads(res.stdout or "{}")
         st = (data.get("streams") or [{}])[0]
         dur = float((data.get("format") or {}).get("duration") or 0.0)
-        return int(st.get("width") or 0), int(st.get("height") or 0), dur
+        w = int(st.get("width") or 0)
+        h = int(st.get("height") or 0)
+        # Return display dimensions (what the viewer sees), like ingest does, so rotated phone videos compare correctly.
+        rot = _stream_rotation(st)
+        if abs(rot) % 180 == 90:
+            w, h = h, w
+        return w, h, dur
     except Exception:
         return 0, 0, 0.0
+
+
+def _stream_rotation(stream: dict[str, Any]) -> int:
+    for sd in stream.get("side_data_list") or []:
+        if isinstance(sd, dict) and "rotation" in sd:
+            try:
+                return int(round(float(sd["rotation"])))
+            except (TypeError, ValueError):
+                pass
+    tags = stream.get("tags") or {}
+    if isinstance(tags, dict) and "rotate" in tags:
+        try:
+            return int(round(float(tags["rotate"])))
+        except (TypeError, ValueError):
+            pass
+    return 0
 
 
 logger = logging.getLogger("vaultplay.compress")
@@ -245,6 +267,12 @@ def compress_media_item(
                     "ok": False,
                     "media_id": media_id,
                     "error": f"해상도 불일치 ({src_w}x{src_h} -> {out_w}x{out_h})",
+                }
+            if (out_w > out_h) != (src_w > src_h) or (out_w == out_h) != (src_w == src_h):
+                return {
+                    "ok": False,
+                    "media_id": media_id,
+                    "error": f"방향 불일치 ({src_w}x{src_h} -> {out_w}x{out_h})",
                 }
             if abs(out_dur - src_dur) > max(0.5, src_dur * 0.03):
                 return {

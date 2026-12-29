@@ -84,4 +84,7 @@ def test_viewer_navigation_original_view_and_theme_hooks():
     assert "dlPauseAllBtn" in html
     pause_at = html.index('id="dlPauseAllBtn"')
     active_at = html.index('id="dlActiveSection"')
-    assert pause_at > active_at
+    # v1.6.1 B8: '전체 일시정지' lives in the always-visible global controls, outside the
+    # active-downloads section which is hidden when nothing is downloading.
+    controls_at = html.index('id="dlGlobalControls"')
+    assert controls_at < pause_at < active_at
