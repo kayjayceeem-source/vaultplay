@@ -164,34 +164,88 @@
       endHintTimer = setTimeout(function () { endHintEl.hidden = true; }, 1600);
     }
 
-    function step(dir) {
-      if (!pool.length) return;
+    // Change history without starting intermediate videos when inputs arrive together.
+    function advance(dir) {
+      if (!pool.length) return null;
       if (dir < 0) {
         if (histIdx > 0) {
           histIdx -= 1;
-          showItem(history[histIdx]);
+          return history[histIdx];
         }
-        return;
+        return null;
       }
       if (histIdx + 1 < history.length) {
         histIdx += 1;
-        showItem(history[histIdx]);
-        return;
+        return history[histIdx];
       }
       var curId = histIdx >= 0 && history[histIdx] ? history[histIdx].id : null;
       var nxt = nextFromDeck(curId);
-      if (!nxt) return;
+      if (!nxt) return null;
       // v1.6.2: with a single Short there is nowhere to go; keep playing instead of restarting.
       if (pool.length === 1 && curId && nxt.id === curId) {
         showEndHint();
-        return;
+        return null;
       }
       history.push(nxt);
       histIdx = history.length - 1;
-      showItem(nxt);
+      return nxt;
+    }
+
+    function step(dir) {
+      var item = advance(dir);
+      if (item) showItem(item);
+    }
+
+    // Opacity-only cut to black. The standby video stays preloaded throughout.
+    var blackout = document.getElementById("shortsBlackout");
+    var blackoutTimer = 0;
+    var queuedSteps = [];
+    var BLACKOUT_MS = 120;
+
+    function cancelTransition() {
+      clearTimeout(blackoutTimer);
+      blackoutTimer = 0;
+      queuedSteps = [];
+      if (blackout) {
+        blackout.classList.remove("is-fading", "is-black");
+      }
+    }
+
+    function navigate(dir) {
+      if (!pool.length || !isOpen) return;
+      var reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      if (!blackout || reduced || !currentItem()) {
+        cancelTransition();
+        step(dir);
+        return;
+      }
+      if (!blackoutTimer) {
+        if ((dir < 0 && histIdx <= 0) || (dir > 0 && pool.length === 1)) {
+          step(dir);
+          return;
+        }
+        blackout.classList.add("is-fading", "is-black");
+        blackoutTimer = setTimeout(function () {
+          var directions = queuedSteps.slice();
+          blackoutTimer = 0;
+          queuedSteps = [];
+          var target = null;
+          if (isOpen) {
+            directions.forEach(function (d) {
+              var next = advance(d);
+              if (next) target = next;
+            });
+            if (target) showItem(target);
+          }
+          // Reveal the already selected, usually preloaded video immediately.
+          blackout.classList.remove("is-fading", "is-black");
+        }, BLACKOUT_MS);
+      }
+      queuedSteps.push(dir);
     }
 
     function open(items) {
+      cancelTransition();
       isOpen = true;
       userPaused = false;
       if (endHintEl) endHintEl.hidden = true;
@@ -214,6 +268,7 @@
     }
 
     function pause() {
+      cancelTransition();
       if (videoA) videoA.pause();
       if (videoB) videoB.pause();
     }
@@ -276,8 +331,8 @@
       userPaused = false;
     }
 
-    if (prevBtn) prevBtn.addEventListener("click", function () { step(-1); });
-    if (nextBtn) nextBtn.addEventListener("click", function () { step(1); });
+    if (prevBtn) prevBtn.addEventListener("click", function () { navigate(-1); });
+    if (nextBtn) nextBtn.addEventListener("click", function () { navigate(1); });
     if (muteBtn) muteBtn.addEventListener("click", toggleMute);
     if (favBtn) favBtn.addEventListener("click", toggleFavorite);
     if (openFullBtn) {
@@ -309,7 +364,7 @@
         var dir = wheelAccum > 0 ? 1 : -1;
         wheelAccum = 0;
         wheelLockUntil = now + 260;
-        step(dir);
+        navigate(dir);
       }, { passive: false });
     }
     function shortcutKey(ev) {
@@ -322,8 +377,8 @@
     }
 
     function handleShortcut(ev, key) {
-      if (key === "arrowdown") { ev.preventDefault(); step(1); }
-      else if (key === "arrowup") { ev.preventDefault(); step(-1); }
+      if (key === "arrowdown") { ev.preventDefault(); navigate(1); }
+      else if (key === "arrowup") { ev.preventDefault(); navigate(-1); }
       else if (key === "arrowleft" || key === "arrowright") {
         ev.preventDefault();
         if (controls) controls.seekRelative(key === "arrowleft" ? -5 : 5);
