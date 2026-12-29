@@ -407,7 +407,8 @@ def test_shorts_edit_full_view_collection_and_logout(shorts):
     s.click("shorts-edit")
     page.locator('[data-testid="video-tool-crop"]').wait_for(state="visible")
     s.wait_video("v.paused")
-    page.locator('[data-testid="video-edit-cancel"]').click()
+    page.locator("#edMoreBtn").click()
+    page.locator("#qlOverflowMenu button", has_text="취소").filter(has_not_text="버리기").first.click()
     page.locator("#quickLookOverlay").wait_for(state="hidden")
     assert page.locator("#shortsView").is_visible()
 
@@ -510,7 +511,8 @@ def test_shorts_inline_edit_crop_save_and_return(shorts):
     page.keyboard.press("ArrowDown")
     assert s.state()["id"] == mid
     s.loc("btn-1-1-2").click()
-    s.loc("video-edit-cancel").click()
+    page.locator("#edMoreBtn").click()
+    page.locator("#qlOverflowMenu button", has_text="취소").filter(has_not_text="버리기").first.click()
     discard = page.get_by_role("button", name="버리기", exact=True)
     discard.wait_for(state="visible")
     discard.click()

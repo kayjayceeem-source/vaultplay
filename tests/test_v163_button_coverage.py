@@ -558,7 +558,8 @@ def test_all_ui_entrypoints_real_click_and_coverage_gate(tmp_path: Path) -> None
 
         shorts_click("shorts-edit")
         page.locator('[data-testid="video-tool-crop"]').wait_for(state="visible")
-        page.locator('[data-testid="video-edit-cancel"]').click()
+        page.locator("#edMoreBtn").click()
+        page.locator("#qlOverflowMenu button", has_text="취소").filter(has_not_text="버리기").first.click()
         page.locator("#quickLookOverlay").wait_for(state="hidden")
 
         shorts_click("shorts-more")
@@ -749,7 +750,8 @@ def test_all_ui_entrypoints_real_click_and_coverage_gate(tmp_path: Path) -> None
             try_click(tid, wait_ms=50)
         try_click("btn-edbacktoplayer", wait_ms=120)
         try_click("ql-video-edit", wait_ms=250)
-        try_click("video-edit-cancel", wait_ms=120)
+        try_click("btn-edmore", wait_ms=120)
+        page.locator("#qlOverflowMenu button", has_text="취소").filter(has_not_text="버리기").first.click()
         page.keyboard.press("Escape")
         page.wait_for_timeout(100)
 

@@ -391,7 +391,8 @@ def test_d3_d4_timeline_zoom_behavior_playwright(tmp_path: Path):
         assert abs(st5["viewStart"] - st4["viewStart"]) > 0.5, f"scrollbar drag should pan: {st4['viewStart']} -> {st5['viewStart']}"
 
         # Leaving edit mode hides the ruler; re-entering starts at 1.0x.
-        page.locator('[data-testid="video-edit-cancel"]').click()
+        page.locator("#edMoreBtn").click()
+        page.locator("#qlOverflowMenu button", has_text="취소").filter(has_not_text="버리기").first.click()
         page.wait_for_timeout(400)
         if page.locator('[data-testid="confirm-ok"]').is_visible():
             page.locator('[data-testid="confirm-ok"]').click()
