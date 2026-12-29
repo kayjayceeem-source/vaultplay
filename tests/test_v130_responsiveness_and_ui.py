@@ -107,10 +107,10 @@ def v130_env(tmp_path: Path):
 
 def test_v130_version_and_unique_patch_notes() -> None:
     root_ver = (Path(__file__).resolve().parent.parent / "VERSION").read_text(encoding="utf-8").strip()
-    assert root_ver == "1.5.1"
-    assert __version__ == "1.5.1"
+    assert root_ver == "1.6.0"
+    assert __version__ == "1.6.0"
     versions = [entry["version"] for entry in PATCH_NOTES]
-    assert versions[0] == "1.5.1"
+    assert versions[0] == "1.6.0"
     assert "1.2.2" in versions
     assert len(versions) == len(set(versions)), f"Duplicate patch note versions: {versions}"
 

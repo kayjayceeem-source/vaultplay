@@ -381,6 +381,12 @@ def run_check(base_url: str, username: str, password: str, out_dir: Path, ssh_ho
                 probe = _ffprobe_bytes(dl.body(), ".mp4")
                 assert probe["orientation"] == "landscape", f"rotated portrait should be landscape: {probe}"
                 assert probe["has_audio"] is False, f"muted video should have no audio: {probe}"
+                # Scope addition 4: the edited copy must not gain a black border.
+                from tests.crop_border import black_border_thickness
+                edited_path = out_dir / "live_quick_edit_border.mp4"
+                edited_path.write_bytes(dl.body())
+                border_px = black_border_thickness(edited_path)
+                assert border_px <= 4, f"quick edit output has a black border of {border_px}px"
                 if page.locator('[data-testid="ql-close"]').is_visible():
                     click_tid("ql-close")
                 return {"output_media_id": out_mid, "ffprobe": probe}

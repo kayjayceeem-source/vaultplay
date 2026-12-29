@@ -677,6 +677,15 @@ def test_m2c_playwright_e2e_and_screenshots(tmp_path: Path):
 
             page.keyboard.press("Escape")
             page.wait_for_timeout(300)
+            # v1.6.0 F021: leaving a changed photo edit asks before discarding.
+            discard = page.locator('[data-testid="confirm-ok"]')
+            if discard.count() and discard.first.is_visible():
+                discard.first.click()
+                page.wait_for_timeout(300)
+            # Discard returns to the photo viewer; close it before opening the next card.
+            if page.locator("#qlPhotoImg").is_visible():
+                page.keyboard.press("Escape")
+                page.wait_for_timeout(300)
             page.locator(".media-card", has_text="clip_e2e").first.click()
             page.wait_for_selector("#qlEnterEditBtn", timeout=8000)
             page.click("#qlEnterEditBtn")

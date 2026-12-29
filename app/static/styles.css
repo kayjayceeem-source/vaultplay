@@ -3350,7 +3350,7 @@ body.sidebar-resizing .sidebar {
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--theme) 65%, transparent);
 }
 .view-title .inline-rename { font-size: inherit; font-weight: inherit; width: auto; }
-.subtle-rename-btn { opacity: 0.45; width: 28px; height: 28px; }
+.subtle-rename-btn { opacity: 0.85; width: 28px; height: 28px; }
 .subtle-rename-btn:hover { opacity: 1; }
 .vp-context-menu {
   position: fixed;
@@ -5772,7 +5772,7 @@ html[data-theme="dark"] .dl-fmt-badge.is-audio { color: #fbbf24; }
 .kp-person-actions-popover, .ql-face-popover {
   position: fixed; z-index: 9500; width: 268px; max-width: calc(100vw - 24px);
   padding: 12px; border-radius: 16px;
-  background: var(--glass-bg, rgba(28, 28, 32, 0.92));
+  background: var(--surface-card, #1c1c20); /* F111: follow theme so menu text stays readable */
   backdrop-filter: blur(22px) saturate(1.4); -webkit-backdrop-filter: blur(22px) saturate(1.4);
   border: 1px solid var(--border-subtle, rgba(255,255,255,0.14));
   box-shadow: 0 18px 44px rgba(0,0,0,0.34);
@@ -5813,7 +5813,7 @@ html[data-theme="dark"] .dl-fmt-badge.is-audio { color: #fbbf24; }
 }
 .kp-search-people-popover {
   position: fixed; z-index: 9000; min-width: 280px; max-width: 440px; padding: 12px;
-  border-radius: 16px; background: var(--glass-bg, rgba(28, 28, 32, 0.94));
+  border-radius: 16px; background: var(--surface-card, #1c1c20); /* F091/F111 */
   backdrop-filter: blur(22px) saturate(1.4); -webkit-backdrop-filter: blur(22px) saturate(1.4);
   border: 1px solid var(--border-subtle, rgba(128,128,128,0.2));
   box-shadow: 0 16px 40px rgba(0,0,0,0.26);
@@ -6341,3 +6341,74 @@ body.studio-picker-active .media-card {
 .ql-edit-dock {
   max-width: calc(100% - 24px) !important;
 }
+
+/* v1.6.0 F134: light-mode compromise. Only the media canvas behind photos/videos
+   stays neutral gray; viewer chrome, docks and panels follow the app theme. */
+html[data-theme="light"] .ql-sheet {
+  background: var(--surface-card, #ffffff);
+  color: var(--fg, #111318);
+}
+html[data-theme="light"] .ql-viewport {
+  background: var(--media-canvas-bg, #262930);
+}
+html[data-theme="light"] .ql-bottom-dock .glass-dock-shell {
+  background: color-mix(in srgb, var(--theme) 6%, rgba(255, 255, 255, 0.92));
+  color: var(--fg, #111318);
+  border-color: var(--border, rgba(15, 23, 42, 0.12));
+}
+html[data-theme="light"] .ql-bottom-dock .dock-btn,
+html[data-theme="light"] .ql-overlay .glass-pill {
+  color: var(--fg, #111318);
+}
+html[data-theme="light"] .ql-overlay .glass-pill {
+  background: color-mix(in srgb, var(--theme) 6%, rgba(255, 255, 255, 0.9));
+}
+
+/* v1.6.0 F058/F059/F060: keep viewer controls outside the media.
+   View mode reserves room for the bottom control pill; edit mode reserves room
+   for the edit dock so crop handles and portrait media are never covered. */
+.ql-overlay:not(.floating-mode):not(.editing-mode) .ql-viewport {
+  bottom: 84px;
+  top: 56px;
+}
+.ql-overlay.editing-mode:not(.floating-mode) .ql-viewport,
+.ql-overlay:not(.floating-mode):has(#qlPhotoEditDock:not([hidden])) .ql-viewport {
+  bottom: 210px;
+  top: 56px;
+}
+
+/* v1.6.0 F101: date labels on the right timeline */
+.timeline-scrubber-tick { position: absolute; }
+.timeline-scrubber-tick-label {
+  position: absolute;
+  right: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 10px;
+  white-space: nowrap;
+  color: var(--text-secondary, #6b7280);
+  pointer-events: none;
+}
+.density-control { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-secondary, #6b7280); }
+.density-control input { width: 90px; }
+
+/* F091: keyboard-highlighted search suggestion */
+.kp-search-person-chip.kb-active { outline: 2px solid var(--theme, #3b82f6); outline-offset: 2px; }
+.kp-search-chip-name { color: var(--fg, inherit); }
+
+/* F057: crop starts at the full photo, so its handles sit inside the box and stay grabbable. */
+#photoCropBox .crop-h.nw { top: 0; left: 0; }
+#photoCropBox .crop-h.ne { top: 0; right: 0; }
+#photoCropBox .crop-h.sw { bottom: 0; left: 0; }
+#photoCropBox .crop-h.se { bottom: 0; right: 0; }
+#photoCropBox .crop-h.n { top: 0; }
+#photoCropBox .crop-h.s { bottom: 0; }
+#photoCropBox .crop-h.w { left: 0; }
+#photoCropBox .crop-h.e { right: 0; }
+
+/* F086 */
+#mediaGrid.is-loading { opacity: 0.55; transition: opacity 0.12s ease; }
+#mediaGrid.is-loading::before { content: "불러오는 중…"; position: sticky; top: 8px; display: block; text-align: center; font-size: 12px; color: var(--fg-muted, #555c68); }
+
+.dl-all-paused-banner { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 8px 0; padding: 10px 12px; border-radius: 10px; background: color-mix(in srgb, #f59e0b 18%, var(--surface-card, #fff)); color: var(--fg, #111318); font-size: 13px; }
+.dl-all-paused-banner[hidden] { display: none; }

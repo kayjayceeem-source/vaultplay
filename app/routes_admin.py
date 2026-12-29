@@ -421,3 +421,16 @@ def admin_semantic_reindex(
     cleared = semantic.reindex_all()
     response.headers.update(NO_STORE_HEADERS)
     return {"ok": True, "enabled": True, "cleared": cleared, "status": semantic.get_status()}
+
+
+@router.get("/downloads/scheduler")
+@router.get("/v1/downloads/scheduler")
+def admin_download_scheduler_status(
+    request: Request,
+    response: Response,
+    _admin: AuthenticatedUser = Depends(require_admin),
+) -> dict[str, Any]:
+    """Read-only download scheduler state. Admin only."""
+    worker = request.app.state.download_worker
+    response.headers.update({"Cache-Control": "no-store"})
+    return worker.scheduler_status()

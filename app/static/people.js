@@ -443,7 +443,28 @@
       card.addEventListener("click", function () {
         openPerson(p.id);
       });
+      // F108: right-click opens the same person management menu.
+      card.addEventListener("contextmenu", function (ev) {
+        ev.preventDefault();
+        openPersonActionsPopover(card, p);
+      });
       return card;
+    }
+
+    // F110: person detail follows the shared sort control.
+    function sortPersonItems(items) {
+      var sel = document.getElementById("sortSelect");
+      var sort = sel ? sel.value : "newest";
+      var arr = items.slice();
+      function ts(m) { return String(m.taken_at || m.ingested_at || m.created_at || ""); }
+      if (sort === "oldest") arr.sort(function (a, b) { return ts(a).localeCompare(ts(b)); });
+      else if (sort === "title") arr.sort(function (a, b) { return String(a.title || "").localeCompare(String(b.title || "")); });
+      else if (sort === "duration") arr.sort(function (a, b) { return (Number(b.duration_sec) || 0) - (Number(a.duration_sec) || 0); });
+      else if (sort === "duration_asc") arr.sort(function (a, b) { return (Number(a.duration_sec) || 0) - (Number(b.duration_sec) || 0); });
+      else if (sort === "size") arr.sort(function (a, b) { return (Number(b.plain_size) || 0) - (Number(a.plain_size) || 0); });
+      else if (sort === "size_asc") arr.sort(function (a, b) { return (Number(a.plain_size) || 0) - (Number(b.plain_size) || 0); });
+      else arr.sort(function (a, b) { return ts(b).localeCompare(ts(a)); });
+      return arr;
     }
 
     function renderPeopleList() {
@@ -462,7 +483,14 @@
 
       if (namedGrid) {
         namedGrid.textContent = "";
+        // F092: on the People view the search box filters the people list by name.
+        var peopleQuery = "";
+        var peopleViewEl = document.getElementById("peopleView");
+        if (searchInput && peopleViewEl && !peopleViewEl.hidden) {
+          peopleQuery = String(searchInput.value || "").trim().toLowerCase();
+        }
         state.named.forEach(function (p) {
+          if (peopleQuery && String(p.name || "").toLowerCase().indexOf(peopleQuery) < 0) return;
           namedGrid.appendChild(buildPersonCard(p));
         });
       }
@@ -483,6 +511,13 @@
 
       if (emptyState) {
         emptyState.hidden = (state.named.length + state.unnamed.length) > 0;
+        // F112: when every person is hidden, say so instead of "no people yet".
+        var emptyTitle = emptyState.querySelector(".empty-title");
+        if (emptyTitle) {
+          emptyTitle.textContent = (!state.includeHidden && state.hiddenCount > 0)
+            ? "모든 인물이 숨겨져 있습니다 · '숨긴 인물 보기'를 눌러 확인하세요"
+            : "아직 인식된 인물이 없습니다";
+        }
       }
     }
 
@@ -517,6 +552,8 @@
         api.patchPerson(p.id, { name: nameInp.value.trim() }).then(function (res) {
           toast("이름을 저장했습니다.", false);
           closeActionPopover();
+          refreshTopPeople(); // F093: quick person filter shows the new name
+          renderPeopleList();
           if (res && res.same_name_match) {
             toast("같은 이름(" + res.same_name_match.name + ") 인물이 있습니다. 병합 메뉴에서 합칠 수 있습니다.", false);
           }
@@ -641,7 +678,7 @@
 
       if (detailGrid) {
         detailGrid.textContent = "";
-        (data.items || []).forEach(function (item) {
+        sortPersonItems(data.items || []).forEach(function (item) {
           var card = document.createElement("button");
           card.type = "button";
           var pw = Number(item.width) || 4;
@@ -812,6 +849,38 @@
       }
     }
 
+    // F091: ArrowUp/ArrowDown move through the person suggestions; Enter picks one.
+    var suggestIndex = -1;
+    function suggestionChips() {
+      if (!searchPopEl || searchPopEl.hidden) return [];
+      return Array.prototype.slice.call(searchPopEl.querySelectorAll(".kp-search-person-chip"));
+    }
+    function moveSuggestion(delta) {
+      var chips = suggestionChips();
+      if (!chips.length) return false;
+      suggestIndex = (suggestIndex + delta + chips.length) % chips.length;
+      chips.forEach(function (c, i) {
+        c.classList.toggle("kb-active", i === suggestIndex);
+        c.setAttribute("aria-selected", i === suggestIndex ? "true" : "false");
+      });
+      chips[suggestIndex].scrollIntoView({ block: "nearest" });
+      return true;
+    }
+    function chooseSuggestion() {
+      var chips = suggestionChips();
+      if (suggestIndex < 0 || suggestIndex >= chips.length) return false;
+      chips[suggestIndex].click();
+      suggestIndex = -1;
+      return true;
+    }
+    if (searchInput) {
+      searchInput.addEventListener("keydown", function (ev) {
+        if (ev.key === "ArrowDown" && moveSuggestion(1)) ev.preventDefault();
+        else if (ev.key === "ArrowUp" && moveSuggestion(-1)) ev.preventDefault();
+        else if (ev.key === "Enter" && chooseSuggestion()) ev.preventDefault();
+      });
+    }
+
     function closeSearchPopover() {
       if (!searchPopEl) return;
       state.searchPopOpen = false;
@@ -913,6 +982,10 @@
       isDetailOpen: isDetailOpen,
       closeDetail: closeDetail,
       getSelectedPersonIds: getSelectedPersonIds,
+      refreshList: renderPeopleList,
+      rerenderDetail: function () {
+        if (state.activePersonData) renderPersonDetail(state.activePersonData);
+      },
       clearSelectedSearchPeople: clearSelectedSearchPeople,
       closePopovers: function () {
         closeActionPopover();

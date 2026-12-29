@@ -31,15 +31,15 @@ PREVIEW = Path("/workspace/kp-v1213-preview")
 # ---------------------------------------------------------------- unit / API
 
 def test_version_and_unique_patch_notes(vp_env) -> None:
-    assert __version__ == "1.5.1"
-    assert (ROOT / "VERSION").read_text().strip() == "1.5.1"
+    assert __version__ == "1.6.0"
+    assert (ROOT / "VERSION").read_text().strip() == "1.6.0"
     versions = [n["version"] for n in PATCH_NOTES]
     assert versions[0] == __version__
     assert len(versions) == len(set(versions)), versions
     assert "1.2.1.1" in versions and "1.2.1.2" in versions
     login_client(vp_env["client"])
     notes = vp_env["client"].get("/api/system/patch-notes").json()["notes"]
-    assert notes[0]["version"] == "1.5.1"
+    assert notes[0]["version"] == "1.6.0"
 
 
 def test_overlay_color_and_opacity_validation() -> None:
@@ -479,6 +479,8 @@ def test_e2e_project_delete_from_list_persists(studio_page) -> None:
     before = page.locator(".st-proj-card").count()
     for _ in range(before):
         page.locator(".st-proj-card .st-proj-act-btn.danger").first.click()
+        # v1.6.0 F008: project delete asks for confirmation first.
+        page.locator('[data-testid="confirm-ok"]').click()
         page.wait_for_timeout(700)
     assert page.locator(".st-proj-card").count() == 0, "deleted projects reappeared in the list"
     page.reload(wait_until="networkidle")

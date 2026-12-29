@@ -100,7 +100,7 @@
       addStatusCard("스마트 OCR 완료", (st.ocr_indexed || 0) + "개");
       addStatusCard("검출된 얼굴", (st.faces_detected || 0) + "개");
       addStatusCard("인물 그룹", (st.people_count || 0) + "명");
-      addStatusCard("벡터 인덱스", st.vector_backend || "numpy-f16-atomic");
+      addStatusCard("검색 준비 상태", st.vector_backend ? "준비됨" : "준비 중");
       renderEngineNotice(statusGrid.parentNode, st);
       addStatusCard("유휴 자동 해제", (st.idle_unload_seconds || 300) + "초 (" + (st.gpu_available ? "GPU 가능" : "CPU 모드") + ")");
     }

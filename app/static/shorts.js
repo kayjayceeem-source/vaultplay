@@ -48,6 +48,16 @@
     var histIdx = -1;
     var muted = false;
     var wheelLockUntil = 0;
+
+    // F067: vertical shorts support the same right-click menu as library cards.
+    if (stageEl) {
+      stageEl.addEventListener("contextmenu", function (ev) {
+        var item = histIdx >= 0 ? history[histIdx] : null;
+        if (!item || typeof opts.onCardMenu !== "function") return;
+        ev.preventDefault();
+        opts.onCardMenu(item, ev.clientX, ev.clientY);
+      });
+    }
     var preloadLinks = [];
 
     function activeVideo() { return activeSlot === 0 ? videoA : videoB; }

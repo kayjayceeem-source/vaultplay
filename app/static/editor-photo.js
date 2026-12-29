@@ -845,6 +845,7 @@
         if (!inPop && !inBtn) {
           blurPopupOpen = false;
           el.photoBlurPopup.hidden = true;
+          window.__kpPhotoPanelClosedAt = Date.now();
         }
       }
     }, true);
@@ -1175,6 +1176,30 @@
     if (el.photoToolRedo) {
       el.photoToolRedo.addEventListener("click", doPhotoRedo);
     }
+    // F028 / F023: clicking outside an open adjustment panel closes only that panel.
+    document.addEventListener("pointerdown", function (ev) {
+      if (ctx.getMode() !== "photo-edit") return;
+      var tgt = ev.target;
+      if (!tgt || !tgt.closest) return;
+      var panels = [
+        { open: colorPopupOpen, el: el.photoColorPopup, btn: el.photoToolColor, close: function () { colorPopupOpen = false; } },
+        { open: blurPopupOpen, el: el.photoBlurPopup, btn: el.photoToolBlur, close: function () { blurPopupOpen = false; } },
+        { open: tiltActive, el: el.photoTiltPanel, btn: el.photoToolTilt, close: function () { tiltActive = false; } },
+      ];
+      var changed = false;
+      panels.forEach(function (pn) {
+        if (!pn.open || !pn.el) return;
+        if (pn.el.contains(tgt)) return;
+        if (pn.btn && pn.btn.contains && pn.btn.contains(tgt)) return;
+        pn.close();
+        changed = true;
+      });
+      if (changed) {
+        window.__kpPhotoPanelClosedAt = Date.now();
+        syncUi();
+      }
+    }, true);
+
     window.addEventListener("keydown", function (ev) {
       if (ctx.getMode() !== "photo-edit") return;
       var tag = (ev.target && ev.target.tagName || "").toLowerCase();

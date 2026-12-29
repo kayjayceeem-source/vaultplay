@@ -111,6 +111,7 @@ def list_media(
     min_size_mb: Optional[float] = Query(default=None, ge=0, allow_inf_nan=False),
     max_size_mb: Optional[float] = Query(default=None, ge=0, allow_inf_nan=False),
     camera: Optional[str] = Query(default=None, max_length=100),
+    person_ids: Optional[str] = Query(default=None, max_length=512),
     filter: str = Query(default="all"),
     trashed: bool = Query(default=False),
     sort: str = Query(default="newest"),
@@ -140,15 +141,29 @@ def list_media(
         join_params.append(collection_id)
 
     if tag:
+        # F089: same rule as "#tag" search — case-insensitive exact match, leading '#' ignored.
+        tag_name = tag.strip().lstrip("#").strip()
         joins.append(
             "JOIN media_tags mt_f ON mt_f.media_id = m.id "
-            "JOIN tags t_f ON t_f.id = mt_f.tag_id AND t_f.owner_id = ? AND t_f.name = ?"
+            "JOIN tags t_f ON t_f.id = mt_f.tag_id AND t_f.owner_id = ? AND LOWER(t_f.name) = LOWER(?)"
         )
-        join_params.extend([user.id, tag.strip()])
+        join_params.extend([user.id, tag_name])
 
     if channel:
         where.append("m.channel = ?")
         params.append(channel.strip())
+
+    if person_ids and person_ids.strip():
+        # F074: person selection is one more AND filter on the shared list query,
+        # so kind/state/date filters and the full result set apply together.
+        pids = [x.strip() for x in person_ids.split(",") if x.strip()][:20]
+        if pids:
+            ph = ",".join("?" for _ in pids)
+            where.append(
+                "EXISTS (SELECT 1 FROM media_faces mf_p WHERE mf_p.media_id = m.id "
+                f"AND mf_p.owner_id = ? AND mf_p.person_id IN ({ph}))"
+            )
+            params.extend([user.id, *pids])
 
     if favorite is not None:
         where.append("m.favorite = ?")
@@ -355,6 +370,9 @@ def list_media(
 
     with db_conn(db_path) as con:
         rows = con.execute(sql, join_params + params).fetchall()
+        # F090: for a text search, show semantic matches by relevance first.
+        if q and q.strip() and sem_scores and sort == "newest":
+            rows = sorted(rows, key=lambda r: float(sem_scores.get(str(r["id"]), 1.0)), reverse=True)
         mids = [str(r["id"]) for r in rows]
         tags_map = _load_tags_map(con, mids)
         col_map = _load_collections_map(con, mids)

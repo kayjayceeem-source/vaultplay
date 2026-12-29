@@ -111,6 +111,11 @@
       tick.className = "timeline-scrubber-tick";
       tick.setAttribute("data-date-key", key);
       tick.setAttribute("aria-label", formatDateGroupLabel(key));
+      // F101: show a short date label on the tick itself (hover pill still shows full date).
+      var tickLbl = document.createElement("span");
+      tickLbl.className = "timeline-scrubber-tick-label";
+      tickLbl.textContent = formatDateGroupLabel(key).replace(/^[0-9]{4}년\s*/, "");
+      tick.appendChild(tickLbl);
       var pct = stops.length === 1 ? 50 : (i / (stops.length - 1)) * 100;
       tick.style.top = pct.toFixed(2) + "%";
       tick.addEventListener("pointerenter", function () {
@@ -261,10 +266,12 @@
       }
 
       // Top-left selection circle (Shift+click range select!)
-      if (!isTrash) {
+      // F103: trash cards are selectable too (bulk restore).
+      if (!isTrash || typeof opts.onToggleSelect === "function") {
         var selBtn = document.createElement("button");
         selBtn.type = "button";
         selBtn.className = "card-select-btn";
+        selBtn.setAttribute("data-testid", "card-select");
         selBtn.setAttribute("aria-label", "선택");
         selBtn.innerHTML = '<svg><use href="#i-check"/></svg>';
         selBtn.addEventListener("click", function (ev) {
@@ -285,6 +292,7 @@
         restoreBtn.type = "button";
         restoreBtn.className = "card-act-btn";
         restoreBtn.title = "복원";
+        restoreBtn.setAttribute("data-testid", "trash-restore");
         restoreBtn.innerHTML = '<svg><use href="#i-restore"/></svg>';
         restoreBtn.addEventListener("click", function (ev) {
           ev.stopPropagation();
@@ -296,6 +304,7 @@
         permBtn.type = "button";
         permBtn.className = "card-act-btn";
         permBtn.title = "영구 삭제";
+        permBtn.setAttribute("data-testid", "trash-permanent-delete");
         permBtn.innerHTML = '<svg><use href="#i-x"/></svg>';
         permBtn.addEventListener("click", function (ev) {
           ev.stopPropagation();
@@ -379,7 +388,8 @@
       }
       wrap.appendChild(acts);
 
-      if (!isTrash && typeof opts.onCardMenu === "function") {
+      // F108: trash cards get a context menu too when the view provides one.
+      if (typeof opts.onCardMenu === "function") {
         wrap.addEventListener("contextmenu", function (ev) {
           ev.preventDefault();
           opts.onCardMenu(item, ev.clientX, ev.clientY);
@@ -426,13 +436,15 @@
       wrap.addEventListener("click", function (ev) {
         var curIdx = Number(card.getAttribute("data-index"));
         var safeIdx = isFinite(curIdx) ? curIdx : idx;
-        if (!isTrash && (ev.shiftKey || selectedIds.size > 0)) {
+        var canSelect = !isTrash || typeof opts.onToggleSelect === "function";
+        if (canSelect && (ev.shiftKey || selectedIds.size > 0)) {
           if (ev.shiftKey) ev.preventDefault();
           if (typeof opts.onToggleSelect === "function") opts.onToggleSelect(item.id, safeIdx, ev.shiftKey);
           return;
         }
         if (!isTrash && typeof opts.onAnchorSelect === "function") opts.onAnchorSelect(safeIdx);
-        if (!isTrash && typeof opts.onOpenMedia === "function") opts.onOpenMedia(item);
+        // F104: trash items open a read-only preview when the view provides onOpenMedia.
+        if ((!isTrash || typeof opts.onOpenMedia === "function") && typeof opts.onOpenMedia === "function") opts.onOpenMedia(item);
       });
 
       card.appendChild(wrap);
@@ -731,6 +743,17 @@
 
       card.addEventListener("click", function () {
         if (typeof hooks.onOpenCollection === "function") hooks.onOpenCollection(col);
+      });
+      // F117: the second click of a double-click must not fall through to a photo
+      // that the opened collection renders under the pointer.
+      card.addEventListener("dblclick", function (ev) {
+        ev.preventDefault();
+        ev.stopPropagation();
+      });
+      // F108: collection cards support the same right-click menu as the sidebar.
+      card.addEventListener("contextmenu", function (ev) {
+        ev.preventDefault();
+        if (typeof hooks.onCollectionMenu === "function") hooks.onCollectionMenu(col, ev.clientX, ev.clientY, name);
       });
       gridEl.appendChild(card);
     });

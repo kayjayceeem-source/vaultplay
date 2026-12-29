@@ -376,7 +376,9 @@ def test_v130_m2a_media_info_exif_and_advanced_filters(vp_env, tmp_path: Path):
     assert rc.status_code == 200
     assert any("Sony" in c for c in rc.json()["cameras"])
 
-    rf_cam = client.get("/api/media", params={"camera": "Sony"}, headers=h)
+    # v1.6.0 F083: camera filter matches the stored camera exactly, not a substring.
+    stored_cam = next(c for c in rc.json()["cameras"] if "Sony" in c)
+    rf_cam = client.get("/api/media", params={"camera": stored_cam}, headers=h)
     assert rf_cam.status_code == 200
     assert [it["id"] for it in rf_cam.json()["items"]] == [mid1]
 

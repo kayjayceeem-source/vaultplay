@@ -91,14 +91,14 @@ def _wait_edit_job(client, job_id: str, timeout: float = 45.0) -> dict:
 
 
 def test_v140_version_and_patch_notes(vp_env) -> None:
-    assert (ROOT / "VERSION").read_text(encoding="utf-8").strip() == "1.5.1"
-    assert __version__ == "1.5.1"
+    assert (ROOT / "VERSION").read_text(encoding="utf-8").strip() == "1.6.0"
+    assert __version__ == "1.6.0"
     h = vp_env["client"].get("/healthz").json()
     assert h["ok"] is True
-    assert h["version"] == "1.5.1"
+    assert h["version"] == "1.6.0"
     versions = [n["version"] for n in PATCH_NOTES]
     assert len(versions) == len(set(versions)), "PATCH_NOTES must have unique version strings"
-    assert versions[0] == "1.5.1"
+    assert versions[0] == "1.6.0"
     assert "1.4.0" in versions
 
 

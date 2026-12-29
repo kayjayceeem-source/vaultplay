@@ -542,7 +542,9 @@ def _parse_title_and_channel(filename: str, default_channel: str = "MeTube") -> 
     if " - " in stem:
         left, right = stem.split(" - ", 1)
         if left.strip() and right.strip():
-            return right.strip(), left.strip()
+            # F124: keep the whole stem as the title so text before " - " is not lost.
+            # The left part is still used as the channel hint.
+            return stem, left.strip()
     parent_name = p.parent.name.strip()
     if parent_name and parent_name not in (".", "/"):
         return stem or "제목 없음", parent_name[:120]

@@ -990,9 +990,29 @@
       function () { return mode === "video"; }
     );
 
+    // Scope add 4: a 90/270 CSS rotation keeps the unrotated pixel size, so a
+    // landscape frame can overflow the viewport and no longer match the crop box,
+    // which is laid out on the fitted rotated content rect. Scale the rotated
+    // element down so the displayed content is exactly that rect.
+    function rotationFitScale(rot, contentW, contentH, vpW, vpH) {
+      rot = ((rot % 360) + 360) % 360;
+      if ((rot !== 90 && rot !== 270) || !contentW || !contentH || !vpW || !vpH) return 1;
+      var vr = contentW / contentH;
+      var pr = vpW / vpH;
+      var cw, ch;
+      if (vr > pr) { cw = vpW; ch = cw / vr; }
+      else { ch = vpH; cw = ch * vr; }
+      return Math.min(1, vpW / ch, vpH / cw);
+    }
+
     function buildEditTransform() {
       var parts = [];
       if (editState.rotate % 360) parts.push("rotate(" + (editState.rotate % 360) + "deg)");
+      if (videoViewport && videoEl) {
+        var vp = videoViewport.getBoundingClientRect();
+        var fit = rotationFitScale(editState.rotate, videoEl.videoWidth, videoEl.videoHeight, vp.width, vp.height);
+        if (fit < 0.999) parts.push("scale(" + fit.toFixed(4) + ")");
+      }
       if (editState.flipH || editState.flipV) {
         parts.push("scale(" + (editState.flipH ? -1 : 1) + ", " + (editState.flipV ? -1 : 1) + ")");
       }
@@ -1215,6 +1235,24 @@
         parts.push("scale(" + (photoEditState.flipH ? -1 : 1) + ", " + (photoEditState.flipV ? -1 : 1) + ")");
       }
       if (photoEditState.rotate % 360) parts.push("rotate(" + (photoEditState.rotate % 360) + "deg)");
+      if (photoViewport && photoImg) {
+        var pvp = photoViewport.getBoundingClientRect();
+        var pfit = rotationFitScale(
+          photoEditState.rotate,
+          photoImg.naturalWidth || photoImg.offsetWidth,
+          photoImg.naturalHeight || photoImg.offsetHeight,
+          pvp.width,
+          pvp.height
+        );
+        // Photo edit lays the <img> out at its contained size, so compare against that box.
+        var layoutW = photoImg.offsetWidth || 0;
+        var layoutH = photoImg.offsetHeight || 0;
+        var rotp = ((photoEditState.rotate % 360) + 360) % 360;
+        if ((rotp === 90 || rotp === 270) && layoutW && layoutH) {
+          pfit = Math.min(1, pvp.width / layoutH, pvp.height / layoutW);
+        }
+        if (pfit < 0.999) parts.push("scale(" + pfit.toFixed(4) + ")");
+      }
       return parts.join(" ");
     }
 
@@ -2095,11 +2133,7 @@
             ? ((f.person_name || "이름 없는 인물") + "의 모든 미디어 보기")
             : "인물 지정하기";
           btn.addEventListener("click", function () {
-            if (f.person_id && hooks && typeof hooks.onOpenPerson === "function") {
-              closeCompletely();
-              hooks.onOpenPerson(f.person_id);
-              return;
-            }
+            // F113: assigned faces also open the popover, which offers detach / reassign.
             highlightFaceBox(f);
             openFacePopover(btn, f, m);
           });
@@ -2875,7 +2909,7 @@
       qlVideoZoomReset.addEventListener("click", function (ev) {
         ev.stopPropagation();
         resetZoom();
-        qlVideoZoomReset.hidden = true;
+        // Keep the zoom readout visible; it shows "100%" again after reset.
       });
     }
     if (photoEdMinBtn) {
@@ -2971,6 +3005,11 @@
     overlay.addEventListener("click", function (e) {
       if (e.target !== overlay) return;
       if (mode === "editor") minimizeCurrentEdit();
+      else if (mode === "photo-edit") {
+        // F023/F028: the same outside click that closed an adjustment panel must not also exit the editor.
+        if (Date.now() - (window.__kpPhotoPanelClosedAt || 0) < 400) return;
+        requestExitCurrentEdit(); // F027: unchanged closes, changed asks
+      }
       else if (mode === "photo" || mode === "video") closeCompletely();
     });
 

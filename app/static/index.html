@@ -284,6 +284,12 @@
             <svg><use href="#i-edited"/></svg>
           </button>
           <span id="viewCount" class="view-count"></span>
+          <button id="collectionZipBtn" data-testid="collection-zip" type="button" class="uk-btn uk-btn-ghost uk-btn-sm" hidden>전체 ZIP 다운로드</button>
+          <button id="collectionAddItemsBtn" data-testid="collection-add-items" type="button" class="uk-btn uk-btn-ghost uk-btn-sm" hidden>항목 추가</button>
+          <label id="densityControl" class="density-control" title="썸네일 크기" data-testid="density-control">
+            <span class="density-label">크기</span>
+            <input id="densitySlider" data-testid="density-slider" type="range" min="2" max="8" step="1" value="4" aria-label="썸네일 크기" />
+          </label>
         </div>
         <div id="viewHeaderActions" class="view-header-actions">
           <button id="newCollectionBtn" data-testid="collection-new-btn" type="button" class="uk-btn uk-btn-ghost" hidden>
@@ -320,8 +326,9 @@
           <div id="mediaGrid" class="media-grid"></div>
           <aside id="timelineScrubber" class="timeline-scrubber" aria-label="날짜 타임라인 이동" hidden><div class="timeline-scrubber-track"></div><div class="timeline-scrubber-pill" hidden></div></aside>
           <div id="libraryEmpty" class="empty-state" hidden>
-            <p class="empty-title">표시할 영상이 없습니다</p>
+            <p class="empty-title">표시할 항목이 없습니다</p>
             <p class="empty-sub">영상을 업로드하거나 필터를 초기화해 보세요.</p>
+            <button id="emptyImportLinkBtn" data-testid="empty-import-link" type="button" class="uk-btn uk-btn-ghost uk-btn-sm">링크로 가져오기</button>
           </div>
         </section>
 
@@ -417,7 +424,6 @@
                 </button>
               </div>
               <div class="dl-preset-right">
-                <button id="dlPauseAllBtn" type="button" class="uk-btn uk-btn-ghost uk-btn-xs dl-pause-all-btn" aria-pressed="false">전체 일시정지</button>
                 <select id="dlTabCollection" class="minimal-select" aria-label="저장 컬렉션">
                   <option value="">다운로드 (기본)</option>
                 </select>
@@ -526,10 +532,15 @@
             <div id="dlBatchList" class="dl-batch-list"></div>
           </section>
 
+          <div id="dlAllPausedBanner" class="dl-all-paused-banner" data-testid="dl-all-paused-banner" hidden>
+            <span>전체 일시정지 중 — 새로 추가한 다운로드도 시작하지 않습니다.</span>
+            <button id="dlAllPausedResumeBtn" type="button" class="uk-btn uk-btn-primary uk-btn-xs" data-testid="dl-all-paused-resume">전체 재개</button>
+          </div>
           <section id="dlActiveSection" class="dl-list-section" hidden>
             <div class="dl-sec-head">
               <h2>진행 중 <span id="dlActiveCount" class="dl-sec-count">0</span></h2>
               <div class="dl-sec-acts">
+                <button id="dlPauseAllBtn" type="button" class="uk-btn uk-btn-ghost uk-btn-xs dl-pause-all-btn" aria-pressed="false">전체 일시정지</button>
                 <button id="dlCancelActiveBtn" type="button" class="uk-btn uk-btn-ghost uk-btn-xs" hidden>진행 모두 취소</button>
               </div>
             </div>
@@ -593,7 +604,7 @@
           <div class="kp-people-toolbar">
             <button id="peopleHiddenToggleBtn" type="button" class="uk-btn uk-btn-ghost uk-btn-sm">숨긴 인물 보기</button>
             <button id="peopleScanBtn" type="button" class="uk-btn uk-btn-secondary uk-btn-sm">누락 항목 스캔</button>
-            <button id="peopleResetBtn" type="button" class="uk-btn uk-btn-ghost uk-btn-sm">인물 초기화 후 재스캔</button>
+            <button id="peopleResetBtn" data-testid="people-reset" type="button" class="uk-btn uk-btn-ghost uk-btn-sm">인물 초기화 후 재스캔</button>
           </div>
           <div id="peopleMergeBanner" class="kp-merge-banner" hidden></div>
           <div id="peopleNamedGrid" class="kp-people-grid"></div>
@@ -627,7 +638,7 @@
           <div id="aiStatusGrid" class="kp-ai-stat-grid"></div>
 
           <div class="kp-ai-card">
-            <h3 class="kp-ai-card-title">얼굴 인식 (Immich 노브)</h3>
+            <h3 class="kp-ai-card-title">얼굴 인식 설정</h3>
             <p class="kp-ai-card-sub">얼굴 검출 민감도, 동일 인물 매칭 거리, 자동 인물 그룹 생성 기준을 조절합니다.</p>
             <div class="kp-ai-knob-row">
               <label for="aiFaceMinScore">얼굴 검출 최소 신뢰도 (0.1–1.0)</label>
@@ -703,7 +714,7 @@
             <button id="aiSettingsSaveBtn" type="button" class="uk-btn uk-btn-primary">설정 저장</button>
             <button id="aiScanMissingBtn" type="button" class="uk-btn uk-btn-secondary">누락 항목 스캔</button>
             <button id="aiReclusterBtn" type="button" class="uk-btn uk-btn-ghost">얼굴 재클러스터링</button>
-            <button id="aiResetFacesBtn" type="button" class="uk-btn uk-btn-ghost">인물 초기화 후 재스캔</button>
+            <button id="aiResetFacesBtn" data-testid="ai-reset-faces" type="button" class="uk-btn uk-btn-ghost">인물 초기화 후 재스캔</button>
           </div>
         </div>
       </section>
@@ -936,6 +947,7 @@
     <button id="bulkStudioBtn" type="button" class="uk-btn uk-btn-primary uk-btn-sm"><svg aria-hidden="true"><use href="#i-studio"/></svg><span>편집실에 추가</span></button>
     <button id="bulkCollectionBtn" type="button" class="uk-btn uk-btn-ghost uk-btn-sm"><svg aria-hidden="true"><use href="#i-collections"/></svg><span>컬렉션</span></button>
     <button id="bulkDownloadBtn" type="button" class="uk-btn uk-btn-ghost uk-btn-sm"><svg aria-hidden="true"><use href="#i-download"/></svg><span>ZIP 다운로드</span></button>
+    <button id="bulkRestoreBtn" data-testid="bulk-restore" type="button" class="uk-btn uk-btn-primary uk-btn-sm" hidden><svg aria-hidden="true"><use href="#i-restore"/></svg><span>선택 복원</span></button>
     <button id="bulkTrashBtn" data-testid="bulk-trash" type="button" class="uk-btn uk-btn-danger-ghost uk-btn-sm"><svg aria-hidden="true"><use href="#i-trash"/></svg><span>휴지통</span></button>
     <button id="bulkClearBtn" data-testid="bulk-clear" type="button" class="uk-icon-btn uk-icon-btn-xs" aria-label="선택 해제" title="선택 해제">
       <svg><use href="#i-x"/></svg>
@@ -1230,7 +1242,7 @@
         <div class="ql-top-left ql-auto-fade uk-ql-controls">
           <div class="glass-pill">
             <button id="edBackToPlayerBtn" type="button" class="ql-back-btn edit-only" hidden title="플레이어로 돌아가기">
-              <svg><use href="#i-prev"/></svg><span>완료 전 보기</span>
+              <svg><use href="#i-prev"/></svg><span>플레이어로</span>
             </button>
             <span id="qlVideoTitle" class="ql-title"></span>
             <span id="qlVideoMeta" class="ql-meta play-only"></span>
@@ -1309,7 +1321,7 @@
             <span class="glass-sep float-hide"></span>
             <button id="qlVideoZoomOut" type="button" class="uk-icon-btn uk-icon-btn-xs float-hide" data-tip="축소" aria-label="축소">−</button>
             <button id="qlVideoZoomReset" data-testid="ql-video-zoom-reset" type="button" class="ql-zoom-readout float-hide" data-tip="줌 초기화 (100%)">100%</button>
-            <button id="qlVideoZoomIn" type="button" class="uk-icon-btn uk-icon-btn-xs float-hide" data-tip="확대" aria-label="확대">+</button>
+            <button id="qlVideoZoomIn" type="button" class="uk-icon-btn uk-icon-btn-xs float-hide" data-tip="확대/축소 (휠)" aria-label="확대">+</button>
             <a id="qlVideoDownload" class="uk-icon-btn uk-icon-btn-sm float-hide" data-tip="다운로드" aria-label="다운로드" download>
               <svg><use href="#i-download"/></svg>
             </a>

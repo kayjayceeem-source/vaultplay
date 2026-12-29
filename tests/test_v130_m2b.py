@@ -604,7 +604,9 @@ def test_m2b_playwright_e2e_xss_and_screenshots(tmp_path: Path):
             page.wait_for_selector(".ql-info-ocr-text", timeout=8000)
             assert page.evaluate("window.__xss_hit") is None, "XSS payload executed in QuickLook OCR/Faces!"
             page.locator(".ql-info-face-btn").first.click()
-            # v1.5.1: clicking a clustered face in File Info closes QuickLook and opens that person's media view
+            # v1.6.0 F113: an assigned face opens the face popover (detach / reassign);
+            # "이 인물 사진 모두 보기" then opens that person's media view.
+            page.locator(".ql-face-popover button", has_text="이 인물 사진 모두 보기").first.click()
             page.wait_for_selector("#personDetailWrap:not([hidden])", timeout=5000)
             page.wait_for_timeout(300)
             page.screenshot(path=str(preview_dir / "52-m2b-quicklook-faces-popover.png"))

@@ -74,6 +74,30 @@ from .staging import (
 logger = logging.getLogger("vaultplay.editor")
 
 
+
+def _shift_video_start_to_zero(path: Path) -> Path:
+    """Losslessly remux an MP4 so its video track starts at PTS 0. Returns the original on failure."""
+    if path.suffix.lower() != ".mp4" or not path.is_file():
+        return path
+    fixed = path.with_name(path.stem + ".pts0.mp4")
+    cmd = [
+        "ffmpeg", "-y", "-v", "error", "-i", str(path),
+        "-map", "0", "-c", "copy",
+        "-bsf:v", "setts=pts=PTS-STARTPTS:dts=DTS-STARTPTS",
+        "-movflags", "+faststart", str(fixed),
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180, check=False)
+    except Exception:
+        fixed.unlink(missing_ok=True)
+        return path
+    if proc.returncode != 0 or not fixed.is_file() or fixed.stat().st_size == 0:
+        fixed.unlink(missing_ok=True)
+        return path
+    fixed.replace(path)
+    return path
+
+
 class EditWorker:
     """Dedicated concurrent video editing worker pool with cancellation and SSE events."""
 
@@ -774,6 +798,10 @@ class EditWorker:
                 raise RuntimeError(f"ffmpeg 편집 실패: {err or 'unknown error'}")
 
             self._update_job(job_id, owner_id, progress=90)
+            # B-frames stay enabled (Kaycee 2026-12-28), but the MP4 muxer then starts the
+            # video track ~2 frames late, which shows as an initial freeze. A stream-copy
+            # remux that shifts video timestamps back to 0 removes that offset losslessly.
+            plain_out = _shift_video_start_to_zero(plain_out)
             out_probe = probe_video(plain_out)
             try:
                 _src_sz = plain_in.stat().st_size

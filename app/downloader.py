@@ -365,6 +365,11 @@ class DownloadWorker:
     def start(self) -> None:
         cleanup_stale_ram_roots()
         self._stop_event.clear()
+        try:
+            self.recover_pending_jobs()
+        except Exception:
+            logger.exception("Download queue recovery after restart failed")
+        self._ensure_watchdog_thread()
         if (
             self.settings.enable_worker
             and self.settings.ytdlp_auto_update_interval_sec > 0
@@ -376,6 +381,134 @@ class DownloadWorker:
                 daemon=True,
             )
             self._auto_thread.start()
+
+
+    def scheduler_status(self) -> dict[str, Any]:
+        """Read-only snapshot of in-memory download scheduler state (admin diagnostics)."""
+        with self._slot_cond:
+            pending = sum(len(v) for v in self._pending_by_user.values())
+            status = {
+                "running_global": self._running_global,
+                "running_by_user": {str(k): len(v) for k, v in self._running_by_user.items()},
+                "max_global": self._max_global,
+                "pending": pending,
+                "canary_job_id": self._canary_job_id,
+                "paused_users": sorted(self._paused_users),
+                "sleeping_jobs": len(self._sleeping_jobs),
+                "dispatch_alive": bool(self._dispatch_thread and self._dispatch_thread.is_alive()),
+            }
+        status["cooldown_remaining_sec"] = round(self.get_youtube_cooldown_remaining(), 1)
+        with db_conn(self.settings.db_path) as con:
+            rows = con.execute(
+                "SELECT status, COUNT(*) AS n FROM download_jobs "
+                "WHERE status IN ('queued','paused','sleeping','downloading','ingesting') GROUP BY status"
+            ).fetchall()
+        status["db_counts"] = {str(r["status"]): int(r["n"]) for r in rows}
+        return status
+
+    def recover_pending_jobs(self) -> int:
+        """After a restart, schedule DB jobs left queued/downloading and resume sleeping probes."""
+        with db_write_conn(self.settings.db_path) as con:
+            con.execute(
+                "UPDATE download_jobs SET status = 'queued', updated_at = ? "
+                "WHERE status IN ('downloading', 'ingesting')",
+                (utc_now_iso(),),
+            )
+            rows = con.execute(
+                "SELECT id, owner_id, url, preset, options_json, collection_id FROM download_jobs "
+                "WHERE status = 'queued' ORDER BY queue_priority DESC, created_at ASC"
+            ).fetchall()
+            sleeping = con.execute("SELECT 1 FROM download_jobs WHERE status = 'sleeping' LIMIT 1").fetchone()
+        recovered = 0
+        for row in rows:
+            job_id = str(row["id"])
+            owner_id = int(row["owner_id"])
+            url = str(row["url"])
+            preset = str(row["preset"])
+            try:
+                opts = normalize_options(preset, json.loads(row["options_json"] or "{}"))
+            except (ValueError, json.JSONDecodeError):
+                opts = normalize_options(preset, {})
+            url_info = detect_url_kind(url)
+            with self._slot_cond:
+                self._queued_by_user.setdefault(owner_id, set()).add(job_id)
+                if url_info.get("is_youtube"):
+                    self._active_yt_jobs.add(job_id)
+            self._schedule_job(job_id, owner_id, url, preset, opts, row["collection_id"], url_info)
+            recovered += 1
+        if sleeping is not None:
+            self._ensure_wake_thread()
+        if recovered:
+            logger.info("download queue recovered after restart jobs=%s", recovered)
+        return recovered
+
+    def _ensure_watchdog_thread(self) -> None:
+        with self._lock:
+            wd = getattr(self, "_watchdog_thread", None)
+            if wd is not None and wd.is_alive():
+                return
+            self._watchdog_thread = threading.Thread(target=self._watchdog_loop, name="kp-dl-watchdog", daemon=True)
+            self._watchdog_thread.start()
+
+    def _watchdog_loop(self) -> None:
+        stalled_since: float | None = None
+        while not self._stop_event.wait(10.0):
+            try:
+                stalled_since = self._watchdog_check(stalled_since)
+            except Exception:
+                logger.exception("Download watchdog check failed")
+
+    def _watchdog_check(self, stalled_since: float | None, stall_sec: float = 60.0) -> float | None:
+        """If queued jobs sit with nothing running, no cooldown and no pause, log and re-dispatch."""
+        with db_conn(self.settings.db_path) as con:
+            queued = int(con.execute("SELECT COUNT(*) FROM download_jobs WHERE status = 'queued'").fetchone()[0])
+        with self._slot_cond:
+            running = self._running_global
+            paused_users = set(self._paused_users)
+            pending_owners = set(self._pending_by_user)
+        cooldown = self.get_youtube_cooldown_remaining()
+        blocked_by_pause = bool(paused_users) and not (pending_owners - paused_users) and not pending_owners.difference(paused_users)
+        if queued <= 0 or running > 0 or cooldown > 0 or (paused_users and pending_owners and pending_owners <= paused_users):
+            return None
+        now = time.monotonic()
+        if stalled_since is None:
+            return now
+        if now - stalled_since < stall_sec:
+            return stalled_since
+        snap = self.scheduler_status()
+        logger.warning("download watchdog: %s queued jobs but none running for %.0fs; state=%s", queued, now - stalled_since, snap)
+        self._requeue_orphaned_queued()
+        self._ensure_dispatch_thread()
+        with self._slot_cond:
+            self._slot_cond.notify_all()
+        return None
+
+    def _requeue_orphaned_queued(self) -> int:
+        """Put DB 'queued' jobs that are missing from the in-memory pending lists back in line."""
+        with self._slot_cond:
+            known = {spec[0] for jobs in self._pending_by_user.values() for spec in jobs}
+            for ids in self._running_by_user.values():
+                known |= set(ids)
+        with db_conn(self.settings.db_path) as con:
+            rows = con.execute(
+                "SELECT id, owner_id, url, preset, options_json, collection_id FROM download_jobs "
+                "WHERE status = 'queued' ORDER BY queue_priority DESC, created_at ASC"
+            ).fetchall()
+        added = 0
+        for row in rows:
+            job_id = str(row["id"])
+            if job_id in known:
+                continue
+            owner_id = int(row["owner_id"])
+            preset = str(row["preset"])
+            try:
+                opts = normalize_options(preset, json.loads(row["options_json"] or "{}"))
+            except (ValueError, json.JSONDecodeError):
+                opts = normalize_options(preset, {})
+            url = str(row["url"])
+            self._schedule_job(job_id, owner_id, url, preset, opts, row["collection_id"], detect_url_kind(url))
+            added += 1
+        return added
 
     def stop(self, timeout: float = 5.0) -> None:
         self._stop_event.set()
@@ -795,6 +928,10 @@ class DownloadWorker:
                 self._pending_by_user[owner_id] = [sp for sp in pend if sp[0] not in jid_set]
                 if not self._pending_by_user[owner_id]:
                     self._pending_by_user.pop(owner_id, None)
+            if self._canary_job_id in set(jids):
+                logger.warning("download canary removed by batch action job=%s; releasing canary", self._canary_job_id)
+                self._canary_job_id = None
+                self._canary_verified = False
             self._slot_cond.notify_all()
         for p in procs:
             self._terminate_proc(p)
@@ -884,6 +1021,10 @@ class DownloadWorker:
                 self._pending_by_user[owner_id] = [sp for sp in pend if sp[0] not in jid_set]
                 if not self._pending_by_user[owner_id]:
                     self._pending_by_user.pop(owner_id, None)
+            if self._canary_job_id in set(jids):
+                logger.warning("download canary removed by batch action job=%s; releasing canary", self._canary_job_id)
+                self._canary_job_id = None
+                self._canary_verified = False
             self._slot_cond.notify_all()
         for p in procs:
             self._terminate_proc(p)
@@ -1440,6 +1581,10 @@ class DownloadWorker:
             self._auto_paused_jobs.discard(job_id)
             self._sleeping_jobs.discard(job_id)
             self._paused_jobs.add(job_id)
+            if self._canary_job_id == job_id:
+                logger.warning("download canary paused job=%s; releasing canary", job_id)
+                self._canary_job_id = None
+                self._canary_verified = False
             self._drop_waiting_locked(owner_id, job_id)
             if owner_id in self._queued_by_user:
                 self._queued_by_user[owner_id].discard(job_id)
@@ -1561,6 +1706,10 @@ class DownloadWorker:
 
         with self._slot_cond:
             self._canceled.add(job_id)
+            if self._canary_job_id == job_id:
+                logger.warning("download canary canceled job=%s; releasing canary", job_id)
+                self._canary_job_id = None
+                self._canary_verified = False
             proc = self._procs.get(job_id)
             self._slot_cond.notify_all()
         if proc is not None:
@@ -1713,7 +1862,13 @@ class DownloadWorker:
                     or jobs[0][0] in self._paused_jobs
                     or owner in self._paused_users
                 ):
-                    jobs.pop(0)
+                    dropped = jobs.pop(0)
+                    # A promoted canary dropped here never reaches _run_job/_canary_check_end.
+                    # Release it so sleeping jobs can be probed again.
+                    if self._canary_job_id == dropped[0]:
+                        logger.warning("download canary dropped from queue job=%s owner=%s; releasing canary", dropped[0], owner)
+                        self._canary_job_id = None
+                        self._canary_verified = False
                 if not jobs:
                     self._pending_by_user.pop(owner, None)
             if self._running_global < self._max_global:
@@ -1945,13 +2100,15 @@ self, owner_id: int, job_id: str) -> bool:
         url_info: dict[str, Any],
         slot_acquired: bool = False,
     ) -> None:
-        job_tmpdir = make_download_staging_dir(self.settings, prefix="vp-dl-")
-        out_dir = job_tmpdir / "out"
-        out_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        job_tmpdir: Path | None = None
         cookies_path: Path | None = None
-        acquired_slot = False
+        # The dispatcher reserves the slot before submitting, so protect it from here on.
+        acquired_slot = bool(slot_acquired)
         acquired_yt_sem = False
         try:
+            job_tmpdir = make_download_staging_dir(self.settings, prefix="vp-dl-")
+            out_dir = job_tmpdir / "out"
+            out_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
             if not slot_acquired:
                 if not self._acquire_run_slot(owner_id, job_id):
                     return
@@ -2157,7 +2314,8 @@ self, owner_id: int, job_id: str) -> bool:
             self._canary_check_end(owner_id, job_id)
             if cookies_path is not None:
                 cookies_path.unlink(missing_ok=True)
-            shutil.rmtree(job_tmpdir, ignore_errors=True)
+            if job_tmpdir is not None:
+                shutil.rmtree(job_tmpdir, ignore_errors=True)
             if acquired_yt_sem:
                 self._yt_batch_sem.release()
             if acquired_slot:

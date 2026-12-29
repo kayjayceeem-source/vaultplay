@@ -53,7 +53,7 @@ def test_ingest_stability_ignores_partial_encrypts_and_unlinks(vp_env, tmp_path:
     with db_conn(settings.db_path) as con:
         m = con.execute("SELECT * FROM media_items WHERE id = ?", (ids[0],)).fetchone()
         assert m is not None
-        assert m["title"] == "Synthetic Demo"
+        assert m["title"] == "TechChannel - Synthetic Demo"  # F124: keep text before " - "
         assert m["channel"] == "TechChannel"
         assert m["width"] == 640
         assert m["height"] == 360

@@ -752,7 +752,7 @@
       window.VP_API.createDownload(payload)
         .then(function () {
           if (popUrl) popUrl.value = "";
-          showToast("다운로드를 시작했어요.");
+          showToast(allPaused ? "전체 일시정지 중이라 대기 상태로 추가했어요. '전체 재개'를 누르면 시작해요." : "다운로드를 시작했어요.");
           closePopover();
           refresh();
         })
@@ -857,6 +857,8 @@
       pauseAllBtn.textContent = allPaused ? "전체 재개" : "전체 일시정지";
       pauseAllBtn.setAttribute("aria-pressed", allPaused ? "true" : "false");
       pauseAllBtn.classList.toggle("is-paused", allPaused);
+      var banner = document.getElementById("dlAllPausedBanner");
+      if (banner) banner.hidden = !allPaused;
       pauseAllBtn.disabled = pauseBusy;
     }
 
@@ -889,6 +891,8 @@
 
     if (pauseAllBtn) {
       pauseAllBtn.addEventListener("click", function () { togglePauseAll(); });
+      var resumeBannerBtn = document.getElementById("dlAllPausedResumeBtn");
+      if (resumeBannerBtn) resumeBannerBtn.addEventListener("click", function () { if (allPaused) togglePauseAll(); });
     }
 
     // In-place update for active jobs (zero flicker, does not touch history DOM!)
@@ -1135,6 +1139,25 @@
       return false;
     }
 
+    // F125: show a human-readable name instead of a raw URL or yt-dlp temp name (.f399).
+    function readableDownloadTitle(job) {
+      var raw = String((job && job.title) || "").trim();
+      if (raw && !/^https?:\/\//i.test(raw)) {
+        return raw.replace(/\.f\d+$/i, "");
+      }
+      var url = String((job && job.url) || raw || "");
+      try {
+        var u = new URL(url);
+        var host = u.hostname.replace(/^www\./, "");
+        var tail = decodeURIComponent(u.pathname.split("/").filter(Boolean).pop() || "");
+        var vid = u.searchParams.get("v");
+        if (vid) return host + " · 영상 " + vid;
+        return tail ? (host + " · " + tail.replace(/\.f\d+$/i, "")) : host;
+      } catch (_e) {
+        return url || "이름 없는 다운로드";
+      }
+    }
+
     function renderAll() {
       renderActiveJobs();
       renderHistory(true);
@@ -1237,8 +1260,8 @@
 
       var title = document.createElement("div");
       title.className = "dl-job-title";
-      title.textContent = job.title || job.url;
-      title.title = job.title || job.url;
+      title.textContent = readableDownloadTitle(job);
+      title.title = readableDownloadTitle(job);
       body.appendChild(title);
 
       var meta = document.createElement("div");
