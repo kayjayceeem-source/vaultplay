@@ -399,7 +399,8 @@
       confirmAdd(st);
       return;
     }
-    if (inSearch && (ev.key === "ArrowLeft" || ev.key === "ArrowRight")) return;
+    // Left/Right inside the search field keep moving the text caret while there is text.
+    if (inSearch && st.search.value && (ev.key === "ArrowLeft" || ev.key === "ArrowRight")) return;
     var cols = st.view === "list" ? 1 : columnsInGrid(st);
     var delta = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: cols, ArrowUp: -cols }[ev.key];
     if (delta === undefined) return;
@@ -558,6 +559,62 @@
     st.summary.setAttribute("data-testid", "studio-picker-summary");
     bottom.appendChild(st.summary);
     bottom.appendChild(el("span", "stp-spacer"));
+
+    // The previous Studio pickers could upload local files; keep that path here.
+    if (window.VP_API && typeof window.VP_API.uploadMedia === "function") {
+      var upInput = el("input");
+      upInput.type = "file";
+      upInput.multiple = true;
+      upInput.hidden = true;
+      upInput.id = "stpUploadInput";
+      upInput.accept = mode === "audio"
+        ? "audio/*,.mp3,.m4a,.wav,.flac,.ogg,.opus"
+        : (mode === "image"
+          ? "image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+          : "video/*,audio/*,image/jpeg,image/png,image/webp,.mp4,.mkv,.webm,.mov,.m4v");
+      var upBtn = el("button", "uk-btn stp-upload", "파일 업로드");
+      upBtn.type = "button";
+      upBtn.setAttribute("data-testid", "studio-picker-upload");
+      upBtn.addEventListener("click", function () { upInput.click(); });
+      upInput.addEventListener("change", function () {
+        var files = Array.prototype.slice.call(upInput.files || []);
+        upInput.value = "";
+        if (!files.length) return;
+        upBtn.disabled = true;
+        var uploaded = [];
+        (async function () {
+          try {
+            for (var i = 0; i < files.length; i++) {
+              upBtn.textContent = "업로드 중 (" + (i + 1) + "/" + files.length + ")...";
+              var req = window.VP_API.uploadMedia(files[i]);
+              var res = await (req && req.promise ? req.promise : req);
+              var item = (res && (res.item || res.media || res)) || null;
+              if (item && item.id) uploaded.push(item);
+            }
+            if (st !== current) return;
+            if (typeof opts.onUploaded === "function") opts.onUploaded();
+            if (uploaded.length) confirmAdd(st, uploaded);
+          } catch (err) {
+            upBtn.disabled = false;
+            upBtn.textContent = "파일 업로드";
+            st.summary.textContent = (err && err.message) || "파일 업로드 실패";
+          }
+        })();
+      });
+      bottom.appendChild(upInput);
+      bottom.appendChild(upBtn);
+    }
+    // The previous audio picker could import a link as background music; keep that path.
+    if (mode === "audio" && typeof opts.onLinkImport === "function") {
+      var linkBtn = el("button", "uk-btn stp-link", "링크 가져오기");
+      linkBtn.type = "button";
+      linkBtn.setAttribute("data-testid", "studio-picker-link");
+      linkBtn.addEventListener("click", function () {
+        close();
+        opts.onLinkImport();
+      });
+      bottom.appendChild(linkBtn);
+    }
     var cancelBtn = el("button", "uk-btn stp-cancel", "취소");
     cancelBtn.type = "button";
     cancelBtn.setAttribute("data-testid", "studio-picker-cancel");

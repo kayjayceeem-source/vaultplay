@@ -184,8 +184,8 @@ def test_studio_audio_waveform_controls_pause_icon_and_trim_handles(kp_page) -> 
     else:
         page.click("#stAddPopBtn")
         page.locator(".st-pop-menu-item:has-text('배경 음악 추가')").click()
-    page.wait_for_selector(".st-lib-row", timeout=8000)
-    page.locator(".st-lib-row").first.click()
+    page.wait_for_selector(".stp-window .media-card", timeout=8000)
+    page.locator(".stp-window .media-card").first.dblclick()
     page.wait_for_selector("#stInlineWaveEditor", timeout=10000)
     page.wait_for_timeout(1500)
 
@@ -284,22 +284,21 @@ def test_library_picker_mode_and_thumbnail_drag_guard(kp_page) -> None:
     clips_before = page.locator("[data-clip-uid]").count()
 
     open_add_media(page)
-    page.wait_for_selector("#studioPickerBanner", state="visible", timeout=8000)
-    page.wait_for_selector("#mediaGrid .media-card", timeout=10000)
-    assert "편집실 미디어 선택 모드" in page.locator("#studioPickerBanner").inner_text()
+    page.wait_for_selector(".stp-window .media-card", state="visible", timeout=8000)
+    assert page.locator(".stp-title").inner_text() == "미디어 추가"
+    assert page.locator("#studioView .st-nle-shell").count() == 1, "Studio must stay underneath the picker window"
 
-    videos = page.locator("#mediaGrid .media-card:has-text('테스트 영상')")
+    videos = page.locator(".stp-window .media-card:has-text('테스트 영상')")
     videos.nth(1).click()
-    videos.nth(2).click()
+    videos.nth(2).click(modifiers=["Control"])
     page.wait_for_timeout(300)
-    badges = page.locator(".studio-picker-badge")
-    assert badges.count() == 2
-    assert sorted([badges.nth(0).inner_text(), badges.nth(1).inner_text()]) == ["1", "2"]
+    assert page.locator(".stp-window .media-card.selected").count() == 2
     assert page.locator("#quickLookOverlay:visible").count() == 0
-    assert "2개 선택됨" in page.locator("#studioPickerCount").inner_text()
+    assert "2개 선택" in page.locator(".stp-summary").inner_text()
     page.screenshot(path=str(SHOTS / "06-library-picker-mode.png"))
 
-    page.click("#studioPickerDone")
+    page.click(".stp-add")
+    page.wait_for_selector(".stp-window", state="detached", timeout=5000)
     page.wait_for_selector("#studioView .st-nle-shell", timeout=10000)
     page.wait_for_timeout(900)
     assert page.locator("#studioPickerBanner").is_hidden()
@@ -308,9 +307,10 @@ def test_library_picker_mode_and_thumbnail_drag_guard(kp_page) -> None:
 
     # Cancel returns without adding
     open_add_media(page)
-    page.wait_for_selector("#studioPickerBanner", state="visible", timeout=8000)
-    page.locator("#mediaGrid .media-card:has-text('테스트 영상')").first.click()
+    page.wait_for_selector(".stp-window .media-card", state="visible", timeout=8000)
+    page.locator(".stp-window .media-card:has-text('테스트 영상')").first.click()
     page.keyboard.press("Escape")
+    page.wait_for_selector(".stp-window", state="detached", timeout=5000)
     page.wait_for_selector("#studioView .st-nle-shell", timeout=10000)
     page.wait_for_timeout(700)
     assert page.locator("[data-clip-uid]").count() == clips_after
@@ -352,8 +352,7 @@ def _enter_picker_mode(page) -> None:
     page.wait_for_selector("#studioView .st-nle-shell", timeout=10000)
     page.wait_for_timeout(800)
     open_add_media(page)
-    page.wait_for_selector("#studioPickerBanner", state="visible", timeout=8000)
-    assert page.locator("body.studio-picker-active").count() == 1
+    page.wait_for_selector(".stp-window", state="visible", timeout=8000)
 
 
 def _open_project_popover(page) -> None:
@@ -367,6 +366,7 @@ def _open_project_popover(page) -> None:
 
 def _assert_no_studio_transient_ui(page) -> None:
     assert page.locator("#studioPickerBanner").count() == 0, "picker banner left on document.body"
+    assert page.locator(".stp-window").count() == 0, "Studio picker window left on document.body"
     assert page.locator("body.studio-picker-active").count() == 0
     assert page.locator("#studioTargetPop").count() == 0, "project popover left on document.body"
 

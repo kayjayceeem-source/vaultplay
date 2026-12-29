@@ -1839,6 +1839,10 @@
     window.VP_STUDIO_PICKER.open({
       mode: mode,
       onAdd: function (items) { addPickedFromWindow(items, mode); },
+      onUploaded: function () {
+        if (hooks && typeof hooks.onMediaCreated === "function") hooks.onMediaCreated();
+      },
+      onLinkImport: function () { openMediaPickerModal({ mode: "audio", tab: "youtube" }); },
     });
   }
 
@@ -4890,6 +4894,20 @@
       ovLane.appendChild(ovEmpty);
     }
     pendingOverlayLane = ovLane;
+
+    // Empty video track: an intentional drop zone that opens the media picker window.
+    if (!project.clips.length) {
+      var vEmpty = document.createElement("button");
+      vEmpty.type = "button";
+      vEmpty.className = "st-nle-video-empty";
+      vEmpty.id = "stVideoTrackEmpty";
+      vEmpty.textContent = "+ 영상 · 사진 추가";
+      vEmpty.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        openStudioPickerWindow("video");
+      });
+      vLane.appendChild(vEmpty);
+    }
 
     canvas.appendChild(vLane);
 
