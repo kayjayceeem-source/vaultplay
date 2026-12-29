@@ -3794,7 +3794,7 @@
       edMoreBtn.addEventListener("click", function (e) {
         e.stopPropagation();
         var qualityLabel = edQualityBtn ? ("내보내기 화질: " + edQualityBtn.textContent.trim()) : "내보내기 화질";
-        openOverflowMenu([
+        var menu = [
           { label: "원본 보기 (누르고 있기 대신 전환)", action: function () {
             videoComparingOriginal = !videoComparingOriginal;
             applyVideoEditTransform();
@@ -3809,7 +3809,15 @@
             }
             closeCompletely();
           }},
-        ]);
+        ];
+        if (overlay.classList.contains("uk-quick-video-edit")) {
+          // Keep advanced cut options reachable without cluttering the main editor.
+          menu.splice(2, 0,
+            { label: "키프레임 스냅: " + (editState.keyframeSnap ? "켜짐" : "꺼짐"), action: function () { edKeyframeSnapBtn.click(); } },
+            { label: "무손실 컷: " + (editState.trimMode === "lossless" ? "켜짐" : "꺼짐"), action: function () { edLosslessModeBtn.click(); } },
+            { label: "현재 구간을 유지 목록에 추가", action: function () { edAddSegmentBtn.click(); } });
+        }
+        openOverflowMenu(menu);
       });
     }
 

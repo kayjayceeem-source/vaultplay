@@ -117,6 +117,11 @@ def test_f039_video_undo_redo_trim_flip_mute(tmp_path: Path) -> None:
         browser.close()
 
 
+def click_advanced(page, label):
+    page.locator("#edMoreBtn").click()
+    page.locator("#qlOverflowMenu").get_by_role("button", name=label, exact=False).click()
+
+
 def test_f040_keyframe_snap_and_lossless_keep_selection(tmp_path: Path) -> None:
     with _Server(tmp_path) as srv, sync_playwright() as p:
         browser = _launch(p)
@@ -128,9 +133,11 @@ def test_f040_keyframe_snap_and_lossless_keep_selection(tmp_path: Path) -> None:
         set_trim(page, "0:01.5", "0:06.2")
         wait_until(page, lambda: abs(parse_t(trim_values(page)[0]) - 1.5) < 0.05, what="trim set")
         chosen = trim_values(page)
-        page.locator('[data-testid="btn-edkeyframesnap"]').click()
-        page.locator('[data-testid="btn-edlosslessmode"]').click()
+        click_advanced(page, "키프레임 스냅: 꺼짐")
+        click_advanced(page, "무손실 컷: 꺼짐")
         page.wait_for_function("() => true")
+        assert page.locator("#edKeyframeSnapBtn").get_attribute("aria-pressed") == "true"
+        assert page.locator("#edLosslessModeBtn").get_attribute("aria-pressed") == "true"
         assert trim_values(page) == chosen, f"F040: enabling snap/lossless changed selection {chosen} -> {trim_values(page)}"
         _, out = export_copy(page, srv, mid, tmp_path / "f040_copy.mp4")
         meta = _ffprobe(out)
@@ -151,9 +158,10 @@ def test_f041_reset_clears_extra_segments(tmp_path: Path) -> None:
         page.reload()
         open_video_edit(page, mid)
         set_trim(page, "0:00.0", "0:02.0")
-        page.locator('[data-testid="btn-edaddsegment"]').click()
+        click_advanced(page, "현재 구간을 유지 목록에 추가")
         chips = lambda: page.locator("#edSegmentsList .ed-seg-chip").count()
         wait_until(page, lambda: chips() == 1, what="segment added")
+        assert page.locator("#edSegmentsList .ed-seg-chip").first.is_visible()
         before = chips()
         page.locator('[data-testid="btn-edtoolreset"]').click()
         if page.locator('#modalLayer [data-testid="confirm-ok"]').is_visible():

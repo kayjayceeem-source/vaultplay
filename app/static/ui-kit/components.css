@@ -1913,3 +1913,11 @@ html #quickLookOverlay.uk-quick-video-edit :is(
 body:has(.app-shell.studio-mode) .toast-stack {
   top: 118px;
 }
+
+/* Show kept segments in Quick Edit only after the user adds one from the … menu. */
+html #quickLookOverlay.uk-quick-video-edit #edSegmentsBar:has(.ed-seg-chip) {
+  display: flex !important;
+}
+html #quickLookOverlay.uk-quick-video-edit #edSegmentsBar > button {
+  display: none !important;
+}
