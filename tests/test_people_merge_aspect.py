@@ -233,6 +233,25 @@ def test_people_merge_thumbnails_keep_aspect_ratio(server, theme):
                 assert metrics["scroll"] > metrics["client"], metrics
                 assert metrics["sw"] <= metrics["cw"] + 1, metrics
 
+            # One shared slider controls both sides and persists with the Library preference.
+            expect(dialog.get_by_test_id("media-grid")).to_have_count(2)
+            expect(dialog.get_by_test_id("media-grid-search")).to_have_count(0)
+            slider = dialog.get_by_test_id("people-compare-size")
+            expect(slider).to_have_count(1)
+            thumbs = dialog.locator(".kp-compare-media .uk-mg-thumb")
+            before = [thumbs.nth(i).bounding_box()["height"] for i in (0, 12)]
+            slider.fill("3")
+            slider.dispatch_event("input")
+            after = [thumbs.nth(i).bounding_box()["height"] for i in (0, 12)]
+            assert all(a < b for a, b in zip(after, before)), (before, after)
+            check(".kp-compare-dialog .kp-compare-media", 24)
+            saved = page.evaluate("""() => Object.keys(localStorage)
+                .filter(k => k.startsWith('vp_gallery_cols:'))
+                .map(k => localStorage.getItem(k))""")
+            assert saved == ["10"], saved
+            assert page.locator("#densitySlider").input_value() == "3"
+            page.evaluate("window.VP_GALLERY_ZOOM.setCols(5)")
+
             page.keyboard.press("Escape")
             expect(page.locator("#modalLayer")).to_be_hidden()
             page.locator('.kp-person-card[data-person-id="pa"]').click()

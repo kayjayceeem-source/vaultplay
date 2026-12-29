@@ -6153,7 +6153,6 @@ body.studio-picker-active .media-card {
 .kp-compare-grid-host {
   grid-column: 1 / -1; width: 100%; min-height: 0; margin-top: 10px;
 }
-.uk-mg-grid.is-scroll.kp-compare-media-grid { flex: 1 1 auto; }
 .kp-compare-head-tools { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 14px; }
 .kp-compare-actions { justify-content: flex-end; }
 .kp-compare-actions .uk-btn { font-size: 14.5px; padding: 9px 18px; }
