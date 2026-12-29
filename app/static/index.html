@@ -146,7 +146,7 @@
           <svg><use href="#i-people"/></svg>
           <span class="nav-label">인물</span>
         </button>
-        <button type="button" class="nav-item" data-view="downloads" data-testid="nav-downloads" title="다운로드">
+        <button type="button" class="nav-item" data-view="downloads" data-testid="nav-downloads" aria-label="다운로드">
           <svg><use href="#i-download"/></svg>
           <span class="nav-label">다운로드</span>
           <span id="downloadsNavBadge" class="nav-badge" hidden></span>
@@ -539,6 +539,13 @@
             <div id="dlBatchList" class="dl-batch-list"></div>
           </section>
 
+          <div id="dlGlobalControls" class="dl-sec-head dl-global-controls" data-testid="dl-global-controls">
+            <span class="dl-global-label">다운로드 제어</span>
+            <div class="dl-sec-acts">
+              <button id="dlPauseAllBtn" type="button" class="uk-btn uk-btn-ghost uk-btn-xs dl-pause-all-btn" data-testid="dl-pause-all" aria-pressed="false">전체 일시정지</button>
+              <button id="dlCancelActiveBtn" type="button" class="uk-btn uk-btn-ghost uk-btn-xs" hidden>진행 모두 취소</button>
+            </div>
+          </div>
           <div id="dlAllPausedBanner" class="dl-all-paused-banner" data-testid="dl-all-paused-banner" hidden>
             <span>전체 일시정지 중 — 새로 추가한 다운로드도 시작하지 않습니다.</span>
             <button id="dlAllPausedResumeBtn" type="button" class="uk-btn uk-btn-primary uk-btn-xs" data-testid="dl-all-paused-resume">전체 재개</button>
@@ -546,10 +553,6 @@
           <section id="dlActiveSection" class="dl-list-section" hidden>
             <div class="dl-sec-head">
               <h2>진행 중 <span id="dlActiveCount" class="dl-sec-count">0</span></h2>
-              <div class="dl-sec-acts">
-                <button id="dlPauseAllBtn" type="button" class="uk-btn uk-btn-ghost uk-btn-xs dl-pause-all-btn" aria-pressed="false">전체 일시정지</button>
-                <button id="dlCancelActiveBtn" type="button" class="uk-btn uk-btn-ghost uk-btn-xs" hidden>진행 모두 취소</button>
-              </div>
             </div>
             <div id="dlActiveList" class="dl-job-list"></div>
           </section>
@@ -1361,6 +1364,7 @@
               <button type="button" class="crop-ar-btn" data-crop-aspect="1:1">1:1</button>
               <button type="button" class="crop-ar-btn" data-crop-aspect="4:5">4:5</button>
               <button type="button" class="crop-ar-btn" data-crop-aspect="4:3">4:3</button>
+              <button id="edAutoCropBtn" type="button" class="crop-ar-btn" data-testid="video-tool-auto-crop" title="검은 띠를 감지해 크롭 시작값을 제안합니다">검은 띠 제거</button>
             </div>
             <!-- v1.3.0 M2C: Anchored Floating Glass Color Grading Popover (Video QuickEdit) -->
             <div id="edColorPopup" class="photo-float-popup ed-color-popup video-only-tool" hidden role="dialog" aria-label="영상 색보정">

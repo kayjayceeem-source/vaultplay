@@ -6361,7 +6361,62 @@ html[data-theme="light"] .ql-overlay .glass-pill {
   color: var(--fg, #111318);
 }
 html[data-theme="light"] .ql-overlay .glass-pill {
-  background: color-mix(in srgb, var(--theme) 6%, rgba(255, 255, 255, 0.9));
+  background: rgba(255, 255, 255, 0.94);
+  border-color: rgba(15, 23, 42, 0.14);
+  box-shadow: 0 4px 18px rgba(15, 23, 42, 0.12);
+}
+html[data-theme="light"] .ql-overlay {
+  --ql-canvas-bg: #2a2d34;
+}
+html[data-theme="light"] .ql-overlay .ql-viewport {
+  background: var(--ql-canvas-bg, #2a2d34);
+}
+html[data-theme="light"] .ql-overlay .glass-pill,
+html[data-theme="light"] .ql-overlay .glass-pill .ql-title,
+html[data-theme="light"] .ql-overlay .glass-pill .ql-back-btn,
+html[data-theme="light"] .ql-overlay .glass-pill .ql-txt-btn,
+html[data-theme="light"] .ql-overlay .glass-pill .uk-icon-btn,
+html[data-theme="light"] .ql-overlay .glass-pill .ql-time,
+html[data-theme="light"] .ql-overlay .glass-pill .ed-tool-btn,
+html[data-theme="light"] .ql-overlay .glass-pill .crop-ar-btn,
+html[data-theme="light"] .ql-overlay .glass-pill button,
+html[data-theme="light"] .ql-overlay .glass-pill a,
+html[data-theme="light"] .ql-overlay .ql-video-controls,
+html[data-theme="light"] .ql-overlay .ql-video-controls .uk-icon-btn,
+html[data-theme="light"] .ql-overlay .ql-video-controls .ql-txt-btn,
+html[data-theme="light"] .ql-overlay .ql-video-controls .ql-time {
+  color: #14171f;
+}
+html[data-theme="light"] .ql-overlay .glass-pill .ql-meta {
+  color: #374151;
+}
+html[data-theme="light"] .ql-overlay .glass-pill .uk-icon-btn:hover,
+html[data-theme="light"] .ql-overlay .glass-pill .ql-txt-btn:hover,
+html[data-theme="light"] .ql-overlay .glass-pill .ql-back-btn:hover,
+html[data-theme="light"] .ql-overlay .glass-pill .ed-tool-btn:hover {
+  background: rgba(15, 23, 42, 0.08);
+  color: #0b0e14;
+}
+html[data-theme="light"] .ql-overlay .glass-pill .uk-btn-primary,
+html[data-theme="light"] .ql-overlay .glass-pill .ed-tool-btn.active,
+html[data-theme="light"] .ql-overlay .glass-pill .crop-ar-btn.active {
+  color: #ffffff;
+}
+html[data-theme="light"] .ql-overlay .ed-compare-pill {
+  background: rgba(255, 255, 255, 0.94);
+  color: #14171f;
+  border-color: rgba(15, 23, 42, 0.16);
+}
+.dl-global-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 8px 0 6px;
+}
+.dl-global-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg-muted, #6b7280);
 }
 
 /* v1.6.0 F058/F059/F060: keep viewer controls outside the media.

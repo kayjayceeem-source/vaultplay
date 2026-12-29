@@ -401,6 +401,42 @@
       el.edCropBox.addEventListener("pointercancel", endCrop);
     }
 
+    var autoCropBtn = document.getElementById("edAutoCropBtn");
+    if (autoCropBtn) {
+      autoCropBtn.addEventListener("click", async function () {
+        var cur = ctx.getCurrentItem();
+        if (!cur || !cur.id) return;
+        autoCropBtn.disabled = true;
+        try {
+          var csrf = (window.VaultPlayAPI && window.VaultPlayAPI.getCsrfToken) ? window.VaultPlayAPI.getCsrfToken() : "";
+          var resp = await fetch("/api/media/" + encodeURIComponent(cur.id) + "/detect-crop", {
+            method: "POST",
+            credentials: "same-origin",
+            headers: csrf ? { "X-CSRF-Token": csrf } : {},
+          });
+          var data = await resp.json();
+          if (data && data.detected && data.crop) {
+            st.cropAspect = "free";
+            if (el.cropAspectPill) {
+              el.cropAspectPill.querySelectorAll("[data-crop-aspect]").forEach(function (b) {
+                b.classList.toggle("active", b.dataset.cropAspect === "free");
+              });
+            }
+            st.crop = { x: data.crop.x, y: data.crop.y, w: data.crop.w, h: data.crop.h };
+            updateCropBoxVisual();
+            ctx.applyVideoEditTransform();
+            ctx.updateToolActiveState();
+            toast("검은 띠 크롭 영역을 제안했습니다.", "ok");
+          } else {
+            toast("감지된 검은 띠가 없습니다.", "info");
+          }
+        } catch (_e) {
+          toast("검은 띠 감지에 실패했습니다.", "err");
+        } finally {
+          autoCropBtn.disabled = false;
+        }
+      });
+    }
     if (el.cropAspectPill) {
       el.cropAspectPill.querySelectorAll("[data-crop-aspect]").forEach(function (btn) {
         btn.addEventListener("click", function (ev) {

@@ -13,6 +13,7 @@ import json
 import time
 import logging
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -854,8 +855,10 @@ class EditWorker:
 
             if params.save_mode == "copy":
                 new_media_id = uuid.uuid4().hex
-                new_title = params.title or f"{src['title']} (편집)"
-                new_source_name = f"{Path(str(src['source_name'] or 'video')).stem}_edited{out_ext}"
+                clean_title = re.sub(r"(?:\s*\(편집본?\))+$", "", str(src["title"] or "").strip())
+                new_title = params.title or f"{clean_title} (편집)"
+                clean_stem = re.sub(r"(?:_edited)+$", "", Path(str(src["source_name"] or "video")).stem)
+                new_source_name = f"{clean_stem}_edited{out_ext}"
                 with serialized_quota_write(self.settings.db_path, owner_id, out_size) as con:
                     con.execute(
                         "INSERT INTO media_items "

@@ -100,16 +100,9 @@
           try { sb.load(); } catch (_e) {}
         }
       }
+      // v1.6.1 B6: Chromium does not support <link rel="preload" as="video">.
       preloadLinks.forEach(function (lnk) { if (lnk.parentNode) lnk.parentNode.removeChild(lnk); });
       preloadLinks = [];
-      if (candidates[1]) {
-        var lnk = document.createElement("link");
-        lnk.rel = "preload";
-        lnk.as = "video";
-        lnk.href = streamUrlFor(candidates[1]);
-        document.head.appendChild(lnk);
-        preloadLinks.push(lnk);
-      }
     }
 
     function syncMeta(item) {
@@ -230,14 +223,23 @@
       });
     }
     if (stageEl) {
+      var wheelAccum = 0;
+      var wheelLastTs = 0;
       stageEl.addEventListener("wheel", function (ev) {
         if (!viewEl || viewEl.hidden) return;
         ev.preventDefault();
         var now = Date.now();
         if (now < wheelLockUntil) return;
-        if (Math.abs(ev.deltaY) < 20) return;
+        if (now - wheelLastTs > 260 || (wheelAccum !== 0 && (wheelAccum > 0) !== (ev.deltaY > 0))) {
+          wheelAccum = 0;
+        }
+        wheelLastTs = now;
+        wheelAccum += ev.deltaY;
+        if (Math.abs(wheelAccum) < 48) return;
+        var dir = wheelAccum > 0 ? 1 : -1;
+        wheelAccum = 0;
         wheelLockUntil = now + 260;
-        step(ev.deltaY > 0 ? 1 : -1);
+        step(dir);
       }, { passive: false });
     }
     document.addEventListener("keydown", function (ev) {

@@ -2355,4 +2355,25 @@ self, owner_id: int, job_id: str) -> bool:
                 self._canceled.discard(job_id)
                 self._queued_by_user.get(owner_id, set()).discard(job_id)
                 self._active_yt_jobs.discard(job_id)
+            # v1.6.1 R1: if resumed while previous run was still exiting, re-schedule immediately.
+            try:
+                is_queued = False
+                with db_conn(self.settings.db_path) as conn:
+                    row = conn.execute(
+                        "SELECT status FROM download_jobs WHERE id = ?",
+                        (job_id,),
+                    ).fetchone()
+                    if row is not None and str(row["status"]) == "queued":
+                        is_queued = True
+                if is_queued:
+                    with self._slot_cond:
+                        user_paused = owner_id in self._paused_users or job_id in self._paused_jobs
+                        if not user_paused:
+                            self._queued_by_user.setdefault(owner_id, set()).add(job_id)
+                            if url_info.get("is_youtube"):
+                                self._active_yt_jobs.add(job_id)
+                    if not user_paused:
+                        self._schedule_job(job_id, owner_id, url, preset, options, collection_id, url_info)
+            except Exception:
+                logger.exception("R1 reschedule check failed for job %s", job_id)
 

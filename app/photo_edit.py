@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+import re
 import tempfile
 import threading
 from collections.abc import Iterator
@@ -392,7 +393,8 @@ def _edit_photo_locked(
 
         # save_mode == "copy"
         new_id = uuid.uuid4().hex
-        base_title = (title or "").strip() or f"{src['title']} (편집본)"
+        clean_title = re.sub(r"(?:\s*\(편집본?\))+$", "", str(src["title"] or "").strip())
+        base_title = (title or "").strip() or f"{clean_title} (편집본)"
         with serialized_quota_write(settings.db_path, owner_id, out_size) as con:
             con.execute(
                 "INSERT INTO media_items "

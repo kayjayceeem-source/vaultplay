@@ -2113,6 +2113,14 @@
     function fmtInfoDate(iso) {
       if (!iso) return "";
       var s = String(iso).trim();
+      var norm = s.indexOf("T") === -1 && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(s)
+        ? s.replace(" ", "T") + "Z"
+        : (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(s) && !/[zZ]$|[+-]\d{2}:?\d{2}$/.test(s) ? s + "Z" : s);
+      var d = new Date(norm);
+      if (!isNaN(d.getTime())) {
+        var pad = function (n) { return n < 10 ? "0" + n : String(n); };
+        return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + " " + pad(d.getHours()) + ":" + pad(d.getMinutes());
+      }
       var m = s.match(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})/);
       return m ? (m[1] + " " + m[2]) : s.slice(0, 19);
     }

@@ -799,3 +799,51 @@ def serialize_edit_job(row: Any) -> dict[str, Any]:
     }
 
 
+
+
+def detect_black_bars_crop(
+    src_file: Path,
+    *,
+    width: int = 0,
+    height: int = 0,
+    duration_sec: float = 0.0,
+) -> dict[str, float] | None:
+    """Detect letterbox/pillarbox black bars using ffmpeg cropdetect and return normalized {x,y,w,h}."""
+    import re as _re
+    if width <= 0 or height <= 0:
+        try:
+            probe = subprocess.run(
+                [
+                    "ffprobe", "-v", "error", "-select_streams", "v:0",
+                    "-show_entries", "stream=width,height", "-of", "csv=p=0:s=x",
+                    str(src_file),
+                ],
+                capture_output=True, text=True, timeout=15, check=False,
+            )
+            parts = probe.stdout.strip().split("x")
+            if len(parts) == 2:
+                width, height = int(parts[0]), int(parts[1])
+        except Exception:
+            return None
+    if width <= 0 or height <= 0:
+        return None
+    seek = max(0.0, min(duration_sec * 0.25, 2.0)) if duration_sec > 0.5 else 0.0
+    cmd = [
+        "ffmpeg", "-hide_banner", "-ss", f"{seek:.2f}", "-i", str(src_file),
+        "-t", "2.0", "-vf", "cropdetect=24:2:0", "-f", "null", "-",
+    ]
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=20, check=False)
+    matches = _re.findall(r"crop=(\d+):(\d+):(\d+):(\d+)", res.stderr or "")
+    if not matches:
+        return None
+    cw, ch, cx, cy = (int(v) for v in matches[-1])
+    if cw <= 0 or ch <= 0 or cw > width or ch > height:
+        return None
+    if (width - cw) < max(4, int(width * 0.02)) and (height - ch) < max(4, int(height * 0.02)):
+        return None
+    return {
+        "x": round(max(0.0, cx / width), 4),
+        "y": round(max(0.0, cy / height), 4),
+        "w": round(min(1.0, cw / width), 4),
+        "h": round(min(1.0, ch / height), 4),
+    }

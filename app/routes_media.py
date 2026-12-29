@@ -1433,17 +1433,25 @@ def bulk_trash_media(
     now = utc_now_iso()
     placeholders = ",".join("?" for _ in ids)
     with db_write_conn(settings.db_path) as conn:
-        cur = conn.execute(
-            f"UPDATE media_items SET deleted_at = ? "
+        rows = conn.execute(
+            f"SELECT id FROM media_items "
             f"WHERE owner_id = ? AND deleted_at IS NULL AND id IN ({placeholders})",
-            [now, user.id, *ids],
-        )
-        changed = cur.rowcount
-    # Same derived-data cleanup as a single soft delete (L3).
+            [user.id, *ids],
+        ).fetchall()
+        changed_ids = [str(r["id"]) for r in rows]
+        if changed_ids:
+            c_ph = ",".join("?" for _ in changed_ids)
+            conn.execute(
+                f"UPDATE media_items SET deleted_at = ? "
+                f"WHERE owner_id = ? AND deleted_at IS NULL AND id IN ({c_ph})",
+                [now, user.id, *changed_ids],
+            )
+        changed = len(changed_ids)
+    # Same derived-data cleanup as a single soft delete (L3), only for actually-changed IDs (R2).
     sem = getattr(request.app.state, "semantic_service", None)
     ai_eng = getattr(request.app.state, "ai_engine", None)
     warmup = getattr(request.app.state, "studio_warmup", None)
-    for media_id in ids:
+    for media_id in changed_ids:
         remove_legacy_plaintext_filmstrip_for_media(settings.vault_dir, user.id, media_id)
         if sem is not None:
             sem.remove_media(user.id, media_id)
@@ -1452,3 +1460,42 @@ def bulk_trash_media(
         if warmup is not None:
             warmup.invalidate_media(media_id, user.id)
     return {"ok": True, "trashed": int(changed or 0)}
+
+
+@router.post("/media/{media_id}/detect-crop")
+def detect_media_black_bars(
+    media_id: str,
+    request: Request,
+    response: Response,
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict:
+    """v1.6.1 C4: Detect letterbox/pillarbox black bars and suggest a normalized crop rect."""
+    from .editor_ffmpeg import detect_black_bars_crop
+    import tempfile
+
+    response.headers.update(NO_STORE_HEADERS)
+    settings = request.app.state.settings
+    with db_conn(settings.db_path) as conn:
+        row = conn.execute(
+            "SELECT id, video_asset_id, width, height, duration_sec, mime_type "
+            "FROM media_items WHERE id = ? AND owner_id = ? AND deleted_at IS NULL",
+            (media_id, user.id),
+        ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="미디어를 찾을 수 없습니다.")
+    if not str(row["mime_type"] or "").startswith("video/"):
+        return {"detected": False, "crop": None}
+    with tempfile.NamedTemporaryFile(prefix="kp_cropdet_", suffix=".mp4", delete=False) as tf:
+        tmp_path = Path(tf.name)
+    try:
+        fpath = asset_path(settings.vault_dir, row["video_asset_id"])
+        tmp_path.write_bytes(decrypt_all(fpath, request.app.state.master_key, user.id, row["video_asset_id"]))
+        crop = detect_black_bars_crop(
+            tmp_path,
+            width=int(row["width"] or 0),
+            height=int(row["height"] or 0),
+            duration_sec=float(row["duration_sec"] or 0.0),
+        )
+        return {"detected": crop is not None, "crop": crop}
+    finally:
+        tmp_path.unlink(missing_ok=True)
