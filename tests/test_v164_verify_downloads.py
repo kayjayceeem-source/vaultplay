@@ -519,7 +519,7 @@ def test_f136_no_unused_download_dock(tmp_path: Path) -> None:
         page.locator("#activityBtn").click()
         tile = page.locator('#activityPopover [data-activity-key^="download:"]', has_text=dl.titles[url])
         tile.wait_for(state="visible", timeout=10000)
-        assert tile.locator(".uk-activity-detail").inner_text() == '완료'
+        wait_until(page, lambda: tile.count() == 1 and tile.locator(".uk-activity-detail").inner_text() == "완료", what="F136 completed download in activity panel")
 
 
 # ── F141: list and duplicate check stay correct and bounded as the library grows ──
