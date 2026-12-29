@@ -3000,11 +3000,8 @@
   var shortsCtrl = window.VP_SHORTS ? window.VP_SHORTS.createShortsView({
     container: shortsView,
     onToggleFavorite: function (item) {
-      if (!item || !item.id) return Promise.resolve();
-      return window.VP_API.toggleFavorite(item.id).then(function (res) {
-        if (res && typeof res.is_favorite === "boolean") item.is_favorite = res.is_favorite;
-        return res;
-      });
+      if (!item || !item.id) return;
+      optimisticToggleFavorite(item);
     },
     onOpenQuickLook: function (item) {
       if (item) openMediaItem(item);
