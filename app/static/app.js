@@ -423,7 +423,10 @@
       quickLook.openVideo(media);
       var vEl = document.getElementById("qlVideoEl");
       if (vEl && startTime > 0) {
+        var seekSession = captureUserSession();
         var seekBack = function () {
+          vEl.removeEventListener("loadedmetadata", seekBack);
+          if (!seekSession()) return;
           try { vEl.currentTime = startTime; } catch (_e) {}
           if (wasPlaying) vEl.play().catch(function () {});
         };
@@ -592,7 +595,10 @@
       scheduleUploadRefresh();
     },
     onOpenMedia: function (mediaId) {
-      window.VP_API.getMedia(mediaId).then(function (m) { openMediaItem(m); }).catch(function () {});
+      var session = captureUserSession();
+      window.VP_API.getMedia(mediaId).then(function (m) {
+        if (session()) openMediaItem(m);
+      }).catch(function () {});
     },
     onReeditStudioJob: function (jobId) { reeditStudioJob(jobId); },
     onRestoreDraft: function (draft) {
@@ -667,7 +673,10 @@
     onOverflowDraft: function (snap) { jobsMgr.addDraft(snap); },
     onClearDraft: function (mediaId) { jobsMgr.removeDraft(mediaId); },
     onOpenMediaById: function (mediaId) {
-      window.VP_API.getMedia(mediaId).then(function (m) { openMediaItem(m); }).catch(function () {});
+      var session = captureUserSession();
+      window.VP_API.getMedia(mediaId).then(function (m) {
+        if (session()) openMediaItem(m);
+      }).catch(function () {});
     },
     onMediaMutated: function () {
       markMediaCacheDirty();
@@ -1400,6 +1409,20 @@
 
   var userSessionGen = 0;
   var collectionsLoadedOnce = false;
+
+  // Capture the session when a request starts. The returned check is false after
+  // logout or an account switch, so late responses cannot reach another account.
+  function captureUserSession() {
+    var gen = userSessionGen;
+    var userId = state.user && state.user.id !== undefined && state.user.id !== null
+      ? String(state.user.id) : null;
+    return function () {
+      if (!state.user || gen !== userSessionGen) return false;
+      var currentId = state.user.id !== undefined && state.user.id !== null
+        ? String(state.user.id) : null;
+      return currentId === userId;
+    };
+  }
 
   function activeMediaGrid() {
     if (state.view === "collections" && openedCollection()) return collectionMediaGrid;
@@ -2282,11 +2305,12 @@
 
     cancelMediaLoad();
     var seq = mediaLoadSeq;
+    var loadSession = captureUserSession();
     var controller = typeof AbortController === "function" ? new AbortController() : null;
     mediaLoadAbort = controller;
 
     return window.VP_API.listMedia(params, controller ? { signal: controller.signal } : undefined).then(function (res) {
-      if (seq !== mediaLoadSeq) return;
+      if (seq !== mediaLoadSeq || !loadSession()) return;
       var items = res.items || [];
       var similarItems = res.similar_items || [];
       var sig = computeItemsSignature(items) + "::sim:" + computeItemsSignature(similarItems);
@@ -2304,7 +2328,7 @@
         if (libraryEmpty) libraryEmpty.hidden = state.items.length > 0;
       }
     }).catch(function (err) {
-      if (seq !== mediaLoadSeq || (err && err.name === "AbortError")) return;
+      if (seq !== mediaLoadSeq || !loadSession() || (err && err.name === "AbortError")) return;
       showToast(err.message || "목록을 불러오지 못했습니다", true);
     });
   }
@@ -2630,7 +2654,9 @@
   // (edit/download/collections); legacy frames open in the frame photo viewer.
   function openCapturedFrame(frames, idx) {
     var fr = frames[idx] || {};
+    var session = captureUserSession();
     var legacy = function () {
+      if (!session()) return;
       quickLook.openPhoto(frames.map(function (f) {
         return {
           url: f.url || f.image_url,
@@ -2647,6 +2673,7 @@
       // photo on open, so they get the same photo viewer with the Edit button.
       if (fr.id && window.VP_API.promoteFrame) {
         window.VP_API.promoteFrame(fr.id).then(function (res) {
+          if (!session()) return;
           var item = res && res.media_item;
           if (item && quickLook.openVaultPhoto) {
             fr.library_media_id = res.library_media_id;
@@ -2662,6 +2689,7 @@
       return;
     }
     window.VP_API.getMedia(fr.library_media_id).then(function (m) {
+      if (!session()) return;
       if (m && !m.deleted_at && quickLook.openVaultPhoto) quickLook.openVaultPhoto(m);
       else legacy();
     }).catch(legacy);
@@ -2678,7 +2706,9 @@
     collectionMediaGrid.hidden = true;
     framesGalleryGrid.hidden = false;
 
+    var framesSession = captureUserSession();
     window.VP_API.listAllFrames().then(function (res) {
+      if (!framesSession()) return;
       state.frames = res.items || [];
       viewCount.textContent = state.frames.length + "장";
       collectionsEmpty.hidden = state.frames.length > 0;
@@ -2847,7 +2877,9 @@
   function loadTrashView() {
     // F105: trash follows the same sort control as the library.
     var trashSort = state.sort || "newest";
+    var trashSession = captureUserSession();
     window.VP_API.listMedia({ trashed: true, sort: trashSort }).then(function (res) {
+      if (!trashSession()) return;
       state.trashItems = res.items || [];
       renderTrashGrid();
     }).catch(function () {});
@@ -2957,9 +2989,12 @@
     onOpenDownloadsTab: function () { switchView("downloads"); },
     onOpenLibrary: function () { switchView("library"); },
     onOpenQuickLook: function (mediaId) {
+      var session = captureUserSession();
       window.VP_API.getMedia(mediaId).then(function (item) {
-        if (item) openMediaItem(item);
-      }).catch(function () { switchView("library"); });
+        if (session() && item) openMediaItem(item);
+      }).catch(function () {
+        if (session()) switchView("library");
+      });
     },
     onMediaAdded: function () {
       markMediaCacheDirty();
@@ -3133,11 +3168,13 @@
         if (state.items && state.items.length) {
           shortsCtrl.open(state.items);
         } else {
+          var shortsSession = captureUserSession();
           window.VP_API.listMedia({ limit: 500 }).then(function (res) {
+            if (!shortsSession()) return;
             var arr = Array.isArray(res) ? res : (res && res.items ? res.items : []);
             if (state.view === "shorts") shortsCtrl.open(arr);
           }).catch(function () {
-            if (state.view === "shorts") shortsCtrl.open([]);
+            if (shortsSession() && state.view === "shorts") shortsCtrl.open([]);
           });
         }
       }
@@ -3521,8 +3558,9 @@
     var cacheKey = state.view + "::" + JSON.stringify(params);
     cancelMediaLoad();
     var pSeq = mediaLoadSeq;
+    var refreshSession = captureUserSession();
     return window.VP_API.listMedia(params).then(function (res) {
-      if (pSeq !== mediaLoadSeq) return;
+      if (pSeq !== mediaLoadSeq || !refreshSession()) return;
       var items = (res && res.items) || [];
       var sig = computeItemsSignature(items);
       mediaCacheDirty = false;
