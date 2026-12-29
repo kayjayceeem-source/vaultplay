@@ -400,8 +400,8 @@ def test_shorts_edit_full_view_collection_and_logout(shorts):
     page.locator('[data-testid="video-tool-crop"]').wait_for(state="visible")
     s.wait_video("v.paused")
     page.locator('[data-testid="video-edit-cancel"]').click()
-    page.keyboard.press("Escape")
     page.locator("#quickLookOverlay").wait_for(state="hidden")
+    assert page.locator("#shortsView").is_visible()
 
     s.click("shorts-more")
     s.click("shorts-open-full")
@@ -446,6 +446,123 @@ def test_shorts_edit_full_view_collection_and_logout(shorts):
     assert page.locator("#shortsInfoList").text_content() == ""
     assert page.locator("#shortsDate").text_content() == ""
 
+
+
+def test_shorts_inline_edit_crop_save_and_return(shorts):
+    import os
+    import time
+
+    s, page = shorts, shorts.page
+    s.click("shorts-hint-dismiss")
+    s.click("shorts-next")
+    s.position("2 / 3")
+    page.wait_for_function("""() => document.getElementById('shortsView').getAnimations({subtree:true})
+        .every(a => a instanceof CSSTransition)""")
+    mid = s.state()["id"]
+    original = s.item(mid)
+
+    def snapshot():
+        return page.evaluate("""() => {
+          const v=document.querySelector('#shortsView video.active');
+          return {id:v.dataset.mediaId,time:v.currentTime,paused:v.paused,
+                  url:location.href,history:history.length,marker:window.__inlineMarker};
+        }""")
+
+    def returned(before, playing=True):
+        page.locator("#quickLookOverlay").wait_for(state="hidden")
+        assert page.locator("#shortsView").is_visible()
+        assert page.locator("#shortsView #quickLookOverlay").count() == 0
+        after = page.evaluate("""() => {
+          const v=document.querySelector('#shortsView video.active');
+          return {id:v.dataset.mediaId,time:v.currentTime,url:location.href,
+                  history:history.length,marker:window.__inlineMarker};
+        }""")
+        assert after["id"] == mid
+        assert abs(after["time"] - before["time"]) < 0.35, (before, after)
+        assert (after["url"], after["history"], after["marker"]) == (
+            before["url"], before["history"], before["marker"])
+        s.wait_video("!v.paused" if playing else "v.paused")
+
+    page.evaluate("""() => {
+      window.__inlineMarker='same-page';
+      document.querySelector('#shortsView video.active').currentTime=4;
+    }""")
+    page.wait_for_function("""() => {
+      const v=document.querySelector('#shortsView video.active');
+      return v.currentTime>=4 && !v.seeking;
+    }""")
+
+    # Cancel a dirty crop: discard confirmation returns directly to Shorts.
+    s.click("shorts-edit")
+    s.loc("video-tool-crop").wait_for(state="visible")
+    paused = snapshot()
+    assert paused["paused"]
+    assert page.locator("#shortsView #quickLookOverlay").is_visible()
+    s.loc("video-tool-crop").click()
+    page.keyboard.press("ArrowDown")
+    assert s.state()["id"] == mid
+    s.loc("btn-1-1-2").click()
+    s.loc("video-edit-cancel").click()
+    discard = page.get_by_role("button", name="버리기", exact=True)
+    discard.wait_for(state="visible")
+    discard.click()
+    returned(paused)
+
+    # Escape closes an unchanged editor. A previously paused Short stays paused.
+    s.click("shorts-play")
+    s.wait_video("v.paused")
+    s.click("shorts-edit")
+    s.loc("video-tool-crop").wait_for(state="visible")
+    paused2 = snapshot()
+    page.keyboard.press("Escape")
+    returned(paused2, playing=False)
+    s.click("shorts-resume")
+    s.wait_video("!v.paused")
+
+    s.click("shorts-edit")
+    s.loc("video-tool-crop").wait_for(state="visible")
+    paused3 = snapshot()
+    assert paused3["paused"]
+    page.wait_for_function("""() => {
+      const v=document.getElementById('qlVideoEl');
+      return v.readyState>=2 && v.paused && Math.abs(v.currentTime-
+        document.querySelector('#shortsView video.active').currentTime)<0.35;
+    }""")
+    s.loc("video-tool-crop").click()
+    s.loc("btn-1-1-2").click()
+    assert s.loc("video-edit-open-studio").is_visible()
+    assert "편집실에서 열기" in s.loc("video-edit-open-studio").inner_text()
+    if os.environ.get("KP_SHORTS_EDIT_SCREENSHOT"):
+        page.mouse.move(310, 200)
+        page.screenshot(path=os.environ["KP_SHORTS_EDIT_SCREENSHOT"], animations="disabled")
+    s.loc("video-edit-export").click()
+    returned(paused3)
+
+    deadline = time.monotonic() + 20
+    copies = []
+    while time.monotonic() < deadline:
+        response = page.request.get(s.env["srv"].base + "/api/media")
+        assert response.ok, response.text()
+        data = response.json()
+        items = data if isinstance(data, list) else data.get("items", data.get("media", []))
+        copies = [m for m in items if m.get("parent_media_id") == mid]
+        if copies:
+            break
+        page.wait_for_timeout(250)
+    assert len(copies) == 1, copies
+    assert abs(copies[0]["width"] - copies[0]["height"]) <= 4
+    assert s.item(mid)["width"] == original["width"]
+    assert s.item(mid)["height"] == original["height"]
+    assert page.locator("#shortsView").is_visible()
+    assert s.state()["id"] == mid
+
+    # The full Studio remains available through the explicit link.
+    s.click("shorts-edit")
+    s.loc("video-edit-open-studio").wait_for(state="visible")
+    s.loc("video-edit-open-studio").click()
+    page.locator("#studioView").wait_for(state="visible")
+    assert page.locator("#quickLookOverlay").is_hidden()
+    assert page.evaluate("() => [...document.querySelectorAll('#shortsView video')].every(v=>v.paused)")
 
 def test_shorts_every_control_has_real_click_coverage():
     """Static extension of the coverage gate: every Shorts control is exercised above."""

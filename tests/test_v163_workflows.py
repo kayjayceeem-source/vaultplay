@@ -1223,15 +1223,19 @@ def test_w8_shorts_continuous_browse_crop_copy_size_cap(tmp_path: Path) -> None:
         page.wait_for_timeout(250)
         assert page.locator('[data-testid="shorts-fav"]').get_attribute("aria-pressed") == "true"
 
-        # Open full viewer -> Quick Edit -> 1:1 crop -> save copy -> verify size cap
-        sc.click('[data-testid="shorts-more"]')
-        sc.click('[data-testid="shorts-open-full"]')
-        page.wait_for_selector('[data-testid="ql-video-edit"]', state="visible", timeout=8000)
-        sc.click('[data-testid="ql-video-edit"]')
-        page.wait_for_selector('[data-testid="video-tool-crop"]', state="visible", timeout=8000)
+        # Inline Quick Edit in Shorts -> 1:1 crop -> save copy -> verify size cap
+        page.wait_for_function("""() => document.getElementById('shortsView').getAnimations({subtree:true})
+            .every(a => a instanceof CSSTransition)""")
+        page.mouse.move(310, 820)
+        page.mouse.move(320, 825)
+        sc.click('[data-testid="shorts-edit"]')
+        page.wait_for_selector('#shortsView [data-testid="video-tool-crop"]', state="visible", timeout=8000)
         sc.click('[data-testid="video-tool-crop"]')
         sc.click('[data-testid="btn-1-1-2"]')
         sc.click('[data-testid="video-edit-export"]')
+        page.wait_for_selector("#quickLookOverlay", state="hidden", timeout=8000)
+        assert page.locator("#shortsView").is_visible()
+        assert page.locator("#shortsView video.shorts-video.active").get_attribute("data-media-id") == t_back
 
         copy_row = None
         for _ in range(80):
