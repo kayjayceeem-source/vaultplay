@@ -207,6 +207,13 @@
     // ===== v1.5.0: side-by-side "같은 사람인가요?" comparison (Floating Glass dialog) =====
     // The observer watches #modalLayer[hidden] so outside-click / Esc closes clean up too.
     var compareObserver = null;
+    var compareParts = [];
+    var detailMedia = null;
+
+    function destroyCompareParts() {
+      compareParts.forEach(function (part) { part.destroy(); });
+      compareParts = [];
+    }
 
     function disconnectCompareObserver() {
       if (compareObserver) {
@@ -220,6 +227,7 @@
       disconnectCompareObserver();
       if (!state.compareOpen) return;
       state.compareOpen = false;
+      destroyCompareParts();
       var layer = document.getElementById("modalLayer");
       var cardEl = document.getElementById("modalCard");
       if (cardEl) {
@@ -240,53 +248,6 @@
       return d.getFullYear() + "." + String(d.getMonth() + 1).padStart(2, "0") + "." + String(d.getDate()).padStart(2, "0");
     }
 
-    function formatDuration(sec) {
-      var n = Math.round(Number(sec) || 0);
-      if (n <= 0) return "";
-      var m = Math.floor(n / 60);
-      var r = n % 60;
-      return m + ":" + String(r).padStart(2, "0");
-    }
-
-    function buildCompareMediaTile(item) {
-      var tile = document.createElement("button");
-      tile.type = "button";
-      tile.className = "kp-compare-media";
-      var isVideo = String(item.mime_type || "").indexOf("video/") === 0;
-      var thumbWrap = document.createElement("span");
-      thumbWrap.className = "kp-compare-media-thumb";
-      var img = document.createElement("img");
-      img.src = "/api/media/" + encodeURIComponent(item.id) + "/thumb";
-      img.alt = item.title || item.source_name || "";
-      img.loading = "lazy";
-      thumbWrap.appendChild(img);
-      var badge = document.createElement("span");
-      badge.className = "kp-compare-media-badge";
-      badge.textContent = isVideo ? (formatDuration(item.duration_sec) || "영상") : "사진";
-      thumbWrap.appendChild(badge);
-      tile.appendChild(thumbWrap);
-
-      var name = document.createElement("span");
-      name.className = "kp-compare-media-name";
-      name.textContent = item.title || item.source_name || "(제목 없음)";
-      tile.appendChild(name);
-
-      var meta = document.createElement("span");
-      meta.className = "kp-compare-media-meta";
-      var bits = [];
-      var date = formatMediaDate(item);
-      if (date) bits.push(date);
-      if (item.width && item.height) bits.push(item.width + "×" + item.height);
-      meta.textContent = bits.join(" · ");
-      tile.appendChild(meta);
-
-      tile.addEventListener("click", function () {
-        closeCompareDialog();
-        onOpenMedia(item);
-      });
-      return tile;
-    }
-
     function buildCompareSide(personId, fallbackName, fallbackCount) {
       var side = document.createElement("section");
       side.className = "kp-compare-side";
@@ -304,13 +265,30 @@
       countEl.textContent = (fallbackCount || 0) + "장";
       side.appendChild(countEl);
 
-      var grid = document.createElement("div");
-      grid.className = "kp-compare-media-grid";
-      var loading = document.createElement("div");
-      loading.className = "kp-compare-loading";
-      loading.textContent = "사진·영상 불러오는 중…";
-      grid.appendChild(loading);
-      side.appendChild(grid);
+      var media = window.UIKit.createMediaGrid(side, {
+        loading: "사진·영상 불러오는 중…",
+        className: "kp-compare-grid-host",
+        gridClass: "kp-compare-media-grid",
+        cardClass: "kp-compare-media",
+        search: false,
+        sizeSlider: false, // One shared slider in the dialog header controls both sides.
+        pagination: "fixed",
+        limit: 12,
+        rowHeight: 164,
+        scroll: true,
+        metadata: function (item) {
+          var bits = [];
+          var date = formatMediaDate(item);
+          if (date) bits.push(date);
+          if (item.width && item.height) bits.push(item.width + "×" + item.height);
+          return bits.join(" · ");
+        },
+        onOpen: function (item) {
+          closeCompareDialog();
+          onOpenMedia(item);
+        }
+      });
+      compareParts.push(media);
 
       api.getPersonDetail(personId).then(function (data) {
         if (!state.compareOpen || !side.isConnected) return;
@@ -325,20 +303,10 @@
           else photos += 1;
         });
         countEl.textContent = "사진·영상 " + total + "개" + (items.length ? " (사진 " + photos + " · 영상 " + videos + (total > items.length ? ", 최근 " + items.length + "개 표시" : "") + ")" : "");
-        grid.textContent = "";
-        if (!items.length) {
-          var empty = document.createElement("div");
-          empty.className = "kp-compare-loading";
-          empty.textContent = "표시할 사진·영상이 없습니다.";
-          grid.appendChild(empty);
-          return;
-        }
-        items.slice(0, 12).forEach(function (it) {
-          grid.appendChild(buildCompareMediaTile(it));
-        });
+        media.setItems(items);
       }).catch(function () {
-        if (!state.compareOpen) return;
-        loading.textContent = "사진·영상을 불러오지 못했습니다.";
+        if (!state.compareOpen || !side.isConnected) return;
+        media.setMessage("사진·영상을 불러오지 못했습니다.");
       });
       return side;
     }
@@ -348,6 +316,7 @@
       var cardEl = document.getElementById("modalCard");
       if (!layer || !cardEl) return;
       closeActionPopover();
+      destroyCompareParts();
       layer.classList.remove("anchored");
       cardEl.textContent = "";
       cardEl.classList.add("kp-compare-dialog");
@@ -362,7 +331,13 @@
       sim.className = "kp-compare-sim";
       sim.textContent = "유사도 " + Math.round((s.similarity || 0) * 100) + "%";
       head.appendChild(h);
-      head.appendChild(sim);
+      var headTools = document.createElement("div");
+      headTools.className = "kp-compare-head-tools";
+      var sizeSlider = window.UIKit.createMediaGridSizeSlider("people-compare-size");
+      headTools.appendChild(sizeSlider);
+      headTools.appendChild(sim);
+      head.appendChild(headTools);
+      compareParts.push(sizeSlider);
       cardEl.appendChild(head);
 
       var cols = document.createElement("div");
@@ -411,6 +386,7 @@
         if (layer.hidden && state.compareOpen) {
           state.compareOpen = false;
           cardEl.classList.remove("kp-compare-dialog");
+          destroyCompareParts();
           disconnectCompareObserver();
         }
       });
@@ -677,30 +653,17 @@
       if (detailMetaEl) detailMetaEl.textContent = (data.total || 0) + "개 미디어";
 
       if (detailGrid) {
+        if (detailMedia) detailMedia.destroy();
         detailGrid.textContent = "";
-        sortPersonItems(data.items || []).forEach(function (item) {
-          var card = document.createElement("button");
-          card.type = "button";
-          var pw = Number(item.width) || 4;
-          var ph = Number(item.height) || 3;
-          var pPortrait = ph > pw && pw > 0;
-          var pAr = Math.max(0.55, Math.min(2.2, pw / Math.max(1, ph)));
-          card.className = "kp-person-media-card" + (pPortrait ? " portrait" : "");
-          card.style.setProperty("--ar", pAr.toFixed(4));
-          var img = document.createElement("img");
-          img.src = "/api/media/" + encodeURIComponent(item.id) + "/thumb";
-          img.alt = item.title || "";
-          img.loading = "lazy";
-          card.appendChild(img);
-          var cap = document.createElement("span");
-          cap.className = "kp-person-media-title";
-          cap.textContent = item.title || item.source_name || "";
-          card.appendChild(cap);
-          card.setAttribute("data-testid", "person-media-card");
-          card.addEventListener("click", function () {
+        detailMedia = window.UIKit.createMediaGrid(detailGrid, {
+          items: sortPersonItems(data.items || []),
+          sizeSlider: true,
+          title: "overlay",
+          rowHeight: 190,
+          cardTestId: "person-media-card",
+          onOpen: function (item) {
             onOpenMedia(item, data.items || []);
-          });
-          detailGrid.appendChild(card);
+          }
         });
       }
     }
@@ -968,6 +931,7 @@
     }
 
     function closeDetail() {
+      if (detailMedia) { detailMedia.destroy(); detailMedia = null; }
       state.activePersonId = null;
       state.activePersonData = null;
       if (detailWrap) detailWrap.hidden = true;
@@ -996,6 +960,7 @@
         closeActionPopover();
         closeSearchPopover();
         closeCompareDialog();
+        if (detailMedia) { detailMedia.destroy(); detailMedia = null; }
         state.named = [];
         state.unnamed = [];
         state.topPeople = [];

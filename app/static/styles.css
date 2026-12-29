@@ -5759,27 +5759,6 @@ html[data-theme="dark"] .dl-fmt-badge.is-audio { color: #fbbf24; }
 .kp-person-detail-titles { display: flex; flex-direction: column; gap: 2px; flex: 1; }
 .kp-person-detail-name { margin: 0; font-size: 18px; font-weight: 700; color: var(--text-primary); }
 .kp-person-detail-meta { font-size: 12.5px; color: var(--text-secondary); }
-.kp-person-media-grid {
-  display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-start;
-}
-.kp-person-media-grid::after {
-  content: ""; flex-grow: 999999; min-width: 20%;
-}
-.kp-person-media-card {
-  position: relative; border: none; padding: 0; border-radius: 12px; overflow: hidden;
-  background: var(--bg-soft, #1c1c1e); cursor: pointer;
-  height: 190px;
-  flex: calc(var(--ar, 1.333) * 100) 1 calc(190px * var(--ar, 1.333));
-  min-width: 0;
-}
-.kp-person-media-card.portrait { --ar: 0.62; }
-.kp-person-media-card img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.kp-person-media-title {
-  position: absolute; left: 0; right: 0; bottom: 0; padding: 6px 8px;
-  font-size: 11.5px; color: #fff; background: linear-gradient(transparent, rgba(0,0,0,0.72));
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: left;
-}
-
 /* Anchored Popovers for People Actions & QuickLook Faces */
 .kp-person-actions-popover, .ql-face-popover {
   position: fixed; z-index: 9500; width: 268px; max-width: calc(100vw - 24px);
@@ -6171,31 +6150,10 @@ body.studio-picker-active .media-card {
 }
 .kp-compare-name { font-size: 22px; font-weight: 650; color: var(--text-primary); align-self: end; text-align: left; grid-column: 2; }
 .kp-compare-count { font-size: 14px; color: var(--text-secondary); align-self: start; text-align: left; grid-column: 2; }
-/* Sample media: 3 roomy columns (~180-220px cards) that scroll inside the side panel. */
-.kp-compare-media-grid {
-  grid-column: 1 / -1; width: 100%; min-height: 0; overflow-y: auto; margin-top: 14px;
-  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 14px; margin-top: 10px; align-content: start; padding: 2px;
+.kp-compare-grid-host {
+  grid-column: 1 / -1; width: 100%; min-height: 0; margin-top: 10px;
 }
-.kp-compare-loading { grid-column: 1 / -1; font-size: 13.5px; color: var(--text-secondary); text-align: center; padding: 12px 0; }
-.kp-compare-media {
-  display: flex; flex-direction: column; gap: 3px; padding: 0; border: 0; background: transparent;
-  cursor: pointer; text-align: left; min-width: 0; color: inherit; border-radius: 14px;
-}
-.kp-compare-media:focus-visible { outline: 2px solid var(--uk-accent, #4f7cff); outline-offset: 2px; }
-.kp-compare-media-thumb {
-  position: relative; display: block; width: 100%; aspect-ratio: 3 / 2; border-radius: 14px; overflow: hidden;
-  background: var(--surface-3, #333);
-}
-.kp-compare-media-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.kp-compare-media-badge {
-  position: absolute; right: 7px; bottom: 7px; font-size: 12px; font-weight: 600; line-height: 1;
-  padding: 4px 8px; border-radius: 999px; color: #fff; background: rgba(10, 14, 22, 0.62);
-}
-.kp-compare-media-name {
-  font-size: 13.5px; font-weight: 550; color: var(--text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%;
-}
-.kp-compare-media-meta { font-size: 12.5px; color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.kp-compare-head-tools { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 14px; }
 .kp-compare-actions { justify-content: flex-end; }
 .kp-compare-actions .uk-btn { font-size: 14.5px; padding: 9px 18px; }
 @media (max-width: 720px) {
@@ -6205,7 +6163,6 @@ body.studio-picker-active .media-card {
   .kp-compare-name, .kp-compare-count { text-align: center; }
   .kp-compare-vs { padding-top: 0; text-align: center; }
   .kp-compare-portrait { width: 150px; height: 150px; }
-  .kp-compare-media-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .modal-card.kp-compare-dialog { height: auto; }
 }
 

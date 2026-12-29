@@ -79,6 +79,7 @@
   }
 
   function layoutAll() {
+    if (window.UIKit && window.UIKit.refreshMediaGridSize) window.UIKit.refreshMediaGridSize();
     GRIDS.forEach(function (id) {
       applyColsToGrid(document.getElementById(id));
     });
@@ -163,6 +164,26 @@
   }, { passive: false });
 
   document.addEventListener("DOMContentLoaded", layoutAll);
+
+  // MediaGrid uses the same per-user preference as the Library.
+  function registerSharedSize() {
+    if (!window.UIKit || !window.UIKit.setMediaGridSizeStore) return;
+    window.UIKit.setMediaGridSizeStore({
+      min: MIN_COLS,
+      max: MAX_COLS,
+      defaultCols: DEFAULT_COLS,
+      get: function () { return currentCols; },
+      set: function (cols) {
+        setCols(cols);
+        var librarySlider = document.getElementById("densitySlider");
+        if (librarySlider) librarySlider.value = String(MAX_COLS + MIN_COLS - currentCols);
+      },
+      rowHeight: function (cols) {
+        return Math.round(Math.max(150, Math.min(350, 400 - clampCols(cols) * 30)));
+      }
+    });
+  }
+  document.addEventListener("uk-media-grid-ready", registerSharedSize);
 
   window.VP_GALLERY_ZOOM = {
     MIN_COLS: MIN_COLS,

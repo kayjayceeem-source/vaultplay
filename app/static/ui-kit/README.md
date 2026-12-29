@@ -20,6 +20,10 @@ Designed for drop-in reuse across **KeepPlay**, **log-freely**, and future self-
   - `UIKit.createButton(opts)` / `UIKit.createIconButton(opts)` / `UIKit.confirmDialog(opts)`
   - `UIKit.probeVideoHwDecode()` — Lightweight `MediaCapabilities` probe for H.264 8-bit (`yuv420p`) hardware decode with automatic software fallback.
 
+## 미디어 격자 (MediaGrid)
+
+- `media-grid.js` + `media-grid.css` — Configurable aspect-true media grid: `UIKit.createMediaGrid(container, options)`. See [media-grid.md](media-grid.md).
+
 ## Drop-in Usage
 
 ```html
