@@ -292,7 +292,9 @@
       var wheelAccum = 0;
       var wheelLastTs = 0;
       stageEl.addEventListener("wheel", function (ev) {
-unused
+        if (!viewEl || viewEl.hidden) return;
+        ev.preventDefault();
+        if (controls && (controls.dialogOpen() || controls.externalOverlayOpen())) return;
         var now = Date.now();
         if (now < wheelLockUntil) return;
         if (now - wheelLastTs > 260 || (wheelAccum !== 0 && (wheelAccum > 0) !== (ev.deltaY > 0))) {
