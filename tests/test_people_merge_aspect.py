@@ -135,7 +135,7 @@ def assert_ratios(page, selector: str, dimensions: dict, expected_count: int):
     expect(tiles).to_have_count(expected_count)
     measured = tiles.evaluate_all("""els => els.map(el => {
         const img = el.matches('img') ? el : el.querySelector('img');
-        const target = el.matches('img') ? el : (el.querySelector('.media-thumb-wrap, .kp-compare-media-thumb') || el);
+        const target = el.matches('img') ? el : (el.querySelector('.uk-mg-thumb') || el);
         const r = target.getBoundingClientRect();
         const ir = img.getBoundingClientRect();
         return {src: img.getAttribute('src'), w: r.width, h: r.height,

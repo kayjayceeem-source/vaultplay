@@ -169,33 +169,6 @@
   var GRID_INITIAL_BATCH = 60;
   var GRID_NEXT_BATCH = 60;
 
-  // Shared sizing for every justified media grid (Library and People).
-  // People grids preserve even extreme ratios instead of cropping them.
-  function applyCardAspect(card, item, isAudio, exact) {
-    var w = isAudio ? 16 : (Number(item.width) || 16);
-    var h = isAudio ? 10 : (Number(item.height) || 9);
-    var ar = w / Math.max(1, h);
-    var isPortrait = !isAudio && h > w && w > 0;
-    var validAr = Number.isFinite(ar) && ar > 0;
-    var fallbackAr = isPortrait ? 0.62 : 1.6;
-    var cardAr = validAr ? ar : fallbackAr;
-    if (!exact) cardAr = Math.max(0.55, Math.min(2.2, cardAr));
-    card.classList.toggle("portrait", isPortrait);
-    card.setAttribute("data-ar", ar.toFixed(4));
-    card.style.setProperty("--ar", cardAr.toFixed(4));
-  }
-
-  // Older media may lack dimensions; use the loaded thumbnail in that case.
-  function applyPeopleCardAspect(card, item, img) {
-    applyCardAspect(card, item, false, true);
-    if (Number(item.width) > 0 && Number(item.height) > 0) return;
-    img.addEventListener("load", function () {
-      if (img.naturalWidth && img.naturalHeight) {
-        applyCardAspect(card, { width: img.naturalWidth, height: img.naturalHeight }, false, true);
-      }
-    }, { once: true });
-  }
-
   function renderMediaGrid(gridEl, items, opts) {
     opts = opts || {};
     var selectedIds = opts.selectedIds || new Set();
@@ -215,12 +188,19 @@
 
     function buildCard(item, idx) {
       var isAudio = item.media_kind === "audio" || String(item.mime_type || "").indexOf("audio/") === 0;
+      var w = isAudio ? 16 : (Number(item.width) || 16);
+      var h = isAudio ? 10 : (Number(item.height) || 9);
+      var ar = w / Math.max(1, h);
+      var isPortrait = !isAudio && h > w && w > 0;
+
       var card = document.createElement("article");
-      card.className = "media-card" + (isAudio ? " is-audio" : "") + (selectedIds.has(item.id) ? " selected" : "");
+      card.className = "media-card" + (isPortrait ? " portrait" : "") + (isAudio ? " is-audio" : "") + (selectedIds.has(item.id) ? " selected" : "");
       card.setAttribute("data-media-id", item.id);
       card.setAttribute("data-testid", "media-card");
       card.setAttribute("data-index", String(idx));
-      applyCardAspect(card, item, isAudio, false);
+      var clampedAr = Math.max(0.55, Math.min(2.2, Number.isFinite(ar) && ar > 0 ? ar : (isPortrait ? 0.62 : 1.6)));
+      card.setAttribute("data-ar", ar.toFixed(4));
+      card.style.setProperty("--ar", clampedAr.toFixed(4));
 
       var wrap = document.createElement("div");
       wrap.className = "media-thumb-wrap";
@@ -926,7 +906,6 @@
 
   window.VP_VIEWS = {
     renderMediaGrid: renderMediaGrid,
-    applyPeopleCardAspect: applyPeopleCardAspect,
     clearHoverPreviews: clearHoverPreviews,
     renderCollectionsGrid: renderCollectionsGrid,
     renderFramesGallery: renderFramesGallery,
