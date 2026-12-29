@@ -62,19 +62,26 @@ def _seed(p, srv, tmp_path: Path, who: str) -> dict:
 
 def _navigate(page, target: str) -> None:
     selector = "#logoutBtn" if target == "logout" else f'.nav-item[data-view="{target}"]'
-    loc = page.locator(selector)
-    # The phone sidebar is translated off-screen while Playwright still reports it visible.
-    on_screen = loc.evaluate(
-        """e => { const r=e.getBoundingClientRect(); return r.width>0 && r.x>=0 && r.right<=innerWidth; }"""
-    )
-    if not on_screen:
-        page.click("#mobileMenuBtn")
+    phone = page.evaluate("innerWidth <= 860")
+    if phone:
+        # Use the drawer's state: its closing animation can leave it briefly on screen.
         page.wait_for_function(
-            """sel => { const r=document.querySelector(sel).getBoundingClientRect();
-                        return r.width>0 && r.x>=0 && r.right<=innerWidth; }""",
-            arg=selector,
+            """() => document.getAnimations().every(a =>
+                 !a.effect || !a.effect.target || !a.effect.target.matches('.sidebar')
+                 || a.playState !== 'running')"""
         )
-    loc.click()
+        if not page.evaluate("document.getElementById('appShell').classList.contains('mobile-sidebar-open')"):
+            page.click("#mobileMenuBtn")
+        page.wait_for_function(
+            """() => document.getAnimations().every(a =>
+                 !a.effect || !a.effect.target || !a.effect.target.matches('.sidebar')
+                 || a.playState !== 'running')"""
+        )
+    page.locator(selector).click(timeout=5000)
+    if phone and target != "logout":
+        page.wait_for_function(
+            "!document.getElementById('appShell').classList.contains('mobile-sidebar-open')"
+        )
 
 
 def _wait_grid(page, ids: dict) -> None:
@@ -101,13 +108,26 @@ def _assert_private(page, previous: dict) -> None:
     assert leaked == [], f"previous account media remains: {leaked}"
 
 
-def _open_and_close(page, media_id: str, kind: str) -> None:
-    thumb = page.locator(f'#mediaGrid [data-media-id="{media_id}"] img').first
-    thumb.scroll_into_view_if_needed()
-    box = thumb.bounding_box()
-    assert box
-    # Click the lower middle of the thumbnail, away from the card's action buttons.
-    thumb.click(position={"x": box["width"] / 2, "y": box["height"] / 2})
+def _open_and_close(page, candidates: list[str], kind: str) -> None:
+    # Filter the library so the requested media type is at the top, including on phones.
+    filter_kind = "photo" if kind == "photo" else "video"
+    page.locator(f'.chip[data-filter-kind="{filter_kind}"]').click(timeout=5000)
+    page.wait_for_function(
+        """ids => {
+          const cards=[...document.querySelectorAll('#mediaGrid [data-media-id]')];
+          return cards.length>0 && cards.every(c=>ids.includes(c.dataset.mediaId));
+        }""",
+        arg=candidates,
+        timeout=3000,
+    )
+    ordered = page.locator("#mediaGrid [data-media-id]").evaluate_all(
+        "(els) => els.map(e => e.dataset.mediaId)"
+    )
+    media_id = next(id for id in ordered if id in candidates)
+    # Playwright selects a clickable point inside the thumbnail wrapper.
+    wrap = page.locator(f'#mediaGrid [data-media-id="{media_id}"] .media-thumb-wrap')
+    wrap.scroll_into_view_if_needed()
+    wrap.click(timeout=5000)
     if kind == "photo":
         page.wait_for_function(
             """id => {
@@ -126,13 +146,15 @@ def _open_and_close(page, media_id: str, kind: str) -> None:
               if (!e) return false;
               const r=e.getBoundingClientRect();
               return e.readyState>=2 && e.videoWidth>0 && r.width>0 && r.height>0
-                && (e.getAttribute('src')||'').includes(id);
+                && (document.getElementById('qlVideoDownload').getAttribute('href')||'').includes(id);
             }""",
             arg=media_id,
             timeout=3000,
         )
     page.keyboard.press("Escape")
     page.wait_for_selector("#quickLookOverlay", state="hidden", timeout=3000)
+    page.locator('.chip[data-filter-kind="all"]').click(timeout=5000)
+    page.wait_for_selector("#mediaGrid [data-media-id]", state="visible", timeout=3000)
 
 
 def _open_shorts(page, ids: dict) -> None:
@@ -177,8 +199,8 @@ def test_next_account_renders_library_viewer_and_shorts_without_reload(tmp_path:
             )
 
             for previous, current in (("A", "B"), ("B", "A")):
-                _open_and_close(page, ids[previous]["photos"][0], "photo")
-                _open_and_close(page, ids[previous]["videos"][0], "video")
+                _open_and_close(page, ids[previous]["photos"], "photo")
+                _open_and_close(page, ids[previous]["videos"], "video")
                 _open_shorts(page, ids[previous])
                 if previous == "B":
                     # Also cover logging out from People.
@@ -205,8 +227,8 @@ def test_next_account_renders_library_viewer_and_shorts_without_reload(tmp_path:
                 )
                 assert sorted(cards) == sorted(set(ids[current]["all"]))
 
-                _open_and_close(page, ids[current]["photos"][0], "photo")
-                _open_and_close(page, ids[current]["videos"][0], "video")
+                _open_and_close(page, ids[current]["photos"], "photo")
+                _open_and_close(page, ids[current]["videos"], "video")
                 _open_shorts(page, ids[current])
                 _assert_private(page, ids[previous])
                 _navigate(page, "library")
