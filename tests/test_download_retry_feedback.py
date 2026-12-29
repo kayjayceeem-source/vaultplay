@@ -1,6 +1,7 @@
 """Real-click retry feedback tests with isolated synthetic downloads."""
 from __future__ import annotations
 
+import base64
 import os
 import shutil
 import socket
@@ -10,6 +11,7 @@ import time
 from pathlib import Path
 
 import pytest
+from playwright.sync_api import TimeoutError as PlaywrightTimeout
 
 from app.auth import utc_now_iso
 from app.db import db_conn, db_write_conn
@@ -60,6 +62,8 @@ class RetryEnv:
 
         with db_conn(self.db) as con:
             self.uid = con.execute("SELECT id FROM users WHERE username='tester'").fetchone()["id"]
+        self.batch = batch
+        self.count = count
         self.ids = []
         for i in range(count):
             job = self.worker.enqueue(
@@ -101,14 +105,16 @@ class RetryEnv:
             call = self.calls[idx]
         # Let the test observe the waiting state on the server as well.
         self.proceed.wait(20)
-        if idx == 0 and call == 1:
+        # Batches dispatch newest items first; start a rate-limited item promptly in either order.
+        mapped = (5 - idx) if self.batch and self.count == 6 else idx
+        if mapped == 0 and call == 1:
             raise RuntimeError(RATE)
         report_progress(42, title=f"샘플 영상 {idx+1}")
         # Report progress again because the first report verifies the canary.
         self.finish.wait(20)
-        if idx == 4:
+        if mapped == 4:
             raise RuntimeError(PRIVATE)
-        if idx == 5:
+        if mapped == 5:
             raise RuntimeError(FORMAT)
         dst = Path(out_dir) / f"sample_{idx}.mp4"
         shutil.copy2(self.base, dst)
@@ -151,9 +157,15 @@ def install_toast_probe(page):
 
 def contrast(page, selector):
     return page.locator(selector).first.evaluate("""el => {
+      // Canvas converts modern CSS colors (including color(srgb ...)) to sRGB bytes.
+      const ctx = document.createElement('canvas').getContext('2d', {willReadFrequently: true});
+      ctx.canvas.width = ctx.canvas.height = 1;
       function rgba(s) {
-        const m = s.match(/[\\d.]+/g).map(Number);
-        return [m[0], m[1], m[2], m.length > 3 ? m[3] : 1];
+        ctx.clearRect(0, 0, 1, 1);
+        ctx.fillStyle = s;
+        ctx.fillRect(0, 0, 1, 1);
+        const d = ctx.getImageData(0, 0, 1, 1).data;
+        return [d[0], d[1], d[2], d[3] / 255];
       }
       let layers = [];
       for (let n = el; n; n = n.parentElement) {
@@ -174,6 +186,64 @@ def contrast(page, selector):
     }""")
 
 
+class ScreenRecording:
+    """Record with system ffmpeg when Playwright's optional video encoder is absent."""
+    def __init__(self, page, folder):
+        self.page = page
+        self.folder = Path(folder)
+        self.frames = self.folder / "video-tmp"
+        self.frames.mkdir(parents=True, exist_ok=True)
+        self.entries = []
+        self.cdp = page.context.new_cdp_session(page)
+        self.running = True
+
+    def frame(self):
+        if not self.running:
+            return
+        now = time.monotonic()
+        if self.entries and now - self.entries[-1][1] < .25:
+            return
+        path = self.frames / f"{len(self.entries):04d}.jpg"
+        data = self.cdp.send("Page.captureScreenshot", {"format": "jpeg", "quality": 70})
+        path.write_bytes(base64.b64decode(data["data"]))
+        self.entries.append((path, now))
+
+    def install(self):
+        original = self.page.wait_for_function
+        def wait_for_function(expression, *, arg=None, timeout=30000, **kwargs):
+            deadline = time.monotonic() + timeout / 1000
+            while True:
+                remaining = max(1, (deadline - time.monotonic()) * 1000)
+                try:
+                    result = original(expression, arg=arg, timeout=min(300, remaining), **kwargs)
+                    self.frame()
+                    return result
+                except PlaywrightTimeout:
+                    self.frame()
+                    if time.monotonic() >= deadline:
+                        raise
+        self.page.wait_for_function = wait_for_function
+
+    def save(self):
+        self.frame()
+        self.running = False
+        if not self.entries:
+            return
+        lines = []
+        for i, (path, started) in enumerate(self.entries):
+            end = self.entries[i+1][1] if i + 1 < len(self.entries) else started + 1
+            lines += [f"file '{path}'", f"duration {max(.05, end-started):.3f}"]
+        lines.append(f"file '{self.entries[-1][0]}'")
+        listing = self.frames / "frames.txt"
+        listing.write_text("\n".join(lines) + "\n")
+        subprocess.run([
+            "ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(listing),
+            "-vf", "fps=10,format=yuv420p", "-c:v", "libx264", "-movflags", "+faststart",
+            str(self.folder / "after-retry.mp4")
+        ], check=True)
+        shutil.rmtree(self.frames, ignore_errors=True)
+
+
 @pytest.mark.parametrize("scope", ["global", "batch"])
 def test_six_download_retries_show_immediate_progress_and_result(tmp_path, monkeypatch, scope):
     from playwright.sync_api import sync_playwright
@@ -184,15 +254,17 @@ def test_six_download_retries_show_immediate_progress_and_result(tmp_path, monke
         browser = _launch(p)
         folder = os.environ.get("KP_RETRY_SHOTS")
         options = {"viewport": {"width": 1440, "height": 1100}}
-        if folder and not batch:
-            options.update(record_video_dir=str(Path(folder) / "video-tmp"), record_video_size={"width": 1440, "height": 1100})
         context = browser.new_context(**options)
         page = context.new_page()
+        recording = None
         errors = []
         page.on("pageerror", lambda e: errors.append(str(e)))
         page.on("console", lambda m: errors.append(m.text) if m.type == "error" and "401" not in m.text else None)
         try:
             login(page, srv.base)
+            if folder and not batch:
+                recording = ScreenRecording(page, folder)
+                recording.install()
             if batch:
                 card = page.locator('[data-batch-id="retrybatch"]')
                 card.locator(".dl-batch-toggle").click()
@@ -296,12 +368,12 @@ def test_six_download_retries_show_immediate_progress_and_result(tmp_path, monke
             assert errors == [], errors
         finally:
             env.release()
-            video = page.video
-            context.close()
-            if video and folder and not batch:
-                video.save_as(str(Path(folder) / "after-retry.webm"))
-                shutil.rmtree(Path(folder) / "video-tmp", ignore_errors=True)
-            browser.close()
+            try:
+                if recording:
+                    recording.save()
+            finally:
+                context.close()
+                browser.close()
 
 
 def test_single_retry_rolls_back_on_request_error_and_can_be_retried(tmp_path, monkeypatch):
