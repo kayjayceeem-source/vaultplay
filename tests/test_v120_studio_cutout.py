@@ -326,11 +326,11 @@ def test_v120_version_and_patch_notes(vp_env) -> None:
     login_client(client)
     r = client.get("/api/system/info")
     assert r.status_code == 200
-    assert r.json()["version"] == "1.6.2"
+    assert r.json()["version"] == "1.6.3"
     rp = client.get("/api/system/patch-notes")
     assert rp.status_code == 200
     notes = rp.json().get("notes") or rp.json().get("patch_notes") or []
-    assert notes and notes[0]["version"] == "1.6.2"
+    assert notes and notes[0]["version"] == "1.6.3"
 
 
 def test_v120_downloader_korean_and_dot_leading_filenames(tmp_path: Path) -> None:

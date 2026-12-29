@@ -14,3 +14,7 @@ data/
 inbox/
 vault/
 shots/
+
+# Generated test screenshots
+/artifacts/
+/tests/live_check/grid_layout_verify.png

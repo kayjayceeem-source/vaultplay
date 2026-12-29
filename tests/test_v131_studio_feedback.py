@@ -36,10 +36,10 @@ def _upload(client, headers, name: str, data: bytes, mime: str) -> str:
 
 def test_version_is_131_and_patch_notes_unique() -> None:
     root = Path(__file__).resolve().parent.parent
-    assert (root / "VERSION").read_text(encoding="utf-8").strip() == "1.6.2"
-    assert __version__ == "1.6.2"
+    assert (root / "VERSION").read_text(encoding="utf-8").strip() == "1.6.3"
+    assert __version__ == "1.6.3"
     versions = [n["version"] for n in PATCH_NOTES]
-    assert versions[0] == "1.6.2"
+    assert versions[0] == "1.6.3"
     assert "1.3.0" in versions
     assert len(versions) == len(set(versions))
 
