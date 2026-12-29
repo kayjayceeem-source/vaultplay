@@ -1157,6 +1157,7 @@
 
   // Called on logout / 401 / user switch and when navigation leaves the picker.
   function clearStudioTransientUi() {
+    if (window.VP_STUDIO_PICKER && window.VP_STUDIO_PICKER.isOpen()) window.VP_STUDIO_PICKER.close();
     exitStudioMediaPicker();
     closeStudioTargetPopover();
   }
@@ -3043,6 +3044,8 @@
     if (studioPicker && nextView !== "library" && nextView !== "edited" && nextView !== "collections") {
       exitStudioMediaPicker();
     }
+    // The Studio media picker window is modal; any view change closes it without adding.
+    if (window.VP_STUDIO_PICKER && window.VP_STUDIO_PICKER.isOpen()) window.VP_STUDIO_PICKER.close();
     state.view = nextView;
     if (nextView !== "library") collectionAddTarget = null;
     setTimeout(syncCollectionHeaderActions, 0);

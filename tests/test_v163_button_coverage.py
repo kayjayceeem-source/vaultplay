@@ -42,6 +42,22 @@ DESTRUCTIVE_CONFIRM_ONLY = {
 # headless mock without external tools/network/OS dialogs, or are purely drag handles / hidden
 # behind live external states. Any new button added to index.html NOT in clicked and NOT here
 # will fail the coverage gate.
+# Studio picker window controls that the audit must click (real clicks).
+STUDIO_PICKER_REQUIRED = {
+    "studio-picker-kind-all",
+    "studio-picker-kind-photo",
+    "studio-picker-kind-video",
+    "studio-picker-view-list",
+    "studio-picker-view-grid",
+    "studio-picker-loc-recent",
+    "studio-picker-loc-favorite",
+    "studio-picker-loc-collections",
+    "studio-picker-loc-edited",
+    "studio-picker-loc-all",
+    "studio-picker-card",
+    "studio-picker-cancel",
+}
+
 ALLOWLIST: dict[str, str] = {
     "btn-uk-btn": "Hidden password-visibility or UIKit template button not shown in default login form",
     "btn-uk-btn-2": "Hidden template button inside modal scaffold",
@@ -207,6 +223,8 @@ def test_all_ui_entrypoints_real_click_and_coverage_gate(tmp_path: Path) -> None
         server_5xx: list[str] = []
         clicked: set[str] = set()
         dynamic_clicked: set[str] = set()
+        picker_seen: set[str] = set()
+        picker_clicked: set[str] = set()
 
         def on_console(msg):
             if msg.type != "error":
@@ -602,6 +620,48 @@ def test_all_ui_entrypoints_real_click_and_coverage_gate(tmp_path: Path) -> None
             .map(el => el.getAttribute('data-testid'))""")
         for dtid in list(dict.fromkeys(dyn_tids))[:12]:
             try_click(dtid, wait_ms=60)
+
+        # 11b. Studio media picker window: every control in it is stamped and clickable.
+        close_overlays()
+        page.keyboard.press("Escape")
+        if page.locator("#stProjectsListView").count() == 0:
+            back = page.locator("#stBackToProjectsBtn")
+            if back.count() and back.is_visible():
+                back.click()
+                page.wait_for_timeout(300)
+        new_btn = page.locator("#stProjListNewBtn")
+        if new_btn.count() and new_btn.is_visible():
+            new_btn.click()
+            page.wait_for_timeout(400)
+        add_entry = page.locator(".st-stage-empty .st-primary-btn, #stVideoTrackEmpty").first
+        if add_entry.count() and add_entry.is_visible():
+            add_entry.click()
+            page.wait_for_selector(".stp-window", state="visible", timeout=8000)
+            page.wait_for_timeout(600)
+            check_no_unstamped_visible()
+            picker_tids = page.evaluate("""() => [...document.querySelectorAll('.stp-window [data-testid]')]
+                .filter(el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; })
+                .map(el => el.getAttribute('data-testid'))""")
+            picker_seen.update(picker_tids)
+            for tid in ("studio-picker-kind-all", "studio-picker-kind-photo", "studio-picker-kind-video",
+                        "studio-picker-view-list", "studio-picker-view-grid"):
+                if try_click(tid, wait_ms=250):
+                    picker_clicked.add(tid)
+            for loc in ("recent", "favorite", "collections", "edited", "all"):
+                btn = page.locator(f'.stp-loc[data-stp-loc="{loc}"]')
+                if btn.count() and btn.is_visible():
+                    btn.click()
+                    page.wait_for_timeout(250)
+                    picker_clicked.add("studio-picker-loc-" + loc)
+            card = page.locator(".stp-window .media-card").first
+            if card.count() and card.is_visible():
+                card.click()
+                picker_clicked.add("studio-picker-card")
+            if try_click("studio-picker-cancel", wait_ms=200):
+                picker_clicked.add("studio-picker-cancel")
+            page.keyboard.press("Escape")
+        missing_picker = sorted(STUDIO_PICKER_REQUIRED - picker_clicked)
+        assert not missing_picker, f"Studio picker controls not clicked: {missing_picker}"
 
         # Mobile menu button at narrow viewport (in library view where topbar is visible)
         close_overlays()

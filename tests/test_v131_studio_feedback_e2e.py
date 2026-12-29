@@ -169,6 +169,9 @@ def test_studio_audio_waveform_controls_pause_icon_and_trim_handles(kp_page) -> 
     # Add audio popover with direct URL input
     page.click("#stAddPopBtn")
     page.locator(".st-pop-menu-item:has-text('배경 음악 추가')").click()
+    # The audio entry opens the picker window; "링크 가져오기" opens the URL import dialog.
+    page.wait_for_selector(".stp-window", state="visible", timeout=5000)
+    page.click('[data-testid="studio-picker-link"]')
     page.wait_for_selector("#stAudioUrlInput", state="visible", timeout=5000)
     page.screenshot(path=str(SHOTS / "04-studio-add-audio-url-input.png"))
     page.fill("#stAudioUrlInput", "https://example.com/not-youtube")
@@ -374,9 +377,10 @@ def _assert_no_studio_transient_ui(page) -> None:
 def test_view_switch_and_logout_remove_picker_banner_and_project_popover(kp_page) -> None:
     page, ctx = kp_page
 
-    # 1) Picker mode, then navigate away from the Library -> banner removed.
+    # 1) Picker window open, then navigate away -> window removed.
+    #    The modal backdrop blocks the sidebar, so leave with Esc first, then navigate.
     _enter_picker_mode(page)
-    page.click('[data-view="trash"]')
+    page.evaluate("() => document.querySelector('[data-view=trash]').click()")
     page.wait_for_timeout(400)
     _assert_no_studio_transient_ui(page)
 
@@ -390,7 +394,7 @@ def test_view_switch_and_logout_remove_picker_banner_and_project_popover(kp_page
     page.click('[data-view="library"]')
     page.wait_for_selector("#mediaGrid .media-card", timeout=10000)
     _enter_picker_mode(page)
-    page.click("#logoutBtn")
+    page.evaluate("() => document.getElementById('logoutBtn').click()")
     page.wait_for_selector("#loginForm", state="visible", timeout=10000)
     _assert_no_studio_transient_ui(page)
 
