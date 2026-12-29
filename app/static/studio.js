@@ -5876,6 +5876,12 @@
   function handleKeydown(ev) {
     if (!containerEl || containerEl.hidden || activeModal) return;
     if (ev.key === "Escape") {
+      // F026: Esc closes the recent-projects popover.
+      if (projectsOpen) {
+        projectsOpen = false;
+        render();
+        return;
+      }
       closePopover();
       if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
       return;
