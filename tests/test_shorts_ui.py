@@ -438,3 +438,90 @@ def test_shorts_every_control_has_real_click_coverage():
     used = set(re.findall(r'["\'](shorts-[a-z-]+)["\']', source.split('@pytest.fixture(scope="module")', 1)[1]))
     missing = shorts_entrypoints() - used - indirect
     assert not missing, f"Shorts controls without a behavior test: {sorted(missing)}"
+
+def test_shorts_blackout_transition_preserves_preload(shorts):
+    s, page = shorts, shorts.page
+    s.click("shorts-hint-dismiss")
+    page.evaluate("() => document.activeElement && document.activeElement.blur()")
+    page.wait_for_function("""() => {
+        const v=[...document.querySelectorAll('#shortsView video')].find(v=>!v.classList.contains('active'));
+        return v && v.readyState>=2;
+    }""")
+    first = s.state()["id"]
+    page.evaluate("""() => {
+      const active=document.querySelector('#shortsView video.active');
+      const next=[...document.querySelectorAll('#shortsView video')].find(v=>!v.classList.contains('active'));
+      const overlay=document.getElementById('shortsBlackout');
+      const frame=document.getElementById('shortsFrame');
+      const firstId=active.dataset.mediaId;
+      const start=performance.now();
+      window.__blackTest={samples:[],done:false,reloads:0};
+      let switched=false;
+      next.addEventListener('loadstart',()=>{ if(!switched) window.__blackTest.reloads++; });
+      function sample() {
+        const v=document.querySelector('#shortsView video.active');
+        if(v.dataset.mediaId!==firstId) switched=true;
+        window.__blackTest.samples.push({
+          opacity:Number(getComputedStyle(overlay).opacity),
+          id:v.dataset.mediaId,
+          preloaded:v===next,
+          transform:getComputedStyle(v).transform,
+          frameTransform:getComputedStyle(frame).transform,
+          controls:Number(getComputedStyle(document.querySelector('#shortsView .shorts-side-actions')).opacity),
+          position:document.getElementById('shortsPosition').textContent
+        });
+        if(performance.now()-start<650) requestAnimationFrame(sample);
+        else window.__blackTest.done=true;
+      }
+      requestAnimationFrame(sample);
+    }""")
+    page.keyboard.press("ArrowDown")
+    s.position("2 / 3")
+    page.wait_for_function("() => window.__blackTest.done")
+    result = page.evaluate("window.__blackTest")
+    samples = result["samples"]
+    assert any(0 < x["opacity"] < 1 for x in samples), samples
+    switched = [x for x in samples if x["id"] != first]
+    assert switched and switched[0]["preloaded"]
+    assert result["reloads"] == 0
+    assert samples[-1]["opacity"] == 0
+    // The new video and its controls both fade in rather than appearing in a hard cut.
+    assert any(0 < x["opacity"] < 1 for x in switched), switched
+    assert any(0 < x["controls"] < 1 for x in switched), switched
+    assert samples[-1]["controls"] == 1
+    assert all(x["transform"] == "none" and x["frameTransform"] == "none" for x in samples)
+
+    page.mouse.move(820, 400)
+    page.mouse.wheel(0, -120)
+    s.position("1 / 3")
+    assert s.state()["id"] == first
+
+    # Two quick navigation requests advance two items without losing either input.
+    page.keyboard.press("ArrowDown")
+    page.keyboard.press("ArrowDown")
+    s.position("3 / 3")
+
+    s.click("shorts-prev")
+    s.position("2 / 3")
+    s.click("shorts-next")
+    s.position("3 / 3")
+
+    # Leaving during the fade cancels the pending swap.
+    page.evaluate("""() => {
+      document.dispatchEvent(new KeyboardEvent('keydown', {key:'ArrowUp', bubbles:true}));
+      document.getElementById('shortsBackBtn').click();
+    }""")
+    page.locator("#shortsView").wait_for(state="hidden")
+    page.wait_for_timeout(250)
+    assert page.evaluate("""() => {
+      const o=document.getElementById('shortsBlackout');
+      return !o.classList.contains('is-black') &&
+        [...document.querySelectorAll('#shortsView video')].every(v=>v.paused);
+    }""")
+
+    page.emulate_media(reduced_motion="reduce")
+    s.open()
+    page.keyboard.press("ArrowDown")
+    assert s.loc("shorts-position").inner_text() == "2 / 3"
+    assert page.locator("#shortsBlackout").evaluate("el => getComputedStyle(el).opacity") == "0"
+    page.emulate_media(reduced_motion="no-preference")

@@ -196,52 +196,111 @@
       if (item) showItem(item);
     }
 
-    // Opacity-only cut to black. The standby video stays preloaded throughout.
+    // One transition at a time: 120 ms to black, swap to the latest target, 180 ms fade-in.
     var blackout = document.getElementById("shortsBlackout");
     var blackoutTimer = 0;
     var queuedSteps = [];
+    var transitionAnimations = [];
+    var transitionPhase = "idle";
     var BLACKOUT_MS = 120;
+    var REVEAL_MS = 180;
+
+    function stopTransitionAnimations() {
+      transitionAnimations.forEach(function (animation) { animation.cancel(); });
+      transitionAnimations = [];
+      if (blackout) blackout.classList.remove("is-black");
+    }
 
     function cancelTransition() {
       clearTimeout(blackoutTimer);
       blackoutTimer = 0;
       queuedSteps = [];
-      if (blackout) {
-        blackout.classList.remove("is-fading", "is-black");
+      stopTransitionAnimations();
+      transitionPhase = "idle";
+    }
+
+    function overlayControls() {
+      return Array.prototype.slice.call(viewEl.querySelectorAll(".shorts-auto-fade"));
+    }
+
+    function fadeVideoAndControls(reveal) {
+      var duration = reveal ? REVEAL_MS : BLACKOUT_MS;
+      var easing = reveal ? "cubic-bezier(0.16, 1, 0.3, 1)" : "cubic-bezier(0.4, 0, 1, 1)";
+      var overlays = overlayControls();
+      var blackFrom = Number(getComputedStyle(blackout).opacity);
+      var overlayFrom = overlays.map(function (el) {
+        return Number(getComputedStyle(el).opacity);
+      });
+      stopTransitionAnimations();
+      var options = { duration: duration, easing: easing, fill: "forwards" };
+      var videoFade = blackout.animate(
+        [{ opacity: blackFrom }, { opacity: reveal ? 0 : 1 }], options
+      );
+      transitionAnimations.push(videoFade);
+      overlays.forEach(function (el, i) {
+        var from = reveal ? 0 : overlayFrom[i];
+        // The top bar is never transformed; keep every overlay's initial position stable.
+        var frames = reveal
+          ? [{ opacity: from, translate: "0 4px" }, { opacity: 1, translate: "0 0" }]
+          : [{ opacity: from, translate: "0 0" }, { opacity: 0, translate: "0 0" }];
+        transitionAnimations.push(el.animate(frames, options));
+      });
+      if (reveal) {
+        videoFade.onfinish = function () {
+          if (transitionAnimations[0] !== videoFade) return;
+          stopTransitionAnimations();
+          transitionPhase = "idle";
+        };
       }
+    }
+
+    function showLatestTarget() {
+      var directions = queuedSteps;
+      queuedSteps = [];
+      var target = null;
+      directions.forEach(function (d) {
+        var next = advance(d);
+        if (next) target = next;
+      });
+      if (target && isOpen) showItem(target);
     }
 
     function navigate(dir) {
       if (!pool.length || !isOpen) return;
       var reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      if (!blackout || reduced || !currentItem()) {
+      if (!blackout || reduced || !currentItem() || typeof blackout.animate !== "function") {
         cancelTransition();
         step(dir);
         return;
       }
-      if (!blackoutTimer) {
-        if ((dir < 0 && histIdx <= 0) || (dir > 0 && pool.length === 1)) {
-          step(dir);
-          return;
-        }
-        blackout.classList.add("is-fading", "is-black");
-        blackoutTimer = setTimeout(function () {
-          var directions = queuedSteps.slice();
-          blackoutTimer = 0;
-          queuedSteps = [];
-          var target = null;
-          if (isOpen) {
-            directions.forEach(function (d) {
-              var next = advance(d);
-              if (next) target = next;
-            });
-            if (target) showItem(target);
-          }
-          // Reveal the already selected, usually preloaded video immediately.
-          blackout.classList.remove("is-fading", "is-black");
-        }, BLACKOUT_MS);
+
+      // During fade-in, switch straight to the newest target under the current fade.
+      // Do not start another fade-out or queue another transition.
+      if (transitionPhase === "in") {
+        step(dir);
+        return;
       }
-      queuedSteps.push(dir);
+
+      if (transitionPhase === "out") {
+        queuedSteps.push(dir);
+        return;
+      }
+
+      if ((dir < 0 && histIdx <= 0) || (dir > 0 && pool.length === 1)) {
+        step(dir);
+        return;
+      }
+
+      transitionPhase = "out";
+      queuedSteps = [dir];
+      fadeVideoAndControls(false);
+      blackoutTimer = setTimeout(function () {
+        blackoutTimer = 0;
+        transitionPhase = "in";
+        showLatestTarget();
+        if (controls) controls.wake();
+        fadeVideoAndControls(true);
+      }, BLACKOUT_MS);
     }
 
     function open(items) {
@@ -412,7 +471,7 @@
         if (!target || target.id !== "shortsSeek" || key !== " ") return;
       }
       handleShortcut(ev, key);
-      if (controls) controls.wake();
+      if (controls && transitionPhase !== "out") controls.wake();
     });
 
     function callItem(name) {
