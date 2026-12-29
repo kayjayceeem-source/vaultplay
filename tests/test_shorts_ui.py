@@ -94,9 +94,19 @@ class Shorts:
         self.page.wait_for_function(f"() => {{ const v={VIDEO}; return v && ({condition}); }}")
 
     def position(self, text):
-        self.page.wait_for_function(
-            "(t) => document.getElementById('shortsPosition').textContent === t", arg=text
-        )
+        """Wait for the video shown when this point in the shuffled history was first reached."""
+        index = int(text.split("/")[0]) - 1
+        if index < len(self.history):
+            self.page.wait_for_function(
+                "(id) => { const v=document.querySelector('#shortsView video.active'); return v && v.dataset.mediaId === id; }",
+                arg=self.history[index],
+            )
+        else:
+            self.page.wait_for_function(
+                "(ids) => { const v=document.querySelector('#shortsView video.active'); return v && v.dataset.mediaId && !ids.includes(v.dataset.mediaId); }",
+                arg=self.history,
+            )
+            self.history.append(self.state()["id"])
 
     def item(self, mid=None):
         mid = mid or self.state()["id"]
@@ -108,6 +118,7 @@ class Shorts:
         self.page.locator('[data-testid="nav-shorts"]').click()
         self.loc("shorts-next").wait_for(state="visible")
         self.wait_video("!v.paused && v.currentTime > 0")
+        self.history = [self.state()["id"]]
 
 
 @pytest.fixture()
@@ -146,6 +157,8 @@ def test_shorts_first_hint_and_tooltips(shorts):
     assert page.evaluate("() => localStorage.getItem('kp_shorts_hint_seen_v1')") == "1"
     assert s.loc("shorts-date").inner_text().strip()
     s.position("1 / 3")
+    assert page.locator("#shortsPosition, [data-testid='shorts-position']").count() == 0
+    assert not re.search(r"\b\d+\s*/\s*\d+\b", page.locator("#shortsTopBar").inner_text())
     assert s.loc("shorts-prev").is_disabled()
 
     for tid, key in (
@@ -276,11 +289,16 @@ def test_shorts_navigation_playback_seek_favorite_and_mute(shorts):
     page.keyboard.press("m")
     s.wait_video(f"v.muted === {str(muted).lower()}")
 
-    # End of a shuffled cycle starts again at position 1.
+    # End of a shuffled cycle starts a new cycle with a different video.
     s.click("shorts-next")
     s.position("3 / 3")
+    last = s.state()["id"]
     s.click("shorts-next")
-    s.position("1 / 3")
+    s.page.wait_for_function(
+        "(id) => { const v=document.querySelector('#shortsView video.active'); return v && v.dataset.mediaId !== id; }",
+        arg=last,
+    )
+    assert s.state()["id"] != last
 
 
 @pytest.mark.parametrize("theme", ["light", "dark"])
@@ -355,7 +373,7 @@ def verify_contrast(page):
         return .2126*f(c.r)+.7152*f(c.g)+.0722*f(c.b);
       };
       const out=[];
-      for (const el of document.querySelectorAll('#shortsView .uk-player-label, #shortsView .shorts-date, #shortsView .shorts-counter, #shortsView .shorts-heading, #shortsView .shorts-time, #shortsView .shorts-hint h2, #shortsView .shorts-hint dt, #shortsView .shorts-hint dd, #shortsView .shorts-hint-note, #shortsView .shorts-info-list dt, #shortsView .shorts-info-list dd')) {
+      for (const el of document.querySelectorAll('#shortsView .uk-player-label, #shortsView .shorts-date, #shortsView .shorts-heading, #shortsView .shorts-time, #shortsView .shorts-hint h2, #shortsView .shorts-hint dt, #shortsView .shorts-hint dd, #shortsView .shorts-hint-note, #shortsView .shorts-info-list dt, #shortsView .shorts-info-list dd')) {
         if (!el.getClientRects().length || el.closest(':disabled')) continue;
         let bgEl=el, bg;
         while(bgEl) {
@@ -427,7 +445,6 @@ def test_shorts_edit_full_view_collection_and_logout(shorts):
     page.locator('[data-testid="login-submit"]').wait_for(state="visible")
     assert page.locator("#shortsInfoList").text_content() == ""
     assert page.locator("#shortsDate").text_content() == ""
-    assert page.locator("#shortsPosition").text_content() == ""
 
 
 def test_shorts_every_control_has_real_click_coverage():
@@ -439,7 +456,118 @@ def test_shorts_every_control_has_real_click_coverage():
     missing = shorts_entrypoints() - used - indirect
     assert not missing, f"Shorts controls without a behavior test: {sorted(missing)}"
 
-def test_shorts_blackout_transition_preserves_preload(shorts):
+
+START_SAMPLING = r"""() => {
+  const frame=document.getElementById('shortsFrame');
+  const initial=document.querySelector('#shortsView video.active');
+  const firstId=initial.dataset.mediaId;
+  const next=[...document.querySelectorAll('#shortsView video')].find(v=>!v.classList.contains('active'));
+  window.__scrollTest={samples:[],done:false,reloads:0,shown:[]};
+  let switched=false;
+  const onLoad=()=>{ if(!switched) window.__scrollTest.reloads++; };
+  next.addEventListener('loadstart',onLoad);
+  const observer=new MutationObserver(()=>{
+    const v=document.querySelector('#shortsView video.active');
+    const id=v && v.dataset.mediaId;
+    const shown=window.__scrollTest.shown;
+    if(id && shown[shown.length-1]!==id) shown.push(id);
+  });
+  observer.observe(frame,{subtree:true,attributes:true,attributeFilter:['class','data-media-id','hidden']});
+  const start=performance.now();
+  let settled=0;
+  function layer(el) {
+    const c=getComputedStyle(el);
+    const m=c.transform==='none' ? null : new DOMMatrixReadOnly(c.transform);
+    return {opacity:Number(c.opacity),y:m ? m.m42 : 0};
+  }
+  function sample() {
+    const v=document.querySelector('#shortsView video.active');
+    if(v && v.dataset.mediaId!==firstId && !switched) {
+      switched=true;
+      next.removeEventListener('loadstart',onLoad);
+    }
+    const r=frame.getBoundingClientRect();
+    const animations=document.getElementById('shortsView').getAnimations({subtree:true})
+      .filter(a=>!(a instanceof CSSTransition));
+    window.__scrollTest.samples.push({
+      ...layer(v),
+      id:v.dataset.mediaId,
+      preloaded:v===next,
+      height:frame.offsetHeight,
+      frame:[r.x,r.y,r.width,r.height].map(Math.round),
+      controls:['#shortsTopBar','.shorts-playback','.shorts-side-actions','.shorts-navigation']
+        .map(sel=>layer(document.querySelector('#shortsView '+sel))),
+      animations:animations.map(a=>({
+        duration:a.effect.getTiming().duration,
+        easing:a.effect.getTiming().easing,
+        start:a.startTime,
+        properties:[...new Set(a.effect.getKeyframes().flatMap(k=>Object.keys(k)))]
+          .filter(k=>!['offset','computedOffset','easing','composite'].includes(k)).sort()
+      }))
+    });
+    if(switched && animations.length===0) settled++;
+    if(settled>=2 || performance.now()-start>2500) {
+      observer.disconnect();
+      next.removeEventListener('loadstart',onLoad);
+      window.__scrollTest.done=true;
+    } else requestAnimationFrame(sample);
+  }
+  requestAnimationFrame(sample);
+}"""
+
+
+def settled(s):
+    s.page.wait_for_function("""() => document.getElementById('shortsView')
+        .getAnimations({subtree:true}).every(a => a instanceof CSSTransition || a.playState !== 'running' && a.playState !== 'pending')""")
+
+
+def collect_transition(s, action):
+    page = s.page
+    settled(s)
+    page.evaluate(START_SAMPLING)
+    action()
+    page.wait_for_function("() => window.__scrollTest.done")
+    settled(s)
+    return page.evaluate("window.__scrollTest")
+
+
+def assert_scroll(result, first, direction):
+    samples = result["samples"]
+    outgoing = [x for x in samples if x["id"] == first]
+    incoming = [x for x in samples if x["id"] != first]
+    assert incoming, samples
+    out_mid = [x for x in outgoing if 0.02 < x["opacity"] < 0.98]
+    in_mid = [x for x in incoming if 0.02 < x["opacity"] < 0.98]
+    assert out_mid and in_mid, samples
+    for x in out_mid:
+        assert x["y"] * direction < 0, x
+    for x in in_mid:
+        assert x["y"] * direction > 0, x
+    for x in out_mid + in_mid:
+        assert abs(x["y"]) <= x["height"] * 0.18, x
+        expected = x["height"] * 0.15 * (1 - x["opacity"])
+        assert abs(abs(x["y"]) - expected) < 2, x
+        for control in x["controls"]:
+            assert abs(control["y"] - x["y"]) < 2, x
+            assert abs(control["opacity"] - x["opacity"]) < 0.05, x
+    for x in samples:
+        anims = x["animations"]
+        if not anims:
+            continue
+        assert len({a["duration"] for a in anims}) == 1, x
+        assert len({a["easing"] for a in anims}) == 1, x
+        assert anims[0]["duration"] == (220 if x["id"] == first else 300), x
+        assert all(a["properties"] == ["opacity", "transform"] for a in anims), x
+        starts = [a["start"] for a in anims if a["start"] is not None]
+        if starts:
+            assert max(starts) - min(starts) < 1, x
+        assert x["frame"] == samples[0]["frame"], x
+    last = samples[-1]
+    assert last["opacity"] == 1 and abs(last["y"]) < 0.1, last
+    assert all(c["opacity"] == 1 and abs(c["y"]) < 0.1 for c in last["controls"]), last
+
+
+def test_shorts_scroll_transition_preserves_preload(shorts):
     s, page = shorts, shorts.page
     s.click("shorts-hint-dismiss")
     page.evaluate("() => document.activeElement && document.activeElement.blur()")
@@ -448,80 +576,78 @@ def test_shorts_blackout_transition_preserves_preload(shorts):
         return v && v.readyState>=2;
     }""")
     first = s.state()["id"]
-    page.evaluate("""() => {
-      const active=document.querySelector('#shortsView video.active');
-      const next=[...document.querySelectorAll('#shortsView video')].find(v=>!v.classList.contains('active'));
-      const overlay=document.getElementById('shortsBlackout');
-      const frame=document.getElementById('shortsFrame');
-      const firstId=active.dataset.mediaId;
-      const start=performance.now();
-      window.__blackTest={samples:[],done:false,reloads:0};
-      let switched=false;
-      next.addEventListener('loadstart',()=>{ if(!switched) window.__blackTest.reloads++; });
-      function sample() {
-        const v=document.querySelector('#shortsView video.active');
-        if(v.dataset.mediaId!==firstId) switched=true;
-        window.__blackTest.samples.push({
-          opacity:Number(getComputedStyle(overlay).opacity),
-          id:v.dataset.mediaId,
-          preloaded:v===next,
-          transform:getComputedStyle(v).transform,
-          frameTransform:getComputedStyle(frame).transform,
-          controls:Number(getComputedStyle(document.querySelector('#shortsView .shorts-side-actions')).opacity),
-          position:document.getElementById('shortsPosition').textContent
-        });
-        if(performance.now()-start<650) requestAnimationFrame(sample);
-        else window.__blackTest.done=true;
-      }
-      requestAnimationFrame(sample);
-    }""")
-    page.keyboard.press("ArrowDown")
-    s.position("2 / 3")
-    page.wait_for_function("() => window.__blackTest.done")
-    result = page.evaluate("window.__blackTest")
-    samples = result["samples"]
-    assert any(0 < x["opacity"] < 1 for x in samples), samples
-    switched = [x for x in samples if x["id"] != first]
-    assert switched and switched[0]["preloaded"]
+    result = collect_transition(s, lambda: page.keyboard.press("ArrowDown"))
+    assert_scroll(result, first, 1)
+    switched = [x for x in result["samples"] if x["id"] != first]
+    assert switched[0]["preloaded"]
     assert result["reloads"] == 0
-    assert samples[-1]["opacity"] == 0
-    # The new video and its controls both fade in rather than appearing in a hard cut.
-    assert any(0 < x["opacity"] < 1 for x in switched), switched
-    assert any(0 < x["controls"] < 1 for x in switched), switched
-    assert samples[-1]["controls"] == 1
-    assert all(x["transform"] == "none" and x["frameTransform"] == "none" for x in samples)
+    second = s.state()["id"]
 
-    page.mouse.move(820, 400)
-    page.mouse.wheel(0, -120)
+    def wheel_back():
+        page.mouse.move(820, 400)
+        page.mouse.wheel(0, -120)
+
+    assert_scroll(collect_transition(s, wheel_back), second, -1)
     s.position("1 / 3")
     assert s.state()["id"] == first
 
-    # Two quick navigation requests advance two items without losing either input.
-    page.keyboard.press("ArrowDown")
-    page.keyboard.press("ArrowDown")
+    assert_scroll(collect_transition(s, lambda: s.click("shorts-next")), first, 1)
+    s.position("2 / 3")
+    assert_scroll(collect_transition(s, lambda: page.keyboard.press("ArrowUp")), second, -1)
+    s.position("1 / 3")
+
+    # Two quick navigation requests merge into one swap to the latest target.
+    result = collect_transition(s, lambda: page.evaluate("""() => {
+      for (let i=0;i<2;i++) document.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}));
+    }"""))
     s.position("3 / 3")
+    assert result["shown"] == [s.history[2]], result["shown"]
 
     s.click("shorts-prev")
     s.position("2 / 3")
+
+    # Input during fade-in switches to the latest target without losing synchronization.
+    settled(s)
+    page.keyboard.press("ArrowUp")
+    s.position("1 / 3")
+    state = page.evaluate("""() => {
+      const v=document.querySelector('#shortsView video.active');
+      document.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}));
+      const next=document.querySelector('#shortsView video.active');
+      return {changed:next.dataset.mediaId !== v.dataset.mediaId, id:next.dataset.mediaId};
+    }""")
+    assert state["changed"]
+    s.position("2 / 3")
+    settled(s)
+    assert page.evaluate(f"() => getComputedStyle({VIDEO}).opacity") == "1"
+
     s.click("shorts-next")
     s.position("3 / 3")
 
-    # Leaving during the fade cancels the pending swap.
+    # Leaving during the transition cancels the pending swap and clears all motion.
     page.evaluate("""() => {
       document.dispatchEvent(new KeyboardEvent('keydown', {key:'ArrowUp', bubbles:true}));
       document.getElementById('shortsBackBtn').click();
     }""")
     page.locator("#shortsView").wait_for(state="hidden")
-    page.wait_for_timeout(250)
     assert page.evaluate("""() => {
-      const o=document.getElementById('shortsBlackout');
-      return !o.classList.contains('is-black') &&
-        [...document.querySelectorAll('#shortsView video')].every(v=>v.paused);
+      return [...document.querySelectorAll('#shortsView video')].every(v=>v.paused) &&
+        [...document.querySelectorAll('#shortsView video, #shortsView .shorts-auto-fade')]
+          .every(el => getComputedStyle(el).transform === 'none');
     }""")
 
     page.emulate_media(reduced_motion="reduce")
     s.open()
-    page.keyboard.press("ArrowDown")
-    assert s.loc("shorts-position").inner_text() == "2 / 3"
-    assert page.locator("#shortsBlackout").evaluate("el => getComputedStyle(el).opacity") == "0"
+    first = s.state()["id"]
+    reduced = page.evaluate("""() => {
+      document.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}));
+      const v=document.querySelector('#shortsView video.active');
+      const c=getComputedStyle(v);
+      return {id:v.dataset.mediaId, opacity:c.opacity, transform:c.transform,
+        animations:document.getElementById('shortsView').getAnimations({subtree:true})
+          .filter(a=>!(a instanceof CSSTransition)).length};
+    }""")
+    assert reduced["id"] != first
+    assert reduced["opacity"] == "1" and reduced["transform"] == "none"
+    assert reduced["animations"] == 0
     page.emulate_media(reduced_motion="no-preference")

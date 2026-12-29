@@ -658,7 +658,7 @@ def run_check(base_url: str, username: str, password: str, out_dir: Path, ssh_ho
                     assert expected_size in shown_details and expected_time in shown_details, (
                         f"Shorts details do not match displayed video {mid}: {shown_details!r}"
                     )
-                    assert page.locator('[data-testid="shorts-position"]').inner_text().strip()
+                    assert page.locator('[data-testid="shorts-position"]').count() == 0
                     click_tid("shorts-info-close")
                     details.wait_for(state="hidden")
 

@@ -1208,12 +1208,12 @@ def test_w8_shorts_continuous_browse_crop_copy_size_cap(tmp_path: Path) -> None:
         page.wait_for_selector('[data-testid="shorts-next"]', state="visible", timeout=8000)
         t_first = page.locator("#shortsView video.shorts-video.active").get_attribute("data-media-id")
         sc.click('[data-testid="shorts-next"]')
-        page.wait_for_function("(p) => document.getElementById('shortsPosition').textContent === p", arg="2 / 3")
+        page.wait_for_function("(id) => document.querySelector('#shortsView video.shorts-video.active').dataset.mediaId !== id", arg=t_first)
         t_second = page.locator("#shortsView video.shorts-video.active").get_attribute("data-media-id")
         sc.click('[data-testid="shorts-next"]')
-        page.wait_for_function("(p) => document.getElementById('shortsPosition').textContent === p", arg="3 / 3")
+        page.wait_for_function("(ids) => !ids.includes(document.querySelector('#shortsView video.shorts-video.active').dataset.mediaId)", arg=[t_first, t_second])
         sc.click('[data-testid="shorts-prev"]')
-        page.wait_for_function("(p) => document.getElementById('shortsPosition').textContent === p", arg="2 / 3")
+        page.wait_for_function("(id) => document.querySelector('#shortsView video.shorts-video.active').dataset.mediaId === id", arg=t_second)
         assert t_first != t_second, f"Shorts did not advance: {t_first} == {t_second}"
         t_back = page.locator("#shortsView video.shorts-video.active").get_attribute("data-media-id")
         assert t_back == t_second, f"Shorts prev did not return to the second short: {t_back!r} != {t_second!r}"
