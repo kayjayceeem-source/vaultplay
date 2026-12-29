@@ -345,7 +345,7 @@ def test_w1_upload_search_view_favorite_collection(tmp_path: Path) -> None:
 
         sc.click('[data-testid="nav-library"]')
         page.wait_for_selector(f'#mediaGrid [data-media-id="{mid}"]', state="visible", timeout=8000)
-        sc.click(f'#mediaGrid [data-media-id="{mid}"] .card-select-btn', force=True)
+        _select_card(page, sc, "#mediaGrid", mid)
         sc.click('[data-testid="btn-bulkcollection"]')
         page.wait_for_selector('#modalLayer:not([hidden]) :text("W1Col")', state="visible", timeout=5000)
         sc.click('#modalLayer:not([hidden]) :text("W1Col")')
@@ -560,8 +560,7 @@ def test_w3_studio_3videos_audio_text_transition_blur_ui(tmp_path: Path) -> None
         assert len(vids) == 3
 
         for vid in vids:
-            sc.click(f'#mediaGrid [data-media-id="{vid}"] .card-select-btn', force=True)
-            page.wait_for_timeout(60)
+            _select_card(page, sc, "#mediaGrid", vid)
         sc.click('[data-testid="btn-bulkstudio"]')
         page.wait_for_selector("#stVideoTrackLane", state="visible", timeout=10000)
         page.wait_for_timeout(400)

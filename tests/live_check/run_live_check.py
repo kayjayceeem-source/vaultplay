@@ -915,6 +915,7 @@ def run_check(base_url: str, username: str, password: str, out_dir: Path, ssh_ho
             # leaves no rendered media of the previous session, and that logging back
             # in shows only this account's items after the list arrives.
             def step_logout_leaves_no_thumbnails():
+                nonlocal csrf_token
                 close_overlays_and_selection()
                 click_tid("nav-library")
                 page.locator('#mediaGrid [data-testid="media-card"]').first.wait_for(state="visible", timeout=10000)
@@ -929,8 +930,12 @@ def run_check(base_url: str, username: str, password: str, out_dir: Path, ssh_ho
                 assert leftover == 0, f"{leftover} media nodes from the previous session remain after logout"
                 fill_tid("login-username", username)
                 fill_tid("login-password", password)
-                with page.expect_response(lambda r: "/api/auth/login" in r.url):
+                with page.expect_response(lambda r: "/api/auth/login" in r.url) as relogin:
                     click_tid("login-submit")
+                assert relogin.value.ok, f"re-login failed: {relogin.value.status}"
+                # Cleanup uses the active session's CSRF token.
+                csrf_token = relogin.value.json().get("csrf_token", "")
+                assert csrf_token, "re-login returned no CSRF token"
                 page.locator('[data-testid="nav-library"]').wait_for(state="visible", timeout=15000)
                 page.locator('#mediaGrid [data-testid="media-card"]').first.wait_for(state="visible", timeout=10000)
                 after = page.locator('#mediaGrid [data-testid="media-card"]').count()
