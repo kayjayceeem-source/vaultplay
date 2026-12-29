@@ -199,3 +199,131 @@ def test_f035_undo_button_enabled_after_rotate_and_flip(tmp_path: Path) -> None:
         wait_until(page, lambda: grid_diff(img_grid(page), original) < 3 and img_grid(page)["transform"] == original["transform"],
                    what="F035: undo reverts rotate")
         browser.close()
+
+
+def _box(page, sel):
+    b = page.locator(sel).bounding_box()
+    assert b, f"{sel} not visible"
+    return b
+
+
+def test_f036_ctrl_z_undoes_crop_move(tmp_path: Path) -> None:
+    with _Server(tmp_path) as srv, sync_playwright() as p:
+        browser = _launch(p)
+        page = browser.new_page(viewport={"width": 1440, "height": 900})
+        api = login_ui(page, srv.base)
+        mid = upload_photo(api, tmp_path, uid("f036"))
+        page.reload()
+        open_photo_edit(page, mid)
+        page.locator("#photoToolCrop").click()
+        page.wait_for_selector("#photoCropBox", state="visible", timeout=8000)
+        # Shrink the crop first from its bottom-right handle so it can be moved.
+        handle = page.locator("#photoCropBox .crop-h.se")
+        # bounding_box() can report a stale pre-layout position right after the crop
+        # overlay appears; read the live rect instead.
+        page.wait_for_function("() => { const e = document.querySelector('#photoCropBox .crop-h.se'); return !!e && e.getBoundingClientRect().x > 100; }")
+        hb = page.evaluate("() => { const r = document.querySelector('#photoCropBox .crop-h.se').getBoundingClientRect(); return {x: r.x, y: r.y, width: r.width, height: r.height}; }")
+        page.mouse.move(hb["x"] + hb["width"] / 2, hb["y"] + hb["height"] / 2)
+        page.mouse.down()
+        page.mouse.move(hb["x"] - 120, hb["y"] - 90, steps=8)
+        page.mouse.up()
+        wait_until(page, lambda: _box(page, "#photoCropBox")["width"] < 600, what="crop shrunk before move")
+        start = _box(page, "#photoCropBox")
+        cx, cy = start["x"] + start["width"] / 2, start["y"] + start["height"] / 2
+        page.mouse.move(cx, cy)
+        page.mouse.down()
+        page.mouse.move(cx + 60, cy + 40, steps=8)
+        page.mouse.up()
+        moved = _box(page, "#photoCropBox")
+        assert abs(moved["x"] - start["x"]) > 20 or abs(moved["y"] - start["y"]) > 20, f"crop did not move: {start} -> {moved}"
+        page.keyboard.press("Control+z")
+        wait_until(page, lambda: abs(_box(page, "#photoCropBox")["x"] - start["x"]) < 3 and abs(_box(page, "#photoCropBox")["y"] - start["y"]) < 3,
+                   what=f"F036: Ctrl+Z restores crop position {start}, moved {moved}")
+        browser.close()
+
+
+def _save_copy_and_fetch(page, api, srv, before_ids, out: Path) -> Path:
+    from verify119_helpers import _decrypt_media
+    page.locator('[data-testid="photo-edit-save"]').click()
+    new = wait_until(page, lambda: list(set(api.media_ids()) - before_ids), timeout=20, what="edited copy saved")
+    owner = db_rows(srv, "SELECT owner_id FROM media_items WHERE id = ?", (new[0],))[0]["owner_id"]
+    return _decrypt_media(srv, owner, new[0], out)
+
+
+def _sharpness(img, box) -> float:
+    """Variance of a Laplacian-like gradient in a fractional box (x0, y0, x1, y1)."""
+    import numpy as np
+    g = np.asarray(img.convert("L"), dtype=float)
+    h, w = g.shape
+    x0, y0, x1, y1 = box
+    sub = g[int(y0 * h):int(y1 * h), int(x0 * w):int(x1 * w)]
+    return float(np.var(np.diff(sub, axis=0)) + np.var(np.diff(sub, axis=1)))
+
+
+def _draw_rect_blur(page):
+    page.locator("#photoToolBlur").click()
+    page.wait_for_selector("#photoBlurPopup", state="visible", timeout=8000)
+    page.locator('[data-blur-mode="rect"]').click()
+    img = _box(page, "#qlPhotoImg")
+    x0 = img["x"] + img["width"] * 0.55
+    y0 = img["y"] + img["height"] * 0.55
+    x1 = img["x"] + img["width"] * 0.90
+    y1 = img["y"] + img["height"] * 0.90
+    page.mouse.move(x0, y0)
+    page.mouse.down()
+    page.mouse.move(x1, y1, steps=10)
+    page.mouse.up()
+
+
+def test_f037_rect_blur_only_blurs_dragged_rectangle(tmp_path: Path) -> None:
+    from PIL import Image
+    with _Server(tmp_path) as srv, sync_playwright() as p:
+        browser = _launch(p)
+        page = browser.new_page(viewport={"width": 1440, "height": 900})
+        api = login_ui(page, srv.base)
+        uid_name_f037 = uid("f037")
+        mid = upload_photo(api, tmp_path, uid_name_f037)
+        page.reload()
+        open_photo_edit(page, mid)
+        _draw_rect_blur(page)
+        if not page.locator("#photoBlurPopup").is_visible():
+            page.locator("#photoToolBlur").click()
+        page.wait_for_selector("#photoBlurPopup", state="visible", timeout=5000)
+        out = _save_copy_and_fetch(page, api, srv, set(api.media_ids()), tmp_path / "f037_out.png")
+        src_path = tmp_path / f"{uid_name_f037}.png"
+        src = Image.open(src_path)
+        res = Image.open(out)
+        inside = (0.62, 0.62, 0.84, 0.84)
+        outside_tl = (0.05, 0.05, 0.40, 0.40)
+        outside_tr = (0.55, 0.05, 0.95, 0.40)
+        r_in = _sharpness(res, inside) / max(1e-6, _sharpness(src, inside))
+        r_tl = _sharpness(res, outside_tl) / max(1e-6, _sharpness(src, outside_tl))
+        r_tr = _sharpness(res, outside_tr) / max(1e-6, _sharpness(src, outside_tr))
+        assert r_in < 0.6, f"F037: dragged rectangle not blurred (sharpness ratio {r_in:.2f})"
+        assert r_tl > 0.85 and r_tr > 0.85, f"F037: area outside rectangle blurred (ratios {r_tl:.2f}, {r_tr:.2f})"
+        browser.close()
+
+
+def test_f038_blur_panel_undo_removes_last_blur(tmp_path: Path) -> None:
+    from PIL import Image
+    with _Server(tmp_path) as srv, sync_playwright() as p:
+        browser = _launch(p)
+        page = browser.new_page(viewport={"width": 1440, "height": 900})
+        api = login_ui(page, srv.base)
+        uid_name_f038 = uid("f038")
+        mid = upload_photo(api, tmp_path, uid_name_f038)
+        page.reload()
+        open_photo_edit(page, mid)
+        _draw_rect_blur(page)
+        if not page.locator("#photoBlurPopup").is_visible():
+            page.locator("#photoToolBlur").click()
+        page.locator('#photoBlurUndoBtn').click()
+        page.wait_for_selector("#photoBlurPopup", state="visible", timeout=5000)
+        out = _save_copy_and_fetch(page, api, srv, set(api.media_ids()), tmp_path / "f038_out.png")
+        src = Image.open(tmp_path / f"{uid_name_f038}.png")
+        res = Image.open(out)
+        inside = (0.62, 0.62, 0.84, 0.84)
+        ratio = _sharpness(res, inside) / max(1e-6, _sharpness(src, inside))
+        assert ratio > 0.85, f"F038: blur still present after blur-panel undo (sharpness ratio {ratio:.2f})"
+        assert res.size == src.size
+        browser.close()
