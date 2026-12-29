@@ -217,7 +217,7 @@ def test_next_account_renders_library_viewer_and_shorts_without_reload(tmp_path:
                     """() => [...document.querySelectorAll("video")].every(v =>
                          v.paused && v.buffered.length === 0)"""
                 )
-                logout_title = page.locator("#shortsTitle").text_content()
+                logout_title = page.locator("#shortsVideoTitle").text_content()
                 assert page.evaluate(
                     """() => [...document.querySelectorAll(
                          '#qlPhotoImg, #qlVideoEl, #shortsView video')].every(e =>

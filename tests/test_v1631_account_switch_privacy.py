@@ -121,7 +121,7 @@ def test_delayed_shorts_response_does_not_overwrite_next_account(tmp_path: Path,
         before = page.evaluate(
             """previous => {
               window.__readShorts = () => ({
-                title: document.getElementById("shortsTitle").textContent,
+                title: document.getElementById("shortsVideoTitle").textContent,
                 ids: [...document.querySelectorAll("#shortsView video[data-media-id]")]
                   .map(v => v.dataset.mediaId),
               });

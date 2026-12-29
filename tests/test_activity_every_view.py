@@ -95,7 +95,7 @@ def test_activity_button_is_shared_across_every_view(tmp_path: Path, monkeypatch
                 elif page.locator("#viewTitle").is_visible():
                     outside = page.locator("#viewTitle")
                 else:
-                    outside = page.locator("#shortsTitle")
+                    outside = page.locator("#shortsVideoTitle")
                 if outside.is_visible():
                     outside.click(position={"x": 3, "y": 3})
                 else:
