@@ -606,7 +606,7 @@
   var quickLook = window.VP_QUICKLOOK.create({
     onToggleFavorite: function (item) {
       if (!item || !item.id) return;
-      return optimisticToggleFavorite(item);
+      optimisticToggleFavorite(item);
     },
     onOpenPerson: function (personId) {
       switchView("people");
@@ -3005,7 +3005,7 @@
     container: shortsView,
     onToggleFavorite: function (item) {
       if (!item || !item.id) return;
-      optimisticToggleFavorite(item);
+      return optimisticToggleFavorite(item);
     },
     onOpenFull: function (item) {
       if (item) openMediaItem(item);
