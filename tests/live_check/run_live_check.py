@@ -11,7 +11,8 @@ Usage (isolated local mock):
 Safety guarantees:
   - Uses ONLY [data-testid="..."] selectors for Playwright interactions.
   - Cleans up ONLY items/collections/projects created by this run.
-  - NEVER permanent-deletes, NEVER empties trash, NEVER changes settings, NEVER resets people.
+  - Permanently deletes ONLY recorded IDs created by this run, with confirmation header.
+  - NEVER empties trash, NEVER changes settings, NEVER resets people.
 """
 from __future__ import annotations
 
@@ -337,6 +338,9 @@ def run_check(base_url: str, username: str, password: str, out_dir: Path, ssh_ho
                 data = r.json()
                 obj = data.get("item") or data.get("media") or (data.get("items")[0] if isinstance(data.get("items"), list) and data["items"] else data)
                 mid = obj.get("id") if isinstance(obj, dict) else None
+                # A duplicate upload returns a pre-existing item. Never register it for deletion.
+                if r.status != 201 or data.get("duplicate"):
+                    raise RuntimeError("sample upload matched existing media; existing item will not be deleted")
                 if mid:
                     created_media_ids.append(mid)
                 return obj if isinstance(obj, dict) else data
@@ -965,7 +969,8 @@ def run_check(base_url: str, username: str, password: str, out_dir: Path, ssh_ho
 
     total_sec = round(time.perf_counter() - t_run_start, 2)
     ssh_info = _collect_ssh_resources(ssh_host) if ssh_host else {}
-    all_passed = all(s.passed for s in steps) and len(console_errors_all) == 0
+    all_passed = (all(s.passed for s in steps) and len(console_errors_all) == 0
+                  and purged_media == len(set(created_media_ids)))
 
     report = {
         "base_url": base_url,
@@ -976,7 +981,7 @@ def run_check(base_url: str, username: str, password: str, out_dir: Path, ssh_ho
         "console_errors_count": len(console_errors_all),
         "benign_console_count": len(benign_console_all),
         "failed_requests_count": len(failed_requests_all),
-        "cleanup": {"soft_trashed_media": cleaned_media, "deleted_temp_collections": cleaned_cols},
+        "cleanup": {"soft_trashed_media": cleaned_media, "permanently_deleted_media": purged_media, "deleted_temp_collections": cleaned_cols},
         "ssh_resources": ssh_info,
     }
     (out_dir / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -987,7 +992,7 @@ def run_check(base_url: str, username: str, password: str, out_dir: Path, ssh_ho
         "",
         f"- 대상: {bt}{base_url}{bt} (계정: {bt}{username}{bt})",
         f"- 총 소요 시간: **{total_sec}초** | 콘솔 오류: **{len(console_errors_all)}건** | 실패 요청: **{len(failed_requests_all)}건**",
-        f"- 정리: 테스트 생성 미디어 {cleaned_media}건 휴지통 이동, 임시 컬렉션 {cleaned_cols}건 삭제 (영구 삭제·휴지통 비우기·설정 변경·인물 초기화 없음)",
+        f"- 정리: 이번 점검이 만든 미디어 {purged_media}건 영구 삭제, 임시 컬렉션 {cleaned_cols}건 삭제 (휴지통 비우기·설정 변경·인물 초기화 없음)",
         "",
         "| 단계 | 결과 | 소요(초) | 클릭 | 키 입력 | 스크린샷 | 비고 |",
         "|---|---|---:|---:|---:|---|---|",
