@@ -6,7 +6,7 @@ Status: proposal on `feature/shorts-ui`, based on release/v1.6.3 (`2cd6c70`). No
 - [x] Capture current desktop view and diagnose with synthetic media.
 - [x] Add labeled actions, navigation, seeking, details and first-use hints with ui-kit.
 - [x] Add real-click behavior tests and extend the button coverage gate.
-- [ ] Capture proposal screenshots and compare first-frame timing on an isolated mock.
+- [x] Capture proposal screenshots and compare first-frame timing on an isolated mock.
 
 ## Diagnosis (v1.6.3)
 The HTML and CSS class names do not match. HTML uses `shorts-player-wrap`,
@@ -62,3 +62,15 @@ start of each new cycle.
 
 The first visit adds one optional click to dismiss the guidance. Playback does
 not wait for that dismissal.
+
+## Transition
+Wheel, arrow keys and previous/next buttons fade the video to black in 120 ms
+(ease-in), switch to the preloaded video, and fade the new video in over 180 ms
+(ease-out). The action rail, date, position and playback controls fade with it and
+then hide after 2.5 seconds of inactivity. Initial opening has no transition.
+Reduced-motion preference uses an instant cut. Repeated input during fade-out is
+combined into one swap; input during fade-in goes directly to the latest target.
+
+The transition retains the second video element because it preloads the next Short.
+The dedicated Shorts view previously switched instantly; the separate full-player
+Shorts navigation remains unchanged.
