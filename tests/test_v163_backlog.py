@@ -192,3 +192,40 @@ def test_batch_estimate_reports_range_containing_actual_size(tmp_path: Path):
             assert low <= actual <= high, (low, actual, high)
     finally:
         client.__exit__(None, None, None)
+
+
+def test_sample_estimate_files_are_private_during_encoding_check(tmp_path: Path, monkeypatch):
+    import os
+    import stat
+    import app.compress as compress
+    from test_v161_d_features import _make_high_bitrate_video
+
+    app = _make_app(tmp_path)
+    src = tmp_path / "est_private.mp4"
+    _make_high_bitrate_video(src, dur=5.0)
+    client = _login(app)
+    observed: list[dict[str, int]] = []
+    real_probe = compress._probe_video_dims
+
+    def probe(path):
+        if Path(path).name == "sample.mp4":
+            observed.append({
+                p.name: stat.S_IMODE(p.stat().st_mode)
+                for p in Path(path).parent.iterdir() if p.is_file()
+            })
+        return real_probe(path)
+
+    monkeypatch.setattr(compress, "_probe_video_dims", probe)
+    previous_umask = os.umask(0o022)
+    try:
+        mid = _upload(client, src)["id"]
+        est = client.post("/api/media/compress/estimate", json={"media_ids": [mid], "codec": "h264"}).json()
+        assert est["estimate_method"] == "sample", est
+        assert observed, "sample output was not inspected"
+        for modes in observed:
+            assert set(modes) == {"src.mp4", "sample.mp4"}, modes
+            assert all(mode == 0o600 for mode in modes.values()), {k: oct(v) for k, v in modes.items()}
+        assert list(app.state.settings.tmp_dir.glob("vp-comp-*")) == []
+    finally:
+        os.umask(previous_umask)
+        client.__exit__(None, None, None)

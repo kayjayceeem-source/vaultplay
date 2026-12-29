@@ -198,6 +198,8 @@ def estimate_single_compression_sample(
             width=width, height=height, codec=codec_norm, target_video_bps=target_v_bps,
             start_sec=start_sec, duration_sec=sample_dur, timeout=30,
         )
+        if out_tmp.exists():
+            out_tmp.chmod(0o600)  # ffmpeg creates the decrypted sample with the process umask
         if not ok or not out_tmp.exists():
             return base
 
