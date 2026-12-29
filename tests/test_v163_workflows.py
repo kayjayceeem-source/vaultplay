@@ -239,24 +239,57 @@ def _photo_edit_reference(srv, page, media_id: str, out: Path) -> Path:
 
 
 def _select_card(page, sc: StepCounter, grid: str, media_id: str) -> None:
-    """Select a card for bulk actions and confirm the selection actually registered (retry once)."""
-    card = page.locator(f'{grid} [data-media-id="{media_id}"]')
+    """Select a card with one normal click and verify the selection.
+
+    Temporary toasts can cover a card. Playwright waits until the card receives
+    pointer events; a forced click would hit the toast and select nothing.
+    """
+    card_sel = f'{grid} [data-media-id="{media_id}"]'
+    card = page.locator(card_sel)
     card.wait_for(state="visible", timeout=8000)
-    for _ in range(3):
-        if "selected" in (card.get_attribute("class") or ""):
-            return
-        card.hover()
-        sc.click(f'{grid} [data-media-id="{media_id}"] .card-select-btn', force=True)
-        try:
-            page.wait_for_function(
-                "sel => { const c = document.querySelector(sel); return c && c.classList.contains('selected'); }",
-                arg=f'{grid} [data-media-id="{media_id}"]',
-                timeout=1500,
-            )
-            return
-        except Exception:
-            continue
-    raise AssertionError(f"card {media_id} could not be selected in {grid}")
+    card.hover()
+    sc.click(card_sel + " .card-select-btn")
+    page.wait_for_function(
+        """sel => {
+            const c = document.querySelector(sel);
+            const bar = document.getElementById('bulkBar');
+            return !!c && c.classList.contains('selected') && !!bar && !bar.hidden;
+        }""",
+        arg=card_sel,
+        timeout=8000,
+    )
+
+
+def _click_and_wait_response(page, sc: StepCounter, selector: str, method: str, suffix: str, *, count: int = 1) -> None:
+    """Perform one click and wait until the matching server responses finish."""
+    completed = []
+
+    def matches(req):
+        path = req.url.split("?", 1)[0]
+        return req.method == method and path.endswith(suffix)
+
+    def on_finished(req):
+        if matches(req):
+            completed.append(req)
+
+    page.on("requestfinished", on_finished)
+    try:
+        with page.expect_response(lambda r: matches(r.request), timeout=8000) as info:
+            sc.click(selector)
+        assert info.value.ok, f"{method} {suffix}: HTTP {info.value.status}"
+        if count == 1:
+            info.value.finished()
+        else:
+            deadline = time.monotonic() + 8
+            while len(completed) < count and time.monotonic() < deadline:
+                # Process pending browser events without asserting on elapsed time.
+                page.wait_for_timeout(20)
+            assert len(completed) >= count, f"{method} {suffix}: got {len(completed)} of {count} responses"
+        for req in completed:
+            response = req.response()
+            assert response is not None and response.ok
+    finally:
+        page.remove_listener("requestfinished", on_finished)
 
 
 # ── W1: 업로드 → 검색 → 보기 → 즐겨찾기 → 컬렉션 ─────────────────────────────
@@ -705,16 +738,17 @@ def test_w4_bulk_collection_trash_restore_empty_reupload_account_switch(tmp_path
         sc.click('[data-testid="collection-new-btn"]')
         page.wait_for_selector('#modalLayer:not([hidden]) input', state="visible", timeout=5000)
         sc.fill('#modalLayer:not([hidden]) input', "W4Col")
-        sc.click('#modalLayer:not([hidden]) button.uk-btn-primary')
-        page.wait_for_timeout(300)
+        _click_and_wait_response(page, sc, '#modalLayer:not([hidden]) button.uk-btn-primary', "POST", "/api/collections")
+        page.wait_for_selector('#modalLayer', state="hidden", timeout=8000)
         sc.click('[data-testid="nav-library"]')
+        page.wait_for_function("() => !document.getElementById('mediaGrid').hasAttribute('aria-busy')", timeout=8000)
         page.wait_for_selector(f'#mediaGrid [data-media-id="{ids[0]}"]', state="visible", timeout=8000)
         for mid in ids:
-            sc.click(f'#mediaGrid [data-media-id="{mid}"] .card-select-btn', force=True)
+            _select_card(page, sc, "#mediaGrid", mid)
+        assert "2개 선택" in page.locator("#bulkBar").inner_text()
         sc.click('[data-testid="btn-bulkcollection"]')
         page.wait_for_selector('#modalLayer:not([hidden]) :text("W4Col")', state="visible", timeout=5000)
-        sc.click('#modalLayer:not([hidden]) :text("W4Col")')
-        page.wait_for_timeout(300)
+        _click_and_wait_response(page, sc, '#modalLayer:not([hidden]) :text("W4Col")', "POST", "/items", count=2)
         with db_conn(srv.app.state.settings.db_path) as con:
             in_col = con.execute(
                 "SELECT COUNT(*) FROM collection_items ci JOIN collections c ON c.id = ci.collection_id WHERE c.name = 'W4Col'"
@@ -726,11 +760,10 @@ def test_w4_bulk_collection_trash_restore_empty_reupload_account_switch(tmp_path
         if page.locator('[data-testid="bulk-clear"]').is_visible():
             sc.click('[data-testid="bulk-clear"]')
         for mid in ids:
-            sc.click(f'#mediaGrid [data-media-id="{mid}"] .card-select-btn', force=True)
+            _select_card(page, sc, "#mediaGrid", mid)
         sel_text = (page.locator("#bulkBar").inner_text() or "")
         assert "2개 선택" in sel_text, f"expected 2 selected before bulk trash, bar says: {sel_text[:40]!r}"
-        sc.click('[data-testid="bulk-trash"]')
-        page.wait_for_timeout(400)
+        _click_and_wait_response(page, sc, '[data-testid="bulk-trash"]', "DELETE", "", count=2)
         with db_conn(srv.app.state.settings.db_path) as con:
             trashed = con.execute("SELECT COUNT(*) FROM media_items WHERE deleted_at IS NOT NULL").fetchone()[0]
         assert trashed == 2, f"bulk trash should move both items to trash, got {trashed}"
@@ -739,8 +772,9 @@ def test_w4_bulk_collection_trash_restore_empty_reupload_account_switch(tmp_path
         sc.click('[data-testid="nav-trash"]')
         page.wait_for_selector(f'#trashGrid [data-media-id="{ids[0]}"]', state="visible", timeout=8000)
         _select_card(page, sc, "#trashGrid", ids[0])
-        sc.click('[data-testid="bulk-restore"]')
-        page.wait_for_timeout(400)
+        page.wait_for_selector('[data-testid="bulk-restore"]', state="visible", timeout=8000)
+        _click_and_wait_response(page, sc, '[data-testid="bulk-restore"]', "POST", "/restore")
+        page.wait_for_selector(f'#trashGrid [data-media-id="{ids[0]}"]', state="detached", timeout=8000)
         with db_conn(srv.app.state.settings.db_path) as con:
             r0 = con.execute("SELECT deleted_at FROM media_items WHERE id = ?", (ids[0],)).fetchone()
             still_trashed = con.execute("SELECT COUNT(*) FROM media_items WHERE deleted_at IS NOT NULL").fetchone()[0]
@@ -749,8 +783,11 @@ def test_w4_bulk_collection_trash_restore_empty_reupload_account_switch(tmp_path
 
         sc.click('[data-testid="trash-empty-btn"]')
         page.wait_for_selector('#modalLayer:not([hidden]) button.uk-btn-danger, #modalLayer:not([hidden]) button:has-text("비우기")', state="visible", timeout=5000)
-        sc.click('#modalLayer:not([hidden]) button.uk-btn-danger, #modalLayer:not([hidden]) button:has-text("비우기")')
-        page.wait_for_timeout(500)
+        _click_and_wait_response(
+            page, sc,
+            '#modalLayer:not([hidden]) button.uk-btn-danger, #modalLayer:not([hidden]) button:has-text("비우기")',
+            "POST", "/api/v1/trash/empty",
+        )
         with db_conn(srv.app.state.settings.db_path) as con:
             gone = con.execute("SELECT COUNT(*) FROM media_items WHERE id = ?", (ids[1],)).fetchone()[0]
             kept = con.execute("SELECT deleted_at FROM media_items WHERE id = ?", (ids[0],)).fetchone()
