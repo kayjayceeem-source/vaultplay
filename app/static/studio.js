@@ -2945,14 +2945,29 @@
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
         showTimelineSnapGuide(canvas, null);
-        selectedOverlayUid = ov.uid;
+        // F048: clicking again on overlapping overlay blocks cycles to the next one underneath.
+        var pickUid = ov.uid;
+        if (!moved && selectedOverlayUid === ov.uid) {
+          var ovSpan = function (o) {
+            var s0 = Math.max(0, Number(o.start_sec) || 0);
+            return [s0, Math.max(s0 + 0.5, Number(o.end_sec) || (s0 + 3))];
+          };
+          var me = ovSpan(ov);
+          var stack = (project.overlays || []).filter(function (o) {
+            var sp = ovSpan(o);
+            return sp[0] < me[1] - 0.01 && me[0] < sp[1] - 0.01;
+          });
+          var at = stack.indexOf(ov);
+          if (stack.length > 1 && at >= 0) pickUid = stack[(at + 1) % stack.length].uid;
+        }
+        selectedOverlayUid = pickUid;
         persistDraft();
         render();
         seekTimeline(playheadSec, { play: false });
         if (!moved) {
           undoStack.pop(); // click without movement is not an edit
           var anchor = document.getElementById("stOverlayPopBtn");
-          if (anchor) openOverlayInspectorPopover(anchor, ov.uid, false);
+          if (anchor) openOverlayInspectorPopover(anchor, pickUid, false);
         }
       }
       window.addEventListener("pointermove", onMove);
