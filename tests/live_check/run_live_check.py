@@ -645,8 +645,22 @@ def run_check(base_url: str, username: str, password: str, out_dir: Path, ssh_ho
                     assert is_video and w > 0 and h > 0 and w / h <= 0.805 and 0 < dur <= 90.5, (
                         f"Shorts displayed an ineligible item {mid}: {w}x{h}, {dur}s"
                     )
-                    shown_title = page.locator("#shortsTitle").inner_text()
-                    assert shown_title == (m.get("title") or ""), f"Shorts title does not match displayed video {mid}"
+                    # Titles are intentionally absent from the player; verify visible details instead.
+                    page.mouse.move(310, 820)
+                    page.mouse.move(320, 825)
+                    click_tid("shorts-info")
+                    details = page.locator('[data-testid="shorts-info-list"]')
+                    details.wait_for(state="visible")
+                    shown_details = details.inner_text()
+                    expected_size = f"{int(m['width'])}×{int(m['height'])}"
+                    seconds = int(float(m.get("duration_sec") or 0))
+                    expected_time = f"{seconds // 60}:{seconds % 60:02d}"
+                    assert expected_size in shown_details and expected_time in shown_details, (
+                        f"Shorts details do not match displayed video {mid}: {shown_details!r}"
+                    )
+                    assert page.locator('[data-testid="shorts-position"]').inner_text().strip()
+                    click_tid("shorts-info-close")
+                    details.wait_for(state="hidden")
 
                 def wheel(dy):
                     box = stage.bounding_box()

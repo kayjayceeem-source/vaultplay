@@ -1,0 +1,424 @@
+"""Shorts UI: real pointer actions and resulting media state on an isolated mock."""
+from __future__ import annotations
+
+import re
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from test_v161_d_behavior_extra import _Server, _launch, _login_upload
+
+INDEX = Path(__file__).resolve().parent.parent / "app" / "static" / "index.html"
+VIDEO = "document.querySelector('#shortsView video.shorts-video.active')"
+
+SHORTS_CONTROLS = {
+    "shorts-back", "shorts-help", "shorts-hint-dismiss", "shorts-play", "shorts-resume",
+    "shorts-seek", "shorts-fav", "shorts-edit", "shorts-info", "shorts-mute", "shorts-more",
+    "shorts-prev", "shorts-next", "shorts-info-close", "shorts-open-full", "shorts-collection",
+    "shorts-more-help", "shorts-more-close", "shorts-video-a", "shorts-video-b",
+}
+
+
+def shorts_entrypoints(html: str | None = None) -> set[str]:
+    text = INDEX.read_text(encoding="utf-8") if html is None else html
+    section = re.search(r'<section id="shortsView".*?</section>', text, re.S)
+    assert section, "Shorts view is missing"
+    found = set()
+    for tag in re.findall(r"<(?:button|input|a|video|summary)\b[^>]*>", section.group(0), re.S):
+        tid = re.search(r'data-testid="([^"]+)"', tag)
+        assert tid, f"Shorts control without data-testid: {tag}"
+        found.add(tid.group(1))
+    return found
+
+
+def test_shorts_coverage_gate_lists_every_control():
+    assert shorts_entrypoints() == SHORTS_CONTROLS
+
+
+@pytest.fixture(scope="module")
+def shorts_browser(tmp_path_factory):
+    from playwright.sync_api import sync_playwright
+
+    tmp = tmp_path_factory.mktemp("shorts-ui")
+    paths = []
+    for i, color in enumerate(("red", "green", "blue")):
+        path = tmp / f"sample-{i}.mp4"
+        subprocess.run([
+            "ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i",
+            f"color=c={color}:s=360x640:r=24:d=20",
+            "-f", "lavfi", "-i", f"sine=frequency={440 + i * 80}:duration=20",
+            "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-shortest", "-movflags", "+faststart", str(path),
+        ], check=True, timeout=60)
+        paths.append(path)
+
+    (tmp / "server").mkdir()
+    with _Server(tmp / "server") as srv, sync_playwright() as p:
+        browser = _launch(p)
+        ctx = browser.new_context(viewport={"width": 1440, "height": 900}, timezone_id="America/New_York")
+        page = ctx.new_page()
+        page.set_default_timeout(8000)
+        csrf, ids = _login_upload(page, srv.base, [(x, "video/mp4") for x in paths])
+        yield {"srv": srv, "page": page, "ctx": ctx, "ids": ids, "csrf": csrf}
+        browser.close()
+
+
+class Shorts:
+    def __init__(self, env):
+        self.env = env
+        self.page = env["page"]
+        self.clicked: set[str] = set()
+
+    def loc(self, tid):
+        return self.page.locator(f'[data-testid="{tid}"]')
+
+    def wake(self):
+        self.page.mouse.move(310, 820)
+        self.page.mouse.move(320, 825)
+        self.page.wait_for_function("() => !document.getElementById('shortsView').classList.contains('shorts-idle')")
+
+    def click(self, tid):
+        if self.page.locator("#shortsView").is_visible():
+            self.wake()
+        self.loc(tid).click()
+        self.clicked.add(tid)
+
+    def state(self):
+        return self.page.evaluate("""() => {
+            const v = document.querySelector('#shortsView video.shorts-video.active');
+            return v ? {id:v.dataset.mediaId, paused:v.paused, muted:v.muted, time:v.currentTime, duration:v.duration} : null;
+        }""")
+
+    def wait_video(self, condition: str):
+        self.page.wait_for_function(f"() => {{ const v={VIDEO}; return v && ({condition}); }}")
+
+    def position(self, text):
+        self.page.wait_for_function(
+            "(t) => document.getElementById('shortsPosition').textContent === t", arg=text
+        )
+
+    def item(self, mid=None):
+        mid = mid or self.state()["id"]
+        srv = self.env["srv"]
+        data = self.page.request.get(f"{srv.base}/api/media/{mid}").json()
+        return data.get("item") or data.get("media") or data
+
+    def open(self):
+        self.page.locator('[data-testid="nav-shorts"]').click()
+        self.loc("shorts-next").wait_for(state="visible")
+        self.wait_video("!v.paused && v.currentTime > 0")
+
+
+@pytest.fixture()
+def shorts(shorts_browser):
+    page = shorts_browser["page"]
+    page.goto(shorts_browser["srv"].base, wait_until="networkidle")
+    page.evaluate("() => localStorage.removeItem('kp_shorts_hint_seen_v1')")
+    page.reload(wait_until="networkidle")
+    page.wait_for_function("() => document.querySelectorAll('#mediaGrid [data-testid=\"media-card\"]').length >= 3")
+    errors = []
+
+    def console(msg):
+        if msg.type == "error":
+            errors.append(msg.text)
+
+    page.on("console", console)
+    def pageerror(e):
+        errors.append(str(e))
+
+    page.on("pageerror", pageerror)
+    s = Shorts(shorts_browser)
+    s.open()
+    yield s
+    page.remove_listener("console", console)
+    page.remove_listener("pageerror", pageerror)
+    assert errors == [], errors
+
+
+def test_shorts_first_hint_and_tooltips(shorts):
+    s, page = shorts, shorts.page
+    hint = s.loc("shorts-hint")
+    assert hint.is_visible()
+    text = hint.inner_text()
+    for word in ("Space", "M", "F", "다음 쇼츠", "이전 쇼츠"):
+        assert word in text
+    assert page.evaluate("() => localStorage.getItem('kp_shorts_hint_seen_v1')") == "1"
+    assert s.loc("shorts-date").inner_text().strip()
+    s.position("1 / 3")
+    assert s.loc("shorts-prev").is_disabled()
+
+    for tid, key in (
+        ("shorts-fav", "F"), ("shorts-edit", "E"), ("shorts-info", "I"),
+        ("shorts-mute", "M"), ("shorts-play", "Space"), ("shorts-next", "↓"),
+    ):
+        s.wake()
+        s.loc(tid).hover()
+        tip = s.loc(tid).evaluate("""el => {
+            const c=getComputedStyle(el,'::after');
+            return {text:el.getAttribute('data-uk-tip'), content:c.content};
+        }""")
+        assert key in tip["text"] and key in tip["content"]
+
+    s.click("shorts-hint-dismiss")
+    assert hint.is_hidden()
+    s.click("shorts-back")
+    page.locator("#libraryView").wait_for(state="visible")
+    assert page.evaluate("() => [...document.querySelectorAll('#shortsView video')].every(v => v.paused)")
+    s.open()
+    assert hint.is_hidden(), "dismissed first-use hint appeared again"
+    page.reload(wait_until="networkidle")
+    s.open()
+    assert hint.is_hidden(), "first-use hint appeared after reload"
+
+    s.click("shorts-help")
+    assert hint.is_visible()
+    page.keyboard.press("Escape")
+    assert hint.is_hidden()
+    assert page.locator("#shortsView").is_visible()
+    s.click("shorts-more")
+    s.click("shorts-more-help")
+    assert hint.is_visible()
+    assert page.locator("#shortsMoreLayer").is_hidden()
+
+
+def test_shorts_navigation_playback_seek_favorite_and_mute(shorts):
+    s, page = shorts, shorts.page
+    s.click("shorts-hint-dismiss")
+    first = s.state()["id"]
+    s.click("shorts-next")
+    s.position("2 / 3")
+    second = s.state()["id"]
+    assert second != first
+    s.click("shorts-prev")
+    s.position("1 / 3")
+    assert s.state()["id"] == first
+
+    page.keyboard.press("ArrowDown")
+    s.position("2 / 3")
+    page.keyboard.press("ArrowUp")
+    s.position("1 / 3")
+
+    s.click("shorts-play")
+    s.wait_video("v.paused")
+    assert s.loc("shorts-resume").is_visible()
+    s.click("shorts-resume")
+    s.wait_video("!v.paused")
+
+    active = page.evaluate(f"() => {VIDEO}.dataset.testid")
+    assert active
+    s.click(active)
+    s.wait_video("v.paused")
+    other_ids = []
+    s.click("shorts-next")
+    s.position("2 / 3")
+    s.wait_video("!v.paused")
+    for tid in ("shorts-video-a", "shorts-video-b"):
+        if tid != active:
+            other_ids.append(tid)
+    s.click(other_ids[0])
+    s.wait_video("v.paused")
+
+    # Click the middle of the seek bar while paused and verify the actual media time.
+    s.wake()
+    box = s.loc("shorts-seek").bounding_box()
+    page.mouse.click(box["x"] + box["width"] * 0.5, box["y"] + box["height"] * 0.5)
+    s.clicked.add("shorts-seek")
+    s.wait_video("Math.abs(v.currentTime - 10) < 1.5")
+    page.wait_for_function("() => document.getElementById('shortsElapsed').textContent === '0:10' || document.getElementById('shortsElapsed').textContent === '0:09'")
+    s.wake()
+    box = s.loc("shorts-seek").bounding_box()
+    y = box["y"] + box["height"] / 2
+    page.mouse.move(box["x"] + box["width"] * 0.5, y)
+    page.mouse.down()
+    page.mouse.move(box["x"] + box["width"] * 0.25, y, steps=5)
+    page.mouse.up()
+    s.wait_video("Math.abs(v.currentTime - 5) < 1.5")
+
+    # Move focus away from the slider so global shortcuts are used.
+    page.evaluate("() => document.activeElement && document.activeElement.blur()")
+    page.keyboard.press("ArrowRight")
+    s.wait_video("Math.abs(v.currentTime - 10) < 1.5")
+    page.keyboard.press("Space")
+    s.wait_video("!v.paused")
+    page.keyboard.press("Space")
+    s.wait_video("v.paused")
+
+    mid = s.state()["id"]
+    initial = bool(s.item(mid)["favorite"])
+
+    def favorite_action(action, expected):
+        with page.expect_response(lambda r: r.request.method == "PATCH" and f"/api/media/{mid}" in r.url) as response:
+            action()
+        assert response.value.ok
+        assert bool(s.item(mid)["favorite"]) is expected
+        assert s.loc("shorts-fav").get_attribute("aria-pressed") == str(expected).lower()
+
+    favorite_action(lambda: s.click("shorts-fav"), not initial)
+    favorite_action(lambda: page.keyboard.press("f"), initial)
+
+    muted = s.state()["muted"]
+    s.click("shorts-mute")
+    s.wait_video(f"v.muted === {str(not muted).lower()}")
+    assert s.loc("shorts-mute").get_attribute("aria-pressed") == str(not muted).lower()
+    page.keyboard.press("m")
+    s.wait_video(f"v.muted === {str(muted).lower()}")
+
+    # End of a shuffled cycle starts again at position 1.
+    s.click("shorts-next")
+    s.position("3 / 3")
+    s.click("shorts-next")
+    s.position("1 / 3")
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_shorts_dialogs_idle_and_theme_contrast(shorts, theme):
+    s, page = shorts, shorts.page
+    page.evaluate("(t) => document.documentElement.setAttribute('data-theme', t)", theme)
+    verify_contrast(page)
+
+    item = s.item()
+    s.click("shorts-info")
+    info = s.loc("shorts-info-list")
+    info.wait_for(state="visible")
+    assert "360×640" in info.inner_text()
+    assert "0:20" in info.inner_text()
+    assert item["title"] not in page.locator("#shortsView").inner_text()
+    verify_contrast(page)
+    s.click("shorts-info-close")
+    assert page.locator("#shortsInfoLayer").is_hidden()
+
+    s.click("shorts-info")
+    page.mouse.click(275, 850)
+    page.locator("#shortsInfoLayer").wait_for(state="hidden")
+    s.click("shorts-more")
+    page.mouse.click(275, 850)
+    page.locator("#shortsMoreLayer").wait_for(state="hidden")
+    for tid, layer in (("shorts-info", "shortsInfoLayer"), ("shorts-more", "shortsMoreLayer")):
+        s.click(tid)
+        page.keyboard.press("Escape")
+        page.locator(f"#{layer}").wait_for(state="hidden")
+        assert page.locator("#shortsView").is_visible()
+
+    s.click("shorts-more")
+    s.click("shorts-more-close")
+    assert page.locator("#shortsMoreLayer").is_hidden()
+    s.click("shorts-hint-dismiss")
+
+    # Release any focus that could represent keyboard navigation.
+    page.evaluate("() => document.activeElement && document.activeElement.blur()")
+    s.wake()
+    start = page.evaluate("() => performance.now()")
+    page.wait_for_function("() => document.getElementById('shortsView').classList.contains('shorts-idle')", timeout=5000)
+    elapsed = page.evaluate("() => performance.now()") - start
+    assert 2000 <= elapsed <= 4500
+    page.wait_for_function("""() => [...document.querySelectorAll('#shortsView .shorts-auto-fade')]
+        .every(el => getComputedStyle(el).opacity === '0')""")
+    s.wake()
+    page.wait_for_function("""() => [...document.querySelectorAll('#shortsView .shorts-auto-fade')]
+        .every(el => getComputedStyle(el).opacity === '1')""")
+
+    for tid in ("shorts-back", "shorts-fav", "shorts-next", "shorts-seek"):
+        box = s.loc(tid).bounding_box()
+        assert box and box["x"] >= 0 and box["y"] >= 0
+        assert box["x"] + box["width"] <= 1440 and box["y"] + box["height"] <= 900
+
+    # When paused, controls remain available to resume playback.
+    s.click("shorts-play")
+    page.wait_for_timeout(2700)
+    assert not page.locator("#shortsView").evaluate("el => el.classList.contains('shorts-idle')")
+
+
+def verify_contrast(page):
+    results = page.evaluate(r"""() => {
+      const parse = c => {
+        const n = (c.match(/[\d.]+/g) || []).map(Number);
+        return {r:n[0]||0,g:n[1]||0,b:n[2]||0,a:n.length>3?n[3]:1};
+      };
+      const lum = c => {
+        const f = x => { x/=255; return x<=0.04045 ? x/12.92 : Math.pow((x+0.055)/1.055,2.4); };
+        return .2126*f(c.r)+.7152*f(c.g)+.0722*f(c.b);
+      };
+      const out=[];
+      for (const el of document.querySelectorAll('#shortsView .uk-player-label, #shortsView .shorts-date, #shortsView .shorts-counter, #shortsView .shorts-heading, #shortsView .shorts-time, #shortsView .shorts-hint h2, #shortsView .shorts-hint dt, #shortsView .shorts-hint dd, #shortsView .shorts-hint-note, #shortsView .shorts-info-list dt, #shortsView .shorts-info-list dd')) {
+        if (!el.getClientRects().length || el.closest(':disabled')) continue;
+        let bgEl=el, bg;
+        while(bgEl) {
+          bg=parse(getComputedStyle(bgEl).backgroundColor);
+          if(bg.a===1) break;
+          bgEl=bgEl.parentElement;
+        }
+        const fg=parse(getComputedStyle(el).color);
+        const a=lum(fg), b=lum(bg);
+        out.push({text:el.textContent.trim(),ratio:(Math.max(a,b)+.05)/(Math.min(a,b)+.05)});
+      }
+      return out;
+    }""")
+    assert results
+    assert [r for r in results if r["ratio"] < 4.5] == []
+
+
+def test_shorts_edit_full_view_collection_and_logout(shorts):
+    s, page = shorts, shorts.page
+    s.click("shorts-hint-dismiss")
+    mid = s.state()["id"]
+
+    s.click("shorts-edit")
+    page.locator('[data-testid="video-tool-crop"]').wait_for(state="visible")
+    s.wait_video("v.paused")
+    page.locator('[data-testid="video-edit-cancel"]').click()
+    page.keyboard.press("Escape")
+    page.locator("#quickLookOverlay").wait_for(state="hidden")
+
+    s.click("shorts-more")
+    s.click("shorts-open-full")
+    page.locator('[data-testid="ql-video-edit"]').wait_for(state="visible")
+    assert page.locator('[data-testid="video-tool-crop"]').is_hidden()
+
+    # The underlying Shorts player must not react to keys in the full viewer.
+    before = s.state()["id"]
+    page.keyboard.press("ArrowUp")
+    assert s.state()["id"] == before
+    page.keyboard.press("Escape")
+    page.locator("#quickLookOverlay").wait_for(state="hidden")
+
+    s.click("shorts-more")
+    s.click("shorts-collection")
+    page.locator("#modalLayer").wait_for(state="visible")
+    rows = page.locator("#modalCard .col-pick-row")
+    rows.first.wait_for(state="visible")
+    collections_before = set(s.item(mid)["collection_ids"])
+    # All uploaded samples may already belong to the default collection.
+    # Toggling that collection verifies that the action targets this Short.
+    rows.first.click()
+    page.locator("#modalLayer").wait_for(state="hidden")
+    deadline_changed = False
+    for _ in range(40):
+        if set(s.item(mid)["collection_ids"]) != collections_before:
+            deadline_changed = True
+            break
+        page.wait_for_timeout(100)
+    assert deadline_changed
+
+    s.click("shorts-info")
+    # The app exposes logout in the sidebar. Escape first would close only the dialog.
+    # Send the same cross-tab signal used by another tab logging out.
+    page.evaluate("""() => {
+      const c = new BroadcastChannel('kp-session');
+      c.postMessage({kind:'logout', userId:null});
+      c.close();
+    }""")
+    page.locator('[data-testid="login-submit"]').wait_for(state="visible")
+    assert page.locator("#shortsInfoList").text_content() == ""
+    assert page.locator("#shortsDate").text_content() == ""
+    assert page.locator("#shortsPosition").text_content() == ""
+
+
+def test_shorts_every_control_has_real_click_coverage():
+    """Static extension of the coverage gate: every Shorts control is exercised above."""
+    source = Path(__file__).read_text(encoding="utf-8")
+    # Tests also loop over explicit pairs for the dialogs and video elements.
+    indirect = {"shorts-video-a", "shorts-video-b"}
+    used = set(re.findall(r'["\'](shorts-[a-z-]+)["\']', source.split('@pytest.fixture(scope="module")', 1)[1]))
+    missing = shorts_entrypoints() - used - indirect
+    assert not missing, f"Shorts controls without a behavior test: {sorted(missing)}"

@@ -125,7 +125,16 @@ ALLOWLIST: dict[str, str] = {
 def _extract_static_entrypoints() -> list[tuple[int, str, str | None]]:
     text = INDEX_HTML.read_text(encoding="utf-8")
     out: list[tuple[int, str, str | None]] = []
+    in_shorts = False
     for lineno, line in enumerate(text.splitlines(), 1):
+        if '<section id="shortsView"' in line:
+            in_shorts = True
+        if in_shorts and "</section>" in line:
+            in_shorts = False
+        if in_shorts:
+            for m in re.finditer(r"<input\b[^>]*>", line):
+                tid = TID_RE.search(m.group(0))
+                out.append((lineno, "input", tid.group(1) if tid else None))
         for m in TAG_RE.finditer(line):
             full = m.group(0)
             tag = m.group(1).lower()
@@ -424,14 +433,74 @@ def test_all_ui_entrypoints_real_click_and_coverage_gate(tmp_path: Path) -> None
         # 5. Edited & Shorts views
         try_click("nav-edited", wait_ms=200)
         try_click("nav-library", wait_ms=300)
+        # A second, distinct Short makes the previous/next controls testable.
+        vp2 = tmp_path / "port2.mp4"
+        subprocess.run([
+            "ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i",
+            "color=c=blue:s=360x640:r=24:d=2", "-c:v", "libx264",
+            "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(vp2)
+        ], check=True)
+        _up(vp2, "video/mp4")
+        page.reload(wait_until="networkidle")
+        page.locator('#mediaGrid [data-testid="media-card"]').first.wait_for(state="visible")
         try_click("nav-shorts", wait_ms=600)
         try:
             page.wait_for_selector('[data-testid="shorts-mute"]', state="visible", timeout=4000)
         except Exception:
             pass
         check_no_unstamped_visible()
-        for tid in ("shorts-mute", "shorts-fav", "shorts-next", "shorts-prev", "shorts-open-full"):
-            try_click(tid, wait_ms=100)
+
+        def shorts_click(tid: str, *, wake: bool = True) -> None:
+            if wake:
+                page.mouse.move(310, 820)
+                page.mouse.move(320, 825)
+            assert try_click(tid, wait_ms=100), f"Shorts control could not be clicked: {tid}"
+
+        shorts_click("shorts-hint-dismiss")
+        shorts_click("shorts-help")
+        shorts_click("shorts-hint-dismiss")
+        for tid in ("shorts-mute", "shorts-fav"):
+            shorts_click(tid)
+        shorts_click("shorts-play")
+        shorts_click("shorts-resume")
+        shorts_click("shorts-seek")
+        active_video = page.locator("#shortsView video.shorts-video.active").get_attribute("data-testid")
+        assert active_video in ("shorts-video-a", "shorts-video-b")
+        shorts_click(active_video)
+        if page.locator('[data-testid="shorts-resume"]').is_visible():
+            shorts_click("shorts-resume")
+
+        shorts_click("shorts-info")
+        check_no_unstamped_visible()
+        shorts_click("shorts-info-close")
+        shorts_click("shorts-more")
+        check_no_unstamped_visible()
+        shorts_click("shorts-more-help")
+        shorts_click("shorts-hint-dismiss")
+        shorts_click("shorts-more")
+        shorts_click("shorts-more-close")
+        shorts_click("shorts-more")
+        shorts_click("shorts-collection")
+        page.locator("#modalLayer").wait_for(state="visible")
+        page.keyboard.press("Escape")
+        page.locator("#modalLayer").wait_for(state="hidden")
+
+        shorts_click("shorts-edit")
+        page.locator('[data-testid="video-tool-crop"]').wait_for(state="visible")
+        page.locator('[data-testid="video-edit-cancel"]').click()
+        page.keyboard.press("Escape")
+        page.locator("#quickLookOverlay").wait_for(state="hidden")
+
+        shorts_click("shorts-more")
+        shorts_click("shorts-open-full")
+        page.locator('[data-testid="ql-video-edit"]').wait_for(state="visible")
+        page.keyboard.press("Escape")
+        page.locator("#quickLookOverlay").wait_for(state="hidden")
+
+        shorts_click("shorts-next")
+        shorts_click("shorts-prev")
+        shorts_click("shorts-back")
+        page.locator("#shortsView").wait_for(state="hidden")
         close_overlays()
 
         # 6. Downloads & Jobs views
@@ -641,3 +710,7 @@ def test_all_ui_entrypoints_real_click_and_coverage_gate(tmp_path: Path) -> None
     assert page_errors == [], f"Page errors during button audit: {page_errors[:10]}"
     assert server_5xx == [], f"5xx responses during button audit: {server_5xx[:10]}"
     assert untested == [], f"Uncovered static UI entrypoints (add click test or allowlist reason): {untested}"
+    from test_shorts_ui import shorts_entrypoints
+    video_controls = {"shorts-video-a", "shorts-video-b"}  # Detailed test clicks both video slots.
+    shorts_missing = shorts_entrypoints() - clicked - video_controls
+    assert not shorts_missing, f"Shorts controls require real clicks, not allowlist exceptions: {sorted(shorts_missing)}"

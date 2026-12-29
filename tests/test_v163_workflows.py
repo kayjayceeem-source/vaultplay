@@ -1206,24 +1206,25 @@ def test_w8_shorts_continuous_browse_crop_copy_size_cap(tmp_path: Path) -> None:
         # Open Shorts & browse continuously (next -> next -> prev) + test favorite fix
         sc.click('[data-testid="nav-shorts"]')
         page.wait_for_selector('[data-testid="shorts-next"]', state="visible", timeout=8000)
-        t_first = page.locator("#shortsTitle").text_content()
+        t_first = page.locator("#shortsView video.shorts-video.active").get_attribute("data-media-id")
         sc.click('[data-testid="shorts-next"]')
         page.wait_for_timeout(200)
-        t_second = page.locator("#shortsTitle").text_content()
+        t_second = page.locator("#shortsView video.shorts-video.active").get_attribute("data-media-id")
         sc.click('[data-testid="shorts-next"]')
         page.wait_for_timeout(200)
         sc.click('[data-testid="shorts-prev"]')
         page.wait_for_timeout(200)
         assert t_first != t_second, f"Shorts did not advance: {t_first} == {t_second}"
-        t_back = page.locator("#shortsTitle").text_content()
+        t_back = page.locator("#shortsView video.shorts-video.active").get_attribute("data-media-id")
         assert t_back == t_second, f"Shorts prev did not return to the second short: {t_back!r} != {t_second!r}"
 
         # Regression test for v1.6.3 Shorts favorite fix!
         sc.click('[data-testid="shorts-fav"]')
         page.wait_for_timeout(250)
-        assert page.locator('[data-testid="shorts-fav"]').text_content() == "♥"
+        assert page.locator('[data-testid="shorts-fav"]').get_attribute("aria-pressed") == "true"
 
         # Open full viewer -> Quick Edit -> 1:1 crop -> save copy -> verify size cap
+        sc.click('[data-testid="shorts-more"]')
         sc.click('[data-testid="shorts-open-full"]')
         page.wait_for_selector('[data-testid="ql-video-edit"]', state="visible", timeout=8000)
         sc.click('[data-testid="ql-video-edit"]')
