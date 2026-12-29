@@ -304,6 +304,7 @@
     var edMinBtn = document.getElementById("edMinBtn");
     var edExportBtn = document.getElementById("edExportBtn");
     var edCurTime = document.getElementById("edCurTime");
+    var edFrameTimeline = document.getElementById("edTimelineViewport").frameTimeline;
     var edTrimTrack = document.getElementById("edTrimTrack");
     var edTimelineViewport = document.getElementById("edTimelineViewport");
     var edTimelineRuler = document.getElementById("edTimelineRuler");
@@ -351,10 +352,10 @@
     function refreshEdZoomedFilmstrip() {
       edFilmstripRaf = 0;
       if (!edTrimFilmstrip || !currentMedia || !(overlay && overlay.classList.contains("editing-mode"))) return;
-      var R = window.VaultPlayTimelineRuler;
+      var R = window.FrameTimeline;
       if (!R) return;
       var rec = isAudioMedia(currentMedia) ? null : ensureQlFilmstripDims(currentMedia.id);
-      R.renderClipFrames(edTrimFilmstrip, {
+      edFrameTimeline.renderFrames(edTrimTrack, {
         url: rec && rec.loaded ? rec.url : "",
         frames: rec && rec.loaded ? Math.max(1, rec.frames || 12) : 12,
         width: Math.max(1, edTrimTrack.clientWidth || 240),
@@ -369,7 +370,7 @@
     // Single place that maps a time to its horizontal % inside the visible (possibly zoomed) window.
     // updateTrimVisuals, timeupdate and renderEdTimelineView all use it so handles, playhead and ruler never disagree.
     function edTimeToPct(sec) {
-      var R = window.VaultPlayTimelineRuler;
+      var R = window.FrameTimeline;
       if (!R || !(overlay && overlay.classList.contains("editing-mode"))) {
         var d0 = videoEl.duration || (currentMedia && currentMedia.duration_sec) || 1;
         return clamp((Number(sec) || 0) / d0 * 100, 0, 100);
@@ -387,16 +388,14 @@
       var dur = getEdDur();
       var vDur = getEdViewDuration();
       var trackW = Math.max(1, (edTrimTrack && edTrimTrack.clientWidth) || 300);
-      var R = window.VaultPlayTimelineRuler;
+      var R = window.FrameTimeline;
       if (R && edTimelineRuler) {
-        edLastStep = R.renderRuler(edTimelineRuler, {
+        edLastStep = edFrameTimeline.renderRuler({
           viewStart: edViewStart,
           viewDuration: vDur,
           duration: dur,
           widthPx: trackW,
           fps: getEdFps(),
-          tickClass: "uk-clip-ruler-tick st-ruler-tick",
-          labelClass: "uk-clip-ruler-lbl st-ruler-lbl",
         });
       }
       if (edZoomLabel) edZoomLabel.textContent = edZoom.toFixed(1) + "×";
@@ -407,19 +406,17 @@
         edTimelineScrollBar.value = edViewStart.toFixed(3);
       }
       if (R && edTrimTrack) {
-        var sx = clamp(R.timeToX(editState.trimStart, edViewStart, vDur, trackW), 0, trackW);
-        var ex = clamp(R.timeToX(editState.trimEnd, edViewStart, vDur, trackW), 0, trackW);
-        var sp = (sx / trackW) * 100;
-        var ep = (ex / trackW) * 100;
-        if (edTrimStartHandle) edTrimStartHandle.style.left = sp + "%";
-        if (edTrimEndHandle) edTrimEndHandle.style.left = ep + "%";
-        if (edTrimRange) {
-          edTrimRange.style.left = sp + "%";
-          edTrimRange.style.width = Math.max(0, ep - sp) + "%";
-        }
+        edFrameTimeline.setTrim(edTrimTrack, {
+          start: editState.trimStart,
+          end: editState.trimEnd,
+          viewStart: edViewStart,
+          viewDuration: vDur,
+          width: trackW,
+        });
         if (edTrimPlayhead && videoEl) {
-          var px = clamp(R.timeToX(videoEl.currentTime || 0, edViewStart, vDur, trackW), 0, trackW);
-          edTrimPlayhead.style.left = ((px / trackW) * 100) + "%";
+          edFrameTimeline.setPlayhead(videoEl.currentTime || 0, {
+            viewStart: edViewStart, viewDuration: vDur, width: trackW,
+          });
         }
       }
       if (!edFilmstripRaf) edFilmstripRaf = requestAnimationFrame(refreshEdZoomedFilmstrip);
@@ -437,7 +434,7 @@
     function setEdZoom(nextZoom, anchorPx) {
       var dur = getEdDur();
       var trackW = Math.max(1, (edTrimTrack && edTrimTrack.clientWidth) || 300);
-      var R = window.VaultPlayTimelineRuler;
+      var R = window.FrameTimeline;
       var oldVDur = getEdViewDuration();
       var px = typeof anchorPx === "number" ? clamp(anchorPx, 0, trackW) : trackW / 2;
       var anchorSec = R ? R.xToTime(px, edViewStart, oldVDur, trackW) : (edViewStart + (px / trackW) * oldVDur);
@@ -1356,6 +1353,13 @@
 
     function setVideoUiMode(isEditor) {
       placeEditorControls(isEditor);
+      if (!isEditor) {
+        if (edFilmstripRaf) {
+          cancelAnimationFrame(edFilmstripRaf);
+          edFilmstripRaf = 0;
+        }
+        window.FrameTimeline.clearClipFrames(edTrimFilmstrip);
+      }
       videoStage.querySelectorAll(".play-only").forEach(function (el) { el.hidden = isEditor; });
       videoStage.querySelectorAll(".edit-only").forEach(function (el) { el.hidden = !isEditor; });
       if (qlEditDock) qlEditDock.hidden = !isEditor;
@@ -1962,7 +1966,7 @@
         cancelAnimationFrame(edFilmstripRaf);
         edFilmstripRaf = 0;
       }
-      if (window.VaultPlayTimelineRuler) window.VaultPlayTimelineRuler.clearClipFrames(edTrimFilmstrip);
+      if (window.FrameTimeline) window.FrameTimeline.clearClipFrames(edTrimFilmstrip);
       unmountInlineEdit();
       if (qlAudioCover) qlAudioCover.hidden = true;
       if (hooks && hooks.getEqualizer) {
@@ -2288,7 +2292,7 @@
       }
       if (edTrimStartHandle) edTrimStartHandle.style.left = sPct + "%";
       if (edTrimEndHandle) edTrimEndHandle.style.left = ePct + "%";
-      if (edTrimPlayhead) edTrimPlayhead.style.left = pPct + "%";
+      if (edTrimPlayhead) edFrameTimeline.setPlayhead(pPct, { viewStart: 0, viewDuration: 100, width: 100 });
       if (overlay.classList.contains("editing-mode")) updateEdPlayheadTime();
       if (edTrimStartInput && document.activeElement !== edTrimStartInput) {
         edTrimStartInput.value = fmtSecPrecise(editState.trimStart);
@@ -2331,7 +2335,7 @@
         var rect = edTrimTrack.getBoundingClientRect();
         var dur = videoEl.duration || (currentMedia && currentMedia.duration_sec) || 1;
         function onMove(ev) {
-          var R = window.VaultPlayTimelineRuler;
+          var R = window.FrameTimeline;
           var vDur = getEdViewDuration();
           var relX = clamp(ev.clientX - rect.left, 0, Math.max(1, rect.width));
           var rawSec = R ? R.xToTime(relX, edViewStart, vDur, rect.width) : (edViewStart + (relX / Math.max(1, rect.width)) * vDur);
@@ -2386,7 +2390,7 @@
           var rect = edTrimTrack.getBoundingClientRect();
           var dur = videoEl.duration || (currentMedia && currentMedia.duration_sec) || 0;
           if (dur > 0) {
-            var R = window.VaultPlayTimelineRuler;
+            var R = window.FrameTimeline;
             var relX = clamp(e.clientX - rect.left, 0, Math.max(1, rect.width));
             var rawT = R ? R.xToTime(relX, edViewStart, getEdViewDuration(), rect.width) : ((relX / Math.max(1, rect.width)) * dur);
             videoEl.currentTime = R ? R.snapTime(rawT, edLastStep.snapSec, dur) : rawT;
@@ -2870,7 +2874,7 @@
         var pct = clamp((cur / dur) * 100, 0, 100) + "%";
         if (seekFill) seekFill.style.width = pct;
         if (seekKnob) seekKnob.style.left = pct;
-        if (edTrimPlayhead) edTrimPlayhead.style.left = edTimeToPct(cur) + "%";
+        if (edTrimPlayhead) edFrameTimeline.setPlayhead(edTimeToPct(cur), { viewStart: 0, viewDuration: 100, width: 100 });
         if (overlay.classList.contains("editing-mode")) updateEdPlayheadTime();
       }
     });

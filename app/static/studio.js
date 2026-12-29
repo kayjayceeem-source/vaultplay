@@ -385,7 +385,7 @@
 
   function updatePlayheadVisuals(t, total) {
     if (nleRefs.playheadEl) {
-      nleRefs.playheadEl.style.left = (Math.max(0, t) * pxPerSec).toFixed(1) + "px";
+      nleRefs.frameTimeline.setPlayhead(t, { pxPerSec: pxPerSec });
     }
     if (nleRefs.timecodeEl) {
       nleRefs.timecodeEl.textContent = fmtTimecode(t) + " / " + fmtTimecode(total);
@@ -4562,27 +4562,32 @@
     scroll.dataset.pxPerSec = String(pxPerSec);
 
     var contentW = Math.max(760, Math.ceil((totalDur + 4) * pxPerSec));
-    var canvas = document.createElement("div");
-    canvas.className = "st-nle-canvas";
-    canvas.style.width = contentW + "px";
-
-    // Time Ruler (0:00, 0:05, 0:10...)
-    var ruler = document.createElement("div");
-    ruler.className = "st-nle-ruler";
-    ruler.id = "stNleRuler";
+    var frameTimeline = window.FrameTimeline.create({
+      variant: "studio",
+      trackCount: 4,
+      deferredTracks: true,
+      width: contentW,
+      ruler: { id: "stNleRuler" },
+      playhead: { id: "stNlePlayhead" },
+      tracks: [
+        { id: "stVideoTrackLane", name: "video" },
+        { id: "stAudioTrackLane", name: "audio", testId: "studio-audio-track" },
+        { id: "stOverlayTrackLane", name: "overlay", testId: "studio-overlay-track" },
+        { id: "stBlurTrackLane", name: "blur" }
+      ]
+    });
+    var canvas = frameTimeline.element;
+    canvas.classList.add("st-nle-canvas");
+    var ruler = frameTimeline.ruler;
     nleRefs.rulerEl = ruler;
     var maxSec = Math.max(1, contentW / pxPerSec);
-    if (window.VaultPlayTimelineRuler) {
-      window.VaultPlayTimelineRuler.renderRuler(ruler, {
-        viewStart: 0,
-        viewDuration: maxSec,
-        duration: maxSec,
-        widthPx: contentW,
-        fps: 30,
-        tickClass: "st-ruler-tick",
-        labelClass: "st-ruler-lbl",
-      });
-    }
+    frameTimeline.renderRuler({
+      viewStart: 0,
+      viewDuration: maxSec,
+      duration: maxSec,
+      widthPx: contentW,
+      fps: 30,
+    });
 
     // v1.4.0: decouple pointer scrub UI (60fps) from actual video seek via RAF coalescing + filmstrip preview.
     var scrubPendingTime = null;
@@ -4643,18 +4648,13 @@
       window.addEventListener("pointerup", onUp);
       window.addEventListener("pointercancel", onUp);
     });
-    canvas.appendChild(ruler);
 
-    // Single Continuous Red Vertical Playhead across BOTH tracks
-    var playhead = document.createElement("div");
-    playhead.className = "st-nle-playhead";
-    playhead.id = "stNlePlayhead";
-    playhead.style.left = (playheadSec * pxPerSec).toFixed(1) + "px";
-    var phCap = document.createElement("div");
-    phCap.className = "st-nle-playhead-cap";
-    playhead.appendChild(phCap);
+
+    // Single Continuous Red Vertical Playhead across all tracks
+    var playhead = frameTimeline.playhead;
+    frameTimeline.setPlayhead(playheadSec, { pxPerSec: pxPerSec });
     nleRefs.playheadEl = playhead;
-    canvas.appendChild(playhead);
+    nleRefs.frameTimeline = frameTimeline;
 
     var snapGuide = document.createElement("div");
     snapGuide.className = "st-snap-guide";
@@ -4663,26 +4663,24 @@
     canvas.appendChild(snapGuide);
 
     // Video Track: Flush, duration-proportional filmstrip blocks (ZERO gaps!)
-    var vLane = document.createElement("div");
-    vLane.className = "st-nle-lane video";
-    vLane.id = "stVideoTrackLane";
+    var vLane = frameTimeline.tracks[0];
 
     lay.items.forEach(function (it, i) {
       var c = it.clip;
-      var block = document.createElement("div");
       var isSel = selected.track === "video" && selected.uid === c.uid;
-      block.className = "st-nle-clip" + (isSel ? " selected" : "");
+      var fsUrl = (!c.is_photo && c.media_id && window.VP_API && window.VP_API.mediaFilmstripUrl)
+        ? window.VP_API.mediaFilmstripUrl(c.media_id)
+        : c.thumb_url;
+      var block = frameTimeline.createClip({
+        className: "st-nle-clip" + (isSel ? " selected" : ""),
+        filmstripUrl: fsUrl,
+        isVideo: !c.is_photo
+      });
       block.draggable = true;
       block.setAttribute("data-clip-uid", c.uid);
       block.style.left = (it.start * pxPerSec).toFixed(1) + "px";
       block.style.width = Math.max(36, it.dur * pxPerSec).toFixed(1) + "px";
 
-      var fsUrl = (!c.is_photo && c.media_id && window.VP_API && window.VP_API.mediaFilmstripUrl)
-        ? window.VP_API.mediaFilmstripUrl(c.media_id)
-        : c.thumb_url;
-      if (fsUrl) {
-        block.appendChild(window.VaultPlayTimelineRuler.createClipFilmstrip(fsUrl, !c.is_photo));
-      }
       if (!c.is_photo && c.media_id) {
         var vWave = document.createElement("canvas");
         vWave.className = "st-wave-canvas video-subwave";
@@ -4709,8 +4707,7 @@
       // Selected clip: draggable Left & Right Edge Trim Handles (live-seeks video player as you drag!)
       if (isSel && !c.is_photo) {
         ["left", "right"].forEach(function (edge) {
-          var handle = document.createElement("div");
-          window.VaultPlayTimelineRuler.decorateTrimHandle(handle, edge);
+          var handle = frameTimeline.createTrimHandle(edge);
           handle.title = edge === "left" ? "드래그해 시작 지점 자르기" : "드래그해 끝 지점 자르기";
           handle.addEventListener("pointerdown", function (ev) {
             ev.stopPropagation();
@@ -4828,10 +4825,7 @@
     });
     // v1.2.1 Overlay Track Lane (Text & Image overlays). v1.2.1.3: blocks can be dragged
     // and trimmed, and their edges snap to every video clip boundary and the playhead.
-    var ovLane = document.createElement("div");
-    ovLane.className = "st-nle-lane overlay";
-    ovLane.id = "stOverlayTrackLane";
-    ovLane.setAttribute("data-testid", "studio-overlay-track");
+    var ovLane = frameTimeline.tracks[2];
     (project.overlays || []).forEach(function (ov) {
       var stS = Math.max(0, Number(ov.start_sec) || 0);
       var enS = Math.max(stS + 0.5, Number(ov.end_sec) || (stS + 3));
@@ -4863,13 +4857,10 @@
     }
     pendingOverlayLane = ovLane;
 
-    canvas.appendChild(vLane);
+    frameTimeline.appendTrack(0);
 
     // Audio Track aligned underneath Video Track
-    var aLane = document.createElement("div");
-    aLane.className = "st-nle-lane audio";
-    aLane.id = "stAudioTrackLane";
-    aLane.setAttribute("data-testid", "studio-audio-track");
+    var aLane = frameTimeline.tracks[1];
     var aCursor = 0;
     (project.audioClips || []).forEach(function (a) {
       var ad = audioClipDuration(a);
@@ -4914,14 +4905,12 @@
       aEmpty.addEventListener("click", function () { openMediaPickerModal({ mode: "audio" }, aEmpty); });
       aLane.appendChild(aEmpty);
     }
-    canvas.appendChild(aLane);
-    if (pendingOverlayLane) canvas.appendChild(pendingOverlayLane);
+    frameTimeline.appendTrack(1);
+    if (pendingOverlayLane) frameTimeline.appendTrack(2);
     pendingOverlayLane = null;
 
     // v1.6.0 F047: Dedicated Blur Timeline Track mapped to clip.timed_blurs
-    var blurLane = document.createElement("div");
-    blurLane.className = "st-nle-lane blur";
-    blurLane.id = "stBlurTrackLane";
+    var blurLane = frameTimeline.tracks[3];
     blurLane.setAttribute("data-testid", "studio-blur-track");
     var blurCount = 0;
     lay.items.forEach(function (it) {
@@ -5021,7 +5010,7 @@
       });
       blurLane.appendChild(blurEmpty);
     }
-    canvas.appendChild(blurLane);
+    frameTimeline.appendTrack(3);
 
     scroll.appendChild(canvas);
     body.appendChild(scroll);
