@@ -282,6 +282,7 @@
       selectedIds: new Set(st.selected.keys()),
       groupByDate: false,
     });
+    if (window.VP_GALLERY_ZOOM) window.VP_GALLERY_ZOOM.layoutGrid(grid);
     grid.querySelectorAll(".media-card").forEach(function (card) {
       card.setAttribute("role", "option");
     });
@@ -388,6 +389,11 @@
       ev.preventDefault();
       ev.stopPropagation();
       close();
+      return;
+    }
+    // The focused size slider keeps its native arrow keys; Esc above still closes.
+    if (st.sizeControl && st.sizeControl.contains(ev.target)) {
+      ev.stopPropagation();
       return;
     }
     var inSearch = ev.target === st.search;
@@ -509,6 +515,11 @@
       renderViewToggle(st);
       renderMain(st);
     });
+    // The Library never hides its size slider, so the picker keeps it in list view too.
+    if (window.VP_GALLERY_ZOOM) {
+      st.sizeControl = window.VP_GALLERY_ZOOM.createSizeControl("studio-picker-size");
+      top.appendChild(st.sizeControl);
+    }
     top.appendChild(st.viewSeg);
 
     var closeBtn = el("button", "uk-icon-btn stp-close");

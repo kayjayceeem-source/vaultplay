@@ -24,6 +24,7 @@
   flex: 0 0 auto;
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 10px;
   padding: 10px 14px;
   border-bottom: 1px solid var(--line, rgba(127, 127, 127, 0.18));
@@ -53,7 +54,8 @@
 }
 .stp-search svg { width: 16px; height: 16px; color: var(--fg-muted, #6b7280); }
 .stp-search .uk-input { height: 32px; width: 180px; }
-.stp-seg { flex: 0 0 auto; }
+.stp-seg,
+.stp-top .density-control { flex: 0 0 auto; }
 .stp-close { flex: 0 0 auto; }
 
 .stp-body {

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
+from urllib.parse import urlparse
 
 from test_v161_d_behavior_extra import _Server, _launch
 
@@ -213,4 +214,119 @@ def test_library_send_to_studio_still_works(tmp_path: Path) -> None:
         page.wait_for_selector("#stVideoTrackLane", timeout=10000)
         page.wait_for_function("() => document.querySelectorAll('#stVideoTrackLane .st-nle-clip').length >= 1", timeout=8000)
         assert page.locator(".stp-window").count() == 0
+        browser.close()
+
+
+def drag_size_slider(page, to_end: str, selector: str = '[data-testid="studio-picker-size"]') -> None:
+    """Drag the native slider thumb with the real mouse to its left or right end."""
+    slider = page.locator(selector)
+    slider.wait_for(state="visible", timeout=8000)
+    box = slider.bounding_box()
+    values = slider.evaluate("(e) => ({min: +e.min, max: +e.max, value: +e.value})")
+    inset = 8
+    left = box["x"] + inset
+    right = box["x"] + box["width"] - inset
+    y = box["y"] + box["height"] / 2
+    fraction = (values["value"] - values["min"]) / (values["max"] - values["min"])
+    page.mouse.move(left + fraction * (right - left), y)
+    page.mouse.down()
+    try:
+        page.mouse.move(left if to_end == "small" else right, y, steps=12)
+    finally:
+        page.mouse.up()
+    expected = values["min"] if to_end == "small" else values["max"]
+    assert float(slider.input_value()) == expected
+
+
+def test_picker_size_slider_drag_resizes_and_persists(tmp_path: Path) -> None:
+    from playwright.sync_api import sync_playwright
+
+    with _Server(tmp_path) as srv, sync_playwright() as p:
+        _seed(srv, tmp_path)
+        browser = _launch(p)
+        page = browser.new_context(viewport={"width": 1440, "height": 900}).new_page()
+        errors: list[str] = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        _open_empty_studio(page, srv.base)
+
+        def open_picker() -> None:
+            page.click(".st-stage-empty .st-primary-btn")
+            page.wait_for_selector(".stp-window .media-card")
+            page.wait_for_selector('.stp-main[aria-busy]', state="detached", timeout=8000)
+
+        def width() -> float:
+            return page.locator(".stp-window .media-card").first.bounding_box()["width"]
+
+        open_picker()
+        slider = page.locator('[data-testid="studio-picker-size"]')
+        attrs = "(e) => [e.min, e.max, e.step, e.value]"
+        assert slider.evaluate(attrs) == page.locator("#densitySlider").evaluate(attrs)
+        assert page.locator(".stp-top .density-control").inner_text() == "크기"
+        assert slider.evaluate("(e) => e.closest('.density-control').nextElementSibling === document.querySelector('[data-stp-view]').parentElement")
+
+        card = page.locator(".stp-window .media-card").first
+        card.click()
+        card.evaluate("(e) => { window.__originalPickerCard = e; }")
+        requests: list[str] = []
+
+        def record(req) -> None:
+            if "/api/" in req.url and req.method == "GET" and req.resource_type in ("fetch", "xhr"):
+                requests.append(req.url)
+
+        page.on("request", record)
+        drag_size_slider(page, "small")
+        small = width()
+        small_value = slider.input_value()
+        drag_size_slider(page, "large")
+        large = width()
+        large_value = slider.input_value()
+        assert large > small, (small, large)
+        assert small_value != large_value
+        assert page.evaluate("() => window.__originalPickerCard === document.querySelector('.stp-window .media-card')")
+        assert page.locator(".stp-window .media-card.selected").count() == 1
+        assert not [u for u in requests if urlparse(u).path == "/api/v1/media"], requests
+        page.remove_listener("request", record)
+
+        # Native keyboard adjustment works while the slider has focus.
+        slider.focus()
+        page.keyboard.press("ArrowLeft")
+        chosen = slider.input_value()
+        assert int(chosen) == int(large_value) - 1
+        assert page.locator(".stp-window .media-card.selected").count() == 1
+        page.keyboard.press("ArrowRight")
+        chosen = slider.input_value()
+        assert chosen == large_value
+        assert page.locator("#densitySlider").input_value() == chosen
+
+        # Same visibility as the Library, which keeps its slider available in every view.
+        page.click('[data-stp-view="list"]')
+        page.wait_for_selector(".stp-list")
+        assert slider.is_visible()
+        page.click('[data-stp-view="grid"]')
+        page.wait_for_selector(".stp-window .media-card")
+        assert abs(width() - large) < 2
+
+        page.click(".stp-cancel")
+        page.wait_for_selector(".stp-window", state="detached")
+        open_picker()
+        assert slider.input_value() == chosen
+        assert abs(width() - large) < 2
+        page.click(".stp-cancel")
+        page.wait_for_selector(".stp-window", state="detached")
+
+        # The Library uses the same saved value, including after a page reload.
+        page.reload()
+        page.wait_for_selector("#appShell", state="visible")
+        assert page.locator("#densitySlider").input_value() == chosen
+        page.click('[data-testid="nav-library"]')
+        page.wait_for_selector("#densitySlider", state="visible")
+        drag_size_slider(page, "small", "#densitySlider")
+        page.click('[data-testid="nav-studio"]')
+        page.wait_for_selector("#stProjectsListView", state="visible", timeout=10000)
+        page.click("#stProjListNewBtn")
+        page.wait_for_selector(".st-stage-empty", timeout=10000)
+        open_picker()
+        assert slider.input_value() == small_value
+        assert width() < large
+        assert errors == [], errors
         browser.close()

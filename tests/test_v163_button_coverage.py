@@ -54,6 +54,7 @@ STUDIO_PICKER_REQUIRED = {
     "studio-picker-loc-collections",
     "studio-picker-loc-edited",
     "studio-picker-loc-all",
+    "studio-picker-size",
     "studio-picker-card",
     "studio-picker-cancel",
 }
@@ -653,6 +654,28 @@ def test_all_ui_entrypoints_real_click_and_coverage_gate(tmp_path: Path) -> None
                     btn.click()
                     page.wait_for_timeout(250)
                     picker_clicked.add("studio-picker-loc-" + loc)
+            from test_studio_picker_window import drag_size_slider
+
+            size_slider = page.locator('[data-testid="studio-picker-size"]')
+            size_original = size_slider.input_value()
+            size_slider.evaluate("""(e) => {
+                window.__pickerSizeEvents = [];
+                e.addEventListener('input', ev => window.__pickerSizeEvents.push(ev.isTrusted));
+            }""")
+            drag_size_slider(page, "small")
+            page.wait_for_selector(".stp-window .media-card")
+            size_small = page.locator(".stp-window .media-card").first.bounding_box()["width"]
+            drag_size_slider(page, "large")
+            size_large = page.locator(".stp-window .media-card").first.bounding_box()["width"]
+            assert size_large > size_small, (size_small, size_large)
+            size_events = page.evaluate("() => window.__pickerSizeEvents")
+            assert size_events and all(size_events), size_events
+            # Restore the previous preference with real keyboard input.
+            size_slider.focus()
+            for _ in range(int(size_slider.input_value()) - int(size_original)):
+                page.keyboard.press("ArrowLeft")
+            assert size_slider.input_value() == size_original
+            picker_clicked.add("studio-picker-size")
             card = page.locator(".stp-window .media-card").first
             if card.count() and card.is_visible():
                 card.click()
