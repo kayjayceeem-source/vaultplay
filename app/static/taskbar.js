@@ -651,10 +651,11 @@
         if (ev.target && ev.target.closest && ev.target.closest(".toast, .toast-stack")) return;
         closeActivity(false);
       }, true);
-      document.addEventListener("keydown", function (ev) {
+      // The open activity popover is above the viewer; close it before any underlying layer.
+      window.addEventListener("keydown", function (ev) {
         if (activityOpen && ev.key === "Escape") {
           ev.preventDefault();
-          ev.stopPropagation();
+          ev.stopImmediatePropagation();
           closeActivity(true);
         }
       }, true);
@@ -698,6 +699,76 @@
       document.getElementById("activityClearBtn").addEventListener("click", function () {
         if (opts.onClearDownloads) opts.onClearDownloads();
       });
+    }
+
+    // Move the single activity button to the toolbar of the current view.
+    // Observers run only when those views change; there is no timer or polling here.
+    if (activityButton && activityPanel && typeof MutationObserver === "function") {
+      var activityHome = activityButton.parentElement;
+      var activityHomeNext = activityButton.nextElementSibling;
+      var activityPanelHome = activityPanel.parentElement;
+      var activityShell = document.getElementById("appShell");
+      var activityStudio = document.getElementById("studioView");
+      var activityViewer = document.getElementById("quickLookOverlay");
+      var activityPhotoStage = document.getElementById("qlPhotoStage");
+      var activityVideoStage = document.getElementById("qlVideoStage");
+
+      var placeActivity = function () {
+        var host = activityHome;
+        var before = activityHomeNext;
+        var floating = false;
+        var viewerOpen = activityViewer && !activityViewer.hidden &&
+          !activityViewer.classList.contains("floating-mode");
+
+        if (viewerOpen) {
+          var stage = activityPhotoStage && !activityPhotoStage.hidden ? activityPhotoStage : activityVideoStage;
+          host = stage ? stage.querySelector(":scope > .ql-top-right") : null;
+          before = host && stage === activityPhotoStage ? document.getElementById("qlPhotoCloseBtn") : null;
+        } else if (activityShell && activityShell.classList.contains("studio-mode")) {
+          host = activityStudio ? activityStudio.querySelector(":scope > .st-topbar > .st-topbar-right, :scope > .st-proj-list-view > .st-proj-list-head") : null;
+          before = null;
+        }
+
+        if (!host) {
+          host = activityShell || activityHome;
+          floating = true;
+          before = null;
+        }
+
+        // Native fullscreen displays only the fullscreen element's descendants.
+        var fullscreen = document.fullscreenElement || document.webkitFullscreenElement;
+        if (fullscreen && fullscreen !== document.documentElement && fullscreen !== document.body &&
+            !fullscreen.contains(host) && fullscreen.tagName !== "VIDEO" && fullscreen.tagName !== "IMG") {
+          host = fullscreen;
+          floating = true;
+          before = null;
+        }
+        var panelHost = fullscreen && host !== activityHome && fullscreen.contains(host) &&
+          !fullscreen.contains(activityPanelHome) ? fullscreen : activityPanelHome;
+        if (activityPanel.parentElement !== panelHost) panelHost.appendChild(activityPanel);
+
+        var moved = activityButton.parentElement !== host;
+        activityButton.classList.toggle("uk-activity-floating", floating);
+        if (moved) {
+          var focused = document.activeElement === activityButton;
+          if (before && before.parentElement === host) host.insertBefore(activityButton, before);
+          else host.appendChild(activityButton);
+          if (focused) activityButton.focus({ preventScroll: true });
+          positionActivity();
+        }
+      };
+
+      var activityPlacementObserver = new MutationObserver(placeActivity);
+      var statusChanges = { attributes: true, attributeFilter: ["class", "hidden"] };
+      if (activityShell) activityPlacementObserver.observe(activityShell, { attributes: true, attributeFilter: ["class"] });
+      if (activityStudio) activityPlacementObserver.observe(activityStudio, { childList: true, attributes: true, attributeFilter: ["hidden"] });
+      if (activityViewer) activityPlacementObserver.observe(activityViewer, statusChanges);
+      [activityPhotoStage, activityVideoStage].forEach(function (stage) {
+        if (stage) activityPlacementObserver.observe(stage, { attributes: true, attributeFilter: ["hidden"] });
+      });
+      document.addEventListener("fullscreenchange", placeActivity);
+      document.addEventListener("webkitfullscreenchange", placeActivity);
+      placeActivity();
     }
 
     function render() {

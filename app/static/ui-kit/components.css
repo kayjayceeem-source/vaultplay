@@ -830,6 +830,38 @@ html[data-theme="dark"] .uk-activity-panel .uk-activity-detail.uk-dl-error {
   color: #ffb0c0;
   background: #1a1f29;
 }
+/* Shared activity button in Studio and QuickView toolbars */
+#activityBtn.uk-activity-btn { flex: 0 0 34px; }
+#activityBtn.uk-activity-floating {
+  position: fixed;
+  top: 12px;
+  right: 16px;
+  z-index: 106;
+  pointer-events: auto;
+  background: rgba(20, 23, 30, .88);
+  color: #fff;
+  border-color: rgba(255, 255, 255, .28);
+  box-shadow: var(--uk-pop-shadow);
+}
+.studio-view #activityBtn.uk-activity-btn {
+  margin-left: 4px;
+  margin-right: 4px;
+  background: transparent;
+  color: #f3f4f6;
+  border-color: rgba(255, 255, 255, .22);
+}
+html[data-theme="light"] .studio-view #activityBtn.uk-activity-btn {
+  color: #1f2937;
+  border-color: rgba(31, 41, 55, .22);
+}
+/* Keep the project-list action beside the shared button at the right end. */
+.st-proj-list-head:has(> #activityBtn) > #stProjListNewBtn { margin-left: auto; }
+.ql-overlay #activityBtn.uk-activity-btn {
+  background: rgba(20, 23, 30, .62);
+  color: #fff;
+  border-color: rgba(255, 255, 255, .25);
+}
+
 .uk-floating-audio {
   position: fixed;
   right: 16px;
