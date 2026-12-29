@@ -1472,6 +1472,16 @@
     });
 
     ctx.registerPhotoEditor({
+      // F023: Esc / Back closes an open tool panel (color, blur, tilt) before the editor.
+      closeOpenPanels: function () {
+        if (!colorPopupOpen && !blurPopupOpen && !tiltActive) return false;
+        colorPopupOpen = false;
+        blurPopupOpen = false;
+        tiltActive = false;
+        syncUi();
+        syncColorControls();
+        return true;
+      },
       syncUi: function () { syncUi(); syncColorControls(); },
       scheduleCropRender: schedulePhotoCropRender,
     });
