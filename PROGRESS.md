@@ -53,3 +53,5 @@ F074 F075 F076 F091 F092 F093 F096 F099 F100 F101 F102 F103 F104 F105 F107 F108 
 - batch 10 strengthened: F128 F129 F131 F132 F133 pass (6 tests).
   - bug F133 root cause fixed: malformed CSS comment disabled .float-only rules
   - bug F132 fixed: failed download styling targeted unused CSS classes
+- batch 11 strengthened: F136 F141 F142 pass (3 tests). F141 uses 1002 active items;
+  F142 measures an actual quick-edit export.

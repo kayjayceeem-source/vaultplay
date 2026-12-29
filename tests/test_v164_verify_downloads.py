@@ -477,60 +477,201 @@ def test_f133_music_hides_video_only_buttons(tmp_path: Path) -> None:
 
 # ── F136: no unused download dock markup remains ───────────────────────────
 
-def test_f136_no_unused_download_dock() -> None:
-    root = Path(__file__).resolve().parents[1] / "app" / "static"
-    hits = []
-    for f in list(root.glob("*.html")) + list(root.glob("*.css")) + list(root.glob("*.js")):
-        if "downloadDock" in f.read_text():
-            hits.append(f.name)
-    assert not hits, f"F136: leftover #downloadDock in {hits}"
+def test_f136_no_unused_download_dock(tmp_path: Path) -> None:
+    with download_env(tmp_path) as env:
+        page, dl = env.page, env.dl
+        url = dl.add()
+        env.submit(url)
+        env.wait_status([url])
+        env.row(url).wait_for(state="visible", timeout=10000)
+
+        leftovers = page.evaluate("""() => {
+            const seen = new Set(), dup = new Set();
+            for (const e of document.querySelectorAll('#appShell [id]')) {
+                if (seen.has(e.id)) dup.add(e.id);
+                seen.add(e.id);
+            }
+            return {
+                docks: document.querySelectorAll(
+                    '#downloadDock, [id*="download-dock" i], [class*="download-dock" i], [id*="downloadDock" i]'
+                ).length,
+                views: document.querySelectorAll('#downloadsView').length,
+                duplicateIds: Array.from(dup)
+            };
+        }""")
+        assert leftovers["docks"] == 0, f"F136: old download dock remains: {leftovers}"
+        assert leftovers["views"] == 1
+        assert not leftovers["duplicateIds"], f"F136: duplicate element ids: {leftovers['duplicateIds']}"
+
+        root = Path(__file__).resolve().parents[1] / "app" / "static"
+        hits = [
+            str(f.relative_to(root))
+            for ext in ("*.html", "*.css", "*.js")
+            for f in root.rglob(ext)
+            if "downloadDock" in f.read_text()
+        ]
+        assert not hits, f"F136: leftover #downloadDock in {hits}"
+
+        tile = page.locator("#sidebarTaskbar [data-download-batch]")
+        tile.wait_for(state="visible", timeout=10000)
+        tile.click()
+        page.locator("#downloadQueuePopover").wait_for(state="visible", timeout=5000)
+        assert dl.titles[url] in page.locator("#downloadQueuePopover").inner_text()
 
 
 # ── F141: list and duplicate check stay correct and bounded as the library grows ──
 
 def test_f141_list_and_duplicates_scale(tmp_path: Path) -> None:
     import time
-    with _Server(tmp_path) as srv, sync_playwright() as p:
-        browser = _launch(p)
-        page = browser.new_page(viewport={"width": 1440, "height": 900})
-        api = login_ui(page, srv.base)
-        ids = [up_photo(api, tmp_path, uid("sc")) for _ in range(30)]
-        auth = {"Authorization": "Bearer " + api.login()}
-        t0 = time.perf_counter()
-        listed = api.media_ids()
-        t_list = time.perf_counter() - t0
-        assert set(listed) == set(ids) and len(listed) == 30, "F141: list lost or duplicated items"
-        dup_route = next((r for r in ("/api/media/duplicates", "/api/duplicates")
-                          if page.request.get(srv.base + r, headers=auth).status != 404), None)
-        assert dup_route, "F141: no duplicates endpoint"
-        t0 = time.perf_counter()
-        rr = page.request.get(srv.base + dup_route, headers=auth)
-        t_dup = time.perf_counter() - t0
-        assert rr.ok, rr.status
-        body = rr.json()
-        groups = body.get("groups", body.get("items", [])) if isinstance(body, dict) else body
-        assert not groups, f"F141: unique uploads reported as duplicates: {groups}"
-        print(f"F141 list {t_list * 1000:.0f} ms, duplicates {t_dup * 1000:.0f} ms for 30 items via {dup_route}")
-        assert t_list < 2.0 and t_dup < 2.0
-        browser.close()
+    from app.auth import create_user
+    from app.db import db_conn, db_write_conn
+    from app.duplicates import get_owner_library_video_ids
 
-
-# ── F142: quick edit save time is shown with sub-second accuracy ────────────
-
-def test_f142_edit_job_duration_display(tmp_path: Path) -> None:
     with _Server(tmp_path) as srv, sync_playwright() as p:
         browser = _launch(p)
         page = browser.new_page(viewport={"width": 1440, "height": 900})
         api = login_ui(page, srv.base)
         owner = owner_id(srv)
-        src = up_video(api, tmp_path, uid("ed"), dur=2.0)
-        jid = uuid.uuid4().hex
-        now = datetime.now(timezone.utc).isoformat()
-        db_exec(srv, "INSERT INTO edit_jobs (id, owner_id, source_media_id, save_mode, status, progress, created_at, updated_at, duration_ms) "
-                     "VALUES (?, ?, ?, 'copy', 'done', 100, ?, ?, 4500)", (jid, owner, src, now, now))
+        db_path = srv.app.state.settings.db_path
+        base = up_photo(api, tmp_path, uid("sc"), size="64x64")
+        original = db_rows(srv, "SELECT * FROM media_items WHERE id = ?", (base,))[0]
+        other = create_user(db_path, uid("other"), "Password123!", is_admin=False)
+        prefix = uid("bulk")
+        rows = []
+
+        def clone(title, **changes):
+            row = dict(original)
+            vid = uuid.uuid4().hex[:11]
+            row.update(
+                id=uuid.uuid4().hex, title=title, source_name=f"{title} [{vid}].mp4",
+                source_sha256=uuid.uuid4().hex, source_video_id=vid,
+            )
+            row.update(changes)
+            rows.append(row)
+            return row
+
+        unique = [clone(f"{prefix}_item_{i:04d}") for i in range(1000)]
+        first = unique[0]
+        same_video = {"source_name": first["source_name"], "source_video_id": first["source_video_id"]}
+        dup = clone(f"{prefix}_duplicate", **same_video)
+        clone(f"{prefix}_trashed", **same_video, deleted_at=original["created_at"])
+        foreign_id = uuid.uuid4().hex[:11]
+        clone(f"{prefix}_foreign", owner_id=other, source_video_id=foreign_id,
+              source_name=f"{prefix}_foreign [{foreign_id}].mp4")
+        clone(f"{prefix}_foreign_dup", owner_id=other, **same_video)
+
+        cols = list(original)
+        with db_write_conn(db_path) as con:
+            con.executemany(
+                f"INSERT INTO media_items ({', '.join(cols)}) VALUES ({', '.join('?' for _ in cols)})",
+                [[r[c] for c in cols] for r in rows],
+            )
+
+        expected = {base, dup["id"], *(r["id"] for r in unique)}
+        t0 = time.perf_counter()
+        listed = api.media_ids()
+        t_list = time.perf_counter() - t0
+        assert len(listed) == len(expected) and set(listed) == expected, \
+            f"F141: list returned {len(listed)} items, expected {len(expected)}"
+
+        t0 = time.perf_counter()
+        dups = api.get("/api/media/duplicates")
+        t_dup = time.perf_counter() - t0
+        groups = [sorted(it["id"] for it in g["items"]) for g in dups["groups"]]
+        assert groups == [sorted([first["id"], dup["id"]])], f"F141: wrong duplicate groups: {groups}"
+
+        queries = []
+        with db_conn(db_path) as con:
+            con.set_trace_callback(queries.append)
+            try:
+                video_ids = get_owner_library_video_ids(con, owner)
+            finally:
+                con.set_trace_callback(None)
+            assert video_ids == {r["source_video_id"] for r in unique}
+            indexed = [q for q in queries if "source_video_id != ''" in q]
+            assert indexed, f"F141: duplicate lookup did not use stored video ids: {queries}"
+            plan = " ".join(str(dict(r)["detail"]) for r in con.execute("EXPLAIN QUERY PLAN " + indexed[0]))
+            assert "idx_media_owner" in plan, f"F141: video id lookup scans the table: {plan}"
+
         reload_app(page)
+        button = page.locator('[data-testid="btn-duplicates"]')
+        button.wait_for(state="visible", timeout=10000)
+        with page.expect_response(lambda r: "/api/media/duplicates" in r.url) as resp:
+            button.click()
+        assert resp.value.ok
+        dialog = page.locator(".kp-dup-dialog")
+        wait_until(page, lambda: f"{prefix}_duplicate" in dialog.inner_text(), what="F141 duplicate shown in dialog")
+        text = dialog.inner_text()
+        assert first["title"] in text
+        assert f"{prefix}_trashed" not in text and f"{prefix}_foreign" not in text
+        assert f"{prefix}_item_0001" not in text
+        page.keyboard.press("Escape")
+        dialog.wait_for(state="hidden", timeout=5000)
+
+        print(f"F141 list {t_list * 1000:.0f} ms, duplicates {t_dup * 1000:.0f} ms for {len(expected)} items")
+        assert t_list < 3.0 and t_dup < 3.0, f"F141: list {t_list:.2f}s, duplicates {t_dup:.2f}s"
+        browser.close()
+
+
+# ── F142: quick edit save time is shown with sub-second accuracy ────────────
+
+def test_f142_edit_job_duration_display(tmp_path: Path, monkeypatch) -> None:
+    import re
+    import time
+    from types import SimpleNamespace
+
+    import app.editor as editor
+    from test_v164_verify_video_edit import export_copy, open_video_edit, set_trim
+    from verify119_downloads import unique_video_bytes
+
+    with _Server(tmp_path) as srv, sync_playwright() as p:
+        browser = _launch(p)
+        page = browser.new_page(viewport={"width": 1440, "height": 900})
+        api = login_ui(page, srv.base)
+        src = tmp_path / f"{uid('ed')}.mp4"
+        src.write_bytes(unique_video_bytes())
+        mid = api.upload(src, "video/mp4")
+
+        # Add 3.5 s to the editor's monotonic clock only, without a real wait.
+        clock = {"offset": 0.0}
+        editor_time = SimpleNamespace(**{k: getattr(time, k) for k in dir(time) if not k.startswith("__")})
+        editor_time.perf_counter = lambda: time.perf_counter() + clock["offset"]
+        monkeypatch.setattr(editor, "time", editor_time)
+        real_probe = editor.probe_video
+
+        def probe_with_elapsed(*args, **kwargs):
+            if clock["offset"] == 0.0:
+                clock["offset"] = 3.5
+            return real_probe(*args, **kwargs)
+
+        monkeypatch.setattr(editor, "probe_video", probe_with_elapsed)
+        reload_app(page)
+        open_video_edit(page, mid)
+        set_trim(page, "0:00.0", "0:00.3")
+        started = time.perf_counter()
+        copy_id, _ = export_copy(page, srv, mid, tmp_path / "f142_copy.mp4")
+        wall = time.perf_counter() - started
+
+        jobs = wait_until(
+            page,
+            lambda: db_rows(srv, "SELECT * FROM edit_jobs WHERE source_media_id = ? AND status = 'done'", (mid,)),
+            what="F142 edit job done",
+        )
+        job = jobs[0]
+        assert job["result_media_id"] == copy_id
+        assert job["duration_ms"] is not None, "F142: actual edit did not record duration_ms"
+        recorded = job["duration_ms"] / 1000
+        assert 3.5 <= recorded <= wall + 3.5 + 0.2, \
+            f"F142: recorded {recorded:.3f}s, expected about 3.5s plus up to {wall:.3f}s"
+
+        page.keyboard.press("Escape")
+        page.keyboard.press("Escape")
         nav(page, "nav-jobs")
-        page.wait_for_function("() => document.body.innerText.includes('소요')", timeout=10000)
-        text = page.evaluate("() => Array.from(document.querySelectorAll('*')).filter(e => e.children.length === 0 && e.textContent.startsWith('소요')).map(e => e.textContent)")
-        assert "소요 4.5초" in text, f"F142: 4500 ms edit shown as {text}"
+        shown = page.get_by_text(re.compile(r"^소요 "))
+        shown.first.wait_for(state="visible", timeout=10000)
+        assert shown.count() == 1
+        text = shown.first.inner_text().strip()
+        match = re.fullmatch(r"소요 (\d+\.\d)초", text)
+        assert match, f"F142: duration not shown with sub-second precision: {text!r}"
+        assert abs(float(match.group(1)) - recorded) <= 0.051, f"F142: UI {text!r}, recorded {recorded:.3f}s"
         browser.close()
