@@ -3657,6 +3657,8 @@
     "qlSimilarStrip", "qlFramesList", "sidebarCollectionsList",
   ];
 
+  var REUSABLE_ACCOUNT_MEDIA = ["qlPhotoImg", "qlVideoEl", "shortsVideoA", "shortsVideoB"];
+
   function clearRenderedMediaFromDom() {
     ACCOUNT_MEDIA_CONTAINERS.forEach(function (id) {
       var el = document.getElementById(id);
@@ -3668,6 +3670,12 @@
       el.removeAttribute("src");
       if (typeof el.load === "function" && el.tagName !== "IMG") {
         try { el.load(); } catch (_e) {}
+      }
+      // Preserve fixed players and viewers: their controllers reuse these elements
+      // for the next account. Their sources were already cleared above.
+      if (REUSABLE_ACCOUNT_MEDIA.indexOf(el.id) !== -1) {
+        el.removeAttribute("data-media-id");
+        return;
       }
       if (el.tagName !== "SOURCE" && el.parentNode && el.closest(".ql-overlay, #shortsView, .studio-view")) {
         el.remove();
@@ -3753,6 +3761,7 @@
     if (miniAudioBar) miniAudioBar.clearSession();
     if (adminPanel) adminPanel.clearSession();
     if (peopleCtrl) peopleCtrl.clearSession();
+    if (shortsCtrl) shortsCtrl.clearSession();
     if (aiSettingsPanel) aiSettingsPanel.clearSession();
     if (adminNavBtn) adminNavBtn.hidden = true;
     savePendingStudioAppend([]);

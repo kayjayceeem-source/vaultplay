@@ -217,6 +217,35 @@
       if (videoB) videoB.pause();
     }
 
+    function clearSession() {
+      [videoA, videoB].forEach(function (v, index) {
+        if (!v) return;
+        v.pause();
+        v.removeAttribute("src");
+        v.removeAttribute("poster");
+        v.removeAttribute("data-media-id");
+        try { v.load(); } catch (_e) {}
+        v.hidden = index !== 0;
+        v.classList.toggle("active", index === 0);
+      });
+      activeSlot = 0;
+      pool = [];
+      deck = [];
+      history = [];
+      histIdx = -1;
+      if (titleEl) titleEl.textContent = "";
+      if (metaEl) metaEl.textContent = "";
+      if (favBtn) {
+        favBtn.textContent = "♡";
+        favBtn.classList.remove("active");
+      }
+      if (wrapEl) wrapEl.hidden = true;
+      clearTimeout(endHintTimer);
+      if (endHintEl) endHintEl.hidden = true;
+      preloadLinks.forEach(function (lnk) { if (lnk.parentNode) lnk.parentNode.removeChild(lnk); });
+      preloadLinks = [];
+    }
+
     if (prevBtn) prevBtn.addEventListener("click", function () { step(-1); });
     if (nextBtn) nextBtn.addEventListener("click", function () { step(1); });
     if (muteBtn) {
@@ -286,6 +315,7 @@
     return {
       open: open,
       pause: pause, close: pause,
+      clearSession: clearSession,
       step: step,
       isShortEligible: isShortEligible,
     };
