@@ -900,11 +900,11 @@
       if (!window.VP_API.prioritizeDownload) return;
       window.VP_API.prioritizeDownload(id)
         .then(function () {
-          toast("대기열 맨 앞으로 올렸습니다 (먼저 받기).", false);
-          refreshAll();
+          showToast("대기열 맨 앞으로 올렸습니다 (먼저 받기).", false);
+          refresh();
         })
         .catch(function (err) {
-          toast((err && err.message) || "우선순위 변경 실패", true);
+          showToast((err && err.message) || "우선순위 변경 실패", true);
         });
     }
 
@@ -998,7 +998,7 @@
           pBtn.className = "uk-btn uk-btn-ghost uk-btn-xs";
           pBtn.textContent = "일시정지";
           pBtn.addEventListener("click", function () {
-            window.VP_API.pauseDownloadBatch(b.id).then(refreshAll).catch(function (e) { toast(e.message || "일시정지 실패", true); });
+            window.VP_API.pauseDownloadBatch(b.id).then(refresh).catch(function (e) { showToast(e.message || "일시정지 실패", true); });
           });
           acts.appendChild(pBtn);
         }
@@ -1008,7 +1008,7 @@
           rBtn.className = "uk-btn uk-btn-primary uk-btn-xs";
           rBtn.textContent = "재개";
           rBtn.addEventListener("click", function () {
-            window.VP_API.resumeDownloadBatch(b.id).then(refreshAll).catch(function (e) { toast(e.message || "재개 실패", true); });
+            window.VP_API.resumeDownloadBatch(b.id).then(refresh).catch(function (e) { showToast(e.message || "재개 실패", true); });
           });
           acts.appendChild(rBtn);
         }
@@ -1019,9 +1019,9 @@
           rfBtn.textContent = "실패만 재시도";
           rfBtn.addEventListener("click", function () {
             window.VP_API.retryFailedDownloadBatch(b.id).then(function () {
-              toast("실패 항목 재시도를 시작했습니다.", false);
-              refreshAll();
-            }).catch(function (e) { toast(e.message || "재시도 실패", true); });
+              showToast("실패 항목 재시도를 시작했습니다.", false);
+              refresh();
+            }).catch(function (e) { showToast(e.message || "재시도 실패", true); });
           });
           acts.appendChild(rfBtn);
         }
@@ -1031,7 +1031,7 @@
           cBtn.className = "uk-btn uk-btn-ghost uk-btn-xs";
           cBtn.textContent = "전체 취소";
           cBtn.addEventListener("click", function () {
-            window.VP_API.cancelDownloadBatch(b.id).then(refreshAll).catch(function (e) { toast(e.message || "취소 실패", true); });
+            window.VP_API.cancelDownloadBatch(b.id).then(refresh).catch(function (e) { showToast(e.message || "취소 실패", true); });
           });
           acts.appendChild(cBtn);
         }
