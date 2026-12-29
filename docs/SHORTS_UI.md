@@ -46,8 +46,7 @@ Playback starts through the same dual-video player and preload path as before.
 Control updates happen after calling `play()`. Progress uses media events, and
 the only visibility timer stops when the user leaves Shorts.
 The main player does not display titles or filenames.
-Multiple Shorts continue in a shuffled loop, so the position returns to 1 at the
-start of each new cycle.
+Multiple Shorts continue in a shuffled loop.
 
 ## Pointer actions from the Shorts player
 | Action | v1.6.3 | Proposal |
@@ -64,13 +63,16 @@ The first visit adds one optional click to dismiss the guidance. Playback does
 not wait for that dismissal.
 
 ## Transition
-Wheel, arrow keys and previous/next buttons fade the video to black in 120 ms
-(ease-in), switch to the preloaded video, and fade the new video in over 180 ms
-(ease-out). The action rail, date, position and playback controls fade with it and
-then hide after 2.5 seconds of inactivity. Initial opening has no transition.
+The centered video frame keeps the same layout and position.
+Next moves the current video up 15% while fading to black over 220 ms.
+The preloaded next video then moves up from 15% below while fading in over 300 ms.
+Previous reverses the direction. Both phases use the same ease-out curve.
+The video, action rail, navigation buttons, top bar and seek bar use one timeline,
+matching the way controls scroll with videos in Reels and TikTok.
+Controls hide after 2.5 seconds of inactivity. Initial opening has no transition.
 Reduced-motion preference uses an instant cut. Repeated input during fade-out is
 combined into one swap; input during fade-in goes directly to the latest target.
+There is no position counter.
 
 The transition retains the second video element because it preloads the next Short.
-The dedicated Shorts view previously switched instantly; the separate full-player
-Shorts navigation remains unchanged.
+The separate full-player Shorts navigation remains unchanged.
