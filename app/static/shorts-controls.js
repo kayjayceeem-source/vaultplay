@@ -141,8 +141,7 @@
       var list = $("shortsInfoList");
       list.textContent = "";
       var rows = [
-        ["촬영 / 추가 날짜", dateText(item.taken_at || item.ingested_at || item.created_at)],
-        ["추가 날짜", dateText(item.created_at || item.ingested_at)],
+        [item.taken_at ? "촬영 날짜" : "추가 날짜", dateText(item.taken_at || item.ingested_at || item.created_at)],
         ["길이", timeText(item.duration_sec)],
         ["해상도", (item.width || 0) + "×" + (item.height || 0)],
         ["용량", window.UIKit ? window.UIKit.formatBytes(item.plain_size) || "정보 없음" : "정보 없음"],
