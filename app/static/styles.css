@@ -3021,8 +3021,9 @@ body.sidebar-resizing .sidebar {
   background: var(--theme) !important;
 }
 
-/* Floating Mini-Player Unified Bottom Controls + Compact Icon-Only Edit Dock */
-   "미니 편집" / "유사 영상" buttons into the default QuickView player bar.
+/* Floating Mini-Player Unified Bottom Controls + Compact Icon-Only Edit Dock.
+   Prevent mini-player-only "미니 편집" / "유사 영상" buttons from leaking
+   into the default QuickView player bar.
    Scope by the QuickView overlay so these rules win on specificity, not order. */
 .ql-overlay .float-only { display: none; }
 .ql-overlay.floating-mode .float-only { display: inline-flex; }
@@ -3903,6 +3904,11 @@ html[data-theme="dark"] .dl-fmt-badge.is-audio { color: #fbbf24; }
   color: var(--fg-muted);
 }
 .dl-job-row.status-failed .dl-job-sub { color: #dc2626; }
+/* F132: failure styling targets the classes rendered by downloads.js. */
+.dl-job-row.is-failed .dl-job-meta,
+.dl-job-row.is-failed .dl-job-err,
+.dl-thumb-card.is-failed .dl-thumb-sub { color: var(--danger); }
+.dl-job-row.is-failed { box-shadow: inset 3px 0 0 var(--danger); }
 .dl-job-actions {
   display: flex;
   align-items: center;
@@ -4070,7 +4076,7 @@ html[data-theme="dark"] .dl-fmt-badge.is-audio { color: #fbbf24; }
 }
 
 /* F133: the floating-mode "similar videos" button is video-only; .uk-icon-btn's
-   later display rule overrides .float-only, so hide it explicitly for music. */
+   hide it explicitly whenever the current item is audio. */
 .ql-overlay.audio-mode #qlFloatSimilarBtn {
   display: none !important;
 }
