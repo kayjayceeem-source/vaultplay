@@ -33,8 +33,6 @@
     var wrapEl = document.getElementById("shortsPlayerWrap");
     var videoA = document.getElementById("shortsVideoA");
     var videoB = document.getElementById("shortsVideoB");
-    var titleEl = document.getElementById("shortsTitle");
-    var metaEl = document.getElementById("shortsMeta");
     var prevBtn = document.getElementById("shortsPrevBtn");
     var nextBtn = document.getElementById("shortsNextBtn");
     var favBtn = document.getElementById("shortsFavBtn");
@@ -48,6 +46,11 @@
     var histIdx = -1;
     var muted = false;
     var wheelLockUntil = 0;
+    var controls = null;
+    var isOpen = false;
+    var userPaused = false;
+
+    function currentItem() { return histIdx >= 0 ? history[histIdx] : null; }
 
     // F067: vertical shorts support the same right-click menu as library cards.
     if (stageEl) {
@@ -106,23 +109,16 @@
     }
 
     function syncMeta(item) {
-      if (!item) return;
-      if (titleEl) titleEl.textContent = item.title || "";
-      if (metaEl) {
-        var dur = Math.round(Number(item.duration_sec || 0));
-        var m = Math.floor(dur / 60);
-        var s = dur % 60;
-        metaEl.textContent = (item.width || 0) + "×" + (item.height || 0) + " · " + m + ":" + (s < 10 ? "0" : "") + s;
-      }
-      if (favBtn) {
-        favBtn.textContent = item.favorite ? "♥" : "♡";
-        favBtn.classList.toggle("active", Boolean(item.favorite));
-      }
-      if (muteBtn) muteBtn.classList.toggle("active", muted);
+      if (!item || !controls) return;
+      var total = pool.length;
+      var position = total ? (histIdx % total) + 1 : 0;
+      controls.syncItem(item, position, total, histIdx > 0, muted);
     }
 
     function showItem(item) {
       if (!item || !videoA || !videoB) return;
+      userPaused = false;
+      if (endHintEl) endHintEl.hidden = true;
       var sb = standbyVideo();
       var cur = activeVideo();
       var url = streamUrlFor(item);
@@ -196,6 +192,9 @@
     }
 
     function open(items) {
+      isOpen = true;
+      userPaused = false;
+      if (endHintEl) endHintEl.hidden = true;
       pool = (items || []).filter(isShortEligible);
       history = [];
       histIdx = -1;
@@ -204,12 +203,14 @@
         if (emptyEl) emptyEl.hidden = false;
         if (wrapEl) wrapEl.hidden = true;
         pause();
+        if (controls) controls.clear();
         return;
       }
       if (emptyEl) emptyEl.hidden = true;
       if (wrapEl) wrapEl.hidden = false;
       refillDeck(null);
       step(1);
+      if (controls) controls.firstHint();
     }
 
     function pause() {
@@ -217,26 +218,68 @@
       if (videoB) videoB.pause();
     }
 
+    function togglePlay() {
+      var v = activeVideo();
+      if (!v || !currentItem()) return;
+      if (v.paused) {
+        userPaused = false;
+        v.play().catch(function () {});
+      } else {
+        userPaused = true;
+        v.pause();
+      }
+      if (controls) {
+        controls.syncPause();
+        controls.wake();
+      }
+    }
+
+    function syncState() {
+      if (controls) controls.syncState(muted);
+    }
+
+    function toggleMute() {
+      muted = !muted;
+      if (videoA) videoA.muted = muted;
+      if (videoB) videoB.muted = muted;
+      syncState();
+    }
+
+    function toggleFavorite() {
+      var cur = currentItem();
+      if (!cur || typeof opts.onToggleFavorite !== "function") return;
+      var result = opts.onToggleFavorite(cur);
+      syncState();
+      if (result && typeof result.then === "function") {
+        result.then(syncState, syncState);
+      }
+    }
+
+    function back() {
+      if (typeof opts.onBack === "function") opts.onBack();
+    }
+
+    function close() {
+      pause();
+      isOpen = false;
+      if (controls) controls.clear();
+      clearTimeout(endHintTimer);
+      if (endHintEl) endHintEl.hidden = true;
+    }
+
+    function clearSession() {
+      close();
+      pool = [];
+      deck = [];
+      history = [];
+      histIdx = -1;
+      userPaused = false;
+    }
+
     if (prevBtn) prevBtn.addEventListener("click", function () { step(-1); });
     if (nextBtn) nextBtn.addEventListener("click", function () { step(1); });
-    if (muteBtn) {
-      muteBtn.addEventListener("click", function () {
-        muted = !muted;
-        if (videoA) videoA.muted = muted;
-        if (videoB) videoB.muted = muted;
-        muteBtn.classList.toggle("active", muted);
-      });
-    }
-    if (favBtn) {
-      favBtn.addEventListener("click", function () {
-        var cur = histIdx >= 0 ? history[histIdx] : null;
-        if (!cur) return;
-        if (typeof opts.onToggleFavorite === "function") {
-          opts.onToggleFavorite(cur);
-          syncMeta(cur);
-        }
-      });
-    }
+    if (muteBtn) muteBtn.addEventListener("click", toggleMute);
+    if (favBtn) favBtn.addEventListener("click", toggleFavorite);
     if (openFullBtn) {
       openFullBtn.addEventListener("click", function () {
         var cur = histIdx >= 0 ? history[histIdx] : null;
@@ -249,8 +292,7 @@
       var wheelAccum = 0;
       var wheelLastTs = 0;
       stageEl.addEventListener("wheel", function (ev) {
-        if (!viewEl || viewEl.hidden) return;
-        ev.preventDefault();
+unused
         var now = Date.now();
         if (now < wheelLockUntil) return;
         if (now - wheelLastTs > 260 || (wheelAccum !== 0 && (wheelAccum > 0) !== (ev.deltaY > 0))) {
@@ -265,27 +307,82 @@
         step(dir);
       }, { passive: false });
     }
-    document.addEventListener("keydown", function (ev) {
-      if (!viewEl || viewEl.hidden) return;
-      var tag = ev.target && ev.target.tagName ? ev.target.tagName.toLowerCase() : "";
-      if (tag === "input" || tag === "textarea" || tag === "select") return;
-      if (ev.key === "ArrowDown") { ev.preventDefault(); step(1); }
-      else if (ev.key === "ArrowUp") { ev.preventDefault(); step(-1); }
-      else if (ev.key.toLowerCase() === "m") {
-        muted = !muted;
-        if (videoA) videoA.muted = muted;
-        if (videoB) videoB.muted = muted;
-        if (muteBtn) muteBtn.classList.toggle("active", muted);
-      } else if (ev.key === " ") {
-        ev.preventDefault();
-        var v = activeVideo();
-        if (v) { if (v.paused) v.play().catch(function () {}); else v.pause(); }
+    function shortcutKey(ev) {
+      var key = String(ev.key || "").toLowerCase();
+      // Physical letter shortcuts also work while a Korean input method is active.
+      if (/^[가-힣ㄱ-ㅎㅏ-ㅣ]$/.test(key) && /^Key[A-Z]$/.test(ev.code || "")) {
+        return ev.code.slice(3).toLowerCase();
       }
+      return key;
+    }
+
+    function handleShortcut(ev, key) {
+      if (key === "arrowdown") { ev.preventDefault(); step(1); }
+      else if (key === "arrowup") { ev.preventDefault(); step(-1); }
+      else if (key === "arrowleft" || key === "arrowright") {
+        ev.preventDefault();
+        if (controls) controls.seekRelative(key === "arrowleft" ? -5 : 5);
+      } else if (key === "m") {
+        if (!ev.repeat) toggleMute();
+      } else if (key === "f") {
+        if (!ev.repeat) toggleFavorite();
+      } else if (key === " ") {
+        ev.preventDefault();
+        if (!ev.repeat) togglePlay();
+      } else if (key === "e" && !ev.repeat && currentItem()) {
+        callItem("onEdit");
+      } else if (key === "i" && !ev.repeat && controls) {
+        controls.openDialog("info");
+      } else if (key === "escape" && controls && !ev.repeat) {
+        ev.preventDefault();
+        if (!controls.closeTransient()) back();
+      }
+    }
+
+    document.addEventListener("keydown", function (ev) {
+      if (!viewEl || viewEl.hidden || !isOpen || ev.defaultPrevented) return;
+      if (ev.ctrlKey || ev.metaKey || ev.altKey || ev.isComposing) return;
+      var target = ev.target;
+      var tag = target && target.tagName ? target.tagName.toLowerCase() : "";
+      if (controls && (controls.externalOverlayOpen() || controls.dialogOpen())) return;
+      if (target && target.isContentEditable) return;
+      var key = shortcutKey(ev);
+      if (tag === "input" || tag === "textarea" || tag === "select") {
+        // The seek slider owns its arrow keys; Space still pauses or resumes.
+        if (!target || target.id !== "shortsSeek" || key !== " ") return;
+      }
+      handleShortcut(ev, key);
+      if (controls) controls.wake();
     });
+
+    function callItem(name) {
+      var cur = currentItem();
+      if (!cur || typeof opts[name] !== "function") return;
+      if (name === "onEdit") {
+        userPaused = true;
+        pause();
+      }
+      opts[name](cur);
+      if (controls) controls.syncPause();
+    }
+
+    if (window.VP_SHORTS_CONTROLS) {
+      controls = window.VP_SHORTS_CONTROLS.create({
+        videos: [videoA, videoB],
+        video: activeVideo,
+        isOpen: function () { return isOpen; },
+        userPaused: function () { return userPaused; },
+        togglePlay: togglePlay,
+        callItem: callItem,
+        back: back
+      });
+    }
 
     return {
       open: open,
-      pause: pause, close: pause,
+      pause: pause,
+      close: close,
+      clearSession: clearSession,
       step: step,
       isShortEligible: isShortEligible,
     };

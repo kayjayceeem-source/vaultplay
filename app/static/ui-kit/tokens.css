@@ -157,3 +157,28 @@ html.uk-reduced-glass .ql-overlay {
 /* v1.6.0 F134: Theme compromise — neutral gray media canvas only */
 :root, html[data-theme="light"] { --media-canvas-bg: #262930; }
 html[data-theme="dark"] { --media-canvas-bg: #16181d; }
+
+/* ===== Shared vertical media player actions, surfaces and seek slider ===== */
+:root,
+html[data-theme="light"] {
+  --uk-player-canvas: #eceef2;
+  --uk-player-surface: #ffffff;
+  --uk-player-fg: #171a21;
+  --uk-player-muted: #474e5b;
+  --uk-player-hover: #e9ecf2;
+  --uk-player-border: rgba(23, 26, 33, 0.16);
+  --uk-player-accent: #b91c45;
+  --uk-player-progress: #1d4ed8;
+  --uk-player-track: #aeb4c0;
+}
+html[data-theme="dark"] {
+  --uk-player-canvas: #111318;
+  --uk-player-surface: #22252d;
+  --uk-player-fg: #f5f6f8;
+  --uk-player-muted: #c7ccd5;
+  --uk-player-hover: #343844;
+  --uk-player-border: rgba(255, 255, 255, 0.18);
+  --uk-player-accent: #ff91ad;
+  --uk-player-progress: #93b4ff;
+  --uk-player-track: #656b78;
+}
