@@ -226,7 +226,7 @@ def main() -> None:
                 page.wait_for_timeout(300)
                 page.screenshot(path=str(OUT_DIR / "04-downloads-thumbnail-pagination.png"))
 
-                # 5. Left-Sidebar Taskbar Single Download Item + Floating Popover Right Next to Sidebar
+                # 5. Top-bar activity button and unified activity popover
                 app.state.download_worker.enqueue(
                     owner_id=admin_id,
                     url="https://example.com/hold-active/Demo_4K_Trailer",
@@ -234,18 +234,17 @@ def main() -> None:
                 )
                 page.wait_for_timeout(600)
                 page.click('.sidebar .nav-item[data-view="library"]')
-                page.wait_for_selector('[data-download-batch="1"]', timeout=6000)
-                page.click('[data-download-batch="1"]')
-                page.wait_for_selector("#downloadQueuePopover:not([hidden])", timeout=4000)
-                page.wait_for_timeout(250)
-                # Confirm popover is anchored to the right of the sidebar
-                pop_box = page.locator("#downloadQueuePopover").bounding_box()
-                assert pop_box is not None and pop_box["x"] >= 180
-                page.screenshot(path=str(OUT_DIR / "05-sidebar-taskbar-download-popover.png"))
-                # Click outside closes download queue popover
-                page.mouse.click(900, 100)
-                page.wait_for_timeout(200)
-                assert page.locator("#downloadQueuePopover").is_hidden()
+                page.wait_for_selector("#activityBtn.is-running", timeout=6000)
+                page.click("#activityBtn")
+                page.wait_for_selector("#activityPopover:not([hidden])", timeout=4000)
+                pop_box = page.locator("#activityPopover").bounding_box()
+                button_box = page.locator("#activityBtn").bounding_box()
+                assert pop_box is not None and button_box is not None
+                assert pop_box["y"] >= button_box["y"] + button_box["height"]
+                page.screenshot(path=str(OUT_DIR / "05-topbar-activity-download-popover.png"))
+                # Click outside closes the activity popover
+                page.mouse.click(20, 20)
+                page.wait_for_selector("#activityPopover", state="hidden")
                 hold_active.set()
 
                 # 6. Unified Quick Look MP3 Equalizer (inside existing #quickLookOverlay)
