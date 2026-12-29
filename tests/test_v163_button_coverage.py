@@ -163,7 +163,7 @@ def _extract_static_entrypoints() -> list[tuple[int, str, str | None]]:
     if 'data-uk-frame-timeline="quick-edit"' in text:
         component = INDEX_HTML.parent / "ui-kit" / "frame-timeline.js"
         for lineno, line in enumerate(component.read_text(encoding="utf-8").splitlines(), 1):
-            for m in re.finditer(r"""id: "edTrim(?:Start|End)Handle".*?testId: "([^"]+)"""", line):
+            for m in re.finditer(r'id: "edTrim(?:Start|End)Handle".*?testId: "([^"]+)"', line):
                 out.append((lineno, "button", m.group(1)))
     return out
 
