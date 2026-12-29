@@ -4,8 +4,8 @@ Status: proposal on `feature/shorts-ui`, based on release/v1.6.3 (`2cd6c70`). No
 
 ## Checklist
 - [x] Capture current desktop view and diagnose with synthetic media.
-- [ ] Add labeled actions, navigation, seeking, details and first-use hints with ui-kit.
-- [ ] Add real-click behavior tests and extend the button coverage gate.
+- [x] Add labeled actions, navigation, seeking, details and first-use hints with ui-kit.
+- [x] Add real-click behavior tests and extend the button coverage gate.
 - [ ] Capture proposal screenshots and compare first-frame timing on an isolated mock.
 
 ## Diagnosis (v1.6.3)
@@ -40,3 +40,25 @@ shows the end message, for 1.6 seconds.
 6. A first-use hint and tooltips should explain navigation and keyboard shortcuts.
 7. The portrait video should use the available desktop height.
 8. Controls and text should remain readable in both themes.
+
+## Implementation
+Playback starts through the same dual-video player and preload path as before.
+Control updates happen after calling `play()`. Progress uses media events, and
+the only visibility timer stops when the user leaves Shorts.
+The main player does not display titles or filenames.
+Multiple Shorts continue in a shuffled loop, so the position returns to 1 at the
+start of each new cycle.
+
+## Pointer actions from the Shorts player
+| Action | v1.6.3 | Proposal |
+|---|---:|---:|
+| Next / previous | 1 / 1 | 1 / 1 |
+| Favorite / mute | 1 / 1 | 1 / 1 |
+| Pause | Keyboard only | 1 |
+| Edit | 2 | 1 |
+| View details | 2 (right-click context menu, then details) | 1 |
+| Open full viewer | 1 | 2 |
+| Seek | Unavailable | 1 |
+
+The first visit adds one optional click to dismiss the guidance. Playback does
+not wait for that dismissal.
