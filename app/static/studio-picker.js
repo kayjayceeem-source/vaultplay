@@ -442,7 +442,8 @@
       collectionName: "",
       collections: null,
       collectionsOpen: false,
-      kind: mode === "audio" ? "audio" : (mode === "image" ? "photo" : "video"),
+      kind: typeof opts.initialKind === "string" ? opts.initialKind
+        : (mode === "audio" ? "audio" : (mode === "image" ? "photo" : "video")),
       query: "",
       view: "grid",
       items: [],
@@ -575,6 +576,7 @@
     allBtn.setAttribute("data-testid", "studio-picker-select-all");
     allBtn.title = "지금 보이는 항목을 모두 선택";
     allBtn.addEventListener("click", function () {
+      if (st.main.getAttribute("aria-busy") === "true") return;
       st.items.forEach(function (it) { st.selected.set(it.id, it); });
       refreshSelection(st);
     });

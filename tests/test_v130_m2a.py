@@ -560,7 +560,9 @@ def test_v130_m2a_playwright_e2e_and_screenshots(tmp_path: Path):
             new_proj = page.locator("button:has-text('새 프로젝트'), button:has-text('프로젝트 만들기')").first
             if new_proj.is_visible():
                 new_proj.click()
-                page.wait_for_timeout(600)
+                page.wait_for_selector(".stp-window", state="visible", timeout=8000)
+                page.locator('[data-testid="studio-picker-cancel"]').click()
+                page.wait_for_selector(".stp-window", state="detached", timeout=8000)
             add_clip_btn = page.locator("button:has-text('+ 미디어 추가')").first
             if add_clip_btn.is_visible():
                 add_clip_btn.click()

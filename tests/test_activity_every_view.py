@@ -130,6 +130,9 @@ def test_activity_button_is_shared_across_every_view(tmp_path: Path, monkeypatch
 
             page.locator("#stProjListNewBtn").click()
             expect(page.locator("#studioView .st-topbar")).to_be_visible()
+            expect(page.locator(".stp-window")).to_be_visible()
+            page.locator('[data-testid="studio-picker-cancel"]').click()
+            expect(page.locator(".stp-window")).to_have_count(0)
             assert page.evaluate("""() =>
                 document.querySelector('.st-topbar-right').lastElementChild.id === 'activityBtn'""")
             check("studio editor", ".st-topbar-right", "after-activity-studio-dark.png")

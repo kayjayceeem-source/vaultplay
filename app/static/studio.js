@@ -1304,7 +1304,7 @@
     return currentUserId !== null && currentUserId === uid;
   }
 
-  function startNewProject() {
+  function startNewProject(openPicker) {
     var gen = window.VP_API.getSessionGen ? window.VP_API.getSessionGen() : 0;
     var uid = currentUserId;
     // Always persist the current project first so it stays listed in 최근 프로젝트.
@@ -1315,6 +1315,8 @@
       if (!created || !sessionIsCurrent(gen, uid)) return;
       adoptProject(created.state, created.id);
       toast("새 편집을 시작했습니다 · 이전 편집은 '최근 프로젝트'에 보관되어 있습니다");
+      // A new project starts by choosing its media. Closing the picker leaves an empty project.
+      if (openPicker === true) openStudioPickerWindow("video", true);
     }).catch(function (err) {
       if (!sessionIsCurrent(gen, uid)) return;
       toast((err && err.message) || "새 편집을 시작하지 못했습니다", true);
@@ -1955,7 +1957,7 @@
 
   // v1.3.1: "미디어 추가" switches to the full Library in picker mode (Option 1).
   // Opens the media picker window over Studio. mode: "video" | "audio" | "image".
-  function openStudioPickerWindow(mode) {
+  function openStudioPickerWindow(mode, showAll) {
     if (!window.VP_STUDIO_PICKER) {
       openMediaPickerModal({ mode: mode, tab: "library" });
       return;
@@ -1963,6 +1965,7 @@
     stopPlayback();
     window.VP_STUDIO_PICKER.open({
       mode: mode,
+      initialKind: showAll === true ? "" : undefined,
       onAdd: function (items) { addPickedFromWindow(items, mode); },
       onUploaded: function () {
         if (hooks && typeof hooks.onMediaCreated === "function") hooks.onMediaCreated();
@@ -4003,7 +4006,7 @@
     newBtn.textContent = "+ 새 프로젝트";
     newBtn.addEventListener("click", function () {
       studioSubView = "editor";
-      startNewProject();
+      startNewProject(true);
     });
     head.appendChild(hLeft);
     head.appendChild(newBtn);

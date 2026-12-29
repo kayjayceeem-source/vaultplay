@@ -546,37 +546,34 @@ def test_w3_studio_3videos_audio_text_transition_blur_ui(tmp_path: Path) -> None
             timeout=20000,
         )
 
-        # Bulk-select the 3 videos in Library and send to Studio via UI button
         with db_conn(srv.app.state.settings.db_path) as con:
             vids = [r["id"] for r in con.execute("SELECT id FROM media_items WHERE mime_type LIKE 'video/%' ORDER BY title").fetchall()]
             owner_id = con.execute("SELECT owner_id FROM media_items LIMIT 1").fetchone()["owner_id"]
         assert len(vids) == 3
 
-        # Bulk-select the 3 videos in Library and send to Studio via UI button
-        with db_conn(srv.app.state.settings.db_path) as con:
-            vids = [r["id"] for r in con.execute("SELECT id FROM media_items WHERE mime_type LIKE 'video/%' ORDER BY title").fetchall()]
-            owner_id = con.execute("SELECT owner_id FROM media_items LIMIT 1").fetchone()["owner_id"]
-        assert len(vids) == 3
+        # v1.6.4: a new Studio project opens the picker showing videos and audio together.
+        sc.click('[data-testid="nav-studio"]')
+        page.wait_for_selector("#stProjListNewBtn", state="visible", timeout=10000)
+        sc.click("#stProjListNewBtn")
+        page.wait_for_selector(".stp-window", state="visible", timeout=10000)
+        page.wait_for_function(
+            """() => document.querySelectorAll('.stp-window .media-card').length === 4
+                && !document.querySelector('.stp-main').hasAttribute('aria-busy')""",
+            timeout=8000,
+        )
+        assert page.locator('[data-testid="studio-picker-kind-all"]').get_attribute("aria-pressed") == "true"
+        sc.click('[data-testid="studio-picker-select-all"]')
+        assert page.locator('[data-testid="studio-picker-summary"]').inner_text() == "영상 3개, 오디오 1개 선택"
+        sc.click('[data-testid="studio-picker-add"]')
+        page.wait_for_selector(".stp-window", state="detached", timeout=8000)
 
-        for vid in vids:
-            _select_card(page, sc, "#mediaGrid", vid)
-        sc.click('[data-testid="btn-bulkstudio"]')
-        page.wait_for_selector("#stVideoTrackLane", state="visible", timeout=10000)
-        page.wait_for_timeout(400)
-
-        # Verify 3 video clips are on the Studio timeline
+        page.wait_for_function(
+            """() => document.querySelectorAll('#stVideoTrackLane .st-nle-clip').length === 3
+                && document.querySelectorAll('#stAudioTrackLane .st-nle-audio-clip').length === 1""",
+            timeout=10000,
+        )
         vclips = page.locator("#stVideoTrackLane .st-nle-clip")
         assert vclips.count() == 3, f"expected 3 video clips on timeline, got {vclips.count()}"
-
-        # Add 1 audio clip via the Studio audio track add button (must exist)
-        audio_add = page.locator("#stAudioTrackLane .st-nle-audio-empty")
-        assert audio_add.is_visible(), "audio track add button missing"
-        sc.click("#stAudioTrackLane .st-nle-audio-empty")
-        pick_item = page.locator('.stp-window .media-card:has-text("w3_bgm")')
-        pick_item.first.wait_for(state="visible", timeout=5000)
-        pick_item.first.dblclick()
-        sc.steps += 2
-        page.locator("#stAudioTrackLane .st-nle-audio-clip").first.wait_for(state="visible", timeout=5000)
         assert page.locator("#stAudioTrackLane .st-nle-audio-clip").count() == 1, "bgm clip not added to audio track"
 
         # Transition between clip 1 and clip 2: click the seam, choose crossfade
@@ -1141,7 +1138,11 @@ def test_w7_people_cluster_name_search_undo(tmp_path: Path) -> None:
         # Search "TestAlice" in Library -> expect 2 items
         sc.click('[data-testid="nav-library"]')
         sc.fill("#searchInput", "TestAlice")
-        page.wait_for_timeout(600)
+        page.wait_for_function(
+            """() => [...document.querySelectorAll('#mediaGrid [data-testid="media-card"]')]
+                .filter(e => e.getClientRects().length > 0).length === 3""",
+            timeout=8000,
+        )
         found = page.locator('#mediaGrid [data-testid="media-card"]:visible').count()
         assert found == 3, f"expected 3 photos for TestAlice, got {found}"
         with db_conn(srv.app.state.settings.db_path) as con:

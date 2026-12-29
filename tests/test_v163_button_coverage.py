@@ -792,7 +792,9 @@ def test_all_ui_entrypoints_real_click_and_coverage_gate(tmp_path: Path) -> None
         new_btn = page.locator("#stProjListNewBtn")
         if new_btn.count() and new_btn.is_visible():
             new_btn.click()
-            page.wait_for_timeout(400)
+            page.wait_for_selector(".stp-window", state="visible", timeout=8000)
+            page.locator('[data-testid="studio-picker-cancel"]').click()
+            page.wait_for_selector(".stp-window", state="detached", timeout=8000)
         add_entry = page.locator(".st-stage-empty .st-primary-btn, #stVideoTrackEmpty").first
         if add_entry.count() and add_entry.is_visible():
             add_entry.click()

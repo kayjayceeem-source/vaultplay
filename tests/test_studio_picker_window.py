@@ -78,6 +78,9 @@ def _open_empty_studio(page, base: str) -> None:
     page.wait_for_selector("#stProjectsListView", timeout=10000)
     page.click("#stProjListNewBtn")
     page.wait_for_selector(".st-stage-empty", timeout=10000)
+    page.locator(".stp-window").wait_for(state="visible", timeout=10000)
+    page.locator('[data-testid="studio-picker-cancel"]').click()
+    page.locator(".stp-window").wait_for(state="detached", timeout=10000)
 
 
 def _active_kind(page) -> str:
@@ -325,6 +328,9 @@ def test_picker_size_slider_drag_resizes_and_persists(tmp_path: Path) -> None:
         page.wait_for_selector("#stProjectsListView", state="visible", timeout=10000)
         page.click("#stProjListNewBtn")
         page.wait_for_selector(".st-stage-empty", timeout=10000)
+        page.locator(".stp-window").wait_for(state="visible", timeout=10000)
+        page.locator('[data-testid="studio-picker-cancel"]').click()
+        page.locator(".stp-window").wait_for(state="detached", timeout=10000)
         open_picker()
         assert slider.input_value() == small_value
         assert width() < large
