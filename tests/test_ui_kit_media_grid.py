@@ -23,11 +23,11 @@ def page():
             path = route.request.url[len(ORIGIN):].split("?")[0]
             if path == "/":
                 route.fulfill(content_type="text/html", body="""<!doctype html><html><head><meta charset="utf-8">
-<link rel="stylesheet" href="/tokens.css"><link rel="stylesheet" href="/components.css">
+<link rel="stylesheet" href="/tokens.css"><link rel="stylesheet" href="/components.css"><link rel="stylesheet" href="/media-grid.css">
 <script defer src="/ui-kit.js"></script><script defer src="/media-grid.js"></script>
 </head><body><div id="host" style="height:420px;display:flex;flex-direction:column"></div>
 <div id="second"></div></body></html>""")
-            elif path in ("/tokens.css", "/components.css", "/ui-kit.js", "/media-grid.js"):
+            elif path in ("/tokens.css", "/components.css", "/media-grid.css", "/ui-kit.js", "/media-grid.js"):
                 route.fulfill(path=str(KIT / path[1:]), content_type='text/css' if path.endswith('.css') else 'application/javascript')
             elif path.startswith("/thumb/"):
                 route.fulfill(content_type="image/svg+xml", body=SVG)

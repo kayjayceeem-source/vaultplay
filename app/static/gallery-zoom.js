@@ -79,10 +79,10 @@
   }
 
   function layoutAll() {
+    if (window.UIKit && window.UIKit.refreshMediaGridSize) window.UIKit.refreshMediaGridSize();
     GRIDS.forEach(function (id) {
       applyColsToGrid(document.getElementById(id));
     });
-    if (window.UIKit && window.UIKit.refreshMediaGridSize) window.UIKit.refreshMediaGridSize();
   }
 
   function scheduleLayoutAll() {
@@ -173,7 +173,11 @@
       max: MAX_COLS,
       defaultCols: DEFAULT_COLS,
       get: function () { return currentCols; },
-      set: setCols,
+      set: function (cols) {
+        setCols(cols);
+        var librarySlider = document.getElementById("densitySlider");
+        if (librarySlider) librarySlider.value = String(MAX_COLS + MIN_COLS - currentCols);
+      },
       rowHeight: function (cols) {
         return Math.round(Math.max(150, Math.min(350, 400 - clampCols(cols) * 30)));
       }

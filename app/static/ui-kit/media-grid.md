@@ -1,7 +1,7 @@
 # 미디어 격자 (MediaGrid)
 
 `UIKit.createMediaGrid(container, options)`는 원본 비율을 유지하는 미디어 카드를 그립니다.
-Load `tokens.css`, `components.css`, `ui-kit.js`, then `media-grid.js`.
+Load `tokens.css`, `components.css`, `media-grid.css`, `ui-kit.js`, then `media-grid.js`.
 
 ```js
 const grid = UIKit.createMediaGrid(document.getElementById("host"), { items, search: true, typeFilter: true, sizeSlider: true, viewToggle: true, selection: true, pagination: "infinite", onOpen: (item) => openMedia(item) });

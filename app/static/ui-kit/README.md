@@ -22,7 +22,7 @@ Designed for drop-in reuse across **KeepPlay**, **log-freely**, and future self-
 
 ## 미디어 격자 (MediaGrid)
 
-- `media-grid.js` — Configurable aspect-true media grid: `UIKit.createMediaGrid(container, options)`. See [media-grid.md](media-grid.md).
+- `media-grid.js` + `media-grid.css` — Configurable aspect-true media grid: `UIKit.createMediaGrid(container, options)`. See [media-grid.md](media-grid.md).
 
 ## Drop-in Usage
 
