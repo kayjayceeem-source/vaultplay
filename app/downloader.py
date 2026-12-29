@@ -80,6 +80,8 @@ from .upload_collections import (
     link_media_to_collection,
 )
 
+from .download_errors import classify_download_error
+
 logger = logging.getLogger("vaultplay.downloader")
 
 from .downloader_engine import (  # noqa: F401 - public re-exports
@@ -1087,7 +1089,8 @@ class DownloadWorker:
                         retried += 1
                 self._slot_cond.notify_all()
             self._ensure_dispatch_thread()
-        return {"ok": True, "batch_id": batch_id, "retried": retried}
+        ids = [str(r["id"]) for r in rows]
+        return {"ok": True, "batch_id": batch_id, "retried": retried, "jobs": self.get_retry_jobs(owner_id, ids)}
 
     def prioritize_job(self, owner_id: int, job_id: str) -> dict[str, Any]:
         """Promote a queued/paused/sleeping job to the very front of owner_id's download queue ('먼저 받기')."""
@@ -1687,7 +1690,54 @@ class DownloadWorker:
                 pass
         return canceled
 
-    def retry_failed(self, owner_id: int) -> list[dict[str, Any]]:
+    def get_retry_jobs(self, owner_id: int, ids: list[str]) -> list[dict[str, Any]]:
+        """Read tracked retry jobs, independent of list pagination and batch grouping."""
+        out: list[dict[str, Any]] = []
+        with db_conn(self.settings.db_path) as con:
+            for start in range(0, len(ids), 200):
+                chunk = ids[start:start + 200]
+                marks = ",".join("?" for _ in chunk)
+                rows = con.execute(
+                    f"SELECT * FROM download_jobs WHERE owner_id = ? AND id IN ({marks})",
+                    (int(owner_id), *chunk),
+                ).fetchall()
+                out.extend(_serialize_job(r) for r in rows)
+                found = {str(r["id"]) for r in rows}
+                for missing in chunk:
+                    if missing in found:
+                        continue
+                    b = con.execute(
+                        "SELECT * FROM download_batches WHERE owner_id = ? AND id = ?",
+                        (int(owner_id), missing),
+                    ).fetchone()
+                    if b is None:
+                        continue
+                    children = con.execute(
+                        "SELECT status FROM download_jobs WHERE owner_id = ? AND batch_id = ?",
+                        (int(owner_id), missing),
+                    ).fetchall()
+                    states = [str(c["status"]) for c in children]
+                    state = "downloading"
+                    if b["status"] == "failed":
+                        state = "failed"
+                    elif b["status"] == "canceled":
+                        state = "canceled"
+                    elif b["status"] != "expanding" and not any(
+                        st in ("queued", "paused", "sleeping", "downloading", "ingesting") for st in states
+                    ):
+                        state = "failed" if any(st != "done" for st in states) else "done"
+                    out.append({
+                        "id": missing, "batch_id": missing, "is_batch": True,
+                        "url": str(b["source_url"]), "title": str(b["title"] or ""),
+                        "status": state, "progress_pct": (
+                            100.0 * sum(st in ("done", "failed", "canceled") for st in states) / len(states)
+                            if states else 0
+                        ),
+                        "error_message": str(b["error_message"] or ""),
+                    })
+        return out
+
+    def retry_failed(self, owner_id: int, errors: list[str] | None = None) -> list[dict[str, Any]]:
         with db_conn(self.settings.db_path) as con:
             rows = con.execute(
                 "SELECT id FROM download_jobs WHERE owner_id = ? AND status = 'failed' "
@@ -1698,7 +1748,9 @@ class DownloadWorker:
         for row in rows:
             try:
                 created.append(self.retry(owner_id, str(row["id"])))
-            except HTTPException:
+            except HTTPException as exc:
+                if errors is not None:
+                    errors.append(str(exc.detail))
                 break
         return created
 
@@ -1750,13 +1802,23 @@ class DownloadWorker:
             except json.JSONDecodeError:
                 opts = {}
             collection_id = row["collection_id"]
-        return self.enqueue(
+        result = dict(self.enqueue(
             owner_id=owner_id,
             url=url,
             preset=preset,
             options=opts,
             collection_id=collection_id,
-        )
+        ))
+        result["retry_of"] = str(job_id)
+        # Preserve the human-readable title until the new attempt reports its own.
+        if row["title"] and result.get("id") and not result.get("is_batch") and not result.get("title"):
+            with db_write_conn(self.settings.db_path) as con:
+                con.execute(
+                    "UPDATE download_jobs SET title = ? WHERE id = ? AND owner_id = ? AND title = ''",
+                    (str(row["title"]), str(result["id"]), owner_id),
+                )
+            result["title"] = str(row["title"])
+        return result
 
     def delete(self, owner_id: int, job_id: str) -> None:
         with db_write_conn(self.settings.db_path) as con:
@@ -2318,6 +2380,7 @@ self, owner_id: int, job_id: str) -> bool:
             self._update_job(job_id, **upd_fields)
         except HTTPException as exc:
             if not self._is_canceled(job_id) and not self._is_paused(job_id):
+                logger.warning("download failed job=%s reason=%s", job_id, classify_download_error(str(exc.detail)))
                 self._update_job(
                     job_id,
                     status="failed",
@@ -2329,11 +2392,13 @@ self, owner_id: int, job_id: str) -> bool:
             if not self._is_canceled(job_id) and not self._is_paused(job_id):
                 raw_msg = str(exc)
                 if url_info.get("is_youtube") and _is_rate_limit_error(raw_msg):
+                    logger.warning("download sleeping job=%s reason=rate_limit", job_id)
                     self._record_youtube_rate_limit()
                     self._sleep_for_rate_limit(owner_id, job_id, _parse_retry_after(raw_msg))
                     return
                 else:
                     msg = sanitize_ingest_error(raw_msg)[:240]
+                logger.warning("download failed job=%s reason=%s", job_id, classify_download_error(raw_msg))
                 self._update_job(
                     job_id,
                     status="failed",

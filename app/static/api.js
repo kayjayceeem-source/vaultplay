@@ -458,6 +458,9 @@
     retryDownload: function (id) {
       return request("/api/downloads/" + encodeURIComponent(id) + "/retry", { method: "POST" });
     },
+    downloadRetryStatus: function (ids) {
+      return request("/api/downloads/retry-status", { method: "POST", body: { ids: ids } });
+    },
     deleteDownload: function (id) {
       return request("/api/downloads/" + encodeURIComponent(id), { method: "DELETE" });
     },

@@ -415,6 +415,34 @@
     onRetryDownload: function (id) { if (downloader) downloader.retryJob(id); },
     onClearDownloads: function () { if (downloader) downloader.clearDone(); },
     onTogglePauseAllDownloads: function () { if (downloader) downloader.togglePauseAll(); },
+    showToast: showToast,
+    onRetryAllDownloads: function (btn) { if (downloader) return downloader.retryAllFailed(btn, "activity"); },
+    hasFailedDownloads: function () { return !!downloader && downloader.hasFailedDownloads(); },
+    getRetrySummary: function () { return downloader ? downloader.getRetrySummary() : ""; },
+    onActivityOpen: function (open) { if (downloader) downloader.setActivityOpen(open); },
+    onActivityRefresh: function () {
+      if (!jobsMgr) return Promise.resolve();
+      return Promise.all([jobsMgr.syncEditJobs(), jobsMgr.syncStudioJobs()]);
+    },
+    onViewMedia: function (mediaId) {
+      window.VP_API.getMedia(mediaId).then(function (item) {
+        if (item) openMediaItem(item);
+      });
+    },
+    onOpenLibrary: function () { switchView("library"); },
+    onChooseUpload: function () { document.getElementById("uploadBtn").click(); },
+    onRetryActivityJob: function (job) { return jobsMgr.retryJob(job.id); },
+    onCancelActivityJob: function (job) {
+      var request = job.kind === "studio"
+        ? window.VP_API.cancelStudioJob(job.jobId)
+        : window.VP_API.cancelEditJob(job.id);
+      request.then(function () {
+        showToast("작업을 취소했어요.");
+        return Promise.all([jobsMgr.syncEditJobs(), jobsMgr.syncStudioJobs()]);
+      }).catch(function () {
+        showToast("작업을 취소하지 못했어요.", true);
+      });
+    },
   });
 
   var miniAudioBar = window.VP_AUDIO_EQ ? window.VP_AUDIO_EQ.createMiniAudioBar({
@@ -510,6 +538,7 @@
 
   // ===== JOBS & QUICK LOOK INSTANCES =====
   var jobsMgr = window.VP_JOBS.create({
+    onToast: showToast,
     onJobsChanged: function (items) {
       taskbar.setActiveJobs(items);
     },

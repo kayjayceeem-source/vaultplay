@@ -64,10 +64,6 @@ ALLOWLIST: dict[str, str] = {
     "btn-persondetailactions": "Only visible inside a specific person detail view (covered in W7)",
     "btn-adminytdlpauto": "Triggers external yt-dlp update check against GitHub",
     "btn-adminytdlpupdate": "Downloads external yt-dlp binary from GitHub",
-    "btn-uploadqueueclear": "Only visible while upload queue toast is active",
-    "btn-downloadqueuepause": "Only visible while floating download queue widget is active",
-    "btn-downloadqueueopentab": "Only visible while floating download queue widget is active",
-    "btn-downloadqueueclear": "Only visible while floating download queue widget is active",
     "btn-quickdlopentab": "Navigates out of quick-download modal to downloads tab (covered by nav-downloads)",
     "btn-quickdlpaste": "Calls navigator.clipboard.readText() which requires clipboard permission",
     "btn-quickdlprobe": "Probes external URL via yt-dlp",
@@ -98,7 +94,6 @@ ALLOWLIST: dict[str, str] = {
     "btn-adminsyssemreindex": "Only enabled when optional semantic search ml-svc is configured",
     "btn-dlcleardone": "Only visible when completed download items exist (covered in W5)",
     "btn-dlclearfailed": "Only visible when failed download items exist (covered in W5)",
-    "btn-dlretryfailed": "Only visible when failed download items exist (covered in W5)",
     "btn-dlviewlist": "Only visible when download list has items (covered in W5)",
     "btn-dlviewthumb": "Only visible when download list has items (covered in W5)",
     "btn-filterapply": "Hidden because filters apply instantly on change (no Apply button)",
@@ -120,6 +115,39 @@ ALLOWLIST: dict[str, str] = {
     "ql-video-prev": "Hover/focus viewer nav button (covered by keyboard ArrowLeft and W1/W8)",
     "video-edit-redo": "Enabled only when undo history has a popped entry (covered by photo/video edit undo tests)",
 }
+
+
+# These controls depend on download state. The dedicated tests click them on a mock server.
+DEDICATED_COVERAGE: dict[str, str] = {
+    "btn-dlretryfailed": "test_download_retry_feedback.py::test_six_download_retries_show_immediate_progress_and_result",
+    "activity-retry-all": "test_activity_center.py::test_activity_center_groups_actions_dismissal_and_idle",
+    "activity-clear-done": "test_activity_center.py::test_activity_center_groups_actions_dismissal_and_idle",
+    "activity-pause-all": "test_activity_center.py::test_activity_center_pause_and_resume",
+}
+DEDICATED_DYNAMIC_COVERAGE: dict[str, str] = {
+    "dl-job-retry": "test_download_retry_feedback.py::test_single_retry_rolls_back_on_request_error_and_can_be_retried",
+    "dl-batch-retry": "test_download_retry_feedback.py::test_six_download_retries_show_immediate_progress_and_result",
+    "dl-retry-close": "test_download_retry_feedback.py::test_six_download_retries_show_immediate_progress_and_result",
+    "activity-retry": "test_activity_center.py::test_activity_center_groups_actions_dismissal_and_idle",
+    "activity-cancel": "test_activity_center.py::test_activity_center_groups_actions_dismissal_and_idle",
+    "activity-view": "test_activity_center.py::test_activity_center_groups_actions_dismissal_and_idle",
+}
+
+
+def test_download_and_activity_controls_have_real_click_coverage() -> None:
+    import ast
+
+    static = {tid for _, _, tid in _extract_static_entrypoints() if tid}
+    for tid, target in {**DEDICATED_COVERAGE, **DEDICATED_DYNAMIC_COVERAGE}.items():
+        filename, function = target.split("::")
+        tree = ast.parse((Path(__file__).parent / filename).read_text(encoding="utf-8"))
+        matches = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == function]
+        assert matches, f"{tid}: missing dedicated test {target}"
+        body = ast.unparse(matches[0])
+        assert tid in body, f"{tid}: {target} does not reference this control"
+        assert ".click(" in body, f"{tid}: {target} does not click controls"
+    assert set(DEDICATED_COVERAGE) <= static
+    assert not (set(DEDICATED_COVERAGE) & set(ALLOWLIST))
 
 
 def _extract_static_entrypoints() -> list[tuple[int, str, str | None]]:
@@ -435,6 +463,27 @@ def test_all_ui_entrypoints_real_click_and_coverage_gate(tmp_path: Path) -> None
         close_overlays()
 
         # 6. Downloads & Jobs views
+        # Top-bar activity center: open, navigate to both full pages, and dismiss.
+        required = lambda tid: page.locator(f'[data-testid="{tid}"]').first
+
+        def click_activity(tid):
+            loc = required(tid)
+            loc.wait_for(state="visible", timeout=5000)
+            loc.click(timeout=5000)
+            clicked.add(tid)
+
+        for tid, view in (("activity-open-jobs", "#jobsView"), ("activity-open-downloads", "#downloadsView")):
+            click_activity("activity-open")
+            page.locator("#activityPopover").wait_for(state="visible")
+            check_no_unstamped_visible()
+            click_activity(tid)
+            page.locator(view).wait_for(state="visible")
+            assert page.locator("#activityPopover").is_hidden()
+        click_activity("activity-open")
+        page.keyboard.press("Escape")
+        assert page.locator("#activityPopover").is_hidden()
+        try_click("nav-downloads", wait_ms=100)
+
         try_click("nav-downloads", wait_ms=250)
         check_no_unstamped_visible()
         for tid in ("btn-dl-preset-pill", "btn-4k", "btn-1440p", "btn-1080p", "btn-720p", "btn-480p",
@@ -628,7 +677,7 @@ def test_all_ui_entrypoints_real_click_and_coverage_gate(tmp_path: Path) -> None
 
     elapsed = round(time.monotonic() - t0, 2)
     static_clicked = clicked & static_tids
-    untested = sorted(static_tids - static_clicked - set(ALLOWLIST.keys()))
+    untested = sorted(static_tids - static_clicked - set(ALLOWLIST.keys()) - set(DEDICATED_COVERAGE))
     print(
         f"\n[BUTTON AUDIT] static_total={len(static_tids)} static_clicked={len(static_clicked)} "
         f"dynamic_clicked={len(dynamic_clicked)} allowlist={len(ALLOWLIST)} "

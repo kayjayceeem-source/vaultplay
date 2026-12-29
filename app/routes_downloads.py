@@ -276,9 +276,32 @@ def bulk_retry_failed(
     response: Response,
     user: AuthenticatedUser = Depends(require_user),
 ) -> dict:
-    jobs = request.app.state.download_worker.retry_failed(user.id)
+    errors: list[str] = []
+    jobs = request.app.state.download_worker.retry_failed(user.id, errors=errors)
     response.headers.update(NO_STORE_HEADERS)
-    return {"ok": True, "jobs": jobs, "count": len(jobs)}
+    return {"ok": True, "jobs": jobs, "count": len(jobs), "errors": errors}
+
+
+class RetryStatusRequest(BaseModel):
+    ids: list[str] = Field(default_factory=list, max_length=5000)
+
+
+@router.post("/retry-status")
+def download_retry_status(
+    payload: RetryStatusRequest,
+    request: Request,
+    response: Response,
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict:
+    """Read-only lookup of the current user's tracked retries across pages and batches."""
+    worker = request.app.state.download_worker
+    jobs = worker.get_retry_jobs(user.id, payload.ids)
+    response.headers.update(NO_STORE_HEADERS)
+    return {
+        "jobs": jobs,
+        "all_paused": worker.is_all_paused(user.id),
+        "yt_cooldown_remaining_sec": round(worker.get_youtube_cooldown_remaining(), 1),
+    }
 
 
 @router.get("/cookies")

@@ -162,43 +162,6 @@
         </button>
       </nav>
 
-      <!-- Stage Manager Sidebar Taskbar (Option C Mini-Window Tiles + Single-Slot Upload Tile) -->
-      <!-- v1.2.1.2: the separate sidebar collections list was removed; collections open via the 컬렉션 tab,
-           leaving the space below the nav for the taskbar. -->
-
-      <section id="sidebarTaskbar" class="sidebar-taskbar" aria-label="작업 표시줄" hidden>
-        <div class="sidebar-taskbar-head">
-          <span class="sidebar-taskbar-label">작업 표시줄</span>
-          <span id="sidebarTaskbarCount" class="sidebar-taskbar-count"></span>
-        </div>
-        <div id="sidebarTaskbarList" class="sidebar-taskbar-list"></div>
-        <!-- Minimized MP3 Audio Player Tile inside Left-Sidebar Taskbar -->
-        <div id="miniAudioBar" class="tb-tile tb-audio-tile" hidden>
-          <audio id="miniAudioEl" preload="metadata"></audio>
-          <div class="tb-audio-top">
-            <canvas id="miniAudioEqCanvas" class="tb-audio-eq" width="76" height="24" aria-hidden="true"></canvas>
-            <div class="tb-audio-meta">
-              <div id="miniAudioTitle" class="tb-audio-title">오디오</div>
-              <div id="miniAudioSub" class="tb-audio-sub">MP3</div>
-            </div>
-            <button id="miniAudioExpandBtn" type="button" class="uk-icon-btn uk-icon-btn-xs" title="QuickView로 펼치기" aria-label="QuickView로 펼치기" data-testid="btn-miniaudioexpand">
-              <svg><use href="#i-chev-up"/></svg>
-            </button>
-            <button id="miniAudioCloseBtn" type="button" class="uk-icon-btn uk-icon-btn-xs" title="재생 닫기" aria-label="재생 닫기" data-testid="btn-miniaudioclose">
-              <svg><use href="#i-x"/></svg>
-            </button>
-          </div>
-          <div class="tb-audio-scrub-row">
-            <input id="miniAudioScrub" type="range" class="tb-audio-scrub" min="0" max="1000" value="0" aria-label="재생 위치" />
-            <span id="miniAudioTime" class="tb-audio-time">0:00 / 0:00</span>
-          </div>
-          <div class="tb-audio-controls">
-            <button id="miniAudioPrevBtn" type="button" class="uk-icon-btn uk-icon-btn-xs" title="이전 곡" aria-label="이전 곡" data-testid="btn-miniaudioprev"><svg><use href="#i-prev"/></svg></button>
-            <button id="miniAudioPlayBtn" type="button" class="uk-icon-btn uk-icon-btn-xs tb-audio-play" title="재생" aria-label="재생" data-testid="btn-miniaudioplay"><svg><use href="#i-play"/></svg></button>
-            <button id="miniAudioNextBtn" type="button" class="uk-icon-btn uk-icon-btn-xs" title="다음 곡" aria-label="다음 곡" data-testid="btn-miniaudionext"><svg><use href="#i-next"/></svg></button>
-          </div>
-        </div>
-      </section>
 
       <div id="sidebarQuotaBox" class="sidebar-quota" hidden>
         <div class="sidebar-quota-head">
@@ -265,6 +228,11 @@
           <button id="quickDownloadBtn" type="button" class="uk-btn uk-btn-ghost uk-btn-sm" aria-haspopup="dialog" aria-expanded="false" title="YouTube·웹 영상 링크에서 가져오기" data-testid="btn-quickdownload">
             <svg><use href="#i-link-dl"/></svg>
             <span>링크 가져오기</span>
+          </button>
+          <button id="activityBtn" type="button" class="uk-btn uk-btn-ghost uk-btn-sm uk-activity-btn" aria-label="작업 활동" title="작업 활동" aria-haspopup="dialog" aria-expanded="false" aria-controls="activityPopover" data-testid="activity-open">
+            <span class="uk-activity-icon" aria-hidden="true"><svg><use href="#i-download"/></svg></span>
+            <span id="activityCount" class="uk-activity-count" hidden>0</span>
+            <span id="activityFailureDot" class="uk-activity-dot" hidden></span>
           </button>
           <button id="uploadBtn" type="button" class="uk-btn uk-btn-primary uk-btn-sm" data-testid="btn-upload">
             <svg><use href="#i-plus"/></svg>
@@ -871,27 +839,51 @@
       </div>
     </div>
 
-    <!-- Unified .vp-popover: Floating Upload Queue Popup (toggled from Sidebar Taskbar Upload Tile) -->
-    <div id="uploadQueuePopover" class="vp-popover upload-queue-popover" role="dialog" aria-label="업로드 대기열" hidden>
-      <div class="vp-popover-head">
-        <span id="uploadQueueTitle" class="vp-popover-title">업로드 대기열</span>
-        <button id="uploadQueueClearBtn" type="button" class="uk-btn uk-btn-ghost uk-btn-xs" hidden data-testid="btn-uploadqueueclear">지우기</button>
-      </div>
-      <div id="uploadQueueList" class="vp-popover-body upq-list"></div>
-    </div>
-
-    <!-- Unified .vp-popover: Floating Download Queue Popup (anchored to Sidebar Taskbar Download Item) -->
-    <div id="downloadQueuePopover" class="vp-popover upload-queue-popover" role="dialog" aria-label="다운로드 대기열" hidden>
-      <div class="vp-popover-head">
-        <span id="downloadQueueTitle" class="vp-popover-title">다운로드 대기열</span>
-        <div class="quick-dl-head-right">
-          <button id="downloadQueuePauseBtn" type="button" class="uk-btn uk-btn-ghost uk-btn-xs dl-pause-all-btn" aria-pressed="false" data-testid="btn-downloadqueuepause">전체 일시정지</button>
-          <button id="downloadQueueOpenTabBtn" type="button" class="uk-btn uk-btn-ghost uk-btn-xs" data-testid="btn-downloadqueueopentab">전체 보기</button>
-          <button id="downloadQueueClearBtn" type="button" class="uk-btn uk-btn-ghost uk-btn-xs" hidden data-testid="btn-downloadqueueclear">완료 정리</button>
+    <!-- Browser-style activity center, anchored to the top bar -->
+    <div id="activityPopover" class="uk-activity-panel" role="dialog" aria-label="작업 활동" tabindex="-1" hidden data-testid="activity-popover">
+      <div class="uk-activity-head">
+        <h2>작업 활동</h2>
+        <div class="uk-activity-head-actions">
+          <button id="activityPauseBtn" type="button" class="uk-btn uk-btn-ghost uk-btn-xs" data-testid="activity-pause-all">전체 일시정지</button>
+          <button id="activityRetryAllBtn" type="button" class="uk-btn uk-btn-primary uk-btn-xs" hidden data-testid="activity-retry-all">모두 재시도</button>
         </div>
       </div>
-      <div id="downloadQueueList" class="vp-popover-body upq-list"></div>
+      <div id="activityRetrySummary" class="uk-activity-summary" role="status" aria-live="polite" hidden></div>
+      <div id="activityList" class="uk-activity-list">
+        <div id="activityEmpty" class="uk-activity-empty">진행 중인 작업이 없어요.</div>
+      </div>
+      <div class="uk-activity-foot">
+        <button id="activityClearBtn" type="button" class="uk-btn uk-btn-ghost uk-btn-xs" hidden data-testid="activity-clear-done">완료 정리</button>
+        <button id="activityJobsBtn" type="button" class="uk-btn uk-btn-ghost uk-btn-xs" data-testid="activity-open-jobs">전체 작업</button>
+        <button id="activityDownloadsBtn" type="button" class="uk-btn uk-btn-ghost uk-btn-xs" data-testid="activity-open-downloads">전체 다운로드</button>
+      </div>
     </div>
+        <!-- Minimized MP3 audio player -->
+        <div id="miniAudioBar" class="tb-tile tb-audio-tile uk-floating-audio" hidden>
+          <audio id="miniAudioEl" preload="metadata"></audio>
+          <div class="tb-audio-top">
+            <canvas id="miniAudioEqCanvas" class="tb-audio-eq" width="76" height="24" aria-hidden="true"></canvas>
+            <div class="tb-audio-meta">
+              <div id="miniAudioTitle" class="tb-audio-title">오디오</div>
+              <div id="miniAudioSub" class="tb-audio-sub">MP3</div>
+            </div>
+            <button id="miniAudioExpandBtn" type="button" class="uk-icon-btn uk-icon-btn-xs" title="QuickView로 펼치기" aria-label="QuickView로 펼치기" data-testid="btn-miniaudioexpand">
+              <svg><use href="#i-chev-up"/></svg>
+            </button>
+            <button id="miniAudioCloseBtn" type="button" class="uk-icon-btn uk-icon-btn-xs" title="재생 닫기" aria-label="재생 닫기" data-testid="btn-miniaudioclose">
+              <svg><use href="#i-x"/></svg>
+            </button>
+          </div>
+          <div class="tb-audio-scrub-row">
+            <input id="miniAudioScrub" type="range" class="tb-audio-scrub" min="0" max="1000" value="0" aria-label="재생 위치" />
+            <span id="miniAudioTime" class="tb-audio-time">0:00 / 0:00</span>
+          </div>
+          <div class="tb-audio-controls">
+            <button id="miniAudioPrevBtn" type="button" class="uk-icon-btn uk-icon-btn-xs" title="이전 곡" aria-label="이전 곡" data-testid="btn-miniaudioprev"><svg><use href="#i-prev"/></svg></button>
+            <button id="miniAudioPlayBtn" type="button" class="uk-icon-btn uk-icon-btn-xs tb-audio-play" title="재생" aria-label="재생" data-testid="btn-miniaudioplay"><svg><use href="#i-play"/></svg></button>
+            <button id="miniAudioNextBtn" type="button" class="uk-icon-btn uk-icon-btn-xs" title="다음 곡" aria-label="다음 곡" data-testid="btn-miniaudionext"><svg><use href="#i-next"/></svg></button>
+          </div>
+        </div>
 
     <!-- Quick Download Popover (click-outside closes) -->
     <div id="quickDownloadPopover" class="vp-popover quick-dl-popover" role="dialog" aria-label="빠른 다운로드" hidden>

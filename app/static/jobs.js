@@ -619,8 +619,10 @@
       return window.VP_API.retryEditJob(jobId).then(function (job) {
         upsertEditJob(job);
         ensureSse();
+        return true;
       }).catch(function (err) {
         if (typeof hooks.onError === "function") hooks.onError(err.message || "재시도 실패");
+        return false;
       });
     }
 
@@ -735,14 +737,31 @@
     }
     if (retryAllBtn) {
       retryAllBtn.addEventListener("click", function () {
-        editJobs.forEach(function (j) {
-          if (j.status === "failed") retryJob(j.id);
+        if (retryAllBtn.disabled) return;
+        var failed = Array.from(editJobs.values()).filter(function (j) { return j.status === "failed"; });
+        if (!failed.length) return;
+        retryAllBtn.disabled = true;
+        retryAllBtn.setAttribute("aria-busy", "true");
+        retryAllBtn.textContent = "다시 시도 중…";
+        var notify = function (message, error) {
+          if (typeof hooks.onToast === "function") hooks.onToast(message, error);
+        };
+        notify("실패 " + failed.length + "개를 다시 시도해요", false);
+        Promise.all(failed.map(function (j) { return retryJob(j.id); })).then(function (results) {
+          var started = results.filter(Boolean).length;
+          notify(started + "개 다시 시도 시작" + (started < failed.length ? ", " + (failed.length - started) + "개 시작 실패" : ""),
+            started < failed.length);
+        }).finally(function () {
+          retryAllBtn.disabled = false;
+          retryAllBtn.setAttribute("aria-busy", "false");
+          retryAllBtn.textContent = "실패 재시도";
         });
       });
     }
 
     return {
       syncEditJobs: syncEditJobs,
+      retryJob: retryJob,
       onJobCreated: function (job) { upsertEditJob(job); ensureSse(); },
       trackUpload: trackUpload,
       recordRejectedUpload: function (file, reason) {
