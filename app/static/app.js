@@ -1872,7 +1872,37 @@
     var grid = state.view === "collections" ? collectionMediaGrid : mediaGrid;
     var empty = state.view === "collections" ? collectionsEmpty : libraryEmpty;
     viewCount.textContent = state.items.length + "개";
-    if (empty) empty.hidden = state.items.length > 0;
+    if (empty) {
+      empty.hidden = state.items.length > 0;
+      if (state.items.length === 0 && state.view === "library" && state.q && state.q.trim()) {
+        var et = empty.querySelector(".empty-title");
+        if (et) et.textContent = "결과 없음";
+      } else if (state.view === "library") {
+        var et2 = empty.querySelector(".empty-title");
+        if (et2) et2.textContent = "표시할 항목이 없습니다";
+      }
+    }
+    var simSec = document.getElementById("librarySimilarSection");
+    var simGrid = document.getElementById("librarySimilarGrid");
+    var simCnt = document.getElementById("librarySimilarCount");
+    if (simSec && simGrid) {
+      var simList = (state.view === "library" && state.items.length === 0 && Array.isArray(state.similarItems)) ? state.similarItems : [];
+      simSec.hidden = simList.length === 0;
+      if (simCnt) simCnt.textContent = simList.length ? (simList.length + "개") : "";
+      if (simList.length > 0) {
+        window.VP_VIEWS.renderMediaGrid(simGrid, simList, {
+          partial: false,
+          groupByDate: false,
+          selectedIds: state.selectedIds,
+          onOpenMedia: function (item) { openMediaItem(item); },
+          onOpenEdit: function (item) { openMediaItem(item, { enterEdit: true }); },
+          onToggleFavorite: optimisticToggleFavorite,
+          onCardMenu: openMediaCardMenu,
+        });
+      } else {
+        simGrid.textContent = "";
+      }
+    }
     var curSort = state.sort || (state.filters && state.filters.sort) || "newest";
     // F076: similar results are ranked, not chronological, so date groups would repeat.
     var useDateGroup = state.view === "library" && !state.similarSource && (curSort === "newest" || curSort === "oldest");
@@ -2222,6 +2252,7 @@
     if (cached && !opts.force) {
       cancelMediaLoad();
       state.items = cached.items;
+      state.similarItems = cached.similarItems || [];
       if (lastRenderedCacheKey !== cacheKey || lastRenderedSignature !== cached.sig || !mediaGrid.children.length) {
         renderCurrentMediaGrid();
         lastRenderedCacheKey = cacheKey;
@@ -2243,11 +2274,13 @@
     return window.VP_API.listMedia(params, controller ? { signal: controller.signal } : undefined).then(function (res) {
       if (seq !== mediaLoadSeq) return;
       var items = res.items || [];
-      var sig = computeItemsSignature(items);
+      var similarItems = res.similar_items || [];
+      var sig = computeItemsSignature(items) + "::sim:" + computeItemsSignature(similarItems);
       mediaCacheDirty = false;
-      mediaViewCache[cacheKey] = { items: items, sig: sig, fetchedAt: Date.now() };
+      mediaViewCache[cacheKey] = { items: items, similarItems: similarItems, sig: sig, fetchedAt: Date.now() };
       var changed = lastRenderedCacheKey !== cacheKey || lastRenderedSignature !== sig || !mediaGrid.children.length;
       state.items = items;
+      state.similarItems = similarItems;
       if (changed) {
         renderCurrentMediaGrid();
         lastRenderedCacheKey = cacheKey;

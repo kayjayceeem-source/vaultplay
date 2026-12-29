@@ -414,6 +414,7 @@
       el.edToolTrim.addEventListener("click", function () {
         ctx.setCropActive(false);
         if (el.edCropOverlay) el.edCropOverlay.hidden = true;
+        ctx.applyVideoEditTransform();
         ctx.syncEditUi();
       });
     }
@@ -426,6 +427,7 @@
         if (next && !st.crop) st.crop = { x: 0, y: 0, w: 1, h: 1 };
         if (el.edCropOverlay) el.edCropOverlay.hidden = !next;
         videoLastCropKey = "";
+        ctx.applyVideoEditTransform();
         renderCropBox();
         ctx.syncEditUi();
       });

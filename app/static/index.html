@@ -330,6 +330,13 @@
             <p class="empty-sub">영상을 업로드하거나 필터를 초기화해 보세요.</p>
             <button id="emptyImportLinkBtn" data-testid="empty-import-link" type="button" class="uk-btn uk-btn-ghost uk-btn-sm">링크로 가져오기</button>
           </div>
+          <div id="librarySimilarSection" class="library-similar-section" data-testid="search-similar-section" hidden>
+            <div class="library-similar-head">
+              <span class="library-similar-title">비슷한 결과</span>
+              <span id="librarySimilarCount" class="library-similar-count"></span>
+            </div>
+            <div id="librarySimilarGrid" class="media-grid"></div>
+          </div>
         </section>
 
         <section id="studioView" class="tab-view studio-view" hidden aria-label="편집실"></section>
@@ -1193,7 +1200,7 @@
       <!-- 2. UNIFIED VIDEO QUICK LOOK (Playback + Bottom-Connected 2-Row Edit Dock + Floating Mini-Player; ONE <video>) -->
       <div id="qlVideoStage" class="ql-stage ql-video-stage" hidden>
         <div id="qlVideoViewport" class="ql-viewport">
-          <video id="qlVideoEl" class="ql-video-el" playsinline preload="metadata"></video>
+          <div id="qlVideoClipWrap" class="ql-video-clip-wrap"><video id="qlVideoEl" class="ql-video-el" playsinline preload="metadata"></video></div>
           <div id="qlAudioCover" class="ql-audio-cover" hidden>
             <div id="qlAudioArt" class="ql-audio-art"><svg><use href="#i-music"/></svg></div>
             <div id="qlAudioTitle" class="ql-audio-title"></div>
@@ -1243,6 +1250,9 @@
           <div class="glass-pill">
             <button id="edBackToPlayerBtn" type="button" class="ql-back-btn edit-only" hidden title="플레이어로 돌아가기">
               <svg><use href="#i-prev"/></svg><span>플레이어로</span>
+            </button>
+            <button id="edCompareOrigBtn" type="button" class="ql-back-btn edit-only video-only-tool" data-testid="video-edit-compare-original" hidden title="누르고 있는 동안 원본 보기">
+              <svg><use href="#i-prev"/></svg><span>원본 보기</span>
             </button>
             <span id="qlVideoTitle" class="ql-title"></span>
             <span id="qlVideoMeta" class="ql-meta play-only"></span>

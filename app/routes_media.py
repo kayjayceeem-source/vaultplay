@@ -327,17 +327,16 @@ def list_media(
                 )
                 tok_params.extend([like, like, like, like, user.id, like])
         lex_clause = "(" + " AND ".join(tok_clauses) + ")" if tok_clauses else "1=1"
+        # v1.6.1 A3: primary results are strict lexical matches; semantic fallback stays separate
+        # with a stricter score threshold so gibberish queries never flood primary results.
+        base_where_for_sem = list(where)
+        base_params_for_sem = list(params)
+        where.append(lex_clause)
+        params.extend(tok_params)
         semantic = getattr(request.app.state, "semantic_service", None)
         if semantic is not None and semantic.enabled and not trashed:
-            sem_hits = semantic.search_similar(user.id, clean_q, top_k=50)
-            sem_scores = {mid: score for mid, score in sem_hits if float(score) >= 0.24}
-        if sem_scores:
-            placeholders = ",".join("?" for _ in sem_scores)
-            where.append(f"({lex_clause} OR m.id IN ({placeholders}))")
-            params.extend([*tok_params, *sem_scores.keys()])
-        else:
-            where.append(lex_clause)
-            params.extend(tok_params)
+            sem_hits = semantic.search_similar(user.id, clean_q, top_k=24, min_score=0.34)
+            sem_scores = {mid: float(score) for mid, score in sem_hits if float(score) >= 0.34}
 
     order_map = {
         "newest": "COALESCE(NULLIF(m.taken_at, ''), m.ingested_at) DESC, m.ingested_at DESC, m.id DESC",
@@ -368,15 +367,31 @@ def list_media(
         + f" ORDER BY {order_sql}"
     )
 
+    similar_items: list[dict[str, Any]] = []
     with db_conn(db_path) as con:
         rows = con.execute(sql, join_params + params).fetchall()
-        # F090: for a text search, show semantic matches by relevance first.
-        if q and q.strip() and sem_scores and sort == "newest":
-            rows = sorted(rows, key=lambda r: float(sem_scores.get(str(r["id"]), 1.0)), reverse=True)
         mids = [str(r["id"]) for r in rows]
         tags_map = _load_tags_map(con, mids)
         col_map = _load_collections_map(con, mids)
         items = [_serialize_media(r, tags_map.get(str(r["id"]), []), col_map.get(str(r["id"]), [])) for r in rows]
+        if sem_scores and not items:
+            sem_only_ids = [mid for mid in sem_scores if mid not in set(mids)]
+            if sem_only_ids:
+                ph = ",".join("?" for _ in sem_only_ids)
+                sem_where = list(base_where_for_sem) + [f"m.id IN ({ph})"]
+                sem_sql = (
+                    "SELECT m.*, mp.title AS parent_title, wp.position_sec, wp.updated_at AS progress_updated_at "
+                    "FROM media_items m "
+                    + " ".join(joins)
+                    + " WHERE "
+                    + " AND ".join(sem_where)
+                )
+                sem_rows = con.execute(sem_sql, join_params + base_params_for_sem + sem_only_ids).fetchall()
+                sem_rows = sorted(sem_rows, key=lambda r: float(sem_scores.get(str(r["id"]), 0.0)), reverse=True)
+                smids = [str(r["id"]) for r in sem_rows]
+                stags = _load_tags_map(con, smids)
+                scols = _load_collections_map(con, smids)
+                similar_items = [_serialize_media(r, stags.get(str(r["id"]), []), scols.get(str(r["id"]), [])) for r in sem_rows]
         trash_count = int(
             con.execute(
                 "SELECT COUNT(*) FROM media_items WHERE owner_id = ? AND deleted_at IS NOT NULL",
@@ -395,6 +410,7 @@ def list_media(
     response.headers.update(NO_STORE_HEADERS)
     return {
         "items": items,
+        "similar_items": similar_items,
         "total": len(items),
         "trash_count": trash_count,
         "edited_count": edited_count,

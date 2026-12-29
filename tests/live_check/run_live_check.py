@@ -206,11 +206,21 @@ def run_check(base_url: str, username: str, password: str, out_dir: Path, ssh_ho
             step_console: list[str] = []
             step_failed: list[str] = []
 
+            BENIGN_CONSOLE_PATTERNS = (
+                "401 (Unauthorized)",
+                "responded with a status of 401 ()",
+            )
+            benign_console_all: list[str] = []
+
             def on_console(msg):
-                if msg.type == "error" and "401 (Unauthorized)" not in msg.text:
-                    txt = f"console.error: {msg.text}"
-                    step_console.append(txt)
-                    console_errors_all.append(txt)
+                if msg.type != "error":
+                    return
+                txt = f"console.error: {msg.text}"
+                if any(pat in msg.text for pat in BENIGN_CONSOLE_PATTERNS) and "Content Security Policy" not in msg.text:
+                    benign_console_all.append(txt)
+                    return
+                step_console.append(txt)
+                console_errors_all.append(txt)
 
             def on_pageerror(err):
                 txt = f"pageerror: {err}"
@@ -356,7 +366,29 @@ def run_check(base_url: str, username: str, password: str, out_dir: Path, ssh_ho
                 page.locator('[data-testid="video-tool-rotate"]').wait_for(state="visible", timeout=10000)
                 click_tid("video-tool-rotate")
                 click_tid("video-tool-crop")
+                page.locator('#edCropAspectBar [data-crop-aspect="4:3"]').wait_for(state="visible", timeout=5000)
+                page.locator('#edCropAspectBar [data-crop-aspect="4:3"]').click()
+                clicks_ref[0] += 1
                 click_tid("video-tool-mute")
+                page.wait_for_timeout(150)
+                # E: verify crop box stays inside rotated video (no protrusion)
+                geom = page.evaluate("""() => {
+                    const vid = document.getElementById('qlVideoEl').getBoundingClientRect();
+                    const box = document.getElementById('edCropBox').getBoundingClientRect();
+                    return { vid, box };
+                }""")
+                assert geom["box"]["top"] >= geom["vid"]["top"] - 3 and geom["box"]["bottom"] <= geom["vid"]["bottom"] + 3, f"crop box protrudes: {geom}"
+                # E: verify video compare-original hold button exists and works
+                cmp_btn = page.locator('[data-testid="video-edit-compare-original"]')
+                assert cmp_btn.is_visible(), "video compare-original button missing"
+                # Switch to Trim so preview clip-path is active, then record preview aspect/orientation
+                page.locator("#edToolTrim").click()
+                clicks_ref[0] += 1
+                page.wait_for_timeout(150)
+                prev_rect = page.evaluate("""() => JSON.parse((document.getElementById('qlVideoClipWrap') || {}).dataset?.previewRect || '{}')""")
+                assert prev_rect.get("w", 0) > 10 and prev_rect.get("h", 0) > 10, f"missing previewRect: {prev_rect}"
+                prev_ar = prev_rect["w"] / prev_rect["h"]
+                prev_orient = "landscape" if prev_rect["w"] >= prev_rect["h"] else "portrait"
                 with page.expect_response(lambda r: r.url.endswith("/edit") and r.request.method == "POST") as resp_info:
                     click_tid("video-edit-export")
                 assert resp_info.value.ok, f"video edit enqueue failed: {resp_info.value.status}"
@@ -381,8 +413,13 @@ def run_check(base_url: str, username: str, password: str, out_dir: Path, ssh_ho
                 dl = page.request.get(f"{base_url}/api/media/{out_mid}/download")
                 assert dl.ok
                 probe = _ffprobe_bytes(dl.body(), ".mp4")
-                assert probe["orientation"] == "landscape", f"rotated portrait should be landscape: {probe}"
+                assert probe["orientation"] == prev_orient, f"preview orient {prev_orient} != export {probe}"
+                exp_ar = probe["width"] / max(1, probe["height"])
+                assert abs(exp_ar - prev_ar) / max(0.01, prev_ar) < 0.06, f"preview AR {prev_ar:.3f} != export AR {exp_ar:.3f}"
                 assert probe["has_audio"] is False, f"muted video should have no audio: {probe}"
+                src_size = vid_portrait.stat().st_size
+                size_limit = max(int(src_size * 1.3), 800_000)
+                assert probe["size_bytes"] <= size_limit, f"edited copy bloated: {probe['size_bytes']} > {size_limit}"
                 # Scope addition 4: the edited copy must not gain a black border.
                 from tests.crop_border import black_border_thickness
                 edited_path = out_dir / "live_quick_edit_border.mp4"
@@ -500,15 +537,21 @@ def run_check(base_url: str, username: str, password: str, out_dir: Path, ssh_ho
 
             run_step("filter_combo", step_filter_combo)
 
-            # 8. Search
+            # 8. Search (intent: gibberish returns 0, valid search has no duplicate date headers)
             def step_search():
+                fill_tid("search-input", "zzqxv")
+                page.wait_for_timeout(450)
+                gib_cnt = page.locator('#mediaGrid [data-testid="media-card"]').count()
+                assert gib_cnt == 0, f"gibberish search 'zzqxv' returned {gib_cnt} primary cards"
                 fill_tid("search-input", "lc_portrait")
                 page.wait_for_timeout(450)
-                cnt = page.locator('[data-testid="media-card"]').count()
+                cnt = page.locator('#mediaGrid [data-testid="media-card"]').count()
                 assert cnt >= 1, "expected at least 1 search match for lc_portrait"
+                date_keys = page.evaluate("""() => Array.from(document.querySelectorAll('#mediaGrid .media-date-header[data-date-key]')).map(e => e.getAttribute('data-date-key'))""")
+                assert len(date_keys) == len(set(date_keys)), f"duplicate date group headers: {date_keys}"
                 fill_tid("search-input", "")
                 page.wait_for_timeout(350)
-                return {"matched_cards": cnt}
+                return {"gibberish_cards": gib_cnt, "matched_cards": cnt, "unique_date_groups": len(date_keys)}
 
             run_step("search", step_search)
 
@@ -564,6 +607,7 @@ def run_check(base_url: str, username: str, password: str, out_dir: Path, ssh_ho
         "total_duration_sec": total_sec,
         "steps": [asdict(s) for s in steps],
         "console_errors_count": len(console_errors_all),
+        "benign_console_count": len(benign_console_all),
         "failed_requests_count": len(failed_requests_all),
         "cleanup": {"soft_trashed_media": cleaned_media, "deleted_temp_collections": cleaned_cols},
         "ssh_resources": ssh_info,

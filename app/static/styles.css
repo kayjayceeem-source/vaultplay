@@ -6412,3 +6412,33 @@ html[data-theme="light"] .ql-overlay .glass-pill {
 
 .dl-all-paused-banner { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 8px 0; padding: 10px 12px; border-radius: 10px; background: color-mix(in srgb, #f59e0b 18%, var(--surface-card, #fff)); color: var(--fg, #111318); font-size: 13px; }
 .dl-all-paused-banner[hidden] { display: none; }
+
+/* v1.6.1 A1/A3: non-rotated video crop clip wrapper & semantic similar results section */
+.ql-video-clip-wrap {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.library-similar-section {
+  margin-top: 24px;
+  padding-top: 18px;
+  border-top: 1px solid var(--border-subtle, rgba(128,128,128,0.22));
+}
+.library-similar-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+.library-similar-count {
+  font-size: 12px;
+  font-weight: 500;
+  opacity: 0.75;
+}

@@ -619,6 +619,7 @@
         pushUndo: pushUndo,
         syncEditUi: syncEditUi,
         applyVideoEditTransform: applyVideoEditTransform,
+        isVideoComparingOriginal: function () { return videoComparingOriginal; },
         getPhotoEditState: function () { return photoEditState; },
         resetPhotoEditState: function () {
           photoEditState = { rotate: 0, flipH: false, flipV: false, crop: null, cropAspect: "free", tilt: { straighten: 0, horizontal: 0, vertical: 0 }, blur: { strokes: [], rects: [] }, color: { brightness: 0, contrast: 0, saturation: 1, temperature: 0, preset: "original" }, saveMode: photoEditState.saveMode };
@@ -994,6 +995,10 @@
     // landscape frame can overflow the viewport and no longer match the crop box,
     // which is laid out on the fitted rotated content rect. Scale the rotated
     // element down so the displayed content is exactly that rect.
+    var videoComparingOriginal = false;
+    var videoClipWrap = document.getElementById("qlVideoClipWrap");
+    var edCompareOrigBtn = document.getElementById("edCompareOrigBtn");
+
     function rotationFitScale(rot, contentW, contentH, vpW, vpH) {
       rot = ((rot % 360) + 360) % 360;
       if ((rot !== 90 && rot !== 270) || !contentW || !contentH || !vpW || !vpH) return 1;
@@ -1002,27 +1007,92 @@
       var cw, ch;
       if (vr > pr) { cw = vpW; ch = cw / vr; }
       else { ch = vpH; cw = ch * vr; }
-      return Math.min(1, vpW / ch, vpH / cw);
+      return Math.min(vpW / ch, vpH / cw);
+    }
+
+    function computeVideoContentRect(rotDeg) {
+      if (!videoViewport || !videoEl) return null;
+      var vpRect = videoViewport.getBoundingClientRect();
+      if (!vpRect.width || !vpRect.height) return null;
+      var vw = videoEl.videoWidth || (currentMedia && currentMedia.width) || 16;
+      var vh = videoEl.videoHeight || (currentMedia && currentMedia.height) || 9;
+      var rot = ((rotDeg % 360) + 360) % 360;
+      var effW = (rot === 90 || rot === 270) ? vh : vw;
+      var effH = (rot === 90 || rot === 270) ? vw : vh;
+      var vr = effW / Math.max(1, effH);
+      var pr = vpRect.width / Math.max(1, vpRect.height);
+      var rw, rh;
+      if (vr > pr) { rw = vpRect.width; rh = rw / vr; }
+      else { rh = vpRect.height; rw = rh * vr; }
+      return {
+        vpW: vpRect.width,
+        vpH: vpRect.height,
+        offsetX: (vpRect.width - rw) / 2,
+        offsetY: (vpRect.height - rh) / 2,
+        width: rw,
+        height: rh,
+      };
     }
 
     function buildEditTransform() {
+      if (videoComparingOriginal) return "";
       var parts = [];
-      if (editState.rotate % 360) parts.push("rotate(" + (editState.rotate % 360) + "deg)");
+      // CSS transforms apply right-to-left, so write in reverse of server order (rotate -> flip).
       if (videoViewport && videoEl) {
         var vp = videoViewport.getBoundingClientRect();
         var fit = rotationFitScale(editState.rotate, videoEl.videoWidth, videoEl.videoHeight, vp.width, vp.height);
-        if (fit < 0.999) parts.push("scale(" + fit.toFixed(4) + ")");
+        if (Math.abs(fit - 1) > 0.001) parts.push("scale(" + fit.toFixed(4) + ")");
       }
       if (editState.flipH || editState.flipV) {
         parts.push("scale(" + (editState.flipH ? -1 : 1) + ", " + (editState.flipV ? -1 : 1) + ")");
       }
+      if (editState.rotate % 360) parts.push("rotate(" + (editState.rotate % 360) + "deg)");
       return parts.join(" ");
+    }
+
+    function applyVideoCropPreview() {
+      if (!videoClipWrap) return;
+      var ed = isVideoEditing();
+      var c = editState && editState.crop;
+      var isFull = !c || (c.x <= 0.001 && c.y <= 0.001 && c.w >= 0.999 && c.h >= 0.999);
+      var b = computeVideoContentRect(ed && !videoComparingOriginal ? editState.rotate : 0);
+      if (ed && !videoComparingOriginal && !cropActive && c && !isFull && b) {
+        var top = Math.max(0, b.offsetY + c.y * b.height);
+        var left = Math.max(0, b.offsetX + c.x * b.width);
+        var right = Math.max(0, b.vpW - (b.offsetX + (c.x + c.w) * b.width));
+        var bottom = Math.max(0, b.vpH - (b.offsetY + (c.y + c.h) * b.height));
+        videoClipWrap.style.clipPath =
+          "inset(" + top.toFixed(2) + "px " + right.toFixed(2) + "px " + bottom.toFixed(2) + "px " + left.toFixed(2) + "px)";
+        videoClipWrap.dataset.previewRect = JSON.stringify({
+          x: left,
+          y: top,
+          w: Math.max(1, b.vpW - left - right),
+          h: Math.max(1, b.vpH - top - bottom),
+        });
+      } else {
+        videoClipWrap.style.clipPath = "";
+        if (b) {
+          var rx = (ed && !videoComparingOriginal && c && !isFull) ? (b.offsetX + c.x * b.width) : b.offsetX;
+          var ry = (ed && !videoComparingOriginal && c && !isFull) ? (b.offsetY + c.y * b.height) : b.offsetY;
+          var rw = (ed && !videoComparingOriginal && c && !isFull) ? (c.w * b.width) : b.width;
+          var rh = (ed && !videoComparingOriginal && c && !isFull) ? (c.h * b.height) : b.height;
+          videoClipWrap.dataset.previewRect = JSON.stringify({ x: rx, y: ry, w: rw, h: rh });
+        } else {
+          delete videoClipWrap.dataset.previewRect;
+        }
+      }
     }
 
     function applyVideoEditTransform() {
       var ed = isVideoEditing();
       applyZoomTransform(videoEl, ed ? buildEditTransform() : "");
-      if (ed) videoEl.muted = !!editState.mute;
+      if (ed) {
+        videoEl.muted = videoComparingOriginal ? false : !!editState.mute;
+        if (videoComparingOriginal) {
+          videoEl.style.filter = "";
+        }
+      }
+      applyVideoCropPreview();
     }
 
     function detachVideo() {
@@ -1039,9 +1109,11 @@
       videoStage.querySelectorAll(".play-only").forEach(function (el) { el.hidden = isEditor; });
       videoStage.querySelectorAll(".edit-only").forEach(function (el) { el.hidden = !isEditor; });
       if (qlEditDock) qlEditDock.hidden = !isEditor;
-      if (edCropOverlay) edCropOverlay.hidden = !(isEditor && cropActive);
-      if (cropAspectPill) cropAspectPill.hidden = !(isEditor && cropActive);
+      if (!isEditor) videoComparingOriginal = false;
+      if (edCropOverlay) edCropOverlay.hidden = !(isEditor && cropActive && !videoComparingOriginal);
+      if (cropAspectPill) cropAspectPill.hidden = !(isEditor && cropActive && !videoComparingOriginal);
       overlay.classList.toggle("editing-mode", isEditor);
+      applyVideoCropPreview();
       syncShortsNav();
       if (isEditor) {
         overlay.hidden = false;
@@ -2843,6 +2915,33 @@
       photoEdBackBtn.addEventListener("pointerup", endCompare);
       photoEdBackBtn.addEventListener("pointerleave", endCompare);
       photoEdBackBtn.addEventListener("pointercancel", endCompare);
+    }
+    if (edCompareOrigBtn) {
+      var savedVideoFilter = "";
+      var startVideoCompare = function (ev) {
+        if (ev) ev.preventDefault();
+        if (!isVideoEditing()) return;
+        videoComparingOriginal = true;
+        savedVideoFilter = videoEl ? (videoEl.style.filter || "") : "";
+        edCompareOrigBtn.classList.add("active");
+        if (edCropOverlay) edCropOverlay.hidden = true;
+        if (cropAspectPill) cropAspectPill.hidden = true;
+        applyVideoEditTransform();
+      };
+      var endVideoCompare = function () {
+        if (!videoComparingOriginal) return;
+        videoComparingOriginal = false;
+        edCompareOrigBtn.classList.remove("active");
+        if (videoEl) videoEl.style.filter = savedVideoFilter;
+        if (edCropOverlay) edCropOverlay.hidden = !(isVideoEditing() && cropActive);
+        if (cropAspectPill) cropAspectPill.hidden = !(isVideoEditing() && cropActive);
+        applyVideoEditTransform();
+        syncEditUi();
+      };
+      edCompareOrigBtn.addEventListener("pointerdown", startVideoCompare);
+      edCompareOrigBtn.addEventListener("pointerup", endVideoCompare);
+      edCompareOrigBtn.addEventListener("pointerleave", endVideoCompare);
+      edCompareOrigBtn.addEventListener("pointercancel", endVideoCompare);
     }
     var photoEdCancelBtn = document.getElementById("photoEdCancelBtn");
     if (photoEdCancelBtn) {

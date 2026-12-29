@@ -41,7 +41,7 @@
 
 
   function itemDateKey(item) {
-    var raw = (item && (item.taken_at || item.created_at || item.ingested_at)) || "";
+    var raw = (item && (item.taken_at || item.ingested_at || item.created_at)) || "";
     var s = String(raw).trim();
     if (!s) return "0000-00-00";
     // Convert UTC / offset-aware timestamps to local date; leave naive EXIF YYYY-MM-DD as-is.
