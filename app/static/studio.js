@@ -1423,6 +1423,7 @@
       thumb_rev: it.thumb_rev || "",
       width: it.width || 0,
       height: it.height || 0,
+      fps: Number(it.fps) || 0, // F049: export estimate follows the source fps
     };
   }
 
@@ -4314,11 +4315,22 @@
           var dur = Math.max(1, totalTimelineDuration());
           var resMap = { "720p": [1280, 720], "1080p": [1920, 1080], "4k": [3840, 2160] };
           var wh = resMap[project.resolution] || [1920, 1080];
-          var srcFps = 30;
-          for (var fi = 0; fi < (project.clips || []).length; fi++) {
-            var cf = Number(project.clips[fi] && project.clips[fi].fps);
-            if (cf && cf > 1 && cf <= 240) { srcFps = Math.round(cf); break; }
+          var firstClip = (project.clips || []).filter(function (c) { return c && !c.is_photo; })[0];
+          var known = Number(firstClip && firstClip.fps);
+          var fpsReady;
+          if (known && known > 1 && known <= 240) {
+            fpsReady = Promise.resolve(Math.round(known));
+          } else if (firstClip && firstClip.media_id && window.VP_API && window.VP_API.getMedia) {
+            // Older projects saved before clips carried fps: read it from the source item.
+            fpsReady = window.VP_API.getMedia(firstClip.media_id).then(function (m) {
+              var f = Number(m && (m.fps || (m.item && m.item.fps)));
+              if (f && f > 1 && f <= 240) { firstClip.fps = f; return Math.round(f); }
+              return 30;
+            }).catch(function () { return 30; });
+          } else {
+            fpsReady = Promise.resolve(30);
           }
+          fpsReady.then(function (srcFps) {
           var fpsNum = project.fps === "original" ? srcFps : Number(project.fps || srcFps);
           window.VP_API.estimateStudioSize({
             duration_sec: Number(dur.toFixed(2)),
@@ -4334,6 +4346,7 @@
             }
           }).catch(function () {
             estBadge.textContent = "예상 용량 계산 불가";
+          });
           });
         }
 
