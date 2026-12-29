@@ -10,6 +10,7 @@ from .compress import (
     MAX_BLOATED_ITEMS,
     compress_media_item,
     estimate_compression_row,
+    estimate_single_compression_sample,
     scan_bloated_edits,
 )
 from .db import db_conn
@@ -62,11 +63,14 @@ def estimate_batch_compression(
     ph = ",".join("?" for _ in ids)
     with db_conn(settings.db_path) as conn:
         rows = conn.execute(
-            f"SELECT id, title, plain_size, width, height, duration_sec, mime_type "
+            f"SELECT id, title, plain_size, width, height, duration_sec, mime_type, video_asset_id "
             f"FROM media_items WHERE owner_id = ? AND deleted_at IS NULL AND id IN ({ph})",
             [user.id, *ids],
         ).fetchall()
-    items = [estimate_compression_row(dict(r), codec=payload.codec) for r in rows]
+    if len(rows) == 1:
+        items = [estimate_single_compression_sample(settings, request.app.state.master_key, user.id, dict(rows[0]), codec=payload.codec)]
+    else:
+        items = [estimate_compression_row(dict(r), codec=payload.codec) for r in rows]
     cur_b = sum(i["current_bytes"] for i in items)
     est_b = sum(i["estimated_bytes"] for i in items)
     est_low = sum(i.get("estimated_bytes_low", i["estimated_bytes"]) for i in items)
@@ -81,6 +85,7 @@ def estimate_batch_compression(
         "total_estimated_bytes_high": est_high,
         "total_savings_bytes": sav_b,
         "total_savings_pct": sav_pct,
+        "estimate_method": items[0].get("method", "range") if len(items) == 1 else "range",
     }
 
 

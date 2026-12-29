@@ -144,23 +144,51 @@ def test_l2_empty_trash_does_not_purge_item_restored_meanwhile(tmp_path: Path, m
         client.__exit__(None, None, None)
 
 
-def test_estimate_reports_about_range_that_contains_actual_size(tmp_path: Path):
+def test_single_estimate_uses_sample_encode_and_is_accurate(tmp_path: Path):
     from test_v161_d_features import _make_high_bitrate_video
 
     app = _make_app(tmp_path)
-    src = tmp_path / "est.mp4"
-    _make_high_bitrate_video(src, dur=3.0)
+    src = tmp_path / "est_single.mp4"
+    _make_high_bitrate_video(src, dur=5.0)
     client = _login(app)
     try:
         mid = _upload(client, src)["id"]
         est = client.post("/api/media/compress/estimate", json={"media_ids": [mid], "codec": "h264"}).json()
+        assert est["estimate_method"] == "sample", est
+        assert est["total_estimated_bytes_low"] == est["total_estimated_bytes_high"] == est["total_estimated_bytes"]
+        # M2: no temp dirs left behind in settings.tmp_dir
+        leftovers = list(app.state.settings.tmp_dir.glob("vp-comp-*"))
+        assert leftovers == [], leftovers
+        res = client.post(f"/api/media/{mid}/compress", json={"save_mode": "copy"}).json()
+        actual = res.get("after_bytes")
+        assert actual and not res.get("skipped"), res
+        err_pct = abs(est["total_estimated_bytes"] - actual) / actual
+        assert err_pct <= 0.20, f"sample estimate off by {err_pct:.1%}: est={est['total_estimated_bytes']} actual={actual}"
+    finally:
+        client.__exit__(None, None, None)
+
+
+def test_batch_estimate_reports_range_containing_actual_size(tmp_path: Path):
+    from test_v161_d_features import _make_high_bitrate_video
+
+    app = _make_app(tmp_path)
+    s1, s2 = tmp_path / "est_b1.mp4", tmp_path / "est_b2.mp4"
+    _make_high_bitrate_video(s1, dur=3.0)
+    _make_high_bitrate_video(s2, dur=3.2)
+    client = _login(app)
+    try:
+        m1 = _upload(client, s1)["id"]
+        m2 = _upload(client, s2)["id"]
+        est = client.post("/api/media/compress/estimate", json={"media_ids": [m1, m2], "codec": "h264"}).json()
+        assert est["estimate_method"] == "range", est
         low = est["total_estimated_bytes_low"]
         high = est["total_estimated_bytes_high"]
         assert low == est["total_estimated_bytes"]
         assert high > low
-        res = client.post(f"/api/media/{mid}/compress", json={"save_mode": "copy"}).json()
-        actual = res.get("after_bytes")
-        if actual and not res.get("skipped"):
+        r1 = client.post(f"/api/media/{m1}/compress", json={"save_mode": "copy"}).json()
+        r2 = client.post(f"/api/media/{m2}/compress", json={"save_mode": "copy"}).json()
+        actual = (r1.get("after_bytes") or 0) + (r2.get("after_bytes") or 0)
+        if actual and not r1.get("skipped") and not r2.get("skipped"):
             assert low <= actual <= high, (low, actual, high)
     finally:
         client.__exit__(None, None, None)

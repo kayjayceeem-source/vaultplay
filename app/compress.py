@@ -142,7 +142,99 @@ def estimate_compression_row(row: dict[str, Any], codec: str = "h264") -> dict[s
         "savings_pct": savings_pct,
         "skip": skip,
         "reason": "이미 충분히 압축됨" if skip else "",
+        "method": "range",
     }
+
+
+def estimate_single_compression_sample(
+    settings: Settings,
+    master_key: bytes,
+    owner_id: int,
+    row: dict[str, Any],
+    codec: str = "h264",
+) -> dict[str, Any]:
+    """v1.6.3: for a single video, encode a short middle segment to estimate size accurately.
+
+    Falls back to the fast formula range when the item is not a video, disk is low,
+    another encode holds the slot, or ffmpeg fails. Work files live in settings.tmp_dir
+    under a private vp-comp-* directory and are always removed in finally.
+    """
+    base = estimate_compression_row(row, codec=codec)
+    codec_norm = base["codec"]
+    plain_size = int(row.get("plain_size") or 0)
+    duration = float(row.get("duration_sec") or 0.0)
+    width = int(row.get("width") or 0)
+    height = int(row.get("height") or 0)
+    mime = str(row.get("mime_type") or "")
+    video_asset_id = str(row.get("video_asset_id") or "")
+
+    if not mime.startswith("video/") or plain_size <= 0 or duration <= 0.4 or width <= 0 or height <= 0 or not video_asset_id:
+        return base
+    if not _has_free_space(settings, plain_size * 2):
+        return base
+    if not COMPRESS_SLOTS.acquire(timeout=5):
+        return base
+
+    td_path: Path | None = None
+    try:
+        src_enc = asset_path(settings.vault_dir, video_asset_id)
+        if not src_enc.exists():
+            return base
+        td_path = Path(make_private_tempdir(settings, prefix="vp-comp-"))
+        src_tmp = td_path / "src.mp4"
+        out_tmp = td_path / "sample.mp4"
+        _decrypt_asset_private(src_enc, src_tmp, master_key, owner_id, video_asset_id)
+
+        target_v_bps = _reference_bitrate_bps(width, height, codec_norm)
+        if duration <= 4.0:
+            start_sec = None
+            sample_dur = None
+        else:
+            sample_dur = min(3.0, max(1.5, duration * 0.25))
+            start_sec = max(0.0, (duration - sample_dur) / 2.0)
+
+        ok, _enc = _reencode_same_resolution(
+            src_tmp, out_tmp,
+            width=width, height=height, codec=codec_norm, target_video_bps=target_v_bps,
+            start_sec=start_sec, duration_sec=sample_dur, timeout=30,
+        )
+        if not ok or not out_tmp.exists():
+            return base
+
+        sample_size = out_tmp.stat().st_size
+        if sample_size <= 0:
+            return base
+
+        if start_sec is None:
+            est_bytes = sample_size
+        else:
+            _, _, probed_dur = _probe_video_dims(out_tmp)
+            denom = probed_dur if probed_dur >= 0.25 else (sample_dur or 1.0)
+            est_bytes = int(round(sample_size * (duration / denom)))
+
+        est_bytes = max(1, min(plain_size, est_bytes))
+        savings_bytes = max(0, plain_size - est_bytes)
+        savings_pct = round((savings_bytes / plain_size) * 100.0, 1) if plain_size > 0 else 0.0
+        skip = savings_pct < MIN_SAVINGS_PCT
+        return {
+            **base,
+            "estimated_bytes": est_bytes,
+            "estimated_bytes_low": est_bytes,
+            "estimated_bytes_high": est_bytes,
+            "savings_bytes": savings_bytes,
+            "savings_pct": savings_pct,
+            "skip": skip,
+            "reason": "이미 충분히 압축됨" if skip else "",
+            "method": "sample",
+        }
+    except Exception:
+        logger.debug("compress sample estimate fell back to range for %s", row.get("id"), exc_info=True)
+        return base
+    finally:
+        if td_path is not None:
+            import shutil as _shutil
+            _shutil.rmtree(td_path, ignore_errors=True)
+        COMPRESS_SLOTS.release()
 
 
 def _reencode_same_resolution(
@@ -153,6 +245,9 @@ def _reencode_same_resolution(
     height: int,
     codec: str,
     target_video_bps: int,
+    start_sec: float | None = None,
+    duration_sec: float | None = None,
+    timeout: int = 600,
 ) -> tuple[bool, str]:
     """Re-encode video at the exact same resolution, preferring NVENC with libx264/libx265 fallback."""
     codec_norm = "hevc" if codec == "hevc" else "h264"
@@ -161,11 +256,18 @@ def _reencode_same_resolution(
     maxrate_k = max(250, int(target_video_bps / 1000))
     bufsize_k = max(500, maxrate_k * 2)
 
+    pre_in: list[str] = []
+    if start_sec is not None and start_sec > 0.01:
+        pre_in = ["-ss", f"{start_sec:.3f}"]
+    post_in: list[str] = []
+    if duration_sec is not None and duration_sec > 0.05:
+        post_in = ["-t", f"{duration_sec:.3f}"]
+
     candidates: list[list[str]] = []
     if _has_encoder(nvenc_name):
         candidates.append([
             "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
-            "-i", str(src_file),
+            *pre_in, "-i", str(src_file), *post_in,
             "-map", "0:v:0", "-map", "0:a?",
             "-c:v", nvenc_name, "-rc", "vbr", "-cq", "24" if codec_norm == "h264" else "27",
             "-b:v", f"{maxrate_k}k", "-maxrate", f"{int(maxrate_k * 1.25)}k", "-bufsize", f"{bufsize_k}k",
@@ -177,7 +279,7 @@ def _reencode_same_resolution(
     sw_crf = "28" if codec_norm == "hevc" else "23"
     candidates.append([
         "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
-        "-i", str(src_file),
+        *pre_in, "-i", str(src_file), *post_in,
         "-map", "0:v:0", "-map", "0:a?",
         "-c:v", sw_name, "-preset", "medium" if codec_norm == "h264" else "fast",
         "-crf", sw_crf,
@@ -190,7 +292,7 @@ def _reencode_same_resolution(
 
     last_err = ""
     for cmd in candidates:
-        rc, _out, err_text = run_killable(cmd, timeout=600)
+        rc, _out, err_text = run_killable(cmd, timeout=timeout)
         res = subprocess.CompletedProcess(cmd, rc, _out, err_text)
         if res.returncode == 0 and out_file.exists() and out_file.stat().st_size > 0:
             return True, cmd[cmd.index("-c:v") + 1]

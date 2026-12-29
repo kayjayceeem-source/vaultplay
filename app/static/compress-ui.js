@@ -20,8 +20,12 @@
     return n + " B";
   }
 
-  // v1.6.3: show the estimate as "about low–high" because the formula runs low.
+  // v1.6.3: single-item uses a short sample encode (accurate single value);
+  // batch uses the fast formula range ("low–high") so the user does not wait.
   function fmtEstimateRange(data) {
+    if (data.estimate_method === "sample") {
+      return fmtBytes(data.total_estimated_bytes);
+    }
     var low = data.total_estimated_bytes_low;
     var high = data.total_estimated_bytes_high;
     if (typeof low !== "number" || typeof high !== "number" || high <= low) {

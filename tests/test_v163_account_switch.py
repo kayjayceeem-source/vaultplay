@@ -90,6 +90,7 @@ def test_logout_then_other_account_login_never_shows_previous_thumbnails(tmp_pat
             timeout=10000,
         )
         _logout_ui(page)
+        thumb_responses.clear()
 
         # Logout must drop the previous account's rendered media from this tab.
         assert page.evaluate(ALL_MEDIA_NODES) == 0, "previous account's media nodes remain after logout"
@@ -115,7 +116,7 @@ def test_logout_then_other_account_login_never_shows_previous_thumbnails(tmp_pat
         assert not leaked, f"previous account's thumbnail card visible to B before B's list arrived: {leaked}"
         assert aid not in after, after
         assert bid in after, after
-        assert not [u for u, s in thumb_responses if aid in u and s == 200 and False]
+        assert not [u for u, _s in thumb_responses if aid in u], f"B session requested A thumbnail: {thumb_responses}"
         assert errors == [], errors
         browser.close()
 
