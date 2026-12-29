@@ -1262,7 +1262,7 @@ html #quickLookOverlay.editing-mode :is(#edDockShell, #edHeaderActions) :is(butt
 html #quickLookOverlay.editing-mode .uk-edit-header :is(button, span) {
   color: var(--uk-player-fg);
 }
-html #quickLookOverlay.editing-mode :is(#edDockShell, .uk-edit-header) :is(.uk-btn, .uk-icon-btn, .uk-seg-item, #qlSpeedBtn) {
+html #quickLookOverlay.editing-mode :is(#edDockShell, .uk-edit-header) :is(.uk-btn, .uk-icon-btn, .uk-seg-item, .ql-txt-btn) {
   background: transparent;
   border-color: transparent;
   box-shadow: none;
@@ -1425,7 +1425,7 @@ html #quickLookOverlay.editing-mode #edTrimRange {
 #quickLookOverlay.editing-mode #edTrimStartHandle {
   border-radius: 6px 0 0 6px;
 }
-#quickLookOverlay.editing-mode #edTrimEndHandle {
+#quickLookOverlay.editing-mode #edTrimTrack #edTrimEndHandle {
   transform: translateX(-100%);
   border-radius: 0 6px 6px 0;
 }
@@ -1561,4 +1561,14 @@ html #quickLookOverlay.editing-mode #edTrimPlayhead #edPlayheadTime[data-edge="e
 }
 #quickLookOverlay.editing-mode.floating-mode #edDockShell #qlPlayControls {
   overflow: hidden;
+}
+
+/* Edit mode removes viewer-only and duplicate capture controls. */
+#quickLookOverlay.editing-mode:not(.floating-mode) #edDockShell #qlPlayControls :is(#qlFloatEditBtn, #qlFloatSimilarBtn),
+#quickLookOverlay.editing-mode #edDockShell #qlPlayControls :is(#qlCaptureBtn, #qlTimeCur) {
+  display: none !important;
+}
+#shortsView .shorts-header #shortsVideoTitle {
+  padding-left: 10px;
+  border-left: 1px solid var(--uk-player-border);
 }

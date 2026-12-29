@@ -645,7 +645,7 @@ def test_all_ui_entrypoints_real_click_and_coverage_gate(tmp_path: Path) -> None
         check_no_unstamped_visible()
         for tid in (
             "video-tool-trim", "btn-edkeyframesnap", "btn-edlosslessmode", "btn-edaddsegment",
-            "ed-zoom-in", "ed-zoom-out", "ed-zoom-fit", "btn-edplay",
+            "ed-zoom-in", "ed-zoom-out", "ed-zoom-fit", "ql-video-play",
             "video-tool-crop", "btn-crop-ar-btn-2", "btn-9-16-2", "btn-16-9-2", "btn-1-1-2", "btn-4-5-2", "btn-4-3-2",
             "video-tool-auto-crop",
             "btn-edtoolcolor", "btn-color-preset-btn-6", "btn-color-preset-btn-7",
