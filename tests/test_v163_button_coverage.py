@@ -488,7 +488,6 @@ def test_all_ui_entrypoints_real_click_and_coverage_gate(tmp_path: Path) -> None
         shorts_click("shorts-edit")
         page.locator('[data-testid="video-tool-crop"]').wait_for(state="visible")
         page.locator('[data-testid="video-edit-cancel"]').click()
-        page.keyboard.press("Escape")
         page.locator("#quickLookOverlay").wait_for(state="hidden")
 
         shorts_click("shorts-more")
