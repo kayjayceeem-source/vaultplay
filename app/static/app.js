@@ -425,13 +425,12 @@
       if (vEl && startTime > 0) {
         var seekSession = captureUserSession();
         var seekBack = function () {
-          vEl.removeEventListener("loadedmetadata", seekBack);
           if (!seekSession()) return;
           try { vEl.currentTime = startTime; } catch (_e) {}
           if (wasPlaying) vEl.play().catch(function () {});
         };
         if (vEl.readyState >= 1) seekBack();
-        else vEl.addEventListener("loadedmetadata", seekBack, { once: true });
+        else quickLook.listenOnceForSession(vEl, "loadedmetadata", seekBack);
       }
     },
   }) : null;

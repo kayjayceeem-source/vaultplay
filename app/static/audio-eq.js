@@ -268,6 +268,12 @@
     var currentMedia = null;
     var playlist = [];
     var currentIndex = -1;
+    var pendingSeek = null;
+
+    function clearPendingSeek() {
+      if (pendingSeek && audioEl) audioEl.removeEventListener("loadedmetadata", pendingSeek);
+      pendingSeek = null;
+    }
 
     function syncPlayBtn() {
       if (!playBtn || !audioEl) return;
@@ -308,13 +314,19 @@
         audioEl.src = nextSrc;
       }
       eq.attachMedia(audioEl);
+      clearPendingSeek();
       var seekTo = Number(startTime) || 0;
       if (seekTo > 0) {
         var applySeek = function () {
+          if (pendingSeek === applySeek) pendingSeek = null;
+          if (currentMedia !== media) return;
           try { audioEl.currentTime = seekTo; } catch (_e) {}
         };
         if (audioEl.readyState >= 1) applySeek();
-        else audioEl.addEventListener("loadedmetadata", applySeek, { once: true });
+        else {
+          pendingSeek = applySeek;
+          audioEl.addEventListener("loadedmetadata", applySeek, { once: true });
+        }
       }
       if (autoPlay !== false) {
         audioEl.play().catch(function () {});
@@ -323,6 +335,7 @@
     }
 
     function closeBar() {
+      clearPendingSeek();
       if (audioEl) {
         try { audioEl.pause(); } catch (_e) {}
         audioEl.removeAttribute("src");
@@ -341,6 +354,7 @@
       audioEl.addEventListener("play", syncPlayBtn);
       audioEl.addEventListener("pause", syncPlayBtn);
       audioEl.addEventListener("timeupdate", function () {
+        if (!currentMedia) return;
         var dur = Number(audioEl.duration) || Number(currentMedia && currentMedia.duration_sec) || 0;
         var cur = Number(audioEl.currentTime) || 0;
         if (scrubEl && dur > 0) {
@@ -416,7 +430,13 @@
       isOpen: function () {
         return !!(barEl && !barEl.hidden);
       },
-      clearSession: closeBar,
+      clearSession: function () {
+        closeBar();
+        [titleEl, subEl, timeEl].forEach(function (el) {
+          if (el) el.textContent = "";
+        });
+        if (scrubEl) scrubEl.value = "0";
+      },
     };
   }
 

@@ -1016,9 +1016,6 @@
         qlAudioTitle, qlAudioCodec, floatTitle, timeCur, timeDur,
         infoBody, notesList, notesCount, noteAtBadge, framesList,
         faceBoxOverlay, overflowMenu,
-        document.getElementById("miniAudioTitle"),
-        document.getElementById("miniAudioSub"),
-        document.getElementById("miniAudioTime"),
       ].forEach(function (el) {
         if (el) el.textContent = "";
       });
@@ -1721,9 +1718,12 @@
       if (photoMeta) photoMeta.textContent = (media.width && media.height) ? (media.width + "×" + media.height) : "사진";
       if (photoDownload) photoDownload.href = media.download_url || ("/api/media/" + encodeURIComponent(media.id) + "/download");
       if (opts.enterEdit) {
+        var photoEditorSession = captureQlSession();
         ensureEditor("photo").then(function () {
-          setPhotoUiMode(true);
-        }).catch(function () { setPhotoUiMode(true); });
+          if (photoEditorSession()) setPhotoUiMode(true);
+        }).catch(function () {
+          if (photoEditorSession()) setPhotoUiMode(true);
+        });
       } else {
         setPhotoUiMode(false);
       }
@@ -1857,9 +1857,17 @@
       if (cachedUrl || videoEl.readyState >= 2) {
         schedulePostReadyPreload();
       } else {
-        videoEl.addEventListener("loadeddata", schedulePostReadyPreload, { once: true });
-        videoEl.addEventListener("canplay", schedulePostReadyPreload, { once: true });
-        setTimeout(schedulePostReadyPreload, 1500);
+        var cancelPreload = [];
+        function onPreloadReady() {
+          cancelPreload.forEach(function (cancel) { cancel(); });
+          schedulePostReadyPreload();
+        }
+        cancelPreload.push(listenOnceForSession(videoEl, "loadeddata", onPreloadReady));
+        cancelPreload.push(listenOnceForSession(videoEl, "canplay", onPreloadReady));
+        setTimeout(function () {
+          cancelPreload.forEach(function (cancel) { cancel(); });
+          schedulePostReadyPreload();
+        }, 1500);
       }
       videoEl.playbackRate = 1.0;
       if (speedBtn) speedBtn.textContent = "1.0x";
@@ -1869,15 +1877,19 @@
         editState = opts.editState ? Object.assign(defaultEditState(media.duration_sec), opts.editState) : defaultEditState(media.duration_sec);
         editUndoStack = [];
         cropActive = Boolean(editState.crop);
+        var editorSession = captureQlSession();
         exitFullscreenSafe().then(function () {
           return ensureEditor(isAudio ? "audio" : "video");
         }).then(function () {
+          if (!editorSession()) return;
           setVideoUiMode(true);
           applyVideoEditTransform();
-        }).catch(function () { setVideoUiMode(true); });
+        }).catch(function () {
+          if (editorSession()) setVideoUiMode(true);
+        });
         if (opts.currentTime) {
-          videoEl.addEventListener("loadedmetadata", function onMeta() {
-            videoEl.removeEventListener("loadedmetadata", onMeta);
+          listenOnceForSession(videoEl, "loadedmetadata", function () {
+            if (myOpenGen !== qlOpenGen) return;
             try { videoEl.currentTime = opts.currentTime; } catch (_e) {}
           });
         }
@@ -2272,7 +2284,7 @@
         var target = pendingTrimSec;
         pendingTrimSec = null;
         if (!isQlVideoBuffered(target)) {
-          videoEl.addEventListener("seeked", hideQlScrubPreview, { once: true });
+          listenOnceForSession(videoEl, "seeked", hideQlScrubPreview);
         } else {
           hideQlScrubPreview();
         }
@@ -2323,7 +2335,7 @@
           if (pendingTrimSec !== null) {
             var finalSec = pendingTrimSec;
             pendingTrimSec = null;
-            videoEl.addEventListener("seeked", hideQlScrubPreview, { once: true });
+            listenOnceForSession(videoEl, "seeked", hideQlScrubPreview);
             try { videoEl.currentTime = finalSec; } catch (_e) {}
           } else {
             hideQlScrubPreview();
@@ -2876,8 +2888,9 @@
         useProxy = !useProxy;
         updateQualityBtn();
         videoEl.src = (useProxy && window.VP_MEDIA_CACHE && window.VP_MEDIA_CACHE.canonicalProxyUrl ? window.VP_MEDIA_CACHE.canonicalProxyUrl(currentMedia.stream_url, currentMedia.thumb_rev) : (currentMedia.stream_url + (useProxy ? "?quality=proxy" : "?quality=original") + (currentMedia.thumb_rev ? ("&v=" + encodeURIComponent(currentMedia.thumb_rev)) : "")));
-        videoEl.addEventListener("loadedmetadata", function onM() {
-          videoEl.removeEventListener("loadedmetadata", onM);
+        var qualityOpenGen = qlOpenGen;
+        listenOnceForSession(videoEl, "loadedmetadata", function () {
+          if (qualityOpenGen !== qlOpenGen) return;
           try { videoEl.currentTime = t; } catch (_e) {}
           if (wasPlaying) videoEl.play().catch(function () {});
         });
@@ -3779,6 +3792,7 @@
       getMinimizedCount: function () { return minimizedEdits.length; },
       bindUser: bindDockUser,
       clearSession: clearDockSession,
+      listenOnceForSession: listenOnceForSession,
       computeLockedCropBox: computeLockedCropBox,
     };
   }
