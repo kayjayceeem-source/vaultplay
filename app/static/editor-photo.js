@@ -1134,6 +1134,7 @@
           };
         }
         syncUi();
+        syncColorControls(); // F035: refresh undo/redo enabled state after rotate
       });
     }
     if (el.photoToolFlipH) {
@@ -1143,6 +1144,7 @@
         st.flipH = !st.flipH;
         ctx.applyPhotoEditTransform();
         syncUi();
+        syncColorControls(); // F035: refresh undo/redo enabled state after flip
       });
     }
     if (el.photoToolFlipV) {
@@ -1152,6 +1154,7 @@
         st.flipV = !st.flipV;
         ctx.applyPhotoEditTransform();
         syncUi();
+        syncColorControls(); // F035: refresh undo/redo enabled state after flip
       });
     }
     function doPhotoUndo() {
