@@ -420,7 +420,7 @@ def list_batch_jobs_paginated(
         f"SELECT * FROM download_jobs WHERE owner_id = ? AND batch_id = ? {st_sql} "
         "ORDER BY CASE status WHEN 'downloading' THEN 0 WHEN 'ingesting' THEN 1 WHEN 'queued' THEN 2 "
         "WHEN 'sleeping' THEN 3 WHEN 'paused' THEN 4 WHEN 'failed' THEN 5 WHEN 'done' THEN 6 ELSE 7 END, "
-        "queue_priority DESC, created_at ASC, id ASC LIMIT ? OFFSET ?",
+        "queue_priority DESC, created_at ASC, rowid ASC LIMIT ? OFFSET ?",
         (int(owner_id), batch_id, lim, off),
     ).fetchall()
     items = [_serialize_job(r) for r in rows]

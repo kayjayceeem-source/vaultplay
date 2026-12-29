@@ -1210,7 +1210,7 @@ class DownloadWorker:
                 order_sql = (
                     "ORDER BY CASE status WHEN 'downloading' THEN 0 WHEN 'ingesting' THEN 1 "
                     "WHEN 'queued' THEN 2 WHEN 'sleeping' THEN 3 ELSE 4 END, "
-                    "queue_priority DESC, created_at ASC, id ASC"
+                    "queue_priority DESC, created_at ASC, rowid ASC"  # rowid preserves insertion order within one second
                 )
             elif st_filter == "history":
                 where_sql = f"owner_id = ? AND status IN ('done','failed','canceled'){standalone_sql}"
@@ -1530,7 +1530,7 @@ class DownloadWorker:
             rows = con.execute(
                 "SELECT id, url, preset, options_json, collection_id "
                 "FROM download_jobs WHERE owner_id = ? AND status IN ('paused', 'sleeping') "
-                "ORDER BY created_at ASC, id ASC",
+                "ORDER BY created_at ASC, rowid ASC",
                 (owner_id,),
             ).fetchall()
             job_ids = [str(r["id"]) for r in rows]
