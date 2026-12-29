@@ -3673,6 +3673,14 @@
         el.remove();
       }
     });
+    // Hidden viewers keep download links and posters after they close.
+    document.querySelectorAll("[poster]").forEach(function (el) {
+      el.removeAttribute("poster");
+    });
+    document.querySelectorAll("a[href]").forEach(function (el) {
+      var href = el.getAttribute("href") || "";
+      if (href.indexOf("/api/") !== -1) el.removeAttribute("href");
+    });
   }
 
   // v1.6.3 privacy: other tabs of the same browser share the session cookie.

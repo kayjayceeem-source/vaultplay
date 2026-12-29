@@ -7,6 +7,7 @@ until the new user's list response arrived.
 """
 from __future__ import annotations
 
+import io
 import subprocess
 from pathlib import Path
 
@@ -62,6 +63,20 @@ def _setup_two_users(srv, tmp_path: Path) -> tuple[Path, Path]:
     return va, vb
 
 
+MEDIA_ATTRS_FOR = """ids => {
+  const found = [];
+  document.querySelectorAll('[src], [href], [poster]').forEach(el => {
+    ['src', 'href', 'poster'].forEach(attr => {
+      const value = el.getAttribute(attr);
+      if (value && ids.some(id => value.includes(id))) {
+        found.push({tag: el.tagName, id: el.id, attr: attr, value: value});
+      }
+    });
+  });
+  return found;
+}"""
+
+
 def test_logout_then_other_account_login_never_shows_previous_thumbnails(tmp_path: Path):
     from playwright.sync_api import sync_playwright
 
@@ -83,17 +98,51 @@ def test_logout_then_other_account_login_never_shows_previous_thumbnails(tmp_pat
 
         _login_ui(page, "tester", "Password123!")
         aid = _upload_ui_session(page, srv.base, va)
+        from PIL import Image
+        buf = io.BytesIO()
+        Image.new("RGB", (320, 240), (30, 120, 180)).save(buf, format="PNG")
+        csrf = page.evaluate("fetch('/api/auth/me').then(r => r.json()).then(j => j.csrf_token)")
+        photo = page.request.post(
+            srv.base + "/api/media/upload",
+            headers={"X-CSRF-Token": csrf},
+            multipart={"file": {"name": "acct_a_photo.png", "mimeType": "image/png", "buffer": buf.getvalue()}},
+        )
+        assert photo.status in (200, 201), photo.text()
+        pid = photo.json()["item"]["id"]
         page.reload()
         page.wait_for_selector(f'[data-media-id="{aid}"] img', timeout=10000)
         page.wait_for_function(
             f"() => [...document.querySelectorAll('[data-media-id=\"{aid}\"] img')].every(i => i.complete && i.naturalWidth > 0)",
             timeout=10000,
         )
+        # Open and close both viewers so their download links and poster are populated.
+        page.click(f'#mediaGrid [data-media-id="{pid}"]')
+        page.wait_for_function(
+            "id => (document.getElementById('qlPhotoDownload').getAttribute('href') || '').includes(id)",
+            arg=pid, timeout=10000,
+        )
+        page.keyboard.press("Escape")
+        page.wait_for_selector(".ql-overlay", state="hidden", timeout=10000)
+        page.click(f'#mediaGrid [data-media-id="{aid}"]')
+        page.wait_for_function(
+            """id => {
+              const link = document.getElementById('qlVideoDownload');
+              const video = document.getElementById('qlVideoEl');
+              return link && video && (link.getAttribute('href') || '').includes(id)
+                && (video.getAttribute('poster') || '').includes(id);
+            }""",
+            arg=aid, timeout=10000,
+        )
+        page.keyboard.press("Escape")
+        page.wait_for_selector(".ql-overlay", state="hidden", timeout=10000)
+        assert page.evaluate(MEDIA_ATTRS_FOR, [aid, pid]), "test did not populate previous account media"
+
         _logout_ui(page)
         thumb_responses.clear()
 
         # Logout must drop the previous account's rendered media from this tab.
         assert page.evaluate(ALL_MEDIA_NODES) == 0, "previous account's media nodes remain after logout"
+        assert page.evaluate(MEDIA_ATTRS_FOR, [aid, pid]) == []
 
         # Hold B's list response so the gap between login and fresh data is observable
         # (on the live site this gap is the network round trip).
@@ -105,6 +154,7 @@ def test_logout_then_other_account_login_never_shows_previous_thumbnails(tmp_pat
             page.wait_for_timeout(150)
             seen_before_release.append(page.evaluate(VISIBLE_CARDS))
         assert held, "B's list request was not observed"
+        assert page.evaluate(MEDIA_ATTRS_FOR, [aid, pid]) == []
         for h in held:
             h.continue_()
         page.unroute("**/api/v1/media?**")
@@ -116,6 +166,7 @@ def test_logout_then_other_account_login_never_shows_previous_thumbnails(tmp_pat
         assert not leaked, f"previous account's thumbnail card visible to B before B's list arrived: {leaked}"
         assert aid not in after, after
         assert bid in after, after
+        assert page.evaluate(MEDIA_ATTRS_FOR, [aid, pid]) == []
         assert not [u for u, _s in thumb_responses if aid in u], f"B session requested A thumbnail: {thumb_responses}"
         assert errors == [], errors
         browser.close()
