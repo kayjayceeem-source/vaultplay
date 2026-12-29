@@ -1843,3 +1843,51 @@ html #quickLookOverlay.uk-quick-video-edit :is(
     white-space: nowrap;
   }
 }
+
+/* v1.6.4 viewer "컬렉션에 추가" popover (shared ui-kit popover dialog). */
+.uk-popover-dialog.ql-collection-pop {
+  position: fixed;
+  width: 260px;
+  max-width: calc(100vw - 16px);
+  z-index: var(--uk-z-popover);
+}
+.ql-collection-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 240px;
+  overflow-y: auto;
+  margin: 6px 0;
+}
+.ql-collection-item {
+  justify-content: flex-start;
+  text-align: left;
+}
+.ql-collection-new {
+  display: flex;
+  gap: 6px;
+}
+.ql-collection-new .uk-input {
+  flex: 1;
+  min-width: 0;
+}
+
+/* v1.6.4 inline "이름 추가" under unnamed faces (viewer chips and People cards). */
+.kp-inline-name {
+  display: flex;
+  margin-top: 4px;
+}
+.kp-inline-name .kp-inline-name-input {
+  width: 100%;
+  min-width: 0;
+  padding: 3px 8px;
+  font-size: 12px;
+  text-align: center;
+}
+.kp-person-cell,
+.ql-info-face-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  min-width: 0;
+}

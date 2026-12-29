@@ -569,6 +569,16 @@
     st.summary = el("span", "stp-summary", "선택된 항목 없음");
     st.summary.setAttribute("data-testid", "studio-picker-summary");
     bottom.appendChild(st.summary);
+    // v1.6.4: select every item in the current filtered view with one click.
+    var allBtn = el("button", "uk-btn stp-select-all", "모두 선택");
+    allBtn.type = "button";
+    allBtn.setAttribute("data-testid", "studio-picker-select-all");
+    allBtn.title = "지금 보이는 항목을 모두 선택";
+    allBtn.addEventListener("click", function () {
+      st.items.forEach(function (it) { st.selected.set(it.id, it); });
+      refreshSelection(st);
+    });
+    bottom.appendChild(allBtn);
     bottom.appendChild(el("span", "stp-spacer"));
 
     // The previous Studio pickers could upload local files; keep that path here.

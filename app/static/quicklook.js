@@ -145,6 +145,45 @@
     };
   }
 
+  // v1.6.4 inline "이름 추가": type a name under an unnamed face and press Enter.
+  // Shared by the viewer face chips and the People cards.
+  function buildInlineNameField(opts) {
+    var wrap = document.createElement("div");
+    wrap.className = "kp-inline-name";
+    var input = document.createElement("input");
+    input.type = "text";
+    input.className = "uk-input kp-inline-name-input";
+    input.placeholder = "이름 추가";
+    input.setAttribute("aria-label", "이름 추가");
+    input.setAttribute("data-testid", opts.testId || "inline-name-input");
+    input.autocomplete = "off";
+    ["click", "pointerdown", "mousedown", "dblclick"].forEach(function (type) {
+      wrap.addEventListener(type, function (ev) { ev.stopPropagation(); });
+    });
+    input.addEventListener("keydown", function (ev) {
+      ev.stopPropagation();
+      if (ev.key === "Escape") {
+        input.value = "";
+        input.blur();
+        return;
+      }
+      if (ev.key !== "Enter" || ev.isComposing) return;
+      ev.preventDefault();
+      var name = input.value.trim();
+      if (!name || input.disabled) return;
+      input.disabled = true;
+      Promise.resolve(opts.onSubmit(name)).then(function () {
+        input.disabled = false;
+        input.value = "";
+      }, function () {
+        input.disabled = false;
+        input.focus();
+      });
+    });
+    wrap.appendChild(input);
+    return wrap;
+  }
+
   function createQuickLook(hooks) {
     // Changes only when the signed-in session ends, unlike qlOpenGen, which also
     // changes when the same user opens another video.
@@ -1082,6 +1121,7 @@
     }
 
     function closePopovers() {
+      if (typeof closeCollectionPopover === "function") closeCollectionPopover();
       if (overflowMenu) overflowMenu.hidden = true;
       if (similarPopover) similarPopover.hidden = true;
       if (similarBtn) similarBtn.classList.remove("active");
@@ -2651,6 +2691,28 @@
           fnm.className = "ql-info-face-name";
           fnm.textContent = f.person_name ? String(f.person_name) : "이름 없음";
           btn.appendChild(fnm);
+          if (!f.person_name) {
+            var nameBox = document.createElement("div");
+            nameBox.className = "ql-info-face-cell";
+            nameBox.appendChild(btn);
+            nameBox.appendChild(buildInlineNameField({
+              testId: "ql-face-inline-name",
+              onSubmit: function (nm) {
+                var session = captureQlSession();
+                return window.VP_API.patchFace(f.id, { new_person_name: nm }).then(function () {
+                  if (!session()) return;
+                  if (opts.onToast) opts.onToast("'" + nm + "'(으)로 이름을 지정했어요.", false);
+                  refreshInfoDrawerData(m);
+                }).catch(function (err) {
+                  if (session() && opts.onToast) opts.onToast((err && err.message) || "이름을 저장하지 못했어요.", true);
+                  throw err;
+                });
+              },
+            }));
+            faceWrap.appendChild(nameBox);
+          } else {
+            faceWrap.appendChild(btn);
+          }
           btn.addEventListener("mouseenter", function () { highlightFaceBox(f); });
           btn.addEventListener("mouseleave", function () { if (faceBoxOverlay && !activeFacePopover) faceBoxOverlay.hidden = true; });
           btn.title = f.person_id
@@ -2661,7 +2723,6 @@
             highlightFaceBox(f);
             openFacePopover(btn, f, m);
           });
-          faceWrap.appendChild(btn);
         });
         facesSec.appendChild(faceWrap);
       } else {
@@ -3457,6 +3518,125 @@
         if (typeof hooks.onSendToStudio === "function") hooks.onSendToStudio(m, null);
       });
     }
+    // v1.6.4: add the open photo/video to a collection without leaving the viewer.
+    var collectionPop = null;
+    function closeCollectionPopover() {
+      if (collectionPop && collectionPop.parentNode) collectionPop.parentNode.removeChild(collectionPop);
+      collectionPop = null;
+    }
+    function viewerMedia() {
+      return mode === "photo" || mode === "photo-edit" ? (currentPhotoMedia || currentMedia) : currentMedia;
+    }
+    function openCollectionPopover(anchor) {
+      if (collectionPop) { closeCollectionPopover(); return; }
+      var media = viewerMedia();
+      if (!media || !media.id) return;
+      var session = captureQlSession();
+      var pop = document.createElement("div");
+      pop.className = "uk-popover-dialog ql-collection-pop";
+      pop.setAttribute("role", "dialog");
+      pop.setAttribute("aria-label", "컬렉션에 추가");
+      pop.setAttribute("data-testid", "ql-collection-popover");
+      var title = document.createElement("div");
+      title.className = "uk-popover-title";
+      title.textContent = "컬렉션에 추가";
+      pop.appendChild(title);
+      var list = document.createElement("div");
+      list.className = "ql-collection-list";
+      pop.appendChild(list);
+
+      function toast(msg, err) {
+        if (typeof hooks.onToast === "function") hooks.onToast(msg, Boolean(err));
+      }
+      function addTo(col) {
+        window.VP_API.addToCollection(col.id, media.id).then(function () {
+          if (!session()) return;
+          closeCollectionPopover();
+          toast("'" + col.name + "' 컬렉션에 추가했어요.");
+        }).catch(function (err) {
+          if (session()) toast((err && err.message) || "컬렉션에 추가하지 못했어요.", true);
+        });
+      }
+      function renderList(cols) {
+        list.textContent = "";
+        if (!cols.length) {
+          var empty = document.createElement("div");
+          empty.className = "uk-popover-sub";
+          empty.textContent = "아직 컬렉션이 없어요. 아래에서 새로 만들어 보세요.";
+          list.appendChild(empty);
+        }
+        cols.forEach(function (c) {
+          var b = document.createElement("button");
+          b.type = "button";
+          b.className = "uk-btn uk-btn-ghost uk-btn-sm ql-collection-item";
+          b.setAttribute("data-testid", "ql-collection-item");
+          b.setAttribute("data-collection-id", c.id);
+          b.textContent = c.name;
+          b.addEventListener("click", function () { addTo(c); });
+          list.appendChild(b);
+        });
+      }
+      window.VP_API.listCollections().then(function (data) {
+        if (!session() || collectionPop !== pop) return;
+        renderList((data && data.items) || []);
+      }).catch(function () { renderList([]); });
+
+      var createRow = document.createElement("form");
+      createRow.className = "ql-collection-new";
+      var input = document.createElement("input");
+      input.type = "text";
+      input.className = "uk-input";
+      input.placeholder = "새 컬렉션";
+      input.setAttribute("aria-label", "새 컬렉션 이름");
+      input.setAttribute("data-testid", "ql-collection-new-input");
+      var createBtn = document.createElement("button");
+      createBtn.type = "submit";
+      createBtn.className = "uk-btn uk-btn-primary uk-btn-sm";
+      createBtn.textContent = "만들기";
+      createBtn.setAttribute("data-testid", "ql-collection-new-create");
+      createRow.appendChild(input);
+      createRow.appendChild(createBtn);
+      createRow.addEventListener("submit", function (ev) {
+        ev.preventDefault();
+        var name = input.value.trim();
+        if (!name) { input.focus(); return; }
+        createBtn.disabled = true;
+        window.VP_API.createCollection(name).then(function (res) {
+          if (!session()) return;
+          var col = (res && (res.collection || res.item)) || res;
+          if (!col || !col.id) throw new Error("컬렉션을 만들지 못했어요.");
+          addTo(col);
+        }).catch(function (err) {
+          createBtn.disabled = false;
+          if (session()) toast((err && err.message) || "컬렉션을 만들지 못했어요.", true);
+        });
+      });
+      pop.appendChild(createRow);
+      pop.addEventListener("keydown", function (ev) {
+        if (ev.key === "Escape") { ev.stopPropagation(); closeCollectionPopover(); anchor.focus(); }
+      });
+      pop.addEventListener("pointerdown", function (ev) { ev.stopPropagation(); });
+      document.body.appendChild(pop);
+      collectionPop = pop;
+      var rect = anchor.getBoundingClientRect();
+      pop.style.left = Math.max(8, Math.min(window.innerWidth - 268, rect.right - 260)) + "px";
+      pop.style.top = (rect.bottom + 6) + "px";
+      setTimeout(function () {
+        document.addEventListener("pointerdown", function onOut(ev) {
+          if (!collectionPop) { document.removeEventListener("pointerdown", onOut, true); return; }
+          if (!collectionPop.contains(ev.target) && !anchor.contains(ev.target)) closeCollectionPopover();
+        }, true);
+      }, 0);
+      input.focus();
+    }
+    [document.getElementById("qlPhotoCollectionBtn"), document.getElementById("qlVideoCollectionBtn")].forEach(function (b) {
+      if (!b) return;
+      b.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        openCollectionPopover(b);
+      });
+    });
+
     var qlPhotoFavBtn = document.getElementById("qlPhotoFavBtn");
     var qlVideoFavBtn = document.getElementById("qlVideoFavBtn");
     function syncFavButtons(m) {

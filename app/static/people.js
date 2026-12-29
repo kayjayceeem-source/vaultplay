@@ -4,6 +4,45 @@
 (function () {
   "use strict";
 
+  // v1.6.4 inline "이름 추가": type a name under an unnamed face and press Enter.
+  // Shared by the viewer face chips and the People cards.
+  function buildInlineNameField(opts) {
+    var wrap = document.createElement("div");
+    wrap.className = "kp-inline-name";
+    var input = document.createElement("input");
+    input.type = "text";
+    input.className = "uk-input kp-inline-name-input";
+    input.placeholder = "이름 추가";
+    input.setAttribute("aria-label", "이름 추가");
+    input.setAttribute("data-testid", opts.testId || "inline-name-input");
+    input.autocomplete = "off";
+    ["click", "pointerdown", "mousedown", "dblclick"].forEach(function (type) {
+      wrap.addEventListener(type, function (ev) { ev.stopPropagation(); });
+    });
+    input.addEventListener("keydown", function (ev) {
+      ev.stopPropagation();
+      if (ev.key === "Escape") {
+        input.value = "";
+        input.blur();
+        return;
+      }
+      if (ev.key !== "Enter" || ev.isComposing) return;
+      ev.preventDefault();
+      var name = input.value.trim();
+      if (!name || input.disabled) return;
+      input.disabled = true;
+      Promise.resolve(opts.onSubmit(name)).then(function () {
+        input.disabled = false;
+        input.value = "";
+      }, function () {
+        input.disabled = false;
+        input.focus();
+      });
+    });
+    wrap.appendChild(input);
+    return wrap;
+  }
+
   function createPeopleController(opts) {
     var api = window.VP_API;
     var ui = window.VP_UI;
@@ -419,6 +458,29 @@
       card.addEventListener("click", function () {
         openPerson(p.id);
       });
+      // v1.6.4: unnamed people get an inline "이름 추가" field under the card.
+      if (!p.name) {
+        var cell = document.createElement("div");
+        cell.className = "kp-person-cell";
+        cell.appendChild(card);
+        cell.appendChild(buildInlineNameField({
+          testId: "people-inline-name",
+          onSubmit: function (nm) {
+            return api.patchPerson(p.id, { name: nm }).then(function (res) {
+              toast("'" + nm + "'(으)로 이름을 저장했어요.", false);
+              if (res && res.same_name_match) {
+                toast("같은 이름(" + res.same_name_match.name + ") 인물이 있습니다. 병합 메뉴에서 합칠 수 있습니다.", false);
+              }
+              refreshTopPeople();
+              return refresh();
+            }).catch(function (err) {
+              toast((err && err.message) || "이름 저장 실패", true);
+              throw err;
+            });
+          },
+        }));
+        return cell;
+      }
       // F108: right-click opens the same person management menu.
       card.addEventListener("contextmenu", function (ev) {
         ev.preventDefault();

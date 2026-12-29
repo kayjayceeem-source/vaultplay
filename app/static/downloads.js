@@ -854,6 +854,139 @@
     }
     if (tabStartBtn) tabStartBtn.addEventListener("click", submitFromTab);
 
+    // v1.6.4: pasting a link into the Downloads box starts it right away with the
+    // chosen (default 1080p) quality. Playlists and channels keep the manual start,
+    // because they need the batch options before downloading.
+    function pastedLinks(text) {
+      return String(text || "").split(/\s+/).map(function (s) { return s.trim(); }).filter(function (s) {
+        return /^https?:\/\//i.test(s);
+      });
+    }
+
+    function startPastedLinks(urls) {
+      if (tabUrl) tabUrl.value = urls.join("\n");
+      updateUrlDetectBadge();
+      var basePayload = {
+        preset: tabPreset,
+        collection_id: (tabCol && tabCol.value) ? tabCol.value : null,
+      };
+      var req = urls.length > 1
+        ? window.VP_API.createDownloadBatch(Object.assign({ urls: urls }, basePayload))
+        : window.VP_API.createDownload(Object.assign({ url: urls[0] }, basePayload));
+      req.then(function (res) {
+        if (tabUrl) tabUrl.value = "";
+        updateUrlDetectBadge();
+        var jobs = (res && res.jobs) || (res && res.job ? [res.job] : []);
+        var skipped = res && res.skipped_count ? Number(res.skipped_count) : ((res && res.job && res.job.duplicate) ? 1 : 0);
+        refresh();
+        if (!jobs.length || skipped > 0) {
+          showToast(skipped > 0 ? "이미 받았거나 대기 중인 같은 화질 링크라 건너뛰었어요." : "다운로드를 시작하지 못했어요.", skipped === 0);
+          return;
+        }
+        showQualityToast(jobs, tabPreset);
+      }).catch(function (err) { showToast((err && err.message) || "다운로드 시작 실패", true); });
+    }
+
+    function presetLabel(preset) {
+      var btn = tabViewEl && tabViewEl.querySelector('[data-dl-preset="' + preset + '"]');
+      return btn ? btn.textContent.trim() : preset;
+    }
+
+    // Toast with a "화질 변경" action, built on the shared ui-kit action toast.
+    function showQualityToast(jobs, preset) {
+      var msg = (jobs.length > 1 ? ("다운로드 " + jobs.length + "건을 시작했어요") : "다운로드를 시작했어요") +
+        " · 화질 " + presetLabel(preset);
+      if (!(window.UIKit && window.UIKit.showUndoToast)) {
+        showToast(msg);
+        return;
+      }
+      window.UIKit.showUndoToast({
+        message: msg,
+        undoLabel: "화질 변경",
+        durationMs: 6000,
+        onUndo: function () { openQualityPicker(jobs); },
+      });
+    }
+
+    var qualityPop = null;
+    function closeQualityPicker() {
+      if (qualityPop && qualityPop.parentNode) qualityPop.parentNode.removeChild(qualityPop);
+      qualityPop = null;
+    }
+
+    function openQualityPicker(jobs) {
+      closeQualityPicker();
+      var layer = document.createElement("div");
+      layer.className = "uk-modal-layer";
+      var pop = document.createElement("div");
+      pop.className = "uk-popover-dialog dl-quality-pop";
+      pop.setAttribute("role", "dialog");
+      pop.setAttribute("aria-label", "화질 변경");
+      pop.setAttribute("data-testid", "download-quality-popover");
+      var title = document.createElement("div");
+      title.className = "uk-popover-title";
+      title.textContent = "화질 변경";
+      pop.appendChild(title);
+      var sub = document.createElement("div");
+      sub.className = "uk-popover-sub";
+      sub.textContent = "고른 화질로 다시 받아요. 먼저 시작한 다운로드는 취소돼요.";
+      pop.appendChild(sub);
+      var actions = document.createElement("div");
+      actions.className = "uk-popover-actions";
+      ["best", "1080p", "720p", "480p", "mp3"].forEach(function (preset) {
+        var b = document.createElement("button");
+        b.type = "button";
+        b.className = "uk-btn uk-btn-sm";
+        b.textContent = presetLabel(preset);
+        b.setAttribute("data-testid", "download-quality-" + preset);
+        b.addEventListener("click", function () {
+          closeQualityPicker();
+          restartJobsWithPreset(jobs, preset);
+        });
+        actions.appendChild(b);
+      });
+      pop.appendChild(actions);
+      layer.appendChild(pop);
+      layer.addEventListener("pointerdown", function (ev) {
+        if (ev.target === layer) closeQualityPicker();
+      });
+      layer.addEventListener("keydown", function (ev) {
+        if (ev.key === "Escape") { ev.stopPropagation(); closeQualityPicker(); }
+      });
+      document.body.appendChild(layer);
+      qualityPop = layer;
+      pop.querySelector("button").focus();
+    }
+
+    function restartJobsWithPreset(jobs, preset) {
+      var chain = Promise.resolve();
+      jobs.forEach(function (job) {
+        chain = chain.then(function () {
+          var cancel = job.status === "done" ? Promise.resolve() : window.VP_API.cancelDownload(job.id).catch(function () {});
+          return cancel.then(function () {
+            return window.VP_API.createDownload({ url: job.url, preset: preset });
+          });
+        });
+      });
+      chain.then(function () {
+        showToast("화질을 " + presetLabel(preset) + "(으)로 바꿔 다시 받기 시작했어요.");
+        refresh();
+      }).catch(function (err) { showToast((err && err.message) || "화질 변경 실패", true); });
+    }
+
+    if (tabUrl) {
+      tabUrl.addEventListener("paste", function (ev) {
+        var text = "";
+        try { text = (ev.clipboardData && ev.clipboardData.getData("text/plain")) || ""; } catch (_e) { text = ""; }
+        var urls = pastedLinks(text);
+        if (!urls.length) return;
+        var info = detectUrlClient(urls.join("\n"));
+        if (urls.length === 1 && (info.kind === "playlist" || info.kind === "channel")) return;
+        ev.preventDefault();
+        startPastedLinks(urls);
+      });
+    }
+
     function pauseJob(id) {
       return window.VP_API.pauseDownload(id)
         .then(function () { showToast("다운로드를 일시정지했어요."); refresh(); })
