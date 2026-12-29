@@ -271,8 +271,11 @@ def _draw_rect_blur(page):
     y1 = img["y"] + img["height"] * 0.90
     page.mouse.move(x0, y0)
     page.mouse.down()
+    down = _box(page, "#qlPhotoImg")
     page.mouse.move(x1, y1, steps=10)
     page.mouse.up()
+    assert all(abs(down[k] - img[k]) < 1 for k in ("x", "y", "width", "height")), \
+        f"photo moved when blur drawing started: before {img}, during {down}"
 
 
 def test_f037_rect_blur_only_blurs_dragged_rectangle(tmp_path: Path) -> None:
