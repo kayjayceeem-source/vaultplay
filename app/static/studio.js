@@ -4970,7 +4970,7 @@
           function onUp() {
             window.removeEventListener("pointermove", onMove);
             window.removeEventListener("pointerup", onUp);
-            if (moved) { pushHistory("블러 구간 이동"); persistDraft(); render(); }
+            if (moved) { pushUndo("블러 구간 이동"); persistDraft(); render(); }
           }
           window.addEventListener("pointermove", onMove);
           window.addEventListener("pointerup", onUp);
@@ -4995,7 +4995,7 @@
             function onUp() {
               window.removeEventListener("pointermove", onMove);
               window.removeEventListener("pointerup", onUp);
-              pushHistory("블러 구간 조절"); persistDraft(); render();
+              pushUndo("블러 구간 조절"); persistDraft(); render();
             }
             window.addEventListener("pointermove", onMove);
             window.addEventListener("pointerup", onUp);
@@ -5021,7 +5021,7 @@
         var s = cIn;
         var e = Math.min(cOut, Math.max(cIn + 0.5, cIn + Math.min(3, (cOut - cIn) * 0.5)));
         targetClip.timed_blurs.push({ start: Number(s.toFixed(2)), end: Number(e.toFixed(2)), x: 0.35, y: 0.35, w: 0.3, h: 0.3, strength: 16, mode: "blur" });
-        pushHistory("구간 블러 추가"); persistDraft(); render();
+        pushUndo("구간 블러 추가"); persistDraft(); render();
       });
       blurLane.appendChild(blurEmpty);
     }
