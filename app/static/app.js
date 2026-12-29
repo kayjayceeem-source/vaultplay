@@ -3943,6 +3943,9 @@
     if (adminNavBtn) adminNavBtn.hidden = !(user && user.is_admin);
     renderSidebarQuota();
     if (downloader) downloader.refresh();
+    if (window.VaultPlayCompressUI && typeof window.VaultPlayCompressUI.refreshBloatedBanner === "function") {
+      window.VaultPlayCompressUI.refreshBloatedBanner();
+    }
     jobsMgr.syncEditJobs();
     switchView("library");
   }

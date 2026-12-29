@@ -158,6 +158,9 @@
     var banner = document.getElementById("bloatedEditsBanner");
     var textEl = document.getElementById("bloatedEditsText");
     if (!banner || !textEl) return;
+    // Logged-out page loads must not call this endpoint: a 401 is logged by the browser.
+    var shell = document.getElementById("appShell");
+    if (!shell || shell.hidden) return;
     try {
       var res = await fetch("/api/media/bloated-edits", { credentials: "same-origin" });
       if (!res.ok) return;

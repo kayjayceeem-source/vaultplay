@@ -60,6 +60,9 @@ STUDIO_PICKER_REQUIRED = {
 }
 
 ALLOWLIST: dict[str, str] = {
+    "video-edit-cancel": "Hidden in the v1.6.4 edit header; the same 취소 action is clicked from the … menu",
+    "video-edit-compare-original": "Hidden in the v1.6.4 edit header; 원본 보기 is clicked from the … menu",
+    "btn-edquality": "Hidden in the v1.6.4 edit header; export quality is clicked from the … menu",
     "btn-edsaveoverwrite": "Moved out of video Quick Edit; advanced editing uses Studio (test_frame_timeline)",
     "btn-mp3-192k": "Moved out of video Quick Edit; advanced editing uses Studio (test_frame_timeline)",
     "btn-m4a-aac": "Moved out of video Quick Edit; advanced editing uses Studio (test_frame_timeline)",
@@ -657,8 +660,11 @@ def test_all_ui_entrypoints_real_click_and_coverage_gate(tmp_path: Path) -> None
         try_click("btn-qlphotoinfo", wait_ms=120)
         try_click("btn-qlinfoclose", wait_ms=80)
         for tid in ("btn-qlphotozoomin", "btn-qlphotozoomout", "btn-qlphotozoomreset",
-                    "ql-photo-fav", "btn-qlphotomore"):
+                    "ql-photo-fav", "btn-qlphotomore", "ql-photo-collection"):
             try_click(tid, wait_ms=60)
+        # Close the collection popover by clicking its button again.
+        if page.locator('[data-testid="ql-collection-popover"]').count():
+            try_click("ql-photo-collection", wait_ms=60)
         page.keyboard.press("Escape")
         page.wait_for_timeout(60)
         # Re-open photo if Escape closed viewer
@@ -704,8 +710,11 @@ def test_all_ui_entrypoints_real_click_and_coverage_gate(tmp_path: Path) -> None
                     "btn-qlvideozoomin", "btn-qlvideozoomout", "ql-video-zoom-reset", "btn-qlcapture",
                     "btn-qlvideoinfo", "btn-qlinfoclose", "btn-qlnotes", "btn-qlinfoclose",
                     "btn-qlframes", "btn-qldrawercapture", "btn-qldrawersheet", "btn-qlinfoclose",
+                    "ql-video-collection",
                     "btn-qlsimilar", "btn-qlsimilarclose", "ql-video-next", "ql-video-prev"):
             try_click(tid, wait_ms=80)
+        if page.locator('[data-testid="ql-collection-popover"]').count():
+            try_click("ql-video-collection", wait_ms=60)
         # Ensure we're back on v1
         if not page.locator('[data-testid="ql-compress-btn"]').is_visible():
             close_overlays()
@@ -739,14 +748,23 @@ def test_all_ui_entrypoints_real_click_and_coverage_gate(tmp_path: Path) -> None
             "video-tool-trim",
             "ed-zoom-in", "ed-zoom-out", "ed-zoom-fit", "ql-video-play",
             "video-tool-crop", "btn-crop-ar-btn-2", "btn-9-16-2", "btn-16-9-2", "btn-1-1-2", "btn-4-5-2", "btn-4-3-2",
+            "video-tool-auto-crop",
             "video-tool-rotate", "video-edit-undo", "video-edit-redo",
             "btn-edtoolfliph", "btn-edtoolflipv",
             "video-tool-mute",
             "btn-edtoolreset",
-            "video-edit-compare-original", "btn-edsavecopy",
-            "btn-edquality", "btn-edmore",
+            "btn-edsavecopy",
+            "btn-edmore",
         ):
             try_click(tid, wait_ms=50)
+        # Rare header actions live in the … menu in v1.6.4.
+        for label in ("원본 보기", "내보내기 화질"):
+            if page.locator("#qlOverflowMenu").is_hidden():
+                page.locator("#edMoreBtn").click()
+            item = page.locator("#qlOverflowMenu button", has_text=label).first
+            item.wait_for(state="visible", timeout=3000)
+            item.click()
+            page.wait_for_timeout(50)
         try_click("btn-edbacktoplayer", wait_ms=120)
         try_click("ql-video-edit", wait_ms=250)
         try_click("btn-edmore", wait_ms=120)
