@@ -1194,6 +1194,7 @@
 
   // Called on logout / 401 / user switch and when navigation leaves the picker.
   function clearStudioTransientUi() {
+    if (window.VP_STUDIO_PICKER && window.VP_STUDIO_PICKER.isOpen()) window.VP_STUDIO_PICKER.close();
     exitStudioMediaPicker();
     closeStudioTargetPopover();
   }
@@ -1352,6 +1353,7 @@
     studioLoadPromise = loadScriptOnce(studioAssetUrl("vendor/wavesurfer/wavesurfer.min.js"))
       .then(function () { return loadScriptOnce(studioAssetUrl("vendor/wavesurfer/regions.min.js")); })
       .then(function () { return loadScriptOnce(studioAssetUrl("studio.js")); })
+      .then(function () { return loadScriptOnce(studioAssetUrl("studio-picker.js")); })
       .then(function () { return window.VP_STUDIO; })
       .catch(function (err) {
         studioLoadPromise = null;
@@ -3105,6 +3107,8 @@
     if (studioPicker && nextView !== "library" && nextView !== "edited" && nextView !== "collections") {
       exitStudioMediaPicker();
     }
+    // The Studio media picker window is modal; any view change closes it without adding.
+    if (window.VP_STUDIO_PICKER && window.VP_STUDIO_PICKER.isOpen()) window.VP_STUDIO_PICKER.close();
     state.view = nextView;
     if (nextView !== "library") collectionAddTarget = null;
     setTimeout(syncCollectionHeaderActions, 0);
@@ -3999,16 +4003,7 @@
     });
   }
 
-  // F100: thumbnail density slider (fewer columns = larger thumbnails).
-  var densitySlider = document.getElementById("densitySlider");
-  if (densitySlider && window.VP_GALLERY_ZOOM) {
-    var gz = window.VP_GALLERY_ZOOM;
-    var maxC = gz.MAX_COLS || 8;
-    var minC = gz.MIN_COLS || 2;
-    densitySlider.min = String(minC);
-    densitySlider.max = String(maxC);
-    densitySlider.value = String(maxC + minC - gz.getCols());
-    densitySlider.addEventListener("input", function () {
-      gz.setCols(maxC + minC - Number(densitySlider.value));
-    });
+  // F100: thumbnail density slider, shared with the Studio picker.
+  if (window.VP_GALLERY_ZOOM) {
+    window.VP_GALLERY_ZOOM.bindSizeControl(document.getElementById("densityControl"));
   }

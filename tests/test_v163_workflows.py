@@ -573,14 +573,10 @@ def test_w3_studio_3videos_audio_text_transition_blur_ui(tmp_path: Path) -> None
         audio_add = page.locator("#stAudioTrackLane .st-nle-audio-empty")
         assert audio_add.is_visible(), "audio track add button missing"
         sc.click("#stAudioTrackLane .st-nle-audio-empty")
-        pick_item = page.locator('.st-lib-row:has-text("w3_bgm")')
+        pick_item = page.locator('.stp-window .media-card:has-text("w3_bgm")')
         pick_item.first.wait_for(state="visible", timeout=5000)
-        pick_item.first.click()
-        sc.steps += 1
-        conf = page.locator('.st-picker-confirm, #modalLayer:not([hidden]) button:has-text("추가")').first
-        if conf.count() > 0 and conf.is_visible():
-            conf.click()
-            sc.steps += 1
+        pick_item.first.dblclick()
+        sc.steps += 2
         page.locator("#stAudioTrackLane .st-nle-audio-clip").first.wait_for(state="visible", timeout=5000)
         assert page.locator("#stAudioTrackLane .st-nle-audio-clip").count() == 1, "bgm clip not added to audio track"
 

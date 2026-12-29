@@ -1829,20 +1829,48 @@
   }
 
   // v1.3.1: "미디어 추가" switches to the full Library in picker mode (Option 1).
-  function requestLibraryPicker() {
-    if (!hooks || typeof hooks.onPickFromLibrary !== "function") {
-      openMediaPickerModal({ mode: "video", tab: "library" });
+  // Opens the media picker window over Studio. mode: "video" | "audio" | "image".
+  function openStudioPickerWindow(mode) {
+    if (!window.VP_STUDIO_PICKER) {
+      openMediaPickerModal({ mode: mode, tab: "library" });
       return;
     }
     stopPlayback();
-    flushActiveNow().catch(function () { return null; });
-    hooks.onPickFromLibrary({
-      projectId: activeProjectId,
-      title: (function () {
-        var base = (project.title || "편집실 프로젝트").trim() || "편집실 프로젝트";
-        return /\(편집\)$/.test(base) ? base : (base + " (편집)");
-      })(),
+    window.VP_STUDIO_PICKER.open({
+      mode: mode,
+      onAdd: function (items) { addPickedFromWindow(items, mode); },
+      onUploaded: function () {
+        if (hooks && typeof hooks.onMediaCreated === "function") hooks.onMediaCreated();
+      },
+      onLinkImport: function () { openMediaPickerModal({ mode: "audio", tab: "youtube" }); },
     });
+  }
+
+  // Routes picked items to the same tracks as the previous pickers did.
+  function addPickedFromWindow(items, mode) {
+    var valid = (items || []).filter(function (it) { return it && it.id && !it.deleted_at; });
+    if (!valid.length) return;
+    if (mode === "image") {
+      valid.forEach(function (it) { addImageOverlayItem(it); });
+      return;
+    }
+    if (mode === "audio") {
+      valid.forEach(function (it, i) {
+        if (i === valid.length - 1) addAudioClipAndEdit(it);
+        else {
+          pushUndo();
+          project.audioClips.push(makeAudioClip(it, { fade_out: 1.5 }));
+          persistDraft();
+        }
+      });
+      return;
+    }
+    appendItems(valid);
+    showVideoStage();
+  }
+
+  function requestLibraryPicker() {
+    openStudioPickerWindow("video");
   }
 
   // Called by the Library picker when the user confirms a selection.
@@ -4867,6 +4895,20 @@
     }
     pendingOverlayLane = ovLane;
 
+    // Empty video track: an intentional drop zone that opens the media picker window.
+    if (!project.clips.length) {
+      var vEmpty = document.createElement("button");
+      vEmpty.type = "button";
+      vEmpty.className = "st-nle-video-empty";
+      vEmpty.id = "stVideoTrackEmpty";
+      vEmpty.textContent = "+ 영상 · 사진 추가";
+      vEmpty.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        openStudioPickerWindow("video");
+      });
+      vLane.appendChild(vEmpty);
+    }
+
     canvas.appendChild(vLane);
 
     // Audio Track aligned underneath Video Track
@@ -4915,7 +4957,7 @@
       aEmpty.type = "button";
       aEmpty.className = "st-nle-audio-empty";
       aEmpty.textContent = "+ 배경 음악 추가";
-      aEmpty.addEventListener("click", function () { openMediaPickerModal({ mode: "audio" }, aEmpty); });
+      aEmpty.addEventListener("click", function () { openStudioPickerWindow("audio"); });
       aLane.appendChild(aEmpty);
     }
     canvas.appendChild(aLane);
@@ -5602,7 +5644,7 @@
         addImgB.textContent = "+ 이미지 오버레이";
         addImgB.addEventListener("click", function () {
           closePopover();
-          openMediaPickerModal({ mode: "image", tab: "library" }, addImgB);
+          openStudioPickerWindow("image");
         });
         row.appendChild(addTxtB);
         row.appendChild(addImgB);
@@ -5695,7 +5737,7 @@
         b2.type = "button";
         b2.className = "st-pop-menu-item";
         b2.textContent = "배경 음악 추가";
-        b2.addEventListener("click", function () { closePopover(); openMediaPickerModal({ mode: "audio", tab: "library" }, addBtn); });
+        b2.addEventListener("click", function () { closePopover(); openStudioPickerWindow("audio"); });
         pop.appendChild(b1);
         pop.appendChild(b2);
       });

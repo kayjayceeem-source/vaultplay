@@ -12,7 +12,7 @@
   var WHEEL_STEP_PX = 90;
   var RESIZE_CLASS_MS = 180;
   var PERSIST_MS = 200;
-  var GRIDS = ["mediaGrid", "collectionMediaGrid", "trashGrid", "dlDoneList"];
+  var GRIDS = ["mediaGrid", "collectionMediaGrid", "trashGrid", "dlDoneList", "stpGrid"];
 
   var userScope = "";
   var currentCols = DEFAULT_COLS;
@@ -78,11 +78,44 @@
     applyColsToGrid(grid);
   }
 
+  // All size controls reflect one shared, per-user value.
+  function syncSizeControls() {
+    var value = String(MAX_COLS + MIN_COLS - currentCols);
+    document.querySelectorAll(".density-control input[type='range']").forEach(function (slider) {
+      if (slider.value !== value) slider.value = value;
+    });
+  }
+
+  // F100: thumbnail density slider (fewer columns = larger thumbnails).
+  function bindSizeControl(control) {
+    var slider = control && control.querySelector("input[type='range']");
+    if (!slider) return;
+    slider.min = String(MIN_COLS);
+    slider.max = String(MAX_COLS);
+    slider.value = String(MAX_COLS + MIN_COLS - currentCols);
+    slider.addEventListener("input", function () {
+      setCols(MAX_COLS + MIN_COLS - Number(slider.value));
+    });
+  }
+
+  // Clone the Library control so every entry point has the same look and label.
+  function createSizeControl(testId) {
+    var control = document.getElementById("densityControl").cloneNode(true);
+    control.removeAttribute("id");
+    control.setAttribute("data-testid", testId + "-control");
+    var slider = control.querySelector("input[type='range']");
+    slider.removeAttribute("id");
+    slider.setAttribute("data-testid", testId);
+    bindSizeControl(control);
+    return control;
+  }
+
   function layoutAll() {
     if (window.UIKit && window.UIKit.refreshMediaGridSize) window.UIKit.refreshMediaGridSize();
     GRIDS.forEach(function (id) {
       applyColsToGrid(document.getElementById(id));
     });
+    syncSizeControls();
   }
 
   function scheduleLayoutAll() {
@@ -190,6 +223,8 @@
     MAX_COLS: MAX_COLS,
     layoutAll: layoutAll,
     layoutGrid: layoutGrid,
+    bindSizeControl: bindSizeControl,
+    createSizeControl: createSizeControl,
     scheduleLayoutAll: scheduleLayoutAll,
     getCols: function () { return currentCols; },
     setCols: setCols,

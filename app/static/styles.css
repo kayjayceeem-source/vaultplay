@@ -6414,7 +6414,7 @@ html[data-theme="light"] .ql-overlay .ed-compare-pill {
   color: var(--text-secondary, #6b7280);
   pointer-events: none;
 }
-.density-control { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-secondary, #6b7280); }
+.density-control { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--fg-muted, #555c68); }
 .density-control input { width: 90px; }
 
 /* F091: keyboard-highlighted search suggestion */

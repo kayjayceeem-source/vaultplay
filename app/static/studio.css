@@ -3612,3 +3612,131 @@ html[data-theme="light"] .st-nle-tb-btn {
     scrollbar-width: thin;
   }
 }
+
+/* ===== Studio media picker era: empty-track drop zones (both themes; timeline stays dark) ===== */
+.studio-view .st-nle-video-empty,
+.studio-view .st-nle-audio-empty,
+.studio-view .st-nle-ov-empty {
+  display: inline-flex;
+  align-items: center;
+  height: 26px;
+  margin: 0 8px;
+  padding: 0 12px;
+  border-radius: 7px;
+  border: 1px dashed rgba(165, 180, 252, 0.38);
+  background: rgba(99, 102, 241, 0.07);
+  color: #c7d2fe;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.studio-view .st-nle-video-empty {
+  position: absolute;
+  top: 8px;
+  bottom: 8px;
+  left: 8px;
+  right: 8px;
+  height: auto;
+  margin: 0;
+  justify-content: flex-start;
+}
+.studio-view .st-nle-lane.video { position: relative; }
+.studio-view .st-nle-lane.overlay,
+.studio-view .st-nle-lane.blur,
+.studio-view .st-nle-lane.audio { display: flex; align-items: center; }
+.studio-view .st-nle-video-empty:hover,
+.studio-view .st-nle-audio-empty:hover,
+.studio-view .st-nle-ov-empty:hover {
+  background: rgba(99, 102, 241, 0.18);
+  border-color: rgba(199, 210, 254, 0.7);
+  color: #ffffff;
+}
+
+/* ===== Light theme Studio chrome: dark-theme text colors were forced onto light bars ===== */
+html[data-theme="light"] .studio-view .st-topbar {
+  background: #f6f7f9;
+  border-bottom: 1px solid rgba(15, 23, 42, 0.12);
+  box-shadow: none;
+}
+html[data-theme="light"] .studio-view .st-title-input {
+  color: #111318;
+}
+html[data-theme="light"] .studio-view .st-title-input:hover,
+html[data-theme="light"] .studio-view .st-title-input:focus {
+  background: rgba(15, 23, 42, 0.06);
+  color: #111318;
+}
+html[data-theme="light"] .studio-view .st-autosave-dot {
+  color: #4b5563;
+}
+html[data-theme="light"] .studio-view .st-ghost-btn,
+html[data-theme="light"] .studio-view .st-ghost-btn.icon {
+  color: #1f2937 !important;
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.18) !important;
+}
+html[data-theme="light"] .studio-view .st-ghost-btn:hover:not(:disabled) {
+  background: #eef0f4;
+  color: #111318 !important;
+}
+html[data-theme="light"] .studio-view .st-ghost-btn.danger {
+  color: #b91c1c !important;
+}
+html[data-theme="light"] .studio-view .st-nle-toolbar {
+  background: #f6f7f9 !important;
+  border-top: 1px solid rgba(15, 23, 42, 0.12);
+  color: #1f2937;
+}
+html[data-theme="light"] .studio-view .st-nle-tb-btn {
+  color: #1f2937 !important;
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.18) !important;
+}
+html[data-theme="light"] .studio-view .st-nle-tb-btn:hover:not(:disabled) {
+  background: #eef0f4;
+  color: #111318 !important;
+}
+html[data-theme="light"] .studio-view .st-nle-tb-btn.active {
+  background: rgba(37, 99, 235, 0.12);
+  border-color: rgba(37, 99, 235, 0.55) !important;
+  color: #1d4ed8 !important;
+}
+html[data-theme="light"] .studio-view .st-nle-zoom {
+  color: #374151;
+}
+/* Disabled tools: readable but clearly inactive (flat, dashed, muted). */
+html[data-theme="light"] .studio-view .st-ghost-btn:disabled,
+html[data-theme="light"] .studio-view .st-ghost-btn.icon:disabled,
+html[data-theme="light"] .studio-view .st-nle-tb-btn:disabled {
+  color: #4b5563 !important;
+  opacity: 1 !important;
+  background: transparent;
+  border-style: dashed !important;
+  border-color: rgba(15, 23, 42, 0.22) !important;
+}
+html[data-theme="light"] .studio-view .st-primary-btn:disabled {
+  opacity: 1;
+  background: #dbe3f5;
+  color: #1e3a8a;
+  box-shadow: none;
+}
+
+/* Narrow windows: the Studio top bar wraps onto a clipped second row. Keep one row and scroll it. */
+@media (max-width: 1180px) {
+  .studio-view .st-topbar {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: thin;
+  }
+  .studio-view .st-topbar-left,
+  .studio-view .st-topbar-right {
+    flex-wrap: nowrap;
+    flex: 0 0 auto;
+  }
+  .studio-view .st-nle-toolbar {
+    overflow-x: auto;
+    scrollbar-width: thin;
+  }
+  .studio-view .st-nle-tb-group { flex: 0 0 auto; }
+}

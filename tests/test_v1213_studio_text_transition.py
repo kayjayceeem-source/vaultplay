@@ -398,8 +398,8 @@ def test_e2e_select_edit_delete_any_layer(studio_page) -> None:
     _open_studio_with_two_clips(page)
     # Add the uploaded BGM through the audio track's "+ 배경 음악 추가" picker.
     page.locator("#stAudioTrackLane .st-nle-audio-empty").click()
-    page.wait_for_selector(".st-lib-row", timeout=8000)
-    page.locator(".st-lib-row").first.click()
+    page.wait_for_selector(".stp-window .media-card", timeout=8000)
+    page.locator(".stp-window .media-card").first.dblclick()
     page.wait_for_function("() => document.querySelectorAll('.st-nle-audio-clip').length === 1", timeout=8000)
     page.wait_for_timeout(300)
     if page.locator("#stStageVideoTab").count() and page.locator("#stStageVideoTab").first.is_visible():
