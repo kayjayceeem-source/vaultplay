@@ -3173,7 +3173,7 @@
       if (!list.length) return;
       ev.preventDefault();
       list.forEach(function (it) { if (it && it.id) state.selectedIds.add(it.id); });
-      if (typeof syncSelectionUi === "function") syncSelectionUi();
+      syncBulkBar();  // F102: syncSelectionUi never existed, so the bulk bar stayed hidden after Ctrl+A
       if (state.view === "trash") {
         if (trashGrid) trashGrid.querySelectorAll(".media-card[data-media-id]").forEach(function (n) { n.classList.add("selected"); });
       } else {
