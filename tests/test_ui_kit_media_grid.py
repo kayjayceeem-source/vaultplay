@@ -154,10 +154,25 @@ def test_media_grid_fixed_and_infinite_pagination(page):
 
     mount(page, {"pagination": "infinite", "batchSize": 4, "scroll": True}, count=30)
     cards = page.locator("#host .uk-mg-card")
-    expect(cards).to_have_count(4)
     grid = page.locator("#host .uk-mg-grid")
+    # Capture the synchronous first batch, before IntersectionObserver fills the viewport.
+    initial = page.evaluate("""() => {
+      window.grid.setItems(window.sampleItems);
+      return document.querySelectorAll('#host .uk-mg-card').length;
+    }""")
+    assert initial == 4
+    # The grid automatically adds batches until its end is outside the preload margin.
+    page.wait_for_function("""() => {
+      const g = document.querySelector('#host .uk-mg-grid');
+      const s = g.querySelector('.uk-mg-sentinel');
+      return !!s && s.getBoundingClientRect().top > g.getBoundingClientRect().bottom + 120;
+    }""")
+    before = cards.count()
+    assert 4 <= before < 30 and before % 4 == 0, before
     grid.evaluate("e => { e.scrollTop = e.scrollHeight; }")
-    page.wait_for_function("document.querySelectorAll('#host .uk-mg-card').length > 4")
+    page.wait_for_function("n => document.querySelectorAll('#host .uk-mg-card').length > n", arg=before)
+    after = cards.count()
+    assert after < 30 and after % 4 == 0, after
 
     # Remote pages are requested once at a time and appended.
     page.evaluate("""() => {
