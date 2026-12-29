@@ -6442,7 +6442,7 @@ html[data-theme="light"] .ql-overlay .ed-compare-pill {
 }
 .ql-overlay.editing-mode:not(.floating-mode) .ql-viewport,
 .ql-overlay:not(.floating-mode):has(#qlPhotoEditDock:not([hidden])) .ql-viewport {
-  bottom: 210px;
+  bottom: 226px;
   top: 56px;
 }
 
