@@ -238,8 +238,11 @@ def test_d2_banner_click_replaces_bloated_edit_and_keeps_rotation(tmp_path: Path
         text = page.locator("#bloatedEditsText").inner_text()
         assert "편집본 1개" in text and "절약" in text, text
         edit_before = next(it for it in _api_json(page, srv.base, "/api/media")["items"] if it["id"] == eid)
+        # L1: replacing bloated edits now asks for confirmation first.
+        page.locator('[data-testid="bloated-edits-compress-btn"]').click()
+        page.locator('[data-testid="confirm-ok"]').wait_for(state="visible", timeout=5000)
         with page.expect_response(lambda r: r.url.endswith("/api/media/bloated-edits/compress")) as resp:
-            page.locator('[data-testid="bloated-edits-compress-btn"]').click()
+            page.locator('[data-testid="confirm-ok"]').click()
         data = resp.value.json()
         assert data["replaced"] == 1, data
         banner.wait_for(state="hidden", timeout=8000)

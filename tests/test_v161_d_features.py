@@ -188,7 +188,7 @@ def test_d2_bloated_edits_detect_and_safe_replace(tmp_path: Path):
         assert "편집본 1개" in sdata["summary"] and "절약" in sdata["summary"]
 
         # Batch compress bloated edits
-        run = client.post("/api/media/bloated-edits/compress")
+        run = client.post("/api/media/bloated-edits/compress", headers={"X-Confirm-Destructive": "1"})
         assert run.status_code == 200, run.text
         rdata = run.json()
         assert rdata["replaced"] == 1

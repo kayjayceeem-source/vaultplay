@@ -546,10 +546,12 @@ def _build_ffmpeg_command(
         # Guarantee even dimensions >= 16px for h264 / yuv420p.
         # Round to the nearest even pixel. Truncating turns tiny normalized-coordinate
         # errors into a 2 px shift, which leaves a thin black line after removing bars.
-        w_expr = rf"max(16\,round(iw*{c.w:.6f}/2)*2)"
-        h_expr = rf"max(16\,round(ih*{c.h:.6f}/2)*2)"
-        x_expr = f"round(iw*{c.x:.6f}/2)*2"
-        y_expr = f"round(ih*{c.y:.6f}/2)*2"
+        # L3: rounding up can exceed an odd source size (641 -> 642), which makes crop fail.
+        # Cap each side at the largest even size that fits, then keep x+w / y+h inside the frame.
+        w_expr = rf"min(trunc(iw/2)*2\,max(16\,round(iw*{c.w:.6f}/2)*2))"
+        h_expr = rf"min(trunc(ih/2)*2\,max(16\,round(ih*{c.h:.6f}/2)*2))"
+        x_expr = rf"min(round(iw*{c.x:.6f}/2)*2\,iw-({w_expr}))"
+        y_expr = rf"min(round(ih*{c.y:.6f}/2)*2\,ih-({h_expr}))"
         vfilters.append(f"crop={w_expr}:{h_expr}:{x_expr}:{y_expr}")
     else:
         # Ensure even dimensions even on odd-sized source clips.
@@ -803,6 +805,20 @@ def serialize_edit_job(row: Any) -> dict[str, Any]:
 
 
 
+def _probe_stream_rotation(stream: dict) -> int:
+    """Display rotation in degrees from ffprobe side data or the legacy rotate tag."""
+    for sd in stream.get("side_data_list") or []:
+        if isinstance(sd, dict) and "rotation" in sd:
+            try:
+                return int(round(float(sd["rotation"])))
+            except (TypeError, ValueError):
+                pass
+    try:
+        return int(round(float((stream.get("tags") or {}).get("rotate", 0))))
+    except (TypeError, ValueError):
+        return 0
+
+
 def detect_black_bars_crop(
     src_file: Path,
     *,
@@ -814,17 +830,22 @@ def detect_black_bars_crop(
     import re as _re
     if width <= 0 or height <= 0:
         try:
+            import json as _json
+
             probe = subprocess.run(
                 [
                     "ffprobe", "-v", "error", "-select_streams", "v:0",
-                    "-show_entries", "stream=width,height", "-of", "csv=p=0:s=x",
-                    str(src_file),
+                    "-show_entries", "stream=width,height:stream_side_data=rotation:stream_tags=rotate",
+                    "-of", "json", str(src_file),
                 ],
                 capture_output=True, text=True, timeout=15, check=False,
             )
-            parts = probe.stdout.strip().split("x")
-            if len(parts) == 2:
-                width, height = int(parts[0]), int(parts[1])
+            streams = (_json.loads(probe.stdout or "{}").get("streams") or [{}])
+            st = streams[0] if streams else {}
+            width, height = int(st.get("width") or 0), int(st.get("height") or 0)
+            # I2: cropdetect reports the autorotated (displayed) frame, so compare against display size.
+            if abs(_probe_stream_rotation(st)) % 180 == 90:
+                width, height = height, width
         except Exception:
             return None
     if width <= 0 or height <= 0:
@@ -843,9 +864,11 @@ def detect_black_bars_crop(
         return None
     if (width - cw) < max(4, int(width * 0.02)) and (height - ch) < max(4, int(height * 0.02)):
         return None
+    nx = round(max(0.0, cx / width), 6)
+    ny = round(max(0.0, cy / height), 6)
     return {
-        "x": round(max(0.0, cx / width), 6),
-        "y": round(max(0.0, cy / height), 6),
-        "w": round(min(1.0, cw / width), 6),
-        "h": round(min(1.0, ch / height), 6),
+        "x": nx,
+        "y": ny,
+        "w": round(min(1.0 - nx, cw / width), 6),
+        "h": round(min(1.0 - ny, ch / height), 6),
     }

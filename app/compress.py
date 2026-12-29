@@ -4,7 +4,6 @@ from __future__ import annotations
 import logging
 import math
 import subprocess
-import tempfile
 import uuid
 from pathlib import Path
 from typing import Any
@@ -180,7 +179,8 @@ def _reencode_same_resolution(
 
     last_err = ""
     for cmd in candidates:
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=600, check=False)
+        rc, _out, err_text = run_killable(cmd, timeout=600)
+        res = subprocess.CompletedProcess(cmd, rc, _out, err_text)
         if res.returncode == 0 and out_file.exists() and out_file.stat().st_size > 0:
             return True, cmd[cmd.index("-c:v") + 1]
         last_err = (res.stderr or "")[-400:]
@@ -196,13 +196,40 @@ def compress_media_item(
     codec: str = "h264",
     save_mode: str = "copy",
     verify_parity: bool = False,
+    thumb_cache: Any = None,
+    warmup_cache: Any = None,
 ) -> dict[str, Any]:
     """Compress a single video item at the same resolution.
 
     - Skips if estimated or actual savings < 15% ("이미 충분히 압축됨").
     - save_mode='copy' creates a new media item (default); 'overwrite' replaces the item's asset.
     - verify_parity=True requires exact resolution & orientation and duration within 3% before replacing.
+    - Plaintext work files live in a private vp-comp-* dir; encodes share one global slot.
     """
+    if not COMPRESS_SLOTS.acquire(timeout=900):
+        return {"ok": False, "media_id": media_id, "error": "다른 압축 작업이 진행 중입니다. 잠시 후 다시 시도해 주세요."}
+    try:
+        return _compress_media_item_locked(
+            settings, master_key, owner_id, media_id,
+            codec=codec, save_mode=save_mode, verify_parity=verify_parity,
+            thumb_cache=thumb_cache, warmup_cache=warmup_cache,
+        )
+    finally:
+        COMPRESS_SLOTS.release()
+
+
+def _compress_media_item_locked(
+    settings: Settings,
+    master_key: bytes,
+    owner_id: int,
+    media_id: str,
+    *,
+    codec: str,
+    save_mode: str,
+    verify_parity: bool,
+    thumb_cache: Any,
+    warmup_cache: Any,
+) -> dict[str, Any]:
     codec_norm = "hevc" if str(codec).lower() in ("hevc", "h265", "x265") else "h264"
     mode_norm = "overwrite" if save_mode == "overwrite" else "copy"
 
@@ -230,19 +257,26 @@ def compress_media_item(
     src_dur = float(row["duration_sec"] or 0.0)
     target_v_bps = _reference_bitrate_bps(src_w, src_h, codec_norm)
 
-    with tempfile.TemporaryDirectory(prefix="kp_comp_") as td:
-        td_path = Path(td)
+    # Plaintext source + output + derived assets, checked before writing anything.
+    if not _has_free_space(settings, src_size * 3):
+        return {"ok": False, "media_id": media_id, "error": "디스크 여유 공간이 부족합니다."}
+
+    td_path = Path(make_private_tempdir(settings, prefix="vp-comp-"))
+    created_assets: list[str] = []
+    try:
         src_tmp = td_path / "src.mp4"
         out_tmp = td_path / "out.mp4"
         src_enc = asset_path(settings.vault_dir, row["video_asset_id"])
-        src_tmp.write_bytes(decrypt_all(src_enc, master_key, owner_id, row["video_asset_id"]))
+        _decrypt_asset_private(src_enc, src_tmp, master_key, owner_id, row["video_asset_id"])
 
         ok, used_enc = _reencode_same_resolution(
             src_tmp, out_tmp,
             width=src_w, height=src_h, codec=codec_norm, target_video_bps=target_v_bps,
         )
         if not ok:
-            return {"ok": False, "media_id": media_id, "error": f"인코딩 실패: {used_enc}"}
+            # L2: the ffmpeg stderr can contain temp paths; keep it in the server log only.
+            logger.warning("compress: encode failed for %s: %s", media_id, used_enc)
+            return {"ok": False, "media_id": media_id, "error": "압축 인코딩에 실패했습니다."}
 
         out_size = out_tmp.stat().st_size
         actual_savings_pct = round(((src_size - out_size) / src_size) * 100.0, 1) if src_size > 0 else 0.0
@@ -263,66 +297,111 @@ def compress_media_item(
         out_dur = float(pdur or src_dur)
         if verify_parity:
             if out_w != src_w or out_h != src_h:
-                return {
-                    "ok": False,
-                    "media_id": media_id,
-                    "error": f"해상도 불일치 ({src_w}x{src_h} -> {out_w}x{out_h})",
-                }
+                return {"ok": False, "media_id": media_id, "error": f"해상도 불일치 ({src_w}x{src_h} -> {out_w}x{out_h})"}
             if (out_w > out_h) != (src_w > src_h) or (out_w == out_h) != (src_w == src_h):
-                return {
-                    "ok": False,
-                    "media_id": media_id,
-                    "error": f"방향 불일치 ({src_w}x{src_h} -> {out_w}x{out_h})",
-                }
+                return {"ok": False, "media_id": media_id, "error": f"방향 불일치 ({src_w}x{src_h} -> {out_w}x{out_h})"}
             if abs(out_dur - src_dur) > max(0.5, src_dur * 0.03):
-                return {
-                    "ok": False,
-                    "media_id": media_id,
-                    "error": f"길이 불일치 ({src_dur:.2f}s -> {out_dur:.2f}s)",
-                }
+                return {"ok": False, "media_id": media_id, "error": f"길이 불일치 ({src_dur:.2f}s -> {out_dur:.2f}s)"}
 
         new_asset_id = uuid.uuid4().hex
-        new_enc = asset_path(settings.vault_dir, new_asset_id)
-        encrypt_file(out_tmp, new_enc, master_key, owner_id, new_asset_id)
+        encrypt_file(out_tmp, asset_path(settings.vault_dir, new_asset_id), master_key, owner_id, new_asset_id)
+        created_assets.append(new_asset_id)
+        # M1/M3: every compressed result owns its thumb/preview, so thumb_rev changes and
+        # deleting one row never removes another row's derived files.
+        new_thumb_id, new_preview_id, derived_ids = _make_derived_assets(
+            settings, master_key, owner_id, out_tmp, td_path, out_dur, row,
+        )
+        created_assets.extend(derived_ids)
         now = utc_now_iso()
         out_codec = "hevc" if codec_norm == "hevc" else "h264"
 
         if mode_norm == "overwrite":
             old_asset_id = str(row["video_asset_id"])
+            old_thumb_id = str(row.get("thumb_asset_id") or "")
+            old_preview_id = str(row.get("preview_asset_id") or "")
+            old_proxy_id = None
             with db_write_conn(settings.db_path) as conn:
-                conn.execute(
+                cur = conn.execute(
                     "UPDATE media_items SET video_asset_id = ?, plain_size = ?, codec = ?, "
-                    "mime_type = 'video/mp4', width = ?, height = ?, duration_sec = ?, edited_at = ? "
-                    "WHERE id = ? AND owner_id = ?",
-                    (new_asset_id, out_size, out_codec, out_w, out_h, out_dur, now, media_id, owner_id),
+                    "mime_type = 'video/mp4', width = ?, height = ?, duration_sec = ?, edited_at = ?, "
+                    "thumb_asset_id = ?, preview_asset_id = ?, proxy_relpath = NULL, proxy_size_bytes = NULL "
+                    "WHERE id = ? AND owner_id = ? AND video_asset_id = ? AND deleted_at IS NULL",
+                    (
+                        new_asset_id, out_size, out_codec, out_w, out_h, out_dur, now,
+                        new_thumb_id, new_preview_id, media_id, owner_id, old_asset_id,
+                    ),
                 )
-            try:
-                asset_path(settings.vault_dir, old_asset_id).unlink(missing_ok=True)
-            except Exception:
-                pass
+                changed = cur.rowcount
+            if changed != 1:
+                # M3: the item was edited, replaced, or trashed while encoding. Drop the new files.
+                _unlink_assets(settings, created_assets)
+                created_assets = []
+                return {"ok": False, "media_id": media_id, "error": "압축하는 동안 항목이 바뀌어 덮어쓰지 않았습니다."}
+            from .proxy import proxy_asset_id
+
+            old_proxy_id = proxy_asset_id(row.get("proxy_relpath"))
+            stale = [old_asset_id]
+            if old_thumb_id != new_thumb_id:
+                stale.append(old_thumb_id)
+            if old_preview_id != new_preview_id:
+                stale.append(old_preview_id)
+            if old_proxy_id:
+                stale.append(str(old_proxy_id))
+            with db_conn(settings.db_path) as conn:
+                unlink_unreferenced_assets(conn, settings.vault_dir, stale)
+            from .media_timeline_cache import invalidate_media_timeline_cache
+            from .preview_hd import preview_cache_paths
+
+            if old_preview_id and old_preview_id != new_preview_id:
+                with db_conn(settings.db_path) as conn:
+                    preview_still_used = conn.execute(
+                        "SELECT 1 FROM media_items WHERE preview_asset_id = ? LIMIT 1", (old_preview_id,)
+                    ).fetchone()
+                if preview_still_used is None:
+                    for cached in preview_cache_paths(settings.vault_dir, old_preview_id):
+                        cached.unlink(missing_ok=True)
+            invalidate_media_timeline_cache(settings.vault_dir, owner_id, media_id)
+            if thumb_cache is not None and old_thumb_id and old_thumb_id != new_thumb_id:
+                thumb_cache.evict_asset(owner_id, old_thumb_id)
+            if warmup_cache is not None:
+                warmup_cache.invalidate_media(media_id, owner_id)
+            created_assets = []
             result_id = media_id
         else:
             result_id = uuid.uuid4().hex
             base_title = str(row["title"] or "영상").strip()
             new_title = base_title if base_title.endswith("(압축)") else f"{base_title} (압축)"
             new_src_name = f"{Path(str(row.get('source_name') or 'video')).stem}_compressed.mp4"
-            with db_write_conn(settings.db_path) as conn:
-                conn.execute(
-                    "INSERT INTO media_items "
-                    "(id, owner_id, title, channel, description, duration_sec, width, height, "
-                    " fps, codec, mime_type, plain_size, video_asset_id, thumb_asset_id, "
-                    " preview_asset_id, source_name, source_sha256, parent_media_id, edited_at, "
-                    " deleted_at, favorite, created_at, ingested_at, preview_summary) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'video/mp4', ?, ?, ?, ?, ?, NULL, ?, ?, NULL, 0, ?, ?, 0)",
-                    (
-                        result_id, owner_id, new_title[:240], str(row.get("channel") or ""),
-                        str(row.get("description") or ""), out_dur, out_w, out_h,
-                        float(row.get("fps") or 0.0), out_codec, out_size,
-                        new_asset_id, str(row.get("thumb_asset_id") or ""),
-                        str(row.get("preview_asset_id") or ""), new_src_name,
-                        media_id, now, now, now,
-                    ),
-                )
+            derived_bytes = sum(
+                asset_path(settings.vault_dir, aid).stat().st_size
+                for aid in derived_ids
+                if asset_path(settings.vault_dir, aid).exists()
+            )
+            try:
+                # L4: quota check and insert are one serialized write, like uploads and edits.
+                with serialized_quota_write(settings.db_path, owner_id, out_size + derived_bytes) as conn:
+                    conn.execute(
+                        "INSERT INTO media_items "
+                        "(id, owner_id, title, channel, description, duration_sec, width, height, "
+                        " fps, codec, mime_type, plain_size, video_asset_id, thumb_asset_id, "
+                        " preview_asset_id, source_name, source_sha256, parent_media_id, edited_at, "
+                        " deleted_at, favorite, created_at, ingested_at, preview_summary) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'video/mp4', ?, ?, ?, ?, ?, NULL, ?, ?, NULL, 0, ?, ?, 0)",
+                        (
+                            result_id, owner_id, new_title[:240], str(row.get("channel") or ""),
+                            str(row.get("description") or ""), out_dur, out_w, out_h,
+                            float(row.get("fps") or 0.0), out_codec, out_size,
+                            new_asset_id, new_thumb_id, new_preview_id, new_src_name,
+                            media_id, now, now, now,
+                        ),
+                    )
+            except Exception:
+                _unlink_assets(settings, created_assets)
+                created_assets = []
+                raise
+            created_assets = []
+    finally:
+        shutil.rmtree(td_path, ignore_errors=True)
 
     return {
         "ok": True,
@@ -398,3 +477,108 @@ def scan_bloated_edits(db_path: Path, owner_id: int) -> dict[str, Any]:
         "summary": summary,
         "items": bloated,
     }
+
+
+# ---------------------------------------------------------------- resource limits (M4)
+import os
+import shutil
+import signal
+import threading
+
+from .asset_refs import unlink_unreferenced_assets
+from .config import make_private_tempdir
+from .quotas import serialized_quota_write
+from .staging import _decrypt_asset_private
+
+# One global gate for all compression encodes (single, batch, bloated edits).
+# Created at import; no thread or timer runs while idle.
+COMPRESS_SLOTS_COUNT = 1
+COMPRESS_SLOTS = threading.BoundedSemaphore(COMPRESS_SLOTS_COUNT)
+MAX_BATCH_ITEMS = 20
+MAX_BLOATED_ITEMS = 20
+_DISK_MARGIN_BYTES = 64 * 1024 * 1024
+
+
+class CompressionBusy(Exception):
+    """Raised when no compression slot became free within the wait budget."""
+
+
+def run_killable(cmd: list[str], timeout: float) -> tuple[int, str, str]:
+    """Run cmd in its own session; on timeout kill the whole process group, children included."""
+    proc = subprocess.Popen(
+        cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
+    )
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        out, err = proc.communicate()
+        return (proc.returncode if proc.returncode not in (None, 0) else -9), out or "", err or ""
+    return proc.returncode, out or "", err or ""
+
+
+def _has_free_space(settings: Settings, needed_bytes: int) -> bool:
+    root = Path(settings.tmp_dir) if settings.tmp_dir is not None else Path(settings.vault_dir)
+    root.mkdir(parents=True, exist_ok=True)
+    free_tmp = shutil.disk_usage(root).free
+    free_vault = shutil.disk_usage(settings.vault_dir).free
+    return min(free_tmp, free_vault) >= needed_bytes + _DISK_MARGIN_BYTES
+
+
+def _make_derived_assets(
+    settings: Settings,
+    master_key: bytes,
+    owner_id: int,
+    plain_video: Path,
+    work_dir: Path,
+    duration_sec: float,
+    fallback_row: dict[str, Any],
+) -> tuple[str, str, list[str]]:
+    """Create independent thumb/preview assets for a compressed video.
+
+    Falls back to re-encrypting the source row's derived asset under a new id
+    (encryption is bound to the asset id, so bytes cannot be copied as-is).
+    Returns (thumb_id, preview_id, created_ids).
+    """
+    from .ingest import generate_thumb_and_preview
+
+    jpg = work_dir / "thumb.jpg"
+    prev = work_dir / "preview.mp4"
+    try:
+        generate_thumb_and_preview(plain_video, jpg, prev, duration_sec)
+    except Exception as exc:  # derived assets are best-effort; fall back below
+        logger.warning("compress: derived asset generation failed: %s", exc)
+
+    created: list[str] = []
+
+    def store(plain: Path, fallback_id: str) -> str:
+        new_id = uuid.uuid4().hex
+        if plain.exists() and plain.stat().st_size > 0:
+            encrypt_file(plain, asset_path(settings.vault_dir, new_id), master_key, owner_id, new_id)
+            created.append(new_id)
+            return new_id
+        if fallback_id:
+            src = asset_path(settings.vault_dir, fallback_id)
+            if src.exists():
+                tmp = work_dir / f"rekey-{new_id}"
+                _decrypt_asset_private(src, tmp, master_key, owner_id, fallback_id)
+                encrypt_file(tmp, asset_path(settings.vault_dir, new_id), master_key, owner_id, new_id)
+                created.append(new_id)
+                return new_id
+        return fallback_id
+
+    thumb_id = store(jpg, str(fallback_row.get("thumb_asset_id") or ""))
+    preview_id = store(prev, str(fallback_row.get("preview_asset_id") or ""))
+    return thumb_id, preview_id, created
+
+
+def _unlink_assets(settings: Settings, asset_ids: list[str]) -> None:
+    for aid in asset_ids:
+        if aid:
+            try:
+                asset_path(settings.vault_dir, aid).unlink(missing_ok=True)
+            except OSError:
+                pass

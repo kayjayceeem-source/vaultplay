@@ -28,6 +28,7 @@ from .media_timeline_cache import (
     validate_media_id_strict,
 )
 from .ingest import asset_path
+from .asset_refs import unlink_unreferenced_assets
 from .preview_hd import preview_cache_paths, resolve_preview_variant
 from .proxy import proxy_asset_id
 from .visual_features import cosine as cosine_similarity, load_visual_features
@@ -901,11 +902,9 @@ def delete_media(
     with db_conn(settings.db_path) as con:
         con.execute("DELETE FROM media_items WHERE id = ? AND owner_id = ?", (media_id, user.id))
 
-    for aid in asset_ids:
-        try:
-            asset_path(settings.vault_dir, aid).unlink(missing_ok=True)
-        except OSError:
-            pass
+    # M1: legacy compressed copies share thumb/preview assets; keep files another row still uses.
+    with db_conn(settings.db_path) as con:
+        unlink_unreferenced_assets(con, settings.vault_dir, asset_ids)
     for cached in cache_paths:
         cached.unlink(missing_ok=True)
 
@@ -999,11 +998,8 @@ def empty_trash(
                 (user.id,),
             )
 
-    for aid in asset_ids:
-        try:
-            asset_path(settings.vault_dir, aid).unlink(missing_ok=True)
-        except OSError:
-            pass
+    with db_conn(settings.db_path) as con:
+        unlink_unreferenced_assets(con, settings.vault_dir, asset_ids)
 
     for cached in trash_cache_paths:
         cached.unlink(missing_ok=True)
@@ -1471,8 +1467,6 @@ def detect_media_black_bars(
 ) -> dict:
     """v1.6.1 C4: Detect letterbox/pillarbox black bars and suggest a normalized crop rect."""
     from .editor_ffmpeg import detect_black_bars_crop
-    import tempfile
-
     response.headers.update(NO_STORE_HEADERS)
     settings = request.app.state.settings
     with db_conn(settings.db_path) as conn:
@@ -1485,12 +1479,21 @@ def detect_media_black_bars(
         raise HTTPException(status_code=404, detail="미디어를 찾을 수 없습니다.")
     if not str(row["mime_type"] or "").startswith("video/"):
         return {"detected": False, "crop": None}
-    with tempfile.NamedTemporaryFile(prefix="kp_cropdet_", suffix=".mp4", delete=False) as tf:
-        tmp_path = Path(tf.name)
+    # M2: plaintext goes to a private vp-cropdet-* dir (0700, cleaned at startup), never system /tmp.
+    import shutil
+
+    from .config import make_private_tempdir
+    from .editor_ffmpeg import FRAME_EXTRACT_SLOTS
+    from .staging import _decrypt_asset_private
+
+    work_dir = Path(make_private_tempdir(settings, prefix="vp-cropdet-"))
+    tmp_path = work_dir / "src.mp4"
     try:
         fpath = asset_path(settings.vault_dir, row["video_asset_id"])
-        tmp_path.write_bytes(decrypt_all(fpath, request.app.state.master_key, user.id, row["video_asset_id"]))
-        crop = detect_black_bars_crop(
+        _decrypt_asset_private(fpath, tmp_path, request.app.state.master_key, user.id, row["video_asset_id"])
+        # M4: share the frame-extraction slot limit with other ffmpeg frame jobs.
+        with FRAME_EXTRACT_SLOTS:
+            crop = detect_black_bars_crop(
             tmp_path,
             width=int(row["width"] or 0),
             height=int(row["height"] or 0),
@@ -1498,4 +1501,4 @@ def detect_media_black_bars(
         )
         return {"detected": crop is not None, "crop": crop}
     finally:
-        tmp_path.unlink(missing_ok=True)
+        shutil.rmtree(work_dir, ignore_errors=True)

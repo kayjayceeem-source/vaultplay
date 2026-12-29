@@ -78,13 +78,15 @@
   var bulkCompressBtn = document.getElementById("bulkCompressBtn");
   if (bulkCompressBtn) {
     bulkCompressBtn.addEventListener("click", function () {
-      if (window.VaultPlayCompressUI && selectedIds && selectedIds.size > 0) {
-        window.VaultPlayCompressUI.openModal(Array.from(selectedIds));
+      // M5: selection lives in state.selectedIds; a bare selectedIds threw ReferenceError.
+      if (window.VaultPlayCompressUI && state.selectedIds && state.selectedIds.size > 0) {
+        window.VaultPlayCompressUI.openModal(Array.from(state.selectedIds));
       }
     });
   }
   document.addEventListener("vp:media-mutated", function () {
-    if (typeof loadLibrary === "function") loadLibrary();
+    // M5: reload the current media list so new compressed copies appear without a page reload.
+    if (typeof loadMediaView === "function") loadMediaView({ force: true });
   });
     var bulkDownloadBtn = document.getElementById("bulkDownloadBtn");
   var bulkTrashBtn = document.getElementById("bulkTrashBtn");
@@ -3700,6 +3702,10 @@
       window.VP_GALLERY_ZOOM.setUserScope("");
     }
     clearUserScopedState();
+    // L4: do not leave the previous session's compress dialog for the next login.
+    if (window.VaultPlayCompressUI && typeof window.VaultPlayCompressUI.closeModal === "function") {
+      window.VaultPlayCompressUI.closeModal();
+    }
     appShell.hidden = true;
     loginView.hidden = false;
     if (window.UIKit && window.UIKit.nav) window.UIKit.nav.reset("login");

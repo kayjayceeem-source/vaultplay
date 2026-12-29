@@ -4,12 +4,31 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
-from .auth import AuthenticatedUser, require_user
-from .compress import compress_media_item, estimate_compression_row, scan_bloated_edits
+from .auth import AuthenticatedUser, require_destructive_confirm, require_user
+from .compress import (
+    MAX_BATCH_ITEMS,
+    MAX_BLOATED_ITEMS,
+    compress_media_item,
+    estimate_compression_row,
+    scan_bloated_edits,
+)
 from .db import db_conn
 
 router = APIRouter(prefix="/api", tags=["compress"])
 NO_STORE = {"Cache-Control": "no-store"}
+
+
+def _caches(request: Request) -> dict:
+    return {
+        "thumb_cache": getattr(request.app.state, "thumb_cache", None),
+        "warmup_cache": getattr(request.app.state, "studio_warmup", None),
+    }
+
+
+def _require_confirm_for_overwrite(request: Request, save_mode: str) -> None:
+    """L1: replacing the stored video is destructive and needs X-Confirm-Destructive."""
+    if save_mode == "overwrite":
+        require_destructive_confirm(request)
 
 
 class CompressEstimateRequest(BaseModel):
@@ -18,7 +37,7 @@ class CompressEstimateRequest(BaseModel):
 
 
 class CompressRunRequest(BaseModel):
-    media_ids: list[str] = Field(default_factory=list, max_length=200)
+    media_ids: list[str] = Field(default_factory=list, max_length=MAX_BATCH_ITEMS)
     codec: str = "h264"
     save_mode: str = "copy"
 
@@ -78,9 +97,12 @@ def compress_bloated_edits(
     user: AuthenticatedUser = Depends(require_user),
 ) -> dict:
     response.headers.update(NO_STORE)
+    require_destructive_confirm(request)
     scan = scan_bloated_edits(request.app.state.settings.db_path, user.id)
+    # M4: bound the work done by one request; the banner can be pressed again for the rest.
+    todo = scan["items"][:MAX_BLOATED_ITEMS]
     results = []
-    for item in scan["items"]:
+    for item in todo:
         res = compress_media_item(
             request.app.state.settings,
             request.app.state.master_key,
@@ -89,6 +111,7 @@ def compress_bloated_edits(
             codec="h264",
             save_mode="overwrite",
             verify_parity=True,
+            **_caches(request),
         )
         results.append(res)
     replaced = sum(1 for r in results if r.get("ok") and not r.get("skipped"))
@@ -101,6 +124,7 @@ def compress_bloated_edits(
         "skipped": skipped,
         "failed": failed,
         "total_savings_bytes": saved,
+        "remaining": max(0, len(scan["items"]) - len(todo)),
         "results": results,
     }
 
@@ -114,6 +138,7 @@ def compress_single_media(
     user: AuthenticatedUser = Depends(require_user),
 ) -> dict:
     response.headers.update(NO_STORE)
+    _require_confirm_for_overwrite(request, payload.save_mode)
     res = compress_media_item(
         request.app.state.settings,
         request.app.state.master_key,
@@ -121,6 +146,7 @@ def compress_single_media(
         media_id,
         codec=payload.codec,
         save_mode=payload.save_mode,
+        **_caches(request),
     )
     if not res.get("ok"):
         raise HTTPException(status_code=400, detail=res.get("error") or "압축 실패")
@@ -135,6 +161,7 @@ def compress_batch_media(
     user: AuthenticatedUser = Depends(require_user),
 ) -> dict:
     response.headers.update(NO_STORE)
+    _require_confirm_for_overwrite(request, payload.save_mode)
     ids = [str(x).strip() for x in payload.media_ids if str(x).strip()]
     results = [
         compress_media_item(
@@ -144,6 +171,7 @@ def compress_batch_media(
             mid,
             codec=payload.codec,
             save_mode=payload.save_mode,
+            **_caches(request),
         )
         for mid in ids
     ]

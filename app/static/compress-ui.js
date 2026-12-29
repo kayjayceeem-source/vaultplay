@@ -75,6 +75,23 @@
     if (modal) modal.hidden = true;
   }
 
+  function confirmDestructive(message) {
+    return new Promise(function (resolve) {
+      if (window.UIKit && typeof window.UIKit.confirmDialog === "function") {
+        window.UIKit.confirmDialog({
+          title: "덮어쓰기 확인",
+          message: message,
+          confirmLabel: "덮어쓰기",
+          danger: true,
+          onConfirm: function () { resolve(true); },
+          onCancel: function () { resolve(false); },
+        });
+      } else {
+        resolve(window.confirm(message));
+      }
+    });
+  }
+
   async function runCompress() {
     var runBtn = document.getElementById("compressRunBtn");
     var codecEl = document.getElementById("compressCodecSelect");
@@ -83,13 +100,26 @@
     if (!currentIds.length) return;
     var codec = codecEl ? codecEl.value : "h264";
     var saveMode = (overwriteEl && overwriteEl.checked) ? "overwrite" : "copy";
+    var headers = csrfHeaders();
+    if (saveMode === "overwrite") {
+      // L1: the server requires X-Confirm-Destructive for overwrite.
+      // The confirm dialog sits below the compress backdrop, so hide the modal while asking.
+      var modalEl = document.getElementById("compressModal");
+      if (modalEl) modalEl.hidden = true;
+      var okOverwrite = await confirmDestructive("선택한 영상의 저장된 파일을 압축본으로 바꿉니다. 계속할까요?");
+      if (!okOverwrite) {
+        if (modalEl) modalEl.hidden = false;
+        return;
+      }
+      headers["X-Confirm-Destructive"] = "1";
+    }
     if (runBtn) runBtn.disabled = true;
     if (summaryEl) summaryEl.textContent = "압축 중... 잠시만 기다려 주세요.";
     try {
       var res = await fetch("/api/media/compress/batch", {
         method: "POST",
         credentials: "same-origin",
-        headers: csrfHeaders(),
+        headers: headers,
         body: JSON.stringify({ media_ids: currentIds, codec: codec, save_mode: saveMode }),
       });
       var data = await res.json();
@@ -129,12 +159,16 @@
 
   async function compressBloatedEdits() {
     var btn = document.getElementById("bloatedEditsCompressBtn");
+    var okBloated = await confirmDestructive("부푼 편집본을 압축본으로 바꿉니다. 계속할까요?");
+    if (!okBloated) return;
+    var headers = csrfHeaders();
+    headers["X-Confirm-Destructive"] = "1";
     if (btn) btn.disabled = true;
     try {
       var res = await fetch("/api/media/bloated-edits/compress", {
         method: "POST",
         credentials: "same-origin",
-        headers: csrfHeaders(),
+        headers: headers,
       });
       var data = await res.json();
       showToast("부푼 편집본 " + (data.replaced || 0) + "개 압축 완료 (" + fmtBytes(data.total_savings_bytes) + " 절약)", "ok");
