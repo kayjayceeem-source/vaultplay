@@ -28,6 +28,7 @@ from .routes_edit import router as edit_router
 from .routes_export import router as export_router
 from .routes_extras import router as extras_router
 from .routes_library import router as library_router
+from .routes_compress import router as compress_router
 from .routes_media import router as media_router
 from .routes_studio import router as studio_router
 from .routes_system import router as system_router
@@ -185,6 +186,7 @@ def create_app(
 
     app.include_router(system_router)
     app.include_router(auth_router)
+    app.include_router(compress_router)
     app.include_router(media_router)
     app.include_router(library_router)
     app.include_router(edit_router)

@@ -274,6 +274,147 @@
     var edPlayBtn = document.getElementById("edPlayBtn");
     var edCurTime = document.getElementById("edCurTime");
     var edTrimTrack = document.getElementById("edTrimTrack");
+    var edTimelineViewport = document.getElementById("edTimelineViewport");
+    var edTimelineRuler = document.getElementById("edTimelineRuler");
+    var edTimelineScrollBar = document.getElementById("edTimelineScrollBar");
+    var edTrimFilmstrip = document.getElementById("edTrimFilmstrip");
+    var edZoomInBtn = document.getElementById("edZoomInBtn");
+    var edZoomOutBtn = document.getElementById("edZoomOutBtn");
+    var edZoomFitBtn = document.getElementById("edZoomFitBtn");
+    var edZoomLabel = document.getElementById("edZoomLabel");
+    var edDragTimeBadge = document.getElementById("edDragTimeBadge");
+    var qlCompressBtn = document.getElementById("qlCompressBtn");
+    var edZoom = 1;
+    var edViewStart = 0;
+    var edLastStep = { majorSec: 1, minorSec: 0.5, snapSec: 0.5, isFrame: false, fps: 30 };
+    var edFilmstripRaf = 0;
+
+    function getEdDur() {
+      return Math.max(0.01, (videoEl && videoEl.duration) || (currentMedia && currentMedia.duration_sec) || 1);
+    }
+    function getEdFps() {
+      return Math.max(1, (currentMedia && Number(currentMedia.fps)) || 30);
+    }
+    function getEdMaxZoom() {
+      var dur = getEdDur();
+      return Math.max(20, Math.min(120, (dur * getEdFps()) / 4));
+    }
+    function getEdViewDuration() {
+      return getEdDur() / Math.max(1, edZoom);
+    }
+    function clampEdViewStart() {
+      var dur = getEdDur();
+      var vDur = getEdViewDuration();
+      edViewStart = clamp(edViewStart, 0, Math.max(0, dur - vDur));
+    }
+    function refreshEdZoomedFilmstrip() {
+      edFilmstripRaf = 0;
+      if (!edTrimFilmstrip || !currentMedia || !(overlay && overlay.classList.contains("editing-mode"))) return;
+      var dur = getEdDur();
+      var vDur = getEdViewDuration();
+      var cols = Math.min(16, Math.max(6, Math.round((edTrimTrack ? edTrimTrack.clientWidth : 240) / 32)));
+      var thumbUrl = currentMedia.thumb_url || ("/api/media/" + encodeURIComponent(currentMedia.id) + "/thumb");
+      var frag = document.createDocumentFragment();
+      for (var i = 0; i < cols; i++) {
+        var cell = document.createElement("div");
+        cell.className = "ed-trim-filmstrip-cell";
+        var tSample = edViewStart + ((i + 0.5) / cols) * vDur;
+        cell.dataset.sampleSec = tSample.toFixed(3);
+        cell.style.backgroundImage = "url('" + thumbUrl + "')";
+        frag.appendChild(cell);
+      }
+      edTrimFilmstrip.innerHTML = "";
+      edTrimFilmstrip.appendChild(frag);
+      edTrimFilmstrip.dataset.sampleSpan = vDur.toFixed(3);
+    }
+    function renderEdTimelineView() {
+      clampEdViewStart();
+      var dur = getEdDur();
+      var vDur = getEdViewDuration();
+      var trackW = Math.max(1, (edTrimTrack && edTrimTrack.clientWidth) || 300);
+      var R = window.VaultPlayTimelineRuler;
+      if (R && edTimelineRuler) {
+        edLastStep = R.renderRuler(edTimelineRuler, {
+          viewStart: edViewStart,
+          viewDuration: vDur,
+          duration: dur,
+          widthPx: trackW,
+          fps: getEdFps(),
+        });
+      }
+      if (edZoomLabel) edZoomLabel.textContent = edZoom.toFixed(1) + "×";
+      if (edTimelineScrollBar) {
+        var maxStart = Math.max(0, dur - vDur);
+        edTimelineScrollBar.hidden = edZoom <= 1.01;
+        edTimelineScrollBar.max = maxStart.toFixed(3);
+        edTimelineScrollBar.value = edViewStart.toFixed(3);
+      }
+      if (R && edTrimTrack) {
+        var sx = clamp(R.timeToX(editState.trimStart, edViewStart, vDur, trackW), 0, trackW);
+        var ex = clamp(R.timeToX(editState.trimEnd, edViewStart, vDur, trackW), 0, trackW);
+        var sp = (sx / trackW) * 100;
+        var ep = (ex / trackW) * 100;
+        if (edTrimStartHandle) edTrimStartHandle.style.left = sp + "%";
+        if (edTrimEndHandle) edTrimEndHandle.style.left = ep + "%";
+        if (edTrimRange) {
+          edTrimRange.style.left = sp + "%";
+          edTrimRange.style.width = Math.max(0, ep - sp) + "%";
+        }
+        if (edTrimPlayhead && videoEl) {
+          var px = clamp(R.timeToX(videoEl.currentTime || 0, edViewStart, vDur, trackW), 0, trackW);
+          edTrimPlayhead.style.left = ((px / trackW) * 100) + "%";
+        }
+      }
+      if (!edFilmstripRaf) edFilmstripRaf = requestAnimationFrame(refreshEdZoomedFilmstrip);
+    }
+    function setEdZoom(nextZoom, anchorPx) {
+      var dur = getEdDur();
+      var trackW = Math.max(1, (edTrimTrack && edTrimTrack.clientWidth) || 300);
+      var R = window.VaultPlayTimelineRuler;
+      var oldVDur = getEdViewDuration();
+      var px = typeof anchorPx === "number" ? clamp(anchorPx, 0, trackW) : trackW / 2;
+      var anchorSec = R ? R.xToTime(px, edViewStart, oldVDur, trackW) : (edViewStart + (px / trackW) * oldVDur);
+      edZoom = clamp(nextZoom, 1, getEdMaxZoom());
+      var newVDur = getEdViewDuration();
+      edViewStart = anchorSec - (px / trackW) * newVDur;
+      clampEdViewStart();
+      renderEdTimelineView();
+    }
+    if (qlCompressBtn) {
+      qlCompressBtn.addEventListener("click", function () {
+        if (currentMedia && currentMedia.id && window.VaultPlayCompressUI) {
+          window.VaultPlayCompressUI.openModal([currentMedia.id]);
+        }
+      });
+    }
+    if (edZoomInBtn) edZoomInBtn.addEventListener("click", function () { setEdZoom(edZoom * 1.6); });
+    if (edZoomOutBtn) edZoomOutBtn.addEventListener("click", function () { setEdZoom(edZoom / 1.6); });
+    if (edZoomFitBtn) edZoomFitBtn.addEventListener("click", function () { edZoom = 1; edViewStart = 0; renderEdTimelineView(); });
+    if (edTimelineScrollBar) {
+      edTimelineScrollBar.addEventListener("input", function () {
+        edViewStart = Number(edTimelineScrollBar.value) || 0;
+        renderEdTimelineView();
+      });
+    }
+    if (edTimelineViewport) {
+      edTimelineViewport.addEventListener("wheel", function (ev) {
+        if (!(overlay && overlay.classList.contains("editing-mode"))) return;
+        ev.preventDefault();
+        var dur = getEdDur();
+        var vDur = getEdViewDuration();
+        if (ev.shiftKey || Math.abs(ev.deltaX) > Math.abs(ev.deltaY)) {
+          var delta = Math.abs(ev.deltaX) > Math.abs(ev.deltaY) ? ev.deltaX : ev.deltaY;
+          edViewStart += (delta / 240) * vDur;
+          clampEdViewStart();
+          renderEdTimelineView();
+          return;
+        }
+        var rect = edTrimTrack ? edTrimTrack.getBoundingClientRect() : edTimelineViewport.getBoundingClientRect();
+        var cursorX = ev.clientX - rect.left;
+        var factor = ev.deltaY < 0 ? 1.25 : 0.8;
+        setEdZoom(edZoom * factor, cursorX);
+      }, { passive: false });
+    }
     var edTrimRange = document.getElementById("edTrimRange");
     var edTrimPlayhead = document.getElementById("edTrimPlayhead");
     var edTrimStartHandle = document.getElementById("edTrimStartHandle");
@@ -1974,6 +2115,7 @@
     if (edRedoBtnEl) edRedoBtnEl.addEventListener("click", redoVideoEdit);
 
     function syncEditUi() {
+      if ((overlay && overlay.classList.contains("editing-mode")) && edTimelineRuler) renderEdTimelineView();
       var dur = videoEl.duration || (currentMedia && currentMedia.duration_sec) || 0;
       if (dur > 0 && (!editState.trimEnd || editState.trimEnd > dur)) {
         editState.trimEnd = dur;
@@ -2045,17 +2187,26 @@
         var rect = edTrimTrack.getBoundingClientRect();
         var dur = videoEl.duration || (currentMedia && currentMedia.duration_sec) || 1;
         function onMove(ev) {
-          var frac = clamp((ev.clientX - rect.left) / Math.max(1, rect.width), 0, 1);
-          var sec = frac * dur;
+          var R = window.VaultPlayTimelineRuler;
+          var vDur = getEdViewDuration();
+          var relX = clamp(ev.clientX - rect.left, 0, Math.max(1, rect.width));
+          var rawSec = R ? R.xToTime(relX, edViewStart, vDur, rect.width) : (edViewStart + (relX / Math.max(1, rect.width)) * vDur);
+          var sec = R ? R.snapTime(rawSec, edLastStep.snapSec, dur) : rawSec;
+          var minGap = edLastStep.isFrame ? (1 / getEdFps()) : 0.2;
           var targetSec;
           if (which === "start") {
-            editState.trimStart = clamp(sec, 0, Math.max(0, editState.trimEnd - 0.2));
+            editState.trimStart = clamp(sec, 0, Math.max(0, editState.trimEnd - minGap));
             targetSec = editState.trimStart;
           } else {
-            editState.trimEnd = clamp(sec, Math.min(dur, editState.trimStart + 0.2), dur);
+            editState.trimEnd = clamp(sec, Math.min(dur, editState.trimStart + minGap), dur);
             targetSec = editState.trimEnd;
           }
+          if (edDragTimeBadge && R) {
+            edDragTimeBadge.textContent = R.formatTickTime(targetSec, edLastStep.isFrame, getEdFps());
+            edDragTimeBadge.hidden = false;
+          }
           syncEditUi();
+          renderEdTimelineView();
           if (videoEl.seeking || !isQlVideoBuffered(targetSec)) {
             showQlScrubPreview(targetSec, dur);
           }
@@ -2065,6 +2216,7 @@
           }
         }
         function onUp() {
+          if (edDragTimeBadge) edDragTimeBadge.hidden = true;
           window.removeEventListener("pointermove", onMove);
           window.removeEventListener("pointerup", onUp);
           window.removeEventListener("pointercancel", onUp);
@@ -2090,7 +2242,11 @@
           var rect = edTrimTrack.getBoundingClientRect();
           var dur = videoEl.duration || (currentMedia && currentMedia.duration_sec) || 0;
           if (dur > 0) {
-            videoEl.currentTime = clamp((e.clientX - rect.left) / Math.max(1, rect.width), 0, 1) * dur;
+            var R = window.VaultPlayTimelineRuler;
+            var relX = clamp(e.clientX - rect.left, 0, Math.max(1, rect.width));
+            var rawT = R ? R.xToTime(relX, edViewStart, getEdViewDuration(), rect.width) : ((relX / Math.max(1, rect.width)) * dur);
+            videoEl.currentTime = R ? R.snapTime(rawT, edLastStep.snapSec, dur) : rawT;
+            renderEdTimelineView();
           }
         });
       }

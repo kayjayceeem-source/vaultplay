@@ -4534,6 +4534,13 @@
     scroll.className = "st-nle-scroll";
     scroll.id = "stNleScroll";
     nleRefs.scrollEl = scroll;
+    scroll.addEventListener("wheel", function (ev) {
+      if (!ev.ctrlKey && !ev.metaKey) return; // Plain wheel stays vertical scroll in Studio
+      ev.preventDefault();
+      var next = clamp((state.pxPerSec || 36) * (ev.deltaY < 0 ? 1.2 : 0.82), 12, 240);
+      state.pxPerSec = next;
+      renderNleTimeline();
+    }, { passive: false });
 
     var contentW = Math.max(760, Math.ceil((totalDur + 4) * pxPerSec));
     var canvas = document.createElement("div");
@@ -4545,21 +4552,17 @@
     ruler.className = "st-nle-ruler";
     ruler.id = "stNleRuler";
     nleRefs.rulerEl = ruler;
-    var stepSec = pxPerSec >= 60 ? 1 : (pxPerSec >= 28 ? 5 : 10);
-    var maxSec = Math.ceil(contentW / pxPerSec);
-    for (var s = 0; s <= maxSec; s++) {
-      var isMajor = (s % stepSec === 0);
-      if (!isMajor && pxPerSec < 22) continue;
-      var tick = document.createElement("div");
-      tick.className = "st-ruler-tick" + (isMajor ? " major" : "");
-      tick.style.left = (s * pxPerSec) + "px";
-      if (isMajor) {
-        var lbl = document.createElement("span");
-        lbl.className = "st-ruler-lbl";
-        lbl.textContent = fmtTime(s);
-        tick.appendChild(lbl);
-      }
-      ruler.appendChild(tick);
+    var maxSec = Math.max(1, contentW / pxPerSec);
+    if (window.VaultPlayTimelineRuler) {
+      window.VaultPlayTimelineRuler.renderRuler(ruler, {
+        viewStart: 0,
+        viewDuration: maxSec,
+        duration: maxSec,
+        widthPx: contentW,
+        fps: 30,
+        tickClass: "st-ruler-tick",
+        labelClass: "st-ruler-lbl",
+      });
     }
 
     // v1.4.0: decouple pointer scrub UI (60fps) from actual video seek via RAF coalescing + filmstrip preview.

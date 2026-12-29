@@ -330,6 +330,10 @@
             <p class="empty-sub">영상을 업로드하거나 필터를 초기화해 보세요.</p>
             <button id="emptyImportLinkBtn" data-testid="empty-import-link" type="button" class="uk-btn uk-btn-ghost uk-btn-sm">링크로 가져오기</button>
           </div>
+          <div id="bloatedEditsBanner" class="bloated-edits-banner" data-testid="bloated-edits-banner" hidden>
+            <span id="bloatedEditsText"></span>
+            <button id="bloatedEditsCompressBtn" type="button" class="uk-btn uk-btn-primary uk-btn-xs" data-testid="bloated-edits-compress-btn">일괄 압축</button>
+          </div>
           <div id="librarySimilarSection" class="library-similar-section" data-testid="search-similar-section" hidden>
             <div class="library-similar-head">
               <span class="library-similar-title">비슷한 결과</span>
@@ -956,6 +960,7 @@
     <span class="pill-sep"></span>
     <button id="bulkStudioBtn" type="button" class="uk-btn uk-btn-primary uk-btn-sm"><svg aria-hidden="true"><use href="#i-studio"/></svg><span>편집실에 추가</span></button>
     <button id="bulkCollectionBtn" type="button" class="uk-btn uk-btn-ghost uk-btn-sm"><svg aria-hidden="true"><use href="#i-collections"/></svg><span>컬렉션</span></button>
+    <button id="bulkCompressBtn" data-testid="bulk-compress-btn" type="button" class="uk-btn uk-btn-ghost uk-btn-sm"><span>용량 줄이기</span></button>
     <button id="bulkDownloadBtn" type="button" class="uk-btn uk-btn-ghost uk-btn-sm"><svg aria-hidden="true"><use href="#i-download"/></svg><span>ZIP 다운로드</span></button>
     <button id="bulkRestoreBtn" data-testid="bulk-restore" type="button" class="uk-btn uk-btn-primary uk-btn-sm" hidden><svg aria-hidden="true"><use href="#i-restore"/></svg><span>선택 복원</span></button>
     <button id="bulkTrashBtn" data-testid="bulk-trash" type="button" class="uk-btn uk-btn-danger-ghost uk-btn-sm"><svg aria-hidden="true"><use href="#i-trash"/></svg><span>휴지통</span></button>
@@ -1335,6 +1340,7 @@
             <button id="qlVideoZoomOut" type="button" class="uk-icon-btn uk-icon-btn-xs float-hide" data-tip="축소" aria-label="축소">−</button>
             <button id="qlVideoZoomReset" data-testid="ql-video-zoom-reset" type="button" class="ql-zoom-readout float-hide" data-tip="줌 초기화 (100%)">100%</button>
             <button id="qlVideoZoomIn" type="button" class="uk-icon-btn uk-icon-btn-xs float-hide" data-tip="확대/축소 (휠)" aria-label="확대">+</button>
+            <button id="qlCompressBtn" data-testid="ql-compress-btn" type="button" class="ql-txt-btn float-hide" title="같은 해상도로 용량 줄이기">용량 줄이기</button>
             <a id="qlVideoDownload" class="uk-icon-btn uk-icon-btn-sm float-hide" data-tip="다운로드" aria-label="다운로드" download>
               <svg><use href="#i-download"/></svg>
             </a>
@@ -1438,14 +1444,26 @@
                 <button id="edAddSegmentBtn" type="button" class="ed-seg-add-btn" title="현재 트림 구간을 유지 목록에 추가">+ 구간 추가</button>
                 <div id="edSegmentsList" class="ed-segments-list" aria-label="유지 구간 목록"></div>
               </div>
+              <div id="edTimelineZoomBar" class="dock-row ed-zoom-bar video-only-tool" data-testid="ed-zoom-bar">
+                <button id="edZoomOutBtn" data-testid="ed-zoom-out" type="button" class="uk-btn uk-btn-ghost uk-btn-xs" aria-label="타임라인 축소">−</button>
+                <span id="edZoomLabel" class="ed-zoom-label">1.0×</span>
+                <button id="edZoomInBtn" data-testid="ed-zoom-in" type="button" class="uk-btn uk-btn-ghost uk-btn-xs" aria-label="타임라인 확대">+</button>
+                <button id="edZoomFitBtn" data-testid="ed-zoom-fit" type="button" class="uk-btn uk-btn-ghost uk-btn-xs">전체</button>
+                <span id="edDragTimeBadge" class="ed-drag-time-badge" hidden>0:00</span>
+              </div>
               <div id="qlEditTimeline" class="dock-row dock-timeline-row">
                 <button id="edPlayBtn" type="button" class="uk-icon-btn uk-icon-btn-sm" aria-label="재생/일시정지"><svg><use href="#i-play"/></svg></button>
                 <input id="edTrimStartInput" data-testid="video-edit-trim-start" type="text" class="trim-time-input" aria-label="시작 시간" title="시작 시간 (예: 0:01.5)" value="0:00" />
-                <div id="edTrimTrack" class="ed-trim-track">
-                  <div id="edTrimRange" class="ed-trim-range"></div>
-                  <div id="edTrimPlayhead" class="ed-trim-playhead"></div>
-                  <button id="edTrimStartHandle" type="button" class="ed-handle start" title="시작 지점 (I)" aria-label="시작 지점"></button>
-                  <button id="edTrimEndHandle" type="button" class="ed-handle end" title="종료 지점 (O)" aria-label="종료 지점"></button>
+                <div id="edTimelineViewport" class="ed-timeline-viewport" data-testid="ed-timeline-viewport">
+                  <div id="edTimelineRuler" class="ed-timeline-ruler" data-testid="ed-timeline-ruler"></div>
+                  <div id="edTrimTrack" class="ed-trim-track">
+                    <div id="edTrimFilmstrip" class="ed-trim-filmstrip" aria-hidden="true"></div>
+                    <div id="edTrimRange" class="ed-trim-range"></div>
+                    <div id="edTrimPlayhead" class="ed-trim-playhead"></div>
+                    <button id="edTrimStartHandle" type="button" class="ed-handle start" title="시작 지점 (I)" aria-label="시작 지점"></button>
+                    <button id="edTrimEndHandle" type="button" class="ed-handle end" title="종료 지점 (O)" aria-label="종료 지점"></button>
+                  </div>
+                  <input id="edTimelineScrollBar" data-testid="ed-timeline-scroll" type="range" min="0" max="0" step="0.01" value="0" class="ed-timeline-scroll" aria-label="타임라인 이동" hidden />
                 </div>
                 <input id="edTrimEndInput" data-testid="video-edit-trim-end" type="text" class="trim-time-input" aria-label="끝 시간" title="끝 시간 (예: 0:05.0)" value="0:00" />
                 <span id="edCurTime" class="ql-time float-hide" hidden>0:00</span>
@@ -1547,6 +1565,27 @@
   </div>
 
   <!-- Toast Stack (text + camera capture mini-thumbnail toasts) -->
+  <div id="compressModal" class="vp-modal-backdrop" data-testid="compress-modal" hidden>
+    <div class="vp-modal-card compress-modal-card" role="dialog" aria-modal="true" aria-label="용량 줄이기">
+      <h3>용량 줄이기 (같은 해상도 재인코딩)</h3>
+      <p id="compressEstimateSummary" class="compress-estimate-summary" data-testid="compress-estimate-summary">예상 크기 계산 중...</p>
+      <div class="compress-form-row">
+        <label for="compressCodecSelect">코덱</label>
+        <select id="compressCodecSelect" data-testid="compress-codec-select">
+          <option value="h264" selected>H.264 (기본 · 호환성 최고)</option>
+          <option value="hevc">HEVC / H.265 (옵션 · 더 작은 용량)</option>
+        </select>
+      </div>
+      <div class="compress-form-row compress-mode-row">
+        <label><input id="compressModeCopy" type="radio" name="compressSaveMode" value="copy" checked /> 사본으로 저장 (기본)</label>
+        <label><input id="compressModeOverwrite" type="radio" name="compressSaveMode" value="overwrite" /> 원본 덮어쓰기</label>
+      </div>
+      <div class="compress-modal-actions">
+        <button id="compressCancelBtn" type="button" class="uk-btn uk-btn-ghost uk-btn-sm">취소</button>
+        <button id="compressRunBtn" data-testid="compress-run-btn" type="button" class="uk-btn uk-btn-primary uk-btn-sm">압축 시작</button>
+      </div>
+    </div>
+  </div>
   <div id="toastStack" class="uk-toast-stack toast-stack" aria-live="polite"></div>
 
   <script defer src="/static/api.js"></script>
@@ -1560,6 +1599,8 @@
   <script defer src="/static/audio-eq.js"></script>
   <script defer src="/static/media_cache.js"></script>
   <script defer src="/static/shorts.js"></script>
+  <script defer src="/static/timeline-ruler.js"></script>
+  <script defer src="/static/compress-ui.js"></script>
   <script defer src="/static/quicklook.js"></script>
   <script defer src="/static/views.js"></script>
   <script defer src="/static/downloads.js"></script>

@@ -75,7 +75,18 @@
   var shortsView = document.getElementById("shortsView");
   var studioNavBtn = document.getElementById("studioNavBtn");
   var studioNavBadge = document.getElementById("studioNavBadge");
-  var bulkDownloadBtn = document.getElementById("bulkDownloadBtn");
+  var bulkCompressBtn = document.getElementById("bulkCompressBtn");
+  if (bulkCompressBtn) {
+    bulkCompressBtn.addEventListener("click", function () {
+      if (window.VaultPlayCompressUI && selectedIds && selectedIds.size > 0) {
+        window.VaultPlayCompressUI.openModal(Array.from(selectedIds));
+      }
+    });
+  }
+  document.addEventListener("vp:media-mutated", function () {
+    if (typeof loadLibrary === "function") loadLibrary();
+  });
+    var bulkDownloadBtn = document.getElementById("bulkDownloadBtn");
   var bulkTrashBtn = document.getElementById("bulkTrashBtn");
   var bulkRestoreBtn = document.getElementById("bulkRestoreBtn");
   if (bulkRestoreBtn) bulkRestoreBtn.addEventListener("click", bulkRestoreSelected);
