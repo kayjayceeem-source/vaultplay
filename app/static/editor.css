@@ -619,3 +619,23 @@
   gap: 4px;
   font-size: 12px;
 }
+
+/* F056: photo adjustment panels sit beside the photo, and the photo area gives way
+   on the right while one is open, so the panel never covers the picture. */
+@media (min-width: 861px) {
+  #qlPhotoEditDock > #photoColorPopup,
+  #qlPhotoEditDock > #photoBlurPopup,
+  #qlPhotoEditDock > #photoTiltPanel {
+    position: absolute;
+    right: 0;
+    top: auto;
+    /* The dock wrapper (.ql-bottom-center) is the containing block, so anchor above it. */
+    bottom: calc(100% + 16px);
+    transform: none;
+    margin: 0;
+    z-index: 7;
+  }
+  #quickLookOverlay:has(#qlPhotoEditDock > :is(#photoColorPopup, #photoBlurPopup, #photoTiltPanel):not([hidden])) #qlPhotoStage .ql-viewport {
+    right: 350px;
+  }
+}
