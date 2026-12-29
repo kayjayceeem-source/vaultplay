@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from PIL import Image
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import Error as PlaywrightError, sync_playwright
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
@@ -944,6 +944,13 @@ def run_check(base_url: str, username: str, password: str, out_dir: Path, ssh_ho
 
             run_step("logout_leaves_no_thumbnails", step_logout_leaves_no_thumbnails)
 
+            # Leave the app before deleting samples: a pending hover preview would otherwise
+            # request an item that cleanup has already removed and log a 404.
+            try:
+                page.goto("about:blank", wait_until="load")
+            except PlaywrightError:
+                pass  # Still remove this run's samples if the page itself is unusable.
+
             # SAFE CLEANUP: soft-trash ONLY script-created media, delete ONLY script-created collections.
             cleaned_media = 0
             if created_media_ids:
@@ -984,8 +991,10 @@ def run_check(base_url: str, username: str, password: str, out_dir: Path, ssh_ho
         "total_duration_sec": total_sec,
         "steps": [asdict(s) for s in steps],
         "console_errors_count": len(console_errors_all),
+        "console_errors": list(console_errors_all),
         "benign_console_count": len(benign_console_all),
         "failed_requests_count": len(failed_requests_all),
+        "failed_requests": list(failed_requests_all),
         "cleanup": {"soft_trashed_media": cleaned_media, "permanently_deleted_media": purged_media, "deleted_temp_collections": cleaned_cols},
         "ssh_resources": ssh_info,
     }
