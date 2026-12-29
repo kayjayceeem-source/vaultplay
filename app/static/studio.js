@@ -140,10 +140,69 @@
       rec.loaded = true;
       if (img.naturalWidth >= 160) {
         rec.frames = Math.max(1, Math.round(img.naturalWidth / 160));
+        rec.tileWidth = img.naturalWidth / rec.frames;
+        rec.tileHeight = img.naturalHeight;
       }
     };
     img.src = url;
     return rec;
+  }
+
+  function positiveScrubDimension(value) {
+    var n = Number(value);
+    return Number.isFinite(n) && n > 0;
+  }
+
+  function scrubPreviewDimensions(clip, rec) {
+    var d = ensureDeck();
+    var keys = [d.active, d.active === "A" ? "B" : "A"];
+    for (var i = 0; i < keys.length; i++) {
+      var key = keys[i];
+      var video = key === "A" ? d.slotA : d.slotB;
+      // Only use dimensions from the same media; another clip may have a different shape.
+      if (
+        d.mediaId[key] === clip.media_id &&
+        positiveScrubDimension(video.videoWidth) &&
+        positiveScrubDimension(video.videoHeight)
+      ) {
+        rec.videoWidth = video.videoWidth;
+        rec.videoHeight = video.videoHeight;
+        return { width: rec.videoWidth, height: rec.videoHeight };
+      }
+    }
+    if (positiveScrubDimension(rec.videoWidth) && positiveScrubDimension(rec.videoHeight)) {
+      return { width: rec.videoWidth, height: rec.videoHeight };
+    }
+    if (positiveScrubDimension(clip.width) && positiveScrubDimension(clip.height)) {
+      return { width: Number(clip.width), height: Number(clip.height) };
+    }
+    return null;
+  }
+
+  function setScrubPreviewBox(el, parentW, parentH, aspectW, aspectH) {
+    var scale = Math.min(parentW / aspectW, parentH / aspectH);
+    var width = aspectW * scale;
+    var height = aspectH * scale;
+    el.style.left = ((parentW - width) / 2).toFixed(2) + "px";
+    el.style.top = ((parentH - height) / 2).toFixed(2) + "px";
+    el.style.width = width.toFixed(2) + "px";
+    el.style.height = height.toFixed(2) + "px";
+    return { width: width, height: height };
+  }
+
+  var stScrubPreviewState = null;
+  var stScrubResizeObserver = null;
+
+  function layoutStudioScrubPreview() {
+    var s = stScrubPreviewState;
+    if (!s) return false;
+    var width = s.frame.clientWidth;
+    var height = s.frame.clientHeight;
+    if (width <= 0 || height <= 0) return false;
+    var box = setScrubPreviewBox(s.el, width, height, s.videoWidth, s.videoHeight);
+    // Filmstrip tiles are cropped by the server; never stretch those tiles again.
+    setScrubPreviewBox(s.tile, box.width, box.height, s.tileWidth, s.tileHeight);
+    return true;
   }
 
   function showStudioScrubPreview(hit) {
@@ -151,24 +210,81 @@
     if (!frame || !hit || !hit.clip || hit.clip.is_photo) return;
     var rec = ensureFilmstripDims(hit.clip.media_id);
     if (!rec || !rec.loaded) return;
+    var dims = scrubPreviewDimensions(hit.clip, rec);
+    var tileWidth = rec.tileWidth || 160;
+    var tileHeight = rec.tileHeight || 90;
+    if (!dims) {
+      hideStudioScrubPreview();
+      return;
+    }
+
+    var video = activeVideoEl();
+    var d = ensureDeck();
+    var sameVideoVisible =
+      d.mediaId[d.active] === hit.clip.media_id &&
+      video &&
+      positiveScrubDimension(video.videoWidth) &&
+      positiveScrubDimension(video.videoHeight);
+    var aspectDifference = Math.abs(
+      (dims.width / dims.height) / (tileWidth / tileHeight) - 1
+    );
+    // Portrait and other cropped thumbnails would replace the full picture with a fragment.
+    // Keep the browser's last decoded frame until the actual seek completes.
+    if (sameVideoVisible && aspectDifference > 0.03) {
+      hideStudioScrubPreview();
+      return;
+    }
+
     var el = frame.querySelector(".st-scrub-preview");
     if (!el) {
       el = document.createElement("div");
       el.className = "st-scrub-preview";
+      var tile = document.createElement("div");
+      tile.className = "st-scrub-preview-tile";
+      el.appendChild(tile);
       frame.appendChild(el);
     }
+    var tileEl = el.querySelector(".st-scrub-preview-tile");
     var dur = Math.max(0.1, Number(hit.clip.duration_sec) || Number(hit.clip.out_sec) || 1);
     var frac = Math.max(0, Math.min(0.9999, (Number(hit.srcSec) || 0) / dur));
     var frames = Math.max(1, rec.frames || 12);
     var idx = Math.min(frames - 1, Math.floor(frac * frames));
     var posPct = frames > 1 ? ((idx / (frames - 1)) * 100) : 0;
-    el.style.backgroundImage = 'url("' + rec.url + '")';
-    el.style.backgroundSize = (frames * 100) + "% 100%";
-    el.style.backgroundPosition = posPct.toFixed(2) + "% 50%";
+
+    var previous = stScrubPreviewState;
+    stScrubPreviewState = {
+      frame: frame,
+      el: el,
+      tile: tileEl,
+      videoWidth: dims.width,
+      videoHeight: dims.height,
+      tileWidth: tileWidth,
+      tileHeight: tileHeight
+    };
+    if (!layoutStudioScrubPreview()) {
+      hideStudioScrubPreview();
+      return;
+    }
+    if (typeof ResizeObserver === "function") {
+      if (!stScrubResizeObserver) {
+        stScrubResizeObserver = new ResizeObserver(layoutStudioScrubPreview);
+      } else if (previous && previous.frame !== frame) {
+        stScrubResizeObserver.disconnect();
+      }
+      if (!previous || previous.frame !== frame) {
+        stScrubResizeObserver.observe(frame);
+      }
+    }
+
+    tileEl.style.backgroundImage = 'url("' + rec.url + '")';
+    tileEl.style.backgroundSize = (frames * 100) + "% 100%";
+    tileEl.style.backgroundPosition = posPct.toFixed(2) + "% 50%";
     el.hidden = false;
   }
 
   function hideStudioScrubPreview() {
+    if (stScrubResizeObserver) stScrubResizeObserver.disconnect();
+    stScrubPreviewState = null;
     var frame = nleRefs.stageFrame;
     if (!frame) return;
     var el = frame.querySelector(".st-scrub-preview");
@@ -6031,6 +6147,7 @@
     currentUserId = null;
     stageMode = "video";
     audioEditSnapshot = null;
+    hideStudioScrubPreview();
     stFilmstripDims = {};
     if (deck) {
       clearSlotListeners(deck, "A");

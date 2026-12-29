@@ -281,7 +281,7 @@ def _open_studio(page, base, media):
     }
 
 
-def test_studio_playhead_drag_never_paints_outside_video(tmp_path: Path, scrub_media, record_property):
+def test_studio_playhead_drag_never_paints_outside_video(tmp_path: Path, scrub_media):
     from playwright.sync_api import sync_playwright
 
     capture = os.environ.get("KP_SCRUB_CAPTURE_DIR")
@@ -339,8 +339,20 @@ def test_studio_playhead_drag_never_paints_outside_video(tmp_path: Path, scrub_m
                     failures.append(f"{name}: {len(bad)} frames painted outside the video")
                 if blank:
                     failures.append(f"{name}: {len(blank)} frames lost the video")
-                if unbuffered and not shows:
+                if name == "landscape" and not shows:
                     failures.append(f"{name}: scrub preview never appeared")
+                # Every overlay must stay within one of the two displayed video rectangles.
+                for box in report["boxes"]:
+                    contained = any(
+                        box["x"] >= player["x"] - 1
+                        and box["y"] >= player["y"] - 1
+                        and box["x"] + box["w"] <= player["x"] + player["width"] + 1
+                        and box["y"] + box["h"] <= player["y"] + player["height"] + 1
+                        for player in players.values()
+                    )
+                    if not contained:
+                        failures.append(f"{name}: preview overlay exceeds the video bounds: {box}")
+                        break
 
             if capture_dir:
                 import json
