@@ -695,12 +695,10 @@ def test_m2c_playwright_e2e_and_screenshots(tmp_path: Path):
             page.locator(".media-card", has_text="clip_e2e").first.click()
             page.wait_for_selector("#qlEnterEditBtn", timeout=8000)
             page.click("#qlEnterEditBtn")
-            page.wait_for_selector("#edSegmentsBar", timeout=8000)
-            page.click("#edKeyframeSnapBtn")
-            page.wait_for_timeout(400)
-            page.click("#edAddSegmentBtn")
-            page.wait_for_timeout(200)
-            assert page.locator(".ed-seg-chip").count() >= 1
+            # v1.6.4 quick edit keeps trim/crop/rotate/mute/speed; segments moved to Studio.
+            page.wait_for_selector("#edExportBtn", state="visible", timeout=8000)
+            assert page.locator("#edSegmentsBar").is_hidden()
+            assert page.locator("#edOpenStudioBtn").is_visible()
             page.screenshot(path=str(shot_dir / "65-m2c-quickedit-video-lossless-segments.png"))
 
             assert not page_errs, f"Runtime JS errors: {page_errs}"
