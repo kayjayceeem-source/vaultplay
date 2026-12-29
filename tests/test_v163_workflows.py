@@ -1130,11 +1130,13 @@ def test_w7_people_cluster_name_search_undo(tmp_path: Path) -> None:
         # v1.6.4: name the unnamed person inline on its card.
         inp = page.locator('[data-testid="people-inline-name"]').first
         inp.wait_for(state="visible", timeout=5000)
-        sc.click('[data-testid="people-inline-name"]')
-        inp.fill("TestAlice")
-        sc.steps += 9
+        # Count text entry like the baseline and the other workflow fields.
+        sc.fill('[data-testid="people-inline-name"]', "TestAlice")
         sc.press("Enter")
-        page.wait_for_timeout(400)
+        page.wait_for_function(
+            "() => [...document.querySelectorAll('[data-testid=people-inline-rename]')].some(e => e.value === 'TestAlice')",
+            timeout=8000,
+        )
 
         # Search "TestAlice" in Library -> expect 2 items
         sc.click('[data-testid="nav-library"]')
@@ -1145,31 +1147,24 @@ def test_w7_people_cluster_name_search_undo(tmp_path: Path) -> None:
         with db_conn(srv.app.state.settings.db_path) as con:
             pid = con.execute("SELECT id FROM people WHERE name = 'TestAlice'").fetchone()["id"]
 
-        # Undo the naming through the UI: clear the name and save, then the name search finds nothing
+        # Clear the name directly under the named face.
         sc.click('[data-testid="nav-people"]')
-        # The named person's detail stays open when returning to the People view;
-        # otherwise open it from its card.
-        detail_name = page.locator(".kp-person-detail-name")
-        if not (detail_name.count() and detail_name.first.is_visible() and "TestAlice" in (detail_name.first.inner_text() or "")):
-            named_card = page.locator(".kp-person-card:visible")
-            named_card.first.wait_for(state="visible", timeout=8000)
-            named_card.first.click()
-            sc.steps += 1
-        page.wait_for_selector('[data-testid="btn-persondetailactions"]', state="visible", timeout=8000)
-        page.wait_for_selector('[data-testid="btn-persondetailactions"]', state="visible", timeout=8000)
-        sc.click('[data-testid="btn-persondetailactions"]')
-        inp = page.locator(".kp-person-actions-popover input").first
-        inp.wait_for(state="visible", timeout=5000)
-        inp.fill("")
-        sc.steps += 1
-        sc.click('.kp-person-actions-popover button:has-text("저장")')
-        page.wait_for_timeout(400)
+        named_input = page.locator('[data-testid="people-inline-rename"]')
+        named_input.wait_for(state="visible", timeout=8000)
+        assert named_input.input_value() == "TestAlice"
+        sc.click('[data-testid="people-inline-name-clear"]')
+        page.locator('[data-testid="people-inline-name"]').first.wait_for(state="visible", timeout=8000)
         with db_conn(srv.app.state.settings.db_path) as con:
             nm = con.execute("SELECT name FROM people WHERE id = ?", (pid,)).fetchone()["name"]
         assert not nm, f"clearing the person name in the UI did not stick: {nm!r}"
         sc.click('[data-testid="nav-library"]')
         sc.fill("#searchInput", "TestAlice")
-        page.wait_for_timeout(800)
+        page.wait_for_function(
+            """() => ![...document.querySelectorAll('#mediaGrid [data-testid="media-card"]')]
+                .some(e => e.getClientRects().length > 0)
+                && !document.getElementById('mediaGrid').classList.contains('is-loading')""",
+            timeout=8000,
+        )
         found_after = page.locator('#mediaGrid [data-testid="media-card"]:visible').count()
         assert found_after == 0, f"cleared person name still matches search: {found_after} visible cards"
         assert errs == [] and f5xx == [], (errs, f5xx)

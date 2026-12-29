@@ -1875,7 +1875,16 @@ html #quickLookOverlay.uk-quick-video-edit :is(
 /* v1.6.4 inline "이름 추가" under unnamed faces (viewer chips and People cards). */
 .kp-inline-name {
   display: flex;
-  margin-top: 4px;
+  align-items: center;
+  gap: 2px;
+  margin-top: 0;
+}
+.kp-person-cell .kp-person-name[hidden] {
+  display: none;
+}
+.kp-inline-name .kp-inline-name-clear {
+  flex: none;
+  padding: 0 6px;
 }
 .kp-inline-name .kp-inline-name-input {
   width: 100%;

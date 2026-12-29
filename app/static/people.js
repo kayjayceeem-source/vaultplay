@@ -13,33 +13,67 @@
     input.type = "text";
     input.className = "uk-input kp-inline-name-input";
     input.placeholder = "이름 추가";
-    input.setAttribute("aria-label", "이름 추가");
+    input.setAttribute("aria-label", opts.initialName ? "이름 수정" : "이름 추가");
     input.setAttribute("data-testid", opts.testId || "inline-name-input");
     input.autocomplete = "off";
+    input.maxLength = 120;
+    if (opts.initialName) {
+      input.value = opts.initialName;
+      input.title = "이름을 수정하고 Enter를 누르세요. 비우고 Enter를 누르면 이름이 지워집니다.";
+      input.dataset.personId = opts.personId || "";
+    }
     ["click", "pointerdown", "mousedown", "dblclick"].forEach(function (type) {
       wrap.addEventListener(type, function (ev) { ev.stopPropagation(); });
     });
+
+    function submit(name) {
+      if (input.disabled) return;
+      input.disabled = true;
+      if (clearBtn) clearBtn.disabled = true;
+      Promise.resolve(opts.onSubmit(name)).then(function () {
+        input.disabled = false;
+        if (clearBtn) clearBtn.disabled = false;
+        if (!opts.initialName) input.value = "";
+      }, function () {
+        input.disabled = false;
+        if (clearBtn) clearBtn.disabled = false;
+        input.focus();
+      });
+    }
+
     input.addEventListener("keydown", function (ev) {
       ev.stopPropagation();
       if (ev.key === "Escape") {
-        input.value = "";
+        input.value = opts.initialName || "";
         input.blur();
         return;
       }
       if (ev.key !== "Enter" || ev.isComposing) return;
       ev.preventDefault();
       var name = input.value.trim();
-      if (!name || input.disabled) return;
-      input.disabled = true;
-      Promise.resolve(opts.onSubmit(name)).then(function () {
-        input.disabled = false;
-        input.value = "";
-      }, function () {
-        input.disabled = false;
-        input.focus();
-      });
+      if (opts.initialName && name === opts.initialName) {
+        input.blur();
+        return;
+      }
+      if (!name && !opts.initialName) return;
+      submit(name);
     });
     wrap.appendChild(input);
+
+    // Clearing a saved name is one click, separate from naming an unnamed face.
+    var clearBtn = null;
+    if (opts.initialName) {
+      clearBtn = document.createElement("button");
+      clearBtn.type = "button";
+      clearBtn.className = "uk-btn uk-btn-ghost uk-btn-xs kp-inline-name-clear";
+      clearBtn.textContent = "×";
+      clearBtn.title = "이름 지우기";
+      clearBtn.setAttribute("aria-label", opts.initialName + " 이름 지우기");
+      clearBtn.setAttribute("data-testid", "people-inline-name-clear");
+      clearBtn.dataset.personId = opts.personId || "";
+      clearBtn.addEventListener("click", function () { submit(""); });
+      wrap.appendChild(clearBtn);
+    }
     return wrap;
   }
 
@@ -458,35 +492,64 @@
       card.addEventListener("click", function () {
         openPerson(p.id);
       });
-      // v1.6.4: unnamed people get an inline "이름 추가" field under the card.
-      if (!p.name) {
-        var cell = document.createElement("div");
-        cell.className = "kp-person-cell";
-        cell.appendChild(card);
-        cell.appendChild(buildInlineNameField({
-          testId: "people-inline-name",
-          onSubmit: function (nm) {
-            return api.patchPerson(p.id, { name: nm }).then(function (res) {
-              toast("'" + nm + "'(으)로 이름을 저장했어요.", false);
-              if (res && res.same_name_match) {
-                toast("같은 이름(" + res.same_name_match.name + ") 인물이 있습니다. 병합 메뉴에서 합칠 수 있습니다.", false);
-              }
-              refreshTopPeople();
-              return refresh();
-            }).catch(function (err) {
-              toast((err && err.message) || "이름 저장 실패", true);
-              throw err;
-            });
-          },
-        }));
-        return cell;
-      }
-      // F108: right-click opens the same person management menu.
+      // v1.6.4: edit the name directly under the face, for both unnamed and named people.
       card.addEventListener("contextmenu", function (ev) {
+        // F108: right-click opens the same person management menu.
+        if (!p.name) return;
         ev.preventDefault();
         openPersonActionsPopover(card, p);
       });
-      return card;
+      var cell = document.createElement("div");
+      cell.className = "kp-person-cell";
+      card.setAttribute("aria-label", p.name ? p.name + " 사진 보기" : "이름 없는 인물 사진 보기");
+      nameEl.hidden = true;
+      cell.appendChild(card);
+      cell.appendChild(buildInlineNameField({
+        testId: p.name ? "people-inline-rename" : "people-inline-name",
+        initialName: p.name || "",
+        personId: p.id,
+        onSubmit: function (nm) {
+          var gen = window.VP_API.getSessionGen ? window.VP_API.getSessionGen() : 0;
+          return api.patchPerson(p.id, { name: nm }).then(function (res) {
+            if (window.VP_API.getSessionGen && window.VP_API.getSessionGen() !== gen) return;
+            if (!nm) {
+              var previousName = p.name;
+              if (previousName && window.UIKit && typeof window.UIKit.showUndoToast === "function") {
+                window.UIKit.showUndoToast({
+                  message: "이름을 지웠어요.",
+                  undoLabel: "실행 취소",
+                  durationMs: 5000,
+                  onUndo: function () {
+                    if (window.VP_API.getSessionGen && window.VP_API.getSessionGen() !== gen) return;
+                    api.patchPerson(p.id, { name: previousName }).then(function () {
+                      if (window.VP_API.getSessionGen && window.VP_API.getSessionGen() !== gen) return;
+                      refreshTopPeople();
+                      return refresh();
+                    }).catch(function (err) {
+                      toast((err && err.message) || "이름을 복원하지 못했어요.", true);
+                    });
+                  }
+                });
+              } else {
+                toast("이름을 지웠어요.", false);
+              }
+            } else {
+              toast("'" + nm + "'(으)로 이름을 저장했어요.", false);
+            }
+            if (res && res.same_name_match) {
+              toast("같은 이름(" + res.same_name_match.name + ") 인물이 있습니다. 병합 메뉴에서 합칠 수 있습니다.", false);
+            }
+            refreshTopPeople();
+            return refresh();
+          }).catch(function (err) {
+            if (!window.VP_API.getSessionGen || window.VP_API.getSessionGen() === gen) {
+              toast((err && err.message) || "이름 저장 실패", true);
+            }
+            throw err;
+          });
+        },
+      }));
+      return cell;
     }
 
     // F110: person detail follows the shared sort control.
