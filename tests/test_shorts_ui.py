@@ -219,12 +219,17 @@ def test_shorts_navigation_playback_seek_favorite_and_mute(shorts):
     s.click(other_ids[0])
     s.wait_video("v.paused")
 
-    seek_style = s.loc("shorts-seek").evaluate("""el => ({
-        track: getComputedStyle(el, '::-webkit-slider-runnable-track').backgroundImage,
-        thumb: getComputedStyle(el, '::-webkit-slider-thumb').backgroundColor
-    })""")
-    assert seek_style["track"].startswith("linear-gradient("), seek_style
-    assert seek_style["thumb"] not in ("", "rgba(0, 0, 0, 0)"), seek_style
+    # Chromium does not expose computed styles for slider pseudo-elements; inspect pixels.
+    import io
+    from PIL import Image
+
+    s.wake()
+    slider_box = s.loc("shorts-seek").bounding_box()
+    pixels = Image.open(io.BytesIO(page.screenshot(clip=slider_box))).convert("RGB")
+    colors = {color for _, color in pixels.getcolors(pixels.width * pixels.height)}
+    background = pixels.getpixel((0, 0))
+    distinct = [c for c in colors if sum(abs(c[i] - background[i]) for i in range(3)) > 100]
+    assert distinct, "seek slider track is not visible"
 
     # Click the middle of the seek bar while paused and verify the actual media time.
     s.wake()
