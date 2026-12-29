@@ -298,7 +298,7 @@ def _open_studio(page, base, media):
 
 
 def test_studio_playhead_drag_never_paints_outside_video(tmp_path: Path, scrub_media):
-    from playwright.sync_api import sync_playwright
+    from playwright.sync_api import TimeoutError, sync_playwright
 
     capture = os.environ.get("KP_SCRUB_CAPTURE_DIR")
     capture_dir = Path(capture) if capture else None
@@ -392,21 +392,24 @@ def test_studio_playhead_drag_never_paints_outside_video(tmp_path: Path, scrub_m
                 page.mouse.move(p0["x"] + p0["px"], p0["y"])
                 page.wait_for_selector(".st-scrub-preview:not([hidden])", state="visible")
                 page.set_viewport_size({"width": 1200, "height": 800})
-                page.wait_for_function(
-                    """() => {
-                      const f = document.querySelector('.st-stage-frame').getBoundingClientRect();
-                      const p = document.querySelector('.st-scrub-preview');
-                      if (!p || p.hidden) return false;
-                      const r = p.getBoundingClientRect();
-                      const width = Math.min(f.width, f.height * 480 / 270);
-                      const height = width * 270 / 480;
-                      return Math.abs(r.width - width) < 2
-                        && Math.abs(r.height - height) < 2
-                        && Math.abs(r.x - (f.x + (f.width - width) / 2)) < 2
-                        && Math.abs(r.y - (f.y + (f.height - height) / 2)) < 2;
-                    }""",
-                    timeout=5000,
-                )
+                try:
+                    page.wait_for_function(
+                        """() => {
+                          const f = document.querySelector('.st-stage-frame').getBoundingClientRect();
+                          const p = document.querySelector('.st-scrub-preview');
+                          if (!p || p.hidden) return false;
+                          const r = p.getBoundingClientRect();
+                          const width = Math.min(f.width, f.height * 480 / 270);
+                          const height = width * 270 / 480;
+                          return Math.abs(r.width - width) < 2
+                            && Math.abs(r.height - height) < 2
+                            && Math.abs(r.x - (f.x + (f.width - width) / 2)) < 2
+                            && Math.abs(r.y - (f.y + (f.height - height) / 2)) < 2;
+                        }""",
+                        timeout=5000,
+                    )
+                except TimeoutError:
+                    failures.append("resize: preview overlay did not align with the video")
                 resized = page.locator(".st-stage-frame").bounding_box()
                 resized_players = {
                     "portrait": _contained(resized, 270 / 480),
