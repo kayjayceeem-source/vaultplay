@@ -25,3 +25,25 @@ F125 F126 F128 F129 F131 F132 F133 F136 F141 F142
   - bug F059 fixed (viewer 80% -> 88%)
   - bug F056 fixed (panels over photo)
   - bug F058 fixed (toolbar overlap ~7px)
+- batch 2b: F061 F062 F063 D03(F106,F118) D09 pass; viewer_layout file 13 pass
+- batch 3 shorts: F064 F066 F067 F068 pass
+- batch 4 filters: F071 F072 F073 F078 F079 F082 F084 pass; bug F084 fixed (proxy badge said 720p)
+- batch 5 filters: F077 F080 F081 F085 F086 F088 F089 F090 F094 pass (859f0f2)
+  - bug F077 fixed d55e877 (upload inserted into grid despite active filter)
+  - F080: app aborts superseded request; test strips abort signal to deliver a late response
+
+## Still to write (39)
+F074 F075 F076 F091 F092 F093 F096 F099 F100 F101 F102 F103 F104 F105 F107 F108 F109 F110 F112 F113 F114 F115 F116 F117 F120 F121 F122 F123 F124 F125 F126 F128 F129 F131 F132 F133 F136 F141 F142
+- batch 6: F074 F075 F076 F091 F092 F093 pass (tests/test_v164_verify_people_search.py)
+- batch 7: F096 F099 F100 F101 F102 F103 F104 F105 F107 F108 pass (library_trash)
+  - bug F102 fixed: Ctrl+A called nonexistent syncSelectionUi -> bulk bar hidden
+  - bug F108 fixed: person card right-click TypeError
+- batch 8: F109 F110 F112 F113 F114 F115 F116 F117 F121 pass; F120 xfail (feature missing: no order/cover UI)
+- batch 9 WIP: tests/test_v164_verify_downloads.py contains initial tests for all remaining items
+  F122 F123 F124 F125 F126 F128 F129 F131 F132 F133 F136 F141 F142 (13 pass).
+  - bug F125 fixed f4c0b64 (yt-dlp temp suffix shown in queue)
+  - bug F133 fixed (floating-mode similar videos button visible for music)
+  - still to strengthen against original findings: F122 (taskbar), F123 (actual start),
+    F124 (saved media), F126 (concurrency), F128 (taskbar progress), F129 (position),
+    F131 (submit), F132 (separate display), F133 (floating mode), F136 (page check),
+    F141 (real duplicates/index), F142 (actual edit duration).
