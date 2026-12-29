@@ -64,8 +64,8 @@ not wait for that dismissal.
 
 ## Transition
 The centered video frame keeps the same layout and position.
-Next moves the current video up 15% while fading to black over 220 ms.
-The preloaded next video then moves up from 15% below while fading in over 300 ms.
+Next moves the current video up 15% while fading to black over 120 ms.
+The preloaded next video then moves up from 15% below while fading in over 180 ms.
 Previous reverses the direction. Both phases use the same ease-out curve.
 Only the video moves and fades. The action rail, navigation buttons, top bar and
 seek bar stay still and fully visible. The seek bar resets to 0 for the new video.

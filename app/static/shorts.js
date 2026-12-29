@@ -201,8 +201,8 @@
     var transitionAnimations = [];
     var transitionPhase = "idle";
     var transitionDirection = 1;
-    var BLACKOUT_MS = 220;
-    var REVEAL_MS = 300;
+    var BLACKOUT_MS = 120;
+    var REVEAL_MS = 180;
     var SCROLL_DISTANCE = 0.15;
     var SCROLL_EASING = "cubic-bezier(0.22, 0.61, 0.36, 1)";
 

@@ -709,7 +709,7 @@ def assert_scroll(result, first, direction):
         assert all(a["video"] for a in anims), x
         assert len({a["duration"] for a in anims}) == 1, x
         assert len({a["easing"] for a in anims}) == 1, x
-        assert anims[0]["duration"] == (220 if x["id"] == first else 300), x
+        assert anims[0]["duration"] == (120 if x["id"] == first else 180), x
         assert all(a["properties"] == ["opacity", "transform"] for a in anims), x
         starts = [a["start"] for a in anims if a["start"] is not None]
         if starts:
