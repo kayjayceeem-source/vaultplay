@@ -76,3 +76,12 @@ def login_client(client: TestClient, username: str = "kayjaycee", password: str 
     resp = client.post("/api/auth/login", json={"username": username, "password": password})
     assert resp.status_code == 200, resp.text
     return resp.json()["csrf_token"]
+
+
+def pytest_terminal_summary(terminalreporter) -> None:
+    # Workflow tests register their rows here so the step/time table prints once per run.
+    try:
+        from test_v163_workflows import pytest_terminal_summary as _wf_summary
+    except Exception:
+        return
+    _wf_summary(terminalreporter)

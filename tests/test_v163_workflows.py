@@ -14,6 +14,9 @@ from pathlib import Path
 
 import pytest
 
+# Step counts and timings of the latest run, printed as a table at the end of the session.
+WORKFLOW_ROWS: list[dict] = []
+
 from app.auth import create_user
 from app.crypto import decrypt_all
 from app.db import db_conn
@@ -142,7 +145,118 @@ def _attach_error_guards(page) -> tuple[list[str], list[str]]:
 
 def _record(name: str, passed: bool, steps: int, elapsed: float, detail: str) -> None:
     WF_REPORT.append({"wf": name, "passed": passed, "steps": steps, "sec": round(elapsed, 2), "detail": detail})
+    WORKFLOW_ROWS.append(WF_REPORT[-1])
     print(f"\n[WORKFLOW {name}] pass={passed} steps={steps} time={elapsed:.2f}s | {detail}")
+
+
+def _frame_rgb(path: Path, t: float, out: Path):
+    """Decode one frame at time t and return it as a PIL RGB image."""
+    from PIL import Image
+    subprocess.run(
+        ["ffmpeg", "-y", "-v", "error", "-ss", f"{t:.3f}", "-i", str(path), "-frames:v", "1", str(out)],
+        check=True,
+    )
+    return Image.open(out).convert("RGB")
+
+
+def _patch_mean(img, fx: float, fy: float, r: float = 0.06) -> tuple[float, float, float]:
+    """Mean RGB of a small patch centered at fractional position (fx, fy)."""
+    w, h = img.size
+    cx, cy = int(fx * w), int(fy * h)
+    dx, dy = max(2, int(r * w)), max(2, int(r * h))
+    px = list(img.crop((max(0, cx - dx), max(0, cy - dy), min(w, cx + dx), min(h, cy + dy))).getdata())
+    n = max(1, len(px))
+    return tuple(sum(p[i] for p in px) / n for i in range(3))
+
+
+def _dominant(rgb: tuple[float, float, float]) -> str:
+    r, g, b = rgb
+    if r > 120 and g < 90 and b < 90:
+        return "red"
+    if g > 80 and r < 90 and b < 90:
+        return "green"
+    if b > 120 and r < 90 and g < 90:
+        return "blue"
+    return f"other{tuple(round(v) for v in rgb)}"
+
+
+def _audio_peak_hz(path: Path, start: float, dur: float) -> float:
+    """Strongest audio frequency (Hz) in [start, start+dur]."""
+    import numpy as np
+    raw = subprocess.run(
+        ["ffmpeg", "-v", "error", "-ss", f"{start:.3f}", "-t", f"{dur:.3f}", "-i", str(path),
+         "-vn", "-ac", "1", "-ar", "8000", "-f", "f32le", "-"],
+        capture_output=True, check=True,
+    ).stdout
+    x = np.frombuffer(raw, dtype=np.float32)
+    if len(x) < 64:
+        return 0.0
+    spec = np.abs(np.fft.rfft(x * np.hanning(len(x))))
+    freqs = np.fft.rfftfreq(len(x), 1 / 8000)
+    return float(freqs[int(spec.argmax())])
+
+
+def _audio_band_ratio(path: Path, start: float, dur: float, hz: float, tol: float = 15.0) -> float:
+    """Share of spectral energy within +-tol Hz of hz (0..1)."""
+    import numpy as np
+    raw = subprocess.run(
+        ["ffmpeg", "-v", "error", "-ss", f"{start:.3f}", "-t", f"{dur:.3f}", "-i", str(path),
+         "-vn", "-ac", "1", "-ar", "8000", "-f", "f32le", "-"],
+        capture_output=True, check=True,
+    ).stdout
+    x = np.frombuffer(raw, dtype=np.float32)
+    if len(x) < 64:
+        return 0.0
+    spec = np.abs(np.fft.rfft(x * np.hanning(len(x)))) ** 2
+    freqs = np.fft.rfftfreq(len(x), 1 / 8000)
+    band = spec[(freqs >= hz - tol) & (freqs <= hz + tol)].sum()
+    total = spec[freqs >= 50].sum()
+    return float(band / total) if total > 0 else 0.0
+
+
+def _studio_export_snapshot(srv) -> dict:
+    with db_conn(srv.app.state.settings.db_path) as con:
+        row = con.execute(
+            "SELECT project_snapshot_json FROM studio_jobs WHERE status = 'done' ORDER BY created_at DESC LIMIT 1"
+        ).fetchone()
+    assert row is not None, "no finished studio export job"
+    return json.loads(row["project_snapshot_json"] or "{}")
+
+
+def _photo_edit_reference(srv, page, media_id: str, out: Path) -> Path:
+    """Server render of rotate 90 + centred 1:1 crop with NO blur, used as a sharpness baseline."""
+    csrf = page.evaluate("fetch('/api/auth/me').then(r=>r.json()).then(j=>j.csrf_token)")
+    r = page.request.post(
+        srv.base + f"/api/media/{media_id}/edit-photo",
+        headers={"X-CSRF-Token": csrf, "Content-Type": "application/json"},
+        data=json.dumps({"rotate": 90, "crop": {"x": 0.0, "y": 0.125, "w": 1.0, "h": 0.75}, "save_mode": "copy"}),
+    )
+    assert r.ok, f"reference photo edit failed: {r.status} {r.text()}"
+    ref_id = r.json().get("id") or (r.json().get("item") or {}).get("id")
+    with db_conn(srv.app.state.settings.db_path) as con:
+        owner = con.execute("SELECT owner_id FROM media_items WHERE id = ?", (ref_id,)).fetchone()["owner_id"]
+    return _decrypt_media(srv, owner, ref_id, out)
+
+
+def _select_card(page, sc: StepCounter, grid: str, media_id: str) -> None:
+    """Select a card for bulk actions and confirm the selection actually registered (retry once)."""
+    card = page.locator(f'{grid} [data-media-id="{media_id}"]')
+    card.wait_for(state="visible", timeout=8000)
+    for _ in range(3):
+        if "selected" in (card.get_attribute("class") or ""):
+            return
+        card.hover()
+        sc.click(f'{grid} [data-media-id="{media_id}"] .card-select-btn', force=True)
+        try:
+            page.wait_for_function(
+                "sel => { const c = document.querySelector(sel); return c && c.classList.contains('selected'); }",
+                arg=f'{grid} [data-media-id="{media_id}"]',
+                timeout=1500,
+            )
+            return
+        except Exception:
+            continue
+    raise AssertionError(f"card {media_id} could not be selected in {grid}")
 
 
 # ── W1: 업로드 → 검색 → 보기 → 즐겨찾기 → 컬렉션 ─────────────────────────────
@@ -168,7 +282,11 @@ def test_w1_upload_search_view_favorite_collection(tmp_path: Path) -> None:
         # Search
         sc.fill("#searchInput", "w1_unique_clip")
         page.wait_for_timeout(500)
-        cards = page.locator('#mediaGrid [data-testid="media-card"]')
+        page.wait_for_function(
+            "() => Array.from(document.querySelectorAll('#mediaGrid [data-testid=media-card]')).filter(c => c.offsetParent !== null).length === 1",
+            timeout=8000,
+        )
+        cards = page.locator('#mediaGrid [data-testid="media-card"]:visible')
         assert cards.count() == 1, f"expected 1 search result, got {cards.count()}"
         mid = cards.first.get_attribute("data-media-id")
         assert mid
@@ -219,7 +337,19 @@ def test_w2_link_import_quick_edit_compress_preserve_original(tmp_path: Path, mo
     t0 = time.monotonic()
     with _Server(tmp_path) as srv, sync_playwright() as p:
         src_vid = tmp_path / "w2_source_hb.mp4"
-        _make_high_bitrate_video(src_vid, dur=4.0)
+        # High bitrate (compress must shrink it) + red top half / blue bottom half,
+        # so a 90-degree rotation is visible in the exported pixels.
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-v", "error",
+                "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24:duration=4",
+                "-f", "lavfi", "-i", "sine=frequency=440:duration=4",
+                "-vf", "drawbox=x=0:y=0:w=640:h=180:color=red@0.6:t=fill,drawbox=x=0:y=180:w=640:h=180:color=blue@0.6:t=fill",
+                "-c:v", "libx264", "-preset", "ultrafast", "-crf", "4", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-b:a", "256k", "-shortest", str(src_vid),
+            ],
+            check=True,
+        )
 
         # Mock downloader runner to deliver src_vid into staging out_dir
         def fake_runner(*, job_id, url, preset, options, out_dir, is_canceled, report_progress):
@@ -268,6 +398,15 @@ def test_w2_link_import_quick_edit_compress_preserve_original(tmp_path: Path, mo
         page.wait_for_selector('[data-testid="ql-video-edit"]', state="visible", timeout=8000)
         sc.click('[data-testid="ql-video-edit"]')
         page.wait_for_selector('[data-testid="video-tool-rotate"]', state="visible", timeout=8000)
+        # Trim: start at 1.0s (source is 4.0s) -> expected copy length about 3.0s
+        sc.click('[data-testid="video-tool-trim"]')
+        trim_in = page.locator('[data-testid="video-edit-trim-start"]')
+        trim_in.wait_for(state="visible", timeout=5000)
+        trim_in.fill("0:01.0")
+        sc.steps += 6
+        trim_in.press("Enter")
+        sc.steps += 1
+        page.wait_for_timeout(200)
         sc.click('[data-testid="video-tool-rotate"]')
         sc.click('[data-testid="video-tool-crop"]')
         sc.click('[data-testid="btn-1-1-2"]')
@@ -290,6 +429,23 @@ def test_w2_link_import_quick_edit_compress_preserve_original(tmp_path: Path, mo
         copy_file = _decrypt_media(srv, owner_id, copy_id, tmp_path / "w2_copy.mp4")
         copy_meta = _ffprobe(copy_file)
         assert abs(copy_meta["width"] - copy_meta["height"]) <= 4, f"expected 1:1 square copy, got {copy_meta}"
+        assert 2.6 <= copy_meta["duration"] <= 3.4, f"trim start 1.0s of 4.0s should leave ~3.0s, got {copy_meta['duration']:.2f}s"
+        assert copy_meta["has_audio"], "edited copy lost its audio"
+        # Rotation intent: source is red on top, blue on bottom. After a 90-degree turn the
+        # halves sit side by side, so left and right centre patches must be different colours
+        # and top and bottom centre patches must be the same colour.
+        fr = _frame_rgb(copy_file, 1.0, tmp_path / "w2_copy_frame.png")
+        left_c = _dominant(_patch_mean(fr, 0.15, 0.5))
+        right_c = _dominant(_patch_mean(fr, 0.85, 0.5))
+        top_c = _dominant(_patch_mean(fr, 0.5, 0.15))
+        bot_c = _dominant(_patch_mean(fr, 0.5, 0.85))
+        print(f"W2 copy patches L={left_c} R={right_c} T={top_c} B={bot_c}")
+        assert {left_c, right_c} == {"red", "blue"}, f"rotation not applied: left={left_c} right={right_c}"
+        # After rotation the vertical centre line is the seam between the two halves,
+        # so the top and bottom centre patches are mixed colours, not pure red/blue.
+        assert top_c.startswith("other") and bot_c.startswith("other"), (
+            f"rotation not applied: top={top_c} bottom={bot_c}"
+        )
 
         # Compress original (high-bitrate) via UI modal -> copy
         page.goto(srv.base)
@@ -322,7 +478,7 @@ def test_w2_link_import_quick_edit_compress_preserve_original(tmp_path: Path, mo
         assert _asset_sha256(srv, orig_id) == orig_sha, "original bytes were modified!"
         assert errs == [] and f5xx == [], (errs, f5xx)
         browser.close()
-    _record("W2", True, sc.steps, time.monotonic() - t0, f"import->edit({copy_meta['width']}x{copy_meta['height']})->compress({orig_size}->{comp_size})->orig_intact")
+    _record("W2", True, sc.steps, time.monotonic() - t0, f"import->trim+rotate+crop({copy_meta['width']}x{copy_meta['height']}, {copy_meta['duration']:.1f}s)->compress({orig_size}->{comp_size})->orig_intact")
 
 
 # ── W3: 편집실 영상 3개 + 오디오 1개 + 텍스트 + 전환 + 흐림 레이어 → 내보내기 (100% UI) ──
@@ -334,9 +490,18 @@ def test_w3_studio_3videos_audio_text_transition_blur_ui(tmp_path: Path) -> None
         v2 = tmp_path / "w3_green.mp4"
         v3 = tmp_path / "w3_blue.mp4"
         aud = tmp_path / "w3_bgm.mp3"
-        _make_color_video(v1, "red", dur=2.0, freq=440)
-        _make_color_video(v2, "green", dur=2.0, freq=554)
-        _make_color_video(v3, "blue", dur=2.0, freq=659)
+        # Detailed (testsrc2) clips tinted red/green/blue: colour identifies the clip in the
+        # export, and the detail lets the blur region be measured as lost sharpness.
+        for path_, tint_ in ((v1, "red"), (v2, "green"), (v3, "blue")):
+            tint = {"red": "colorchannelmixer=rr=1:gg=0.25:bb=0.25",
+                    "green": "colorchannelmixer=rr=0.25:gg=1:bb=0.25",
+                    "blue": "colorchannelmixer=rr=0.25:gg=0.25:bb=1"}[tint_]
+            subprocess.run(
+                ["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24:duration=2",
+                 "-f", "lavfi", "-i", "sine=frequency=440:duration=2", "-vf", tint,
+                 "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", str(path_)],
+                check=True,
+            )
         _make_audio(aud, dur=6.0, freq=330)
 
         browser = _launch(p)
@@ -372,37 +537,36 @@ def test_w3_studio_3videos_audio_text_transition_blur_ui(tmp_path: Path) -> None
         vclips = page.locator("#stVideoTrackLane .st-nle-clip")
         assert vclips.count() == 3, f"expected 3 video clips on timeline, got {vclips.count()}"
 
-        # Add 1 audio clip via Studio Audio track '+' button UI
-        audio_add = page.locator('#stAudioTrackLane button, .st-nle-track-add[data-track="audio"], button:has-text("+ 음악"), button:has-text("음악 추가")').first
-        if audio_add.count() > 0 and audio_add.is_visible():
-            audio_add.click()
+        # Add 1 audio clip via the Studio audio track add button (must exist)
+        audio_add = page.locator("#stAudioTrackLane .st-nle-audio-empty")
+        assert audio_add.is_visible(), "audio track add button missing"
+        sc.click("#stAudioTrackLane .st-nle-audio-empty")
+        pick_item = page.locator('.st-lib-row:has-text("w3_bgm")')
+        pick_item.first.wait_for(state="visible", timeout=5000)
+        pick_item.first.click()
+        sc.steps += 1
+        conf = page.locator('.st-picker-confirm, #modalLayer:not([hidden]) button:has-text("추가")').first
+        if conf.count() > 0 and conf.is_visible():
+            conf.click()
             sc.steps += 1
-            page.wait_for_timeout(300)
-            # Pick w3_bgm in picker modal
-            pick_item = page.locator('.st-lib-row:has-text("w3_bgm"), .st-lib-row').first
-            pick_item.click(timeout=5000)
-            sc.steps += 1
-            page.wait_for_timeout(200)
-            # Confirm picker if confirm button exists
-            conf = page.locator('.st-picker-confirm, #modalLayer:not([hidden]) button.primary, #modalLayer:not([hidden]) button:has-text("추가")').first
-            if conf.count() > 0 and conf.is_visible():
-                conf.click()
-                sc.steps += 1
-                page.wait_for_timeout(200)
+        page.locator("#stAudioTrackLane .st-nle-audio-clip").first.wait_for(state="visible", timeout=5000)
+        assert page.locator("#stAudioTrackLane .st-nle-audio-clip").count() == 1, "bgm clip not added to audio track"
 
-        # Add transition between clip 1 & clip 2 via UI
-        trans_btn = page.locator("#stVideoTrackLane .st-nle-trans-btn, #stVideoTrackLane .st-trans-chip, #stVideoTrackLane button[title*='전환']").first
-        if trans_btn.count() > 0 and trans_btn.is_visible():
-            trans_btn.click()
-            sc.steps += 1
-            page.wait_for_timeout(150)
-            fade_opt = page.locator('.st-trans-opt:not(.active)').first
-            if fade_opt.count() > 0 and fade_opt.is_visible():
-                fade_opt.click()
-                sc.steps += 1
-                page.wait_for_timeout(150)
+        # Transition between clip 1 and clip 2: click the seam, choose crossfade
+        seam = page.locator("#stVideoTrackLane .st-nle-seam").first
+        seam.wait_for(state="visible", timeout=5000)
+        seam.click()
+        sc.steps += 1
+        fade_opt = page.locator('.st-trans-opt:has-text("부드럽게 이어짐")').first
+        fade_opt.wait_for(state="visible", timeout=5000)
+        fade_opt.click()
+        sc.steps += 1
+        page.wait_for_timeout(150)
+        assert "active" in (page.locator("#stVideoTrackLane .st-nle-seam").first.get_attribute("class") or ""), (
+            "transition seam did not become active"
+        )
 
-        # Select clip 1 & add timed blur layer via UI
+        # Select clip 1 and add a timed blur region via UI
         vclips.first.click()
         sc.steps += 1
         page.wait_for_timeout(150)
@@ -411,19 +575,17 @@ def test_w3_studio_3videos_audio_text_transition_blur_ui(tmp_path: Path) -> None
         sc.click("#stAddTimedBlurBtn")
         page.wait_for_timeout(200)
         sc.press("Escape")
+        assert "블러 #1" in (page.locator("#stBlurTrackLane").inner_text() or ""), "timed blur not shown on blur track"
 
-        # Add text overlay via UI
-        ov_add = page.locator('#stOverlayTrackLane button, button[title*="텍스트"], button:has-text("+ 텍스트"), #stSubPopBtn').first
-        if ov_add.count() > 0 and ov_add.is_visible():
-            ov_add.click()
-            sc.steps += 1
-            page.wait_for_timeout(200)
-            txt_in = page.locator('#stOverlayTextInput, #stNlePopover input[type="text"], #stNlePopover textarea').first
-            if txt_in.count() > 0 and txt_in.is_visible():
-                txt_in.fill("KEEPPLAY W3")
-                sc.steps += 11
-                page.wait_for_timeout(150)
-            sc.press("Escape")
+        # Add a text overlay via the text button and type the intended text
+        sc.click("#stSubPopBtn")
+        txt_in = page.locator("#stOverlayTextInput")
+        txt_in.wait_for(state="visible", timeout=5000)
+        txt_in.fill("KEEPPLAY W3")
+        sc.steps += len("KEEPPLAY W3")
+        page.wait_for_timeout(150)
+        sc.press("Escape")
+        assert "KEEPPLAY W3" in (page.locator("#stOverlayTrackLane").inner_text() or ""), "typed text not shown on overlay track"
 
         # Export via UI (#stExportSaveBtn)
         before_ids = set(vids)
@@ -442,17 +604,68 @@ def test_w3_studio_3videos_audio_text_transition_blur_ui(tmp_path: Path) -> None
 
         exp_file = _decrypt_media(srv, owner_id, exp_id, tmp_path / "w3_export.mp4")
         meta = _ffprobe(exp_file)
-        assert meta["width"] >= 320 and meta["height"] >= 240, meta
-        assert meta["duration"] >= 4.0, f"expected >=4s from 3x2s clips, got {meta['duration']}"
+        assert (meta["width"], meta["height"]) == (640, 360), f"expected 640x360 export, got {meta}"
+
+        # The export snapshot is what the renderer received: it must carry every UI edit.
+        snap = _studio_export_snapshot(srv)
+        snap_clips = snap.get("clips", [])
+        assert len(snap_clips) == 3, f"expected 3 clips in export snapshot, got {len(snap_clips)}"
+        transitions = [c.get("transition") or "cut" for c in snap_clips[:-1]]
+        assert "crossfade" in transitions, f"transition chosen in UI missing from export: {transitions}"
+        blurs = [b for c in snap_clips for b in (c.get("timed_blurs") or [])]
+        assert len(blurs) == 1, f"expected 1 timed blur in export, got {len(blurs)}"
+        audio_titles = [a.get("title") for a in snap.get("audioClips", [])]
+        assert audio_titles == ["w3_bgm"], f"bgm missing from export snapshot: {audio_titles}"
+        overlay_texts = [o.get("text") for o in snap.get("overlays", []) if o.get("kind") == "text"]
+        assert overlay_texts == ["KEEPPLAY W3"], f"typed overlay text missing from export: {overlay_texts}"
+
+        # 3 x 2.0s clips minus one 0.6s crossfade overlap = about 5.4s
+        assert 5.0 <= meta["duration"] <= 5.8, f"expected ~5.4s (6.0s minus 0.6s crossfade), got {meta['duration']:.2f}s"
         assert meta["has_audio"], f"expected audio stream in export: {meta}"
 
-        # Extract middle frame and verify non-empty valid image
-        frame_png = tmp_path / "w3_frame.png"
-        subprocess.run(
-            ["ffmpeg", "-y", "-v", "error", "-ss", "1.0", "-i", str(exp_file), "-frames:v", "1", str(frame_png)],
-            check=True,
-        )
-        assert frame_png.exists() and frame_png.stat().st_size > 500
+        # Content: clips appear in timeline order, each identified by its tint.
+        order = []
+        with db_conn(srv.app.state.settings.db_path) as con:
+            title_by_id = {r["id"]: r["title"] for r in con.execute("SELECT id, title FROM media_items").fetchall()}
+        order = [title_by_id.get(c.get("media_id"), c.get("title")) for c in snap_clips]
+        colour_of = {"w3_red": "red", "w3_green": "green", "w3_blue": "blue"}
+        expected_seq = [colour_of.get(str(t).rsplit(".", 1)[0], str(t)) for t in order]
+        # sample away from the crossfade window (clip1 ends ~2.0, overlap ~0.6)
+        f_first = _frame_rgb(exp_file, 0.6, tmp_path / "w3_f1.png")
+        f_last = _frame_rgb(exp_file, meta["duration"] - 0.5, tmp_path / "w3_f3.png")
+        seen = [_dominant(_patch_mean(f_first, 0.5, 0.9, 0.04)), _dominant(_patch_mean(f_last, 0.5, 0.9, 0.04))]
+        print("W3 clip order", order, "expected colours", expected_seq, "seen first/last", seen)
+        assert seen[0] == expected_seq[0], f"first clip colour {seen[0]} != {expected_seq[0]}"
+        assert seen[1] == expected_seq[-1], f"last clip colour {seen[1]} != {expected_seq[-1]}"
+
+        # Text: white overlay text sits near y=0.25; count near-white pixels in that band.
+        band = f_first.crop((int(0.2 * 640), int(0.18 * 360), int(0.8 * 640), int(0.32 * 360)))
+        white = sum(1 for px in band.getdata() if min(px) > 215)
+        print("W3 near-white text pixels", white)
+        assert white >= 40, f"overlay text not visible in export ({white} near-white pixels)"
+
+        # Blur: the blurred rectangle (default x .25 y .25 w .4 h .35) on clip 1 must be less
+        # sharp than the same rectangle in the source clip. Compare edge energy.
+        from PIL import ImageFilter, ImageStat
+        b = blurs[0]
+        def _edge_energy(img):
+            w_, h_ = img.size
+            # Lower part of the blur rect only: the white overlay text sits near y=0.25
+            # and its sharp edges would otherwise hide the blur.
+            top = max(b["y"] + 0.1, 0.36)
+            box = (int(b["x"] * w_), int(top * h_), int((b["x"] + b["w"]) * w_), int((b["y"] + b["h"]) * h_))
+            g = img.crop(box).convert("L")
+            return ImageStat.Stat(g.filter(ImageFilter.FIND_EDGES)).stddev[0]
+        src_first = {"red": v1, "green": v2, "blue": v3}[expected_seq[0]]
+        e_src = _edge_energy(_frame_rgb(src_first, 0.6, tmp_path / "w3_src.png"))
+        e_exp = _edge_energy(f_first)
+        print(f"W3 blur edge energy source={e_src:.2f} export={e_exp:.2f}")
+        assert e_exp < e_src * 0.85, f"blur region not blurred: export edge {e_exp:.2f} vs source {e_src:.2f}"
+
+        # Audio: the 330 Hz bgm must be present in the export soundtrack.
+        bgm_share = _audio_band_ratio(exp_file, 0.3, 4.5, 330)
+        print(f"W3 bgm 330Hz energy share={bgm_share:.3f}")
+        assert bgm_share > 0.05, f"bgm (330 Hz) not audible in export, share={bgm_share:.3f}"
         assert errs == [] and f5xx == [], (errs, f5xx)
         browser.close()
     _record("W3", True, sc.steps, time.monotonic() - t0, f"studio_export({meta['width']}x{meta['height']}, {meta['duration']:.1f}s, audio={meta['has_audio']})")
@@ -487,23 +700,62 @@ def test_w4_bulk_collection_trash_restore_empty_reupload_account_switch(tmp_path
             ids = [r["id"] for r in con.execute("SELECT id FROM media_items ORDER BY title").fetchall()]
         assert len(ids) == 2
 
-        # Bulk-select both -> trash
+        # Create a collection, then bulk-select both and add them to it
+        sc.click('[data-testid="nav-collections"]')
+        sc.click('[data-testid="collection-new-btn"]')
+        page.wait_for_selector('#modalLayer:not([hidden]) input', state="visible", timeout=5000)
+        sc.fill('#modalLayer:not([hidden]) input', "W4Col")
+        sc.click('#modalLayer:not([hidden]) button.uk-btn-primary')
+        page.wait_for_timeout(300)
+        sc.click('[data-testid="nav-library"]')
+        page.wait_for_selector(f'#mediaGrid [data-media-id="{ids[0]}"]', state="visible", timeout=8000)
         for mid in ids:
             sc.click(f'#mediaGrid [data-media-id="{mid}"] .card-select-btn', force=True)
+        sc.click('[data-testid="btn-bulkcollection"]')
+        page.wait_for_selector('#modalLayer:not([hidden]) :text("W4Col")', state="visible", timeout=5000)
+        sc.click('#modalLayer:not([hidden]) :text("W4Col")')
+        page.wait_for_timeout(300)
+        with db_conn(srv.app.state.settings.db_path) as con:
+            in_col = con.execute(
+                "SELECT COUNT(*) FROM collection_items ci JOIN collections c ON c.id = ci.collection_id WHERE c.name = 'W4Col'"
+            ).fetchone()[0]
+        assert in_col == 2, f"expected 2 items in W4Col, got {in_col}"
+
+        # Bulk-select both -> trash. Adding to a collection keeps the selection,
+        # so clear it first and select both cards fresh.
+        if page.locator('[data-testid="bulk-clear"]').is_visible():
+            sc.click('[data-testid="bulk-clear"]')
+        for mid in ids:
+            sc.click(f'#mediaGrid [data-media-id="{mid}"] .card-select-btn', force=True)
+        sel_text = (page.locator("#bulkBar").inner_text() or "")
+        assert "2개 선택" in sel_text, f"expected 2 selected before bulk trash, bar says: {sel_text[:40]!r}"
         sc.click('[data-testid="bulk-trash"]')
         page.wait_for_timeout(400)
+        with db_conn(srv.app.state.settings.db_path) as con:
+            trashed = con.execute("SELECT COUNT(*) FROM media_items WHERE deleted_at IS NOT NULL").fetchone()[0]
+        assert trashed == 2, f"bulk trash should move both items to trash, got {trashed}"
 
         # Go to Trash -> restore 1st item -> empty remaining via confirm dialog
         sc.click('[data-testid="nav-trash"]')
         page.wait_for_selector(f'#trashGrid [data-media-id="{ids[0]}"]', state="visible", timeout=8000)
-        sc.click(f'#trashGrid [data-media-id="{ids[0]}"] .card-select-btn', force=True)
+        _select_card(page, sc, "#trashGrid", ids[0])
         sc.click('[data-testid="bulk-restore"]')
         page.wait_for_timeout(400)
+        with db_conn(srv.app.state.settings.db_path) as con:
+            r0 = con.execute("SELECT deleted_at FROM media_items WHERE id = ?", (ids[0],)).fetchone()
+            still_trashed = con.execute("SELECT COUNT(*) FROM media_items WHERE deleted_at IS NOT NULL").fetchone()[0]
+        assert r0 is not None and r0["deleted_at"] is None, "selected trash item was not restored"
+        assert still_trashed == 1, f"only the selected item should be restored, {still_trashed} still in trash"
 
         sc.click('[data-testid="trash-empty-btn"]')
         page.wait_for_selector('#modalLayer:not([hidden]) button.uk-btn-danger, #modalLayer:not([hidden]) button:has-text("비우기")', state="visible", timeout=5000)
         sc.click('#modalLayer:not([hidden]) button.uk-btn-danger, #modalLayer:not([hidden]) button:has-text("비우기")')
         page.wait_for_timeout(500)
+        with db_conn(srv.app.state.settings.db_path) as con:
+            gone = con.execute("SELECT COUNT(*) FROM media_items WHERE id = ?", (ids[1],)).fetchone()[0]
+            kept = con.execute("SELECT deleted_at FROM media_items WHERE id = ?", (ids[0],)).fetchone()
+        assert gone == 0, "empty trash did not permanently delete the remaining trashed item"
+        assert kept is not None and kept["deleted_at"] is None, "empty trash removed the restored item"
 
         # Re-upload v2
         sc.click('[data-testid="nav-library"]')
@@ -513,6 +765,12 @@ def test_w4_bulk_collection_trash_restore_empty_reupload_account_switch(tmp_path
             "() => document.querySelectorAll('#mediaGrid .media-card, #mediaGrid [data-media-id]').length >= 2",
             timeout=15000,
         )
+        with db_conn(srv.app.state.settings.db_path) as con:
+            live = con.execute("SELECT COUNT(*) FROM media_items WHERE deleted_at IS NULL").fetchone()[0]
+            total = con.execute("SELECT COUNT(*) FROM media_items").fetchone()[0]
+        assert live == 2 and total == 2, f"re-upload after empty trash should give 2 live items, live={live} total={total}"
+        visible_cards = page.locator('#mediaGrid [data-testid="media-card"]:visible').count()
+        assert visible_cards == 2, f"library should show 2 cards after re-upload, got {visible_cards}"
 
         # Logout -> login as userb -> assert 0 trace of tester's media
         thumb_reqs: list[str] = []
@@ -524,6 +782,8 @@ def test_w4_bulk_collection_trash_restore_empty_reupload_account_switch(tmp_path
         _login(page, sc, "userb", "PasswordB123!")
         page.wait_for_timeout(500)
         assert page.locator('#mediaGrid [data-testid="media-card"]').count() == 0
+        leaked_nodes = page.evaluate("""() => document.querySelectorAll('[data-media-id], img[src*="/thumb"], img[src^="blob:"]').length""")
+        assert leaked_nodes == 0, f"previous account media nodes visible for userb: {leaked_nodes}"
         assert not [u for u in thumb_reqs if any(aid in u for aid in ids)]
         assert errs == [] and f5xx == [], (errs, f5xx)
         browser.close()
@@ -584,39 +844,54 @@ def test_w5_batch_30_downloads_429_pause_resume_complete(tmp_path: Path, monkeyp
             sc.click('[data-testid="download-submit"]')
             page.wait_for_timeout(300)
 
-        # Pause all -> Resume all via UI buttons
-        page.wait_for_timeout(400)
-        if page.locator('[data-testid="dl-pause-all"]').is_visible():
-            sc.click('[data-testid="dl-pause-all"]')
-            page.wait_for_timeout(300)
-        if page.locator('[data-testid="dl-all-paused-resume"]').is_visible():
-            sc.click('[data-testid="dl-all-paused-resume"]')
+        # Pause all -> Resume all via the UI buttons (both must be real, visible buttons)
+        pause_btn = page.locator('[data-testid="dl-pause-all"]')
+        pause_btn.wait_for(state="visible", timeout=8000)
+        sc.click('[data-testid="dl-pause-all"]')
+        resume_btn = page.locator('[data-testid="dl-all-paused-resume"]')
+        resume_btn.wait_for(state="visible", timeout=8000)
+        # The banner appears optimistically; wait until the server has actually paused the jobs.
+        for _ in range(50):
+            with db_conn(srv.app.state.settings.db_path) as con:
+                if con.execute("SELECT COUNT(*) FROM download_jobs WHERE status = 'paused'").fetchone()[0] > 0:
+                    break
+            page.wait_for_timeout(100)
+        with db_conn(srv.app.state.settings.db_path) as con:
+            paused_now = con.execute("SELECT COUNT(*) FROM download_jobs WHERE status = 'paused'").fetchone()[0]
+            done_at_pause = con.execute("SELECT COUNT(*) FROM download_jobs WHERE status = 'done'").fetchone()[0]
+        print(f"W5 at pause: paused={paused_now} done={done_at_pause}")
+        assert paused_now > 0, "pause-all did not pause any queued download"
+        # The banner shows optimistically before the pause request finishes. Wait until the
+        # server reports the user as paused, otherwise a fast resume can be overtaken by the pause.
+        page.wait_for_function(
+            "async () => { const r = await fetch('/api/downloads?status=active&limit=1'); const j = await r.json(); return j.all_paused === true; }",
+            timeout=8000,
+        )
+        sc.click('[data-testid="dl-all-paused-resume"]')
+        page.wait_for_function(
+            "async () => { const r = await fetch('/api/downloads?status=active&limit=1'); const j = await r.json(); return j.all_paused === false; }",
+            timeout=8000,
+        )
+        ui_retries = 0
 
-        # Also retry failed if the 429 job ended in failed state
+        # Wait for completion. If the simulated 429 leaves a job paused or failed,
+        # recover only through visible UI buttons (never by calling the API directly).
         for _ in range(250):
             with db_conn(srv.app.state.settings.db_path) as con:
                 st = dict(con.execute("SELECT status, COUNT(*) FROM download_jobs GROUP BY status").fetchall())
-            done_c = st.get("done", 0)
-            failed_c = st.get("failed", 0)
-            if done_c >= 30:
+            if st.get("done", 0) >= 30:
                 break
-            if st.get("paused", 0) > 0 and st.get("running", 0) == 0:
+            if st.get("paused", 0) > 0 and st.get("running", 0) == 0 and st.get("queued", 0) == 0:
                 res_btn = page.locator('[data-testid="dl-all-paused-resume"]').first
-                if res_btn.count() > 0 and res_btn.is_visible():
-                    res_btn.click()
-                    sc.steps += 1
-                else:
-                    csrf = page.evaluate("fetch('/api/auth/me').then(r=>r.json()).then(j=>j.csrf_token)")
-                    page.request.post(srv.base + "/api/downloads/resume-all", headers={"X-CSRF-Token": csrf})
-            if failed_c > 0 and st.get("queued", 0) == 0 and st.get("running", 0) == 0:
+                assert res_btn.is_visible(), f"downloads paused with no resume button: {st}"
+                res_btn.click()
+                sc.steps += 1
+            if st.get("failed", 0) > 0 and st.get("queued", 0) == 0 and st.get("running", 0) == 0:
                 retry_btn = page.locator('[data-testid="btn-dlretryfailed"]').first
-                if retry_btn.count() > 0 and retry_btn.is_visible():
-                    retry_btn.click()
-                    sc.steps += 1
-                else:
-                    # Trigger retry via resume
-                    csrf = page.evaluate("fetch('/api/auth/me').then(r=>r.json()).then(j=>j.csrf_token)")
-                    page.request.post(srv.base + "/api/downloads/retry-failed", headers={"X-CSRF-Token": csrf})
+                assert retry_btn.is_visible(), f"download failed with no retry button: {st}"
+                retry_btn.click()
+                sc.steps += 1
+                ui_retries += 1
             page.wait_for_timeout(300)
 
         with db_conn(srv.app.state.settings.db_path) as con:
@@ -625,9 +900,14 @@ def test_w5_batch_30_downloads_429_pause_resume_complete(tmp_path: Path, monkeyp
         assert done_jobs == 30, f"expected 30 done jobs, got {done_jobs}"
         assert media_cnt == 30, f"expected 30 media items (no duplicates), got {media_cnt}"
         assert fired_429["done"], "429 simulation did not trigger"
+        with db_conn(srv.app.state.settings.db_path) as con:
+            distinct_assets = con.execute(
+                "SELECT COUNT(DISTINCT video_asset_id) FROM media_items WHERE deleted_at IS NULL"
+            ).fetchone()[0]
+        assert distinct_assets == 30, f"expected 30 distinct stored files, got {distinct_assets}"
         assert errs == [] and f5xx == [], (errs, f5xx)
         browser.close()
-    _record("W5", True, sc.steps, time.monotonic() - t0, "30_downloads+429_sim+pause/resume->30_done_0_dup")
+    _record("W5", True, sc.steps, time.monotonic() - t0, f"30_downloads+429_sim+pause/resume(ui_retries={ui_retries})->30_done_0_dup")
 
 
 # ── W6: 사진 편집(회전+크롭+흐림) → 사본 → 다른 사진 이동 상태 누출 0 → 덮어쓰기 확인창 ──
@@ -635,10 +915,17 @@ def test_w6_photo_edit_no_state_leak_and_overwrite_confirm(tmp_path: Path) -> No
     from playwright.sync_api import sync_playwright
     t0 = time.monotonic()
     with _Server(tmp_path) as srv, sync_playwright() as p:
-        p1 = tmp_path / "w6_p1.jpg"
-        p2 = tmp_path / "w6_p2.jpg"
-        _make_photo(p1, "testsrc2", "640x480")
-        _make_photo(p2, "testsrc2", "644x480")
+        p1 = tmp_path / "w6_p1.png"
+        p2 = tmp_path / "w6_p2.png"
+        # Detailed photos, top half tinted red and bottom half tinted blue, so a 90-degree
+        # rotation is visible in the saved pixels. PNG keeps the detail lossless.
+        for path_, size_ in ((p1, "640x480"), (p2, "644x480")):
+            subprocess.run(
+                ["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", f"testsrc2=size={size_}:rate=1:duration=1",
+                 "-vf", "drawbox=x=0:y=0:w=iw:h=ih/2:color=red@0.6:t=fill,drawbox=x=0:y=ih/2:w=iw:h=ih/2:color=blue@0.6:t=fill",
+                 "-frames:v", "1", str(path_)],
+                check=True,
+            )
 
         browser = _launch(p)
         page = browser.new_context(viewport={"width": 1440, "height": 900}).new_page()
@@ -668,16 +955,17 @@ def test_w6_photo_edit_no_state_leak_and_overwrite_confirm(tmp_path: Path) -> No
         sc.click('[data-testid="photo-tool-crop"]')
         sc.click('[data-testid="btn-1-1"]')
         sc.click('[data-testid="photo-tool-blur"]')
-        # Drag blur stroke on canvas
-        canvas = page.locator("#photoBlurCanvas, #photoEditCanvas, #photoQuickLook canvas").first
-        if canvas.count() > 0 and canvas.is_visible():
-            box = canvas.bounding_box()
-            if box:
-                page.mouse.move(box["x"] + box["width"] * 0.3, box["y"] + box["height"] * 0.3)
-                page.mouse.down()
-                page.mouse.move(box["x"] + box["width"] * 0.6, box["y"] + box["height"] * 0.6)
-                page.mouse.up()
-                sc.steps += 1
+        # Drag a blur brush stroke across the blur canvas (the canvas must be shown)
+        canvas = page.locator("#photoBlurCanvas")
+        canvas.wait_for(state="visible", timeout=5000)
+        box = canvas.bounding_box()
+        assert box and box["width"] > 20 and box["height"] > 20, f"blur canvas has no size: {box}"
+        page.mouse.move(box["x"] + box["width"] * 0.3, box["y"] + box["height"] * 0.3)
+        page.mouse.down()
+        for k in range(1, 7):
+            page.mouse.move(box["x"] + box["width"] * (0.3 + 0.05 * k), box["y"] + box["height"] * (0.3 + 0.05 * k))
+        page.mouse.up()
+        sc.steps += 1
         sc.click('[data-testid="photo-edit-save"]')
         page.wait_for_timeout(1200)
 
@@ -686,6 +974,31 @@ def test_w6_photo_edit_no_state_leak_and_overwrite_confirm(tmp_path: Path) -> No
         assert cp is not None, "photo edit copy not created"
         assert abs(cp["width"] - cp["height"]) <= 4, f"expected 1:1 square photo copy, got {dict(cp)}"
         assert _asset_sha256(srv, id1) == orig_sha1, "original P1 bytes changed!"
+        from PIL import Image, ImageFilter, ImageStat
+        copy_img_path = _decrypt_media(srv, owner_id, cp["id"], tmp_path / "w6_copy.img")
+        cimg = Image.open(copy_img_path).convert("RGB")
+        assert abs(cimg.size[0] - cimg.size[1]) <= 4, f"saved copy pixels not square: {cimg.size}"
+        left_c = _dominant(_patch_mean(cimg, 0.12, 0.5, 0.05))
+        right_c = _dominant(_patch_mean(cimg, 0.88, 0.5, 0.05))
+        print(f"W6 copy {cimg.size} L={left_c} R={right_c}")
+        assert {left_c, right_c} == {"red", "blue"}, f"photo rotation not applied: left={left_c} right={right_c}"
+
+        # Blur intent: compare with the same edits saved WITHOUT blur (server-side reference
+        # render of rotate 90 + centred 1:1 crop). The brushed centre must lose sharpness,
+        # while a corner away from the stroke stays about as sharp.
+        ref = _photo_edit_reference(srv, page, id1, tmp_path / "w6_ref.img")
+        rimg = Image.open(ref).convert("RGB").resize(cimg.size)
+
+        def _energy(img, fx, fy):
+            w_, h_ = img.size
+            b_ = (int((fx - 0.08) * w_), int((fy - 0.08) * h_), int((fx + 0.08) * w_), int((fy + 0.08) * h_))
+            return ImageStat.Stat(img.crop(b_).convert("L").filter(ImageFilter.FIND_EDGES)).stddev[0]
+
+        centre_ratio = _energy(cimg, 0.5, 0.5) / max(1e-6, _energy(rimg, 0.5, 0.5))
+        corner_ratio = _energy(cimg, 0.9, 0.1) / max(1e-6, _energy(rimg, 0.9, 0.1))
+        print(f"W6 sharpness ratio vs no-blur reference: centre={centre_ratio:.2f} corner={corner_ratio:.2f}")
+        assert centre_ratio < 0.85, f"blur stroke not applied: centre sharpness ratio {centre_ratio:.2f}"
+        assert corner_ratio > 0.85, f"area away from the blur stroke changed: corner ratio {corner_ratio:.2f}"
 
         # Open P2 -> enter edit -> verify clean state (copy mode active, no leaked state) -> test overwrite confirm
         page.goto(srv.base)
@@ -702,6 +1015,12 @@ def test_w6_photo_edit_no_state_leak_and_overwrite_confirm(tmp_path: Path) -> No
         cancel_btn.wait_for(state="visible", timeout=5000)
         cancel_btn.click()
         sc.steps += 1
+        page.wait_for_timeout(400)
+        with db_conn(srv.app.state.settings.db_path) as con:
+            p2_children = con.execute("SELECT COUNT(*) FROM media_items WHERE parent_media_id = ?", (id2,)).fetchone()[0]
+            p2_dims = con.execute("SELECT width, height FROM media_items WHERE id = ?", (id2,)).fetchone()
+        assert p2_children == 0, "cancelling overwrite still saved something for P2"
+        assert (p2_dims["width"], p2_dims["height"]) == (644, 480), f"P2 changed after cancel: {dict(p2_dims)}"
         assert errs == [] and f5xx == [], (errs, f5xx)
         browser.close()
     _record("W6", True, sc.steps, time.monotonic() - t0, f"photo_edit({cp['width']}x{cp['height']})->no_leak->overwrite_confirm")
@@ -786,22 +1105,38 @@ def test_w7_people_cluster_name_search_undo(tmp_path: Path) -> None:
         sc.click('[data-testid="nav-library"]')
         sc.fill("#searchInput", "TestAlice")
         page.wait_for_timeout(600)
-        found = page.locator('#mediaGrid [data-testid="media-card"]').count()
+        found = page.locator('#mediaGrid [data-testid="media-card"]:visible').count()
         assert found == 3, f"expected 3 photos for TestAlice, got {found}"
-
-        # Undo: clear name back to empty via API/UI
         with db_conn(srv.app.state.settings.db_path) as con:
             pid = con.execute("SELECT id FROM people WHERE name = 'TestAlice'").fetchone()["id"]
-        csrf = page.evaluate("fetch('/api/auth/me').then(r=>r.json()).then(j=>j.csrf_token)")
-        ru = page.request.patch(
-            srv.base + f"/api/people/{pid}",
-            headers={"X-CSRF-Token": csrf, "Content-Type": "application/json"},
-            data=json.dumps({"name": ""}),
-        )
-        assert ru.status == 200
+
+        # Undo the naming through the UI: clear the name and save, then the name search finds nothing
+        sc.click('[data-testid="nav-people"]')
+        # The named person's detail stays open when returning to the People view;
+        # otherwise open it from its card.
+        detail_name = page.locator(".kp-person-detail-name")
+        if not (detail_name.count() and detail_name.first.is_visible() and "TestAlice" in (detail_name.first.inner_text() or "")):
+            named_card = page.locator(".kp-person-card:visible")
+            named_card.first.wait_for(state="visible", timeout=8000)
+            named_card.first.click()
+            sc.steps += 1
+        page.wait_for_selector('[data-testid="btn-persondetailactions"]', state="visible", timeout=8000)
+        page.wait_for_selector('[data-testid="btn-persondetailactions"]', state="visible", timeout=8000)
+        sc.click('[data-testid="btn-persondetailactions"]')
+        inp = page.locator(".kp-person-actions-popover input").first
+        inp.wait_for(state="visible", timeout=5000)
+        inp.fill("")
+        sc.steps += 1
+        sc.click('.kp-person-actions-popover button:has-text("저장")')
+        page.wait_for_timeout(400)
         with db_conn(srv.app.state.settings.db_path) as con:
             nm = con.execute("SELECT name FROM people WHERE id = ?", (pid,)).fetchone()["name"]
-        assert not nm
+        assert not nm, f"clearing the person name in the UI did not stick: {nm!r}"
+        sc.click('[data-testid="nav-library"]')
+        sc.fill("#searchInput", "TestAlice")
+        page.wait_for_timeout(800)
+        found_after = page.locator('#mediaGrid [data-testid="media-card"]:visible').count()
+        assert found_after == 0, f"cleared person name still matches search: {found_after} visible cards"
         assert errs == [] and f5xx == [], (errs, f5xx)
         browser.close()
     _record("W7", True, sc.steps, time.monotonic() - t0, "people_cluster(3)->name(TestAlice)->search(3)->undo")
@@ -843,6 +1178,8 @@ def test_w8_shorts_continuous_browse_crop_copy_size_cap(tmp_path: Path) -> None:
         sc.click('[data-testid="shorts-prev"]')
         page.wait_for_timeout(200)
         assert t_first != t_second, f"Shorts did not advance: {t_first} == {t_second}"
+        t_back = page.locator("#shortsTitle").text_content()
+        assert t_back == t_second, f"Shorts prev did not return to the second short: {t_back!r} != {t_second!r}"
 
         # Regression test for v1.6.3 Shorts favorite fix!
         sc.click('[data-testid="shorts-fav"]')
@@ -879,3 +1216,16 @@ def test_w8_shorts_continuous_browse_crop_copy_size_cap(tmp_path: Path) -> None:
         assert errs == [] and f5xx == [], (errs, f5xx)
         browser.close()
     _record("W8", True, sc.steps, time.monotonic() - t0, f"shorts(3)->fav->crop({meta['width']}x{meta['height']}, {orig_row['plain_size']}->{copy_row['plain_size']}B)")
+
+
+def pytest_terminal_summary(terminalreporter) -> None:
+    """Print the workflow table (pass/fail, clicks + key presses, seconds)."""
+    if not WORKFLOW_ROWS:
+        return
+    terminalreporter.write_sep("-", "KeepPlay workflow table")
+    terminalreporter.write_line(f"{'W':<4}{'result':<8}{'steps':>6}{'sec':>8}  detail")
+    for row in WORKFLOW_ROWS:
+        result = "PASS" if row["passed"] else "FAIL"
+        terminalreporter.write_line(
+            f"{row['wf']:<4}{result:<8}{row['steps']:>6}{row['sec']:>8.2f}  {row['detail']}"
+        )
