@@ -379,13 +379,13 @@
         <section id="shortsView" class="shorts-view" hidden aria-label="쇼츠">
           <div id="shortsStage" class="shorts-stage" data-testid="shorts-stage">
             <div id="shortsTopBar" class="shorts-top-bar shorts-auto-fade">
-              <div class="uk-glass-bar uk-player-surface shorts-header">
-                <button id="shortsBackBtn" type="button" class="uk-btn uk-btn-sm" data-testid="shorts-back" data-uk-tip="이전 화면으로 돌아가기 (Esc)" aria-label="뒤로"><svg aria-hidden="true"><use href="#i-prev"/></svg><span class="uk-player-label">뒤로</span></button>
+              <div class="uk-glass-bar uk-player-glass shorts-header">
+                <button id="shortsBackBtn" type="button" class="uk-btn uk-btn-sm uk-btn-ghost" data-testid="shorts-back" data-uk-tip="이전 화면으로 돌아가기 (Esc)" data-uk-tip-pos="bottom" data-uk-tip-align="left" aria-label="뒤로"><svg aria-hidden="true"><use href="#i-prev"/></svg><span class="uk-player-label">뒤로</span></button>
                 <span class="shorts-heading">쇼츠</span>
                 <span id="shortsDate" class="shorts-date" data-testid="shorts-date"></span>
               </div>
-              <div class="uk-glass-bar uk-player-surface shorts-header">
-                <button id="shortsHelpBtn" type="button" class="uk-btn uk-btn-sm" data-testid="shorts-help" data-uk-tip="쇼츠 조작 방법 보기" aria-label="조작 안내"><span class="uk-player-label">조작 안내</span></button>
+              <div class="uk-glass-bar uk-player-glass shorts-header">
+                <button id="shortsHelpBtn" type="button" class="uk-btn uk-btn-sm uk-btn-ghost" data-testid="shorts-help" data-uk-tip-pos="bottom" data-uk-tip-align="right" data-uk-tip="쇼츠 조작 방법 보기" aria-label="조작 안내"><span class="uk-player-label">조작 안내</span></button>
               </div>
             </div>
             <div id="shortsEmpty" class="empty-state" hidden>
@@ -393,7 +393,7 @@
             </div>
             <div id="shortsPlayerWrap" class="shorts-player-wrap" hidden>
               <div class="shorts-left">
-                <aside id="shortsHint" class="uk-glass-popover uk-player-surface shorts-hint" aria-labelledby="shortsHintTitle" data-testid="shorts-hint" hidden>
+                <aside id="shortsHint" class="uk-glass-popover uk-player-glass shorts-hint" aria-labelledby="shortsHintTitle" data-testid="shorts-hint" hidden>
                   <h2 id="shortsHintTitle" class="uk-popover-title">쇼츠 조작 안내</h2>
                   <dl class="shorts-hint-list">
                     <div><dt><kbd>휠 ↓</kbd> <kbd>↓</kbd></dt><dd>다음 쇼츠</dd></div>
@@ -403,7 +403,7 @@
                     <div><dt><kbd>F</kbd></dt><dd>즐겨찾기</dd></div>
                   </dl>
                   <p class="shorts-hint-note">영상을 클릭하면 일시정지하거나 재생합니다.</p>
-                  <button id="shortsHintDismiss" type="button" class="uk-btn uk-btn-sm uk-btn-full" data-testid="shorts-hint-dismiss" data-uk-tip="조작 안내 닫기 (Esc)" aria-label="알겠습니다"><span class="uk-player-label">알겠습니다</span></button>
+                  <button id="shortsHintDismiss" data-uk-tip-disabled="true" type="button" class="uk-btn uk-btn-sm uk-btn-full" data-testid="shorts-hint-dismiss" data-uk-tip="조작 안내 닫기 (Esc)" aria-label="알겠습니다"><span class="uk-player-label">알겠습니다</span></button>
                 </aside>
               </div>
 
@@ -412,9 +412,9 @@
                 <video id="shortsVideoA" class="shorts-video active" playsinline loop preload="auto" data-testid="shorts-video-a"></video>
                 <video id="shortsVideoB" class="shorts-video" playsinline loop preload="auto" hidden data-testid="shorts-video-b"></video>
                 </div>
-                <button id="shortsPausedBtn" type="button" class="uk-btn uk-player-surface shorts-paused" data-testid="shorts-resume" data-uk-tip="재생 (Space)" aria-label="재생 재개" hidden><svg aria-hidden="true"><use href="#i-play"/></svg><span class="uk-player-label">일시정지됨 · 재생</span></button>
-                <div class="uk-glass-bar uk-player-surface shorts-playback shorts-auto-fade">
-                  <button id="shortsPlayBtn" type="button" class="uk-btn uk-btn-sm shorts-play" data-testid="shorts-play" data-uk-tip="일시정지 (Space)" aria-label="일시정지"><svg aria-hidden="true"><use href="#i-pause"/></svg><span class="uk-player-label">일시정지</span></button>
+                <button id="shortsPausedBtn" type="button" class="uk-btn uk-player-glass shorts-paused" data-testid="shorts-resume" data-uk-tip="재생 (Space)" aria-label="재생 재개" hidden><svg aria-hidden="true"><use href="#i-play"/></svg><span class="uk-player-label">일시정지됨 · 재생</span></button>
+                <div class="uk-glass-bar uk-player-glass shorts-playback shorts-auto-fade">
+                  <button id="shortsPlayBtn" type="button" class="uk-icon-btn uk-player-compact" data-testid="shorts-play" data-uk-tip="일시정지 (Space)" aria-label="일시정지"><svg aria-hidden="true"><use href="#i-pause"/></svg><span class="uk-player-label">일시정지</span></button>
                   <span id="shortsElapsed" class="shorts-time">0:00</span>
                   <input id="shortsSeek" class="uk-player-slider" type="range" min="0" max="1000" step="1" value="0" data-testid="shorts-seek" data-uk-tip="재생 위치 · 끌어서 이동 (← / →)" data-uk-tip-pos="top" aria-label="재생 위치" />
                   <span id="shortsDuration" class="shorts-time">0:00</span>
@@ -422,22 +422,22 @@
               </div>
 
               <div class="shorts-right">
-                <div class="uk-glass-popover uk-player-surface shorts-side-actions shorts-auto-fade" role="group" aria-label="쇼츠 작업">
-                  <button id="shortsFavBtn" type="button" class="uk-btn uk-player-action" data-testid="shorts-fav" data-uk-tip="즐겨찾기 (F)" data-uk-tip-pos="left" aria-label="즐겨찾기" aria-pressed="false"><svg aria-hidden="true"><use id="shortsFavIcon" href="#i-heart"/></svg><span id="shortsFavLabel" class="uk-player-label">즐겨찾기</span></button>
-                  <button id="shortsEditBtn" type="button" class="uk-btn uk-player-action" data-testid="shorts-edit" data-uk-tip="영상 편집 · 자르기 (E)" aria-label="편집" data-uk-tip-pos="left"><svg aria-hidden="true"><use href="#i-trim"/></svg><span class="uk-player-label">편집</span></button>
-                  <button id="shortsInfoBtn" type="button" class="uk-btn uk-player-action" data-testid="shorts-info" data-uk-tip="영상 정보 (I)" aria-label="정보" data-uk-tip-pos="left" aria-haspopup="dialog"><svg aria-hidden="true"><use href="#i-info"/></svg><span class="uk-player-label">정보</span></button>
-                  <button id="shortsMuteBtn" type="button" class="uk-btn uk-player-action" data-testid="shorts-mute" data-uk-tip="소리 끄기 (M)" data-uk-tip-pos="left" aria-label="소리 끄기" aria-pressed="false"><svg aria-hidden="true"><use id="shortsMuteIcon" href="#i-vol"/></svg><span id="shortsMuteLabel" class="uk-player-label">소리 끄기</span></button>
-                  <button id="shortsMoreBtn" type="button" class="uk-btn uk-player-action" data-testid="shorts-more" data-uk-tip="더 많은 작업" aria-label="더 보기" data-uk-tip-pos="left" aria-haspopup="dialog"><svg aria-hidden="true"><use href="#i-more"/></svg><span class="uk-player-label">더 보기</span></button>
+                <div class="uk-glass-popover uk-player-glass shorts-side-actions shorts-auto-fade" role="group" aria-label="쇼츠 작업">
+                  <button id="shortsFavBtn" type="button" class="uk-icon-btn uk-player-action" data-testid="shorts-fav" data-uk-tip="즐겨찾기 (F)" data-uk-tip-pos="left" aria-label="즐겨찾기" aria-pressed="false"><svg aria-hidden="true"><use id="shortsFavIcon" href="#i-heart"/></svg><span id="shortsFavLabel" class="uk-player-label">즐겨찾기</span></button>
+                  <button id="shortsEditBtn" type="button" class="uk-icon-btn uk-player-action" data-testid="shorts-edit" data-uk-tip="영상 편집 · 자르기 (E)" aria-label="편집" data-uk-tip-pos="left"><svg aria-hidden="true"><use href="#i-trim"/></svg><span class="uk-player-label">편집</span></button>
+                  <button id="shortsInfoBtn" type="button" class="uk-icon-btn uk-player-action" data-testid="shorts-info" data-uk-tip="영상 정보 (I)" aria-label="정보" data-uk-tip-pos="left" aria-haspopup="dialog"><svg aria-hidden="true"><use href="#i-info"/></svg><span class="uk-player-label">정보</span></button>
+                  <button id="shortsMuteBtn" type="button" class="uk-icon-btn uk-player-action" data-testid="shorts-mute" data-uk-tip="소리 끄기 (M)" data-uk-tip-pos="left" aria-label="소리 끄기" aria-pressed="false"><svg aria-hidden="true"><use id="shortsMuteIcon" href="#i-vol"/></svg><span id="shortsMuteLabel" class="uk-player-label">소리 끄기</span></button>
+                  <button id="shortsMoreBtn" type="button" class="uk-icon-btn uk-player-action" data-testid="shorts-more" data-uk-tip="더 많은 작업" aria-label="더 보기" data-uk-tip-pos="left" aria-haspopup="dialog"><svg aria-hidden="true"><use href="#i-more"/></svg><span class="uk-player-label">더 보기</span></button>
                 </div>
-                <div class="shorts-navigation shorts-auto-fade" role="group" aria-label="쇼츠 이동">
-                  <button id="shortsPrevBtn" type="button" class="uk-btn uk-player-action uk-player-surface" data-testid="shorts-prev" data-uk-tip="이전 쇼츠 (↑ / 휠 위)" aria-label="이전"><svg aria-hidden="true"><use href="#i-chev-up"/></svg><span class="uk-player-label">이전</span></button>
-                  <button id="shortsNextBtn" type="button" class="uk-btn uk-player-action uk-player-surface" data-testid="shorts-next" data-uk-tip="다음 쇼츠 (↓ / 휠 아래)" aria-label="다음"><svg aria-hidden="true"><use href="#i-chev-down"/></svg><span class="uk-player-label">다음</span></button>
+                <div class="uk-glass-dock uk-player-glass shorts-navigation shorts-auto-fade" role="group" aria-label="쇼츠 이동">
+                  <button id="shortsPrevBtn" type="button" class="uk-icon-btn uk-player-action uk-player-action-nav" data-testid="shorts-prev" data-uk-tip="이전 쇼츠 (↑ / 휠 위)" aria-label="이전"><svg aria-hidden="true"><use href="#i-chev-up"/></svg><span class="uk-player-label">이전</span></button>
+                  <button id="shortsNextBtn" type="button" class="uk-icon-btn uk-player-action uk-player-action-nav" data-testid="shorts-next" data-uk-tip="다음 쇼츠 (↓ / 휠 아래)" aria-label="다음"><svg aria-hidden="true"><use href="#i-chev-down"/></svg><span class="uk-player-label">다음</span></button>
                 </div>
               </div>
             </div>
 
             <div id="shortsInfoLayer" class="uk-modal-layer shorts-modal" hidden>
-              <div class="uk-popover-dialog uk-player-surface" role="dialog" aria-modal="true" aria-labelledby="shortsInfoTitle">
+              <div class="uk-popover-dialog uk-player-glass" role="dialog" aria-modal="true" aria-labelledby="shortsInfoTitle">
                 <div class="shorts-dialog-head">
                   <h2 id="shortsInfoTitle" class="uk-popover-title">영상 정보</h2>
                 </div>
@@ -448,7 +448,7 @@
               </div>
             </div>
             <div id="shortsMoreLayer" class="uk-modal-layer shorts-modal shorts-more-layer" hidden>
-              <div class="uk-popover-dialog uk-player-surface shorts-more-dialog" role="dialog" aria-modal="true" aria-labelledby="shortsMoreTitle">
+              <div class="uk-popover-dialog uk-player-glass shorts-more-dialog" role="dialog" aria-modal="true" aria-labelledby="shortsMoreTitle">
                 <h2 id="shortsMoreTitle" class="uk-popover-title">더 보기</h2>
                 <button id="shortsOpenFullBtn" type="button" class="uk-btn uk-player-menu-item" data-testid="shorts-open-full" data-uk-tip="전체 보기에서 이 영상 열기" aria-label="전체 보기로 열기"><svg aria-hidden="true"><use href="#i-expand"/></svg><span class="uk-player-label">전체 보기로 열기</span></button>
                 <button id="shortsCollectionBtn" type="button" class="uk-btn uk-player-menu-item" data-testid="shorts-collection" data-uk-tip="이 영상을 컬렉션에 추가" aria-label="컬렉션에 추가"><svg aria-hidden="true"><use href="#i-folder-add"/></svg><span class="uk-player-label">컬렉션에 추가</span></button>
