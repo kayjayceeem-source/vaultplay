@@ -3601,3 +3601,14 @@ html[data-theme="light"] .st-nle-tb-btn {
   color: var(--fg, #111318);
   border-color: var(--border, rgba(15, 23, 42, 0.16));
 }
+
+/* Short windows: keep more room for the preview and scroll the timeline tracks vertically. */
+@media (max-height: 560px) {
+  .studio-view .st-nle-body {
+    min-height: 0;
+    max-height: 120px;
+    overflow-x: hidden;
+    overflow-y: auto;
+    scrollbar-width: thin;
+  }
+}

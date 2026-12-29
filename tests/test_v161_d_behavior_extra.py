@@ -16,7 +16,6 @@ import socket
 import subprocess
 import threading
 import time
-import urllib.request
 from pathlib import Path
 
 from test_v161_d_features import (
@@ -70,13 +69,12 @@ class _Server:
     def __enter__(self):
         self.thread.start()
         for _ in range(100):
-            try:
-                with urllib.request.urlopen(self.base + "/health", timeout=0.5) as resp:
-                    if resp.status == 200:
-                        break
-            except Exception:
-                time.sleep(0.1)
-        return self
+            if self.server.started:
+                return self
+            if not self.thread.is_alive():
+                break
+            time.sleep(0.05)
+        raise RuntimeError("test server did not start")
 
     def __exit__(self, *exc):
         self.server.should_exit = True

@@ -401,37 +401,70 @@
       el.edCropBox.addEventListener("pointercancel", endCrop);
     }
 
+    // Detection runs on the source orientation; the editor crop uses the displayed orientation.
+    function orientedDetectedCrop(crop, st) {
+      var x = crop.x, y = crop.y, w = crop.w, h = crop.h;
+      var rot = (((st.rotate || 0) % 360) + 360) % 360;
+      if (rot === 90) {
+        return flipDetectedCrop({ x: 1 - y - h, y: x, w: h, h: w }, st);
+      }
+      if (rot === 180) {
+        return flipDetectedCrop({ x: 1 - x - w, y: 1 - y - h, w: w, h: h }, st);
+      }
+      if (rot === 270) {
+        return flipDetectedCrop({ x: y, y: 1 - x - w, w: h, h: w }, st);
+      }
+      return flipDetectedCrop({ x: x, y: y, w: w, h: h }, st);
+    }
+
+    function flipDetectedCrop(c, st) {
+      return {
+        x: Math.max(0, st.flipH ? 1 - c.x - c.w : c.x),
+        y: Math.max(0, st.flipV ? 1 - c.y - c.h : c.y),
+        w: c.w,
+        h: c.h
+      };
+    }
+
     var autoCropBtn = document.getElementById("edAutoCropBtn");
     if (autoCropBtn) {
       autoCropBtn.addEventListener("click", async function () {
-        var cur = ctx.getCurrentItem();
+        var cur = ctx.getCurrentMedia();
         if (!cur || !cur.id) return;
+        var editAtStart = ctx.getEditState();
+        function notify(message, isError) {
+          if (ctx.hooks && typeof ctx.hooks.onToast === "function") {
+            ctx.hooks.onToast(message, !!isError);
+          }
+        }
         autoCropBtn.disabled = true;
         try {
-          var csrf = (window.VaultPlayAPI && window.VaultPlayAPI.getCsrfToken) ? window.VaultPlayAPI.getCsrfToken() : "";
+          var api = window.VP_API || window.VaultPlayAPI;
+          var csrf = (api && api.getCsrfToken) ? api.getCsrfToken() : "";
           var resp = await fetch("/api/media/" + encodeURIComponent(cur.id) + "/detect-crop", {
             method: "POST",
             credentials: "same-origin",
             headers: csrf ? { "X-CSRF-Token": csrf } : {},
           });
+          if (!resp.ok) throw new Error("detect-crop failed: " + resp.status);
           var data = await resp.json();
+          var now = ctx.getCurrentMedia();
+          var st = ctx.getEditState();
+          // The user may have closed the editor or opened another item while detection ran.
+          if (!now || now.id !== cur.id || !ctx.isVideoEditing() || st !== editAtStart) return;
           if (data && data.detected && data.crop) {
+            ctx.pushUndo();
             st.cropAspect = "free";
-            if (el.cropAspectPill) {
-              el.cropAspectPill.querySelectorAll("[data-crop-aspect]").forEach(function (b) {
-                b.classList.toggle("active", b.dataset.cropAspect === "free");
-              });
-            }
-            st.crop = { x: data.crop.x, y: data.crop.y, w: data.crop.w, h: data.crop.h };
-            updateCropBoxVisual();
+            st.crop = orientedDetectedCrop(data.crop, st);
+            syncUi();
+            renderCropBox();
             ctx.applyVideoEditTransform();
-            ctx.updateToolActiveState();
-            toast("검은 띠 크롭 영역을 제안했습니다.", "ok");
+            notify("검은 띠 크롭 영역을 제안했습니다.");
           } else {
-            toast("감지된 검은 띠가 없습니다.", "info");
+            notify("감지된 검은 띠가 없습니다.");
           }
         } catch (_e) {
-          toast("검은 띠 감지에 실패했습니다.", "err");
+          notify("검은 띠 감지에 실패했습니다.", true);
         } finally {
           autoCropBtn.disabled = false;
         }

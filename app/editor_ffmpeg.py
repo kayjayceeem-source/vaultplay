@@ -544,10 +544,12 @@ def _build_ffmpeg_command(
     if params.crop is not None:
         c = params.crop
         # Guarantee even dimensions >= 16px for h264 / yuv420p.
-        w_expr = rf"max(16\,trunc(iw*{c.w:.6f}/2)*2)"
-        h_expr = rf"max(16\,trunc(ih*{c.h:.6f}/2)*2)"
-        x_expr = f"trunc(iw*{c.x:.6f}/2)*2"
-        y_expr = f"trunc(ih*{c.y:.6f}/2)*2"
+        # Round to the nearest even pixel. Truncating turns tiny normalized-coordinate
+        # errors into a 2 px shift, which leaves a thin black line after removing bars.
+        w_expr = rf"max(16\,round(iw*{c.w:.6f}/2)*2)"
+        h_expr = rf"max(16\,round(ih*{c.h:.6f}/2)*2)"
+        x_expr = f"round(iw*{c.x:.6f}/2)*2"
+        y_expr = f"round(ih*{c.y:.6f}/2)*2"
         vfilters.append(f"crop={w_expr}:{h_expr}:{x_expr}:{y_expr}")
     else:
         # Ensure even dimensions even on odd-sized source clips.
@@ -842,8 +844,8 @@ def detect_black_bars_crop(
     if (width - cw) < max(4, int(width * 0.02)) and (height - ch) < max(4, int(height * 0.02)):
         return None
     return {
-        "x": round(max(0.0, cx / width), 4),
-        "y": round(max(0.0, cy / height), 4),
-        "w": round(min(1.0, cw / width), 4),
-        "h": round(min(1.0, ch / height), 4),
+        "x": round(max(0.0, cx / width), 6),
+        "y": round(max(0.0, cy / height), 6),
+        "w": round(min(1.0, cw / width), 6),
+        "h": round(min(1.0, ch / height), 6),
     }

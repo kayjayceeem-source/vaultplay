@@ -555,13 +555,135 @@ def run_check(base_url: str, username: str, password: str, out_dir: Path, ssh_ho
 
             run_step("search", step_search)
 
-            # 9. Shorts Swipe
+            # 9. Shorts Swipe: one wheel gesture moves exactly to the preloaded next Short.
             def step_shorts():
+                # Add distinct portrait samples here so earlier library checks keep their item counts.
+                extra_ids = []
+                for i in range(3):
+                    sample = _make_sample_video(mp / f"lc_short_{i + 1}.mp4", 360, 640, 2, freq=500 + i * 80)
+                    extra_ids.append(upload_sample(sample, "video/mp4")["id"])
+                page.reload(wait_until="domcontentloaded")
+                page.locator('[data-testid="nav-shorts"]').wait_for(state="visible", timeout=15000)
+                page.locator('[data-testid="media-card"]').first.wait_for(state="visible", timeout=15000)
                 click_tid("nav-shorts")
-                page.wait_for_timeout(400)
+                stage = page.locator('[data-testid="shorts-stage"]')
+                stage.wait_for(state="visible", timeout=10000)
+                page.wait_for_function(
+                    """() => {
+                      const v = document.querySelector('#shortsView video.shorts-video.active');
+                      return v && !v.hidden && v.dataset.mediaId;
+                    }""",
+                    timeout=10000,
+                )
+                page.evaluate("""() => {
+                    window.__lcShortChanges = 0;
+                    window.__lcShortObserver = new MutationObserver(records => {
+                        for (const rec of records) {
+                            const becameActive = rec.attributeName === 'class'
+                                && rec.target.classList.contains('active')
+                                && !(rec.oldValue || '').split(' ').includes('active');
+                            const replacedActive = rec.attributeName === 'src'
+                                && rec.target.classList.contains('active');
+                            if (becameActive || replacedActive) window.__lcShortChanges += 1;
+                        }
+                    });
+                    for (const id of ['shortsVideoA', 'shortsVideoB']) {
+                        window.__lcShortObserver.observe(document.getElementById(id), {
+                            attributes: true, attributeOldValue: true, attributeFilter: ['class', 'src']
+                        });
+                    }
+                }""")
+
+                def state():
+                    return page.evaluate("""() => {
+                        const a = document.getElementById('shortsVideoA');
+                        const b = document.getElementById('shortsVideoB');
+                        const visible = [a, b].filter(v => !v.hidden && v.classList.contains('active'));
+                        const cur = visible[0] || null;
+                        const next = cur === a ? b : a;
+                        return {
+                            visible: visible.length,
+                            current: cur ? (cur.dataset.mediaId || '') : '',
+                            next: next ? (next.dataset.mediaId || '') : '',
+                            changes: window.__lcShortChanges,
+                        };
+                    }""")
+
+                media_cache = {}
+
+                def assert_short(st):
+                    assert st["visible"] == 1 and st["current"], f"expected one visible Short: {st}"
+                    mid = st["current"]
+                    if mid not in media_cache:
+                        r = page.request.get(f"{base_url}/api/media/{mid}")
+                        assert r.ok, f"cannot read Short metadata: {r.status}"
+                        data = r.json()
+                        media_cache[mid] = data.get("item") or data.get("media") or data
+                    m = media_cache[mid]
+                    w, h = float(m.get("width") or 0), float(m.get("height") or 0)
+                    dur = float(m.get("duration_sec") or 0)
+                    is_video = m.get("media_kind") == "video" or str(m.get("mime_type") or "").startswith("video/")
+                    assert is_video and w > 0 and h > 0 and w / h <= 0.805 and 0 < dur <= 90.5, (
+                        f"Shorts displayed an ineligible item {mid}: {w}x{h}, {dur}s"
+                    )
+                    shown_title = page.locator("#shortsTitle").inner_text()
+                    assert shown_title == (m.get("title") or ""), f"Shorts title does not match displayed video {mid}"
+
+                def wheel(dy):
+                    box = stage.bounding_box()
+                    assert box, "Shorts stage has no bounds"
+                    page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+                    page.evaluate("() => { window.__lcShortChanges = 0; }")
+                    page.mouse.wheel(0, dy)
+                    # Wait beyond the gesture lock to catch delayed double advances.
+                    page.wait_for_timeout(700)
+
+                initial = state()
+                assert_short(initial)
+                history = [initial["current"]]
+                current = initial
+                for n in range(3):
+                    expected = current["next"]
+                    assert expected and expected != current["current"], f"no distinct next Short preloaded: {current}"
+                    wheel(120)
+                    after = state()
+                    assert after["current"] == expected, (
+                        f"wheel {n + 1} did not show exactly the next Short: "
+                        f"before={current['current']} expected={expected} actual={after['current']}"
+                    )
+                    assert after["changes"] == 1, f"one wheel gesture changed Shorts {after['changes']} times"
+                    assert after["current"] not in history, (
+                        f"Shorts repeated an item: {history + [after['current']]}"
+                    )
+                    assert_short(after)
+                    history.append(after["current"])
+                    current = after
+
+                wheel(-120)
+                back = state()
+                assert back["current"] == history[-2], f"upward wheel did not return to previous Short: {back}"
+                assert back["changes"] == 1, f"one upward wheel gesture changed Shorts {back['changes']} times"
+                assert_short(back)
+
+                wheel(20)
+                small = state()
+                assert small["current"] == back["current"] and small["changes"] == 0, (
+                    f"a tiny wheel delta changed the Short: {small}"
+                )
+
                 press_key("ArrowDown")
-                page.wait_for_timeout(300)
-                return {"shorts_entered": True}
+                page.wait_for_timeout(350)
+                forward = state()
+                assert forward["current"] == history[-1], f"ArrowDown did not return to the next Short: {forward}"
+                assert_short(forward)
+                page.evaluate("() => { if (window.__lcShortObserver) window.__lcShortObserver.disconnect(); }")
+                return {
+                    "shorts_entered": True,
+                    "wheel_sequence": history,
+                    "upward_wheel": back["current"],
+                    "changes_per_wheel": 1,
+                    "extra_test_shorts": len(extra_ids),
+                }
 
             run_step("shorts_swipe", step_shorts)
 

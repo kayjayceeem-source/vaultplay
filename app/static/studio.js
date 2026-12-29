@@ -4537,10 +4537,29 @@
     scroll.addEventListener("wheel", function (ev) {
       if (!ev.ctrlKey && !ev.metaKey) return; // Plain wheel stays vertical scroll in Studio
       ev.preventDefault();
-      var next = clamp((state.pxPerSec || 36) * (ev.deltaY < 0 ? 1.2 : 0.82), 12, 240);
-      state.pxPerSec = next;
-      renderNleTimeline();
+      if (!ev.deltaY) return;
+      // Same zoom value and range as the Studio zoom slider.
+      var factor = ev.deltaY < 0 ? 1.2 : 0.82;
+      pxPerSec = Math.max(14, Math.min(120, pxPerSec * factor));
+      var offsetX = ev.clientX - scroll.getBoundingClientRect().left;
+      var anchorSec = (scroll.scrollLeft + offsetX) / Math.max(1, parseFloat(scroll.dataset.pxPerSec || "0") || 36);
+      var vertical = [];
+      for (var parent = scroll.parentElement; parent; parent = parent.parentElement) {
+        vertical.push({ id: parent.id, top: parent.scrollTop });
+      }
+      var windowY = window.scrollY;
+      render();
+      var nextScroll = document.getElementById("stNleScroll");
+      if (nextScroll) nextScroll.scrollLeft = Math.max(0, anchorSec * pxPerSec - offsetX);
+      for (var i = 0; i < vertical.length; i++) {
+        if (vertical[i].id) {
+          var savedParent = document.getElementById(vertical[i].id);
+          if (savedParent) savedParent.scrollTop = vertical[i].top;
+        }
+      }
+      window.scrollTo(window.scrollX, windowY);
     }, { passive: false });
+    scroll.dataset.pxPerSec = String(pxPerSec);
 
     var contentW = Math.max(760, Math.ceil((totalDur + 4) * pxPerSec));
     var canvas = document.createElement("div");
