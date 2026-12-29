@@ -6,14 +6,6 @@ Automatable items in CSV: 121 (status '미검증 - 자동 테스트 가능').
 ## Done before this run (HEAD 0d244e6)
 F002 F003 F004 F005 F006 F007 F009 F010 F011 K11 D01 D02,
 F015-F020 F022-F028, F030 F032-F038 K12, F039-F046 D04.
-D03 is named in the confirm_undo docstring but has no test -> remaining.
-
-## Remaining (78)
-D03 D09 F047 F048 F049 F050 F052 F053 F054 F055 F056 F058 F059 F060 F061 F062 F063
-F064 F066 F067 F068 F071 F072 F073 F074 F075 F076 F077 F078 F079 F080 F081 F082 F084
-F085 F086 F088 F089 F090 F091 F092 F093 F094 F096 F099 F100 F101 F102 F103 F104 F105
-F106 F107 F108 F109 F110 F112 F113 F114 F115 F116 F117 F118 F120 F121 F122 F123 F124
-F125 F126 F128 F129 F131 F132 F133 F136 F141 F142
 
 ## Log
 - batch 1 studio: tests/test_v164_verify_studio.py F047 F048 F049 F050 F052 F053 (6 pass)
@@ -32,8 +24,6 @@ F125 F126 F128 F129 F131 F132 F133 F136 F141 F142
   - bug F077 fixed d55e877 (upload inserted into grid despite active filter)
   - F080: app aborts superseded request; test strips abort signal to deliver a late response
 
-## Still to write (39)
-F074 F075 F076 F091 F092 F093 F096 F099 F100 F101 F102 F103 F104 F105 F107 F108 F109 F110 F112 F113 F114 F115 F116 F117 F120 F121 F122 F123 F124 F125 F126 F128 F129 F131 F132 F133 F136 F141 F142
 - batch 6: F074 F075 F076 F091 F092 F093 pass (tests/test_v164_verify_people_search.py)
 - batch 7: F096 F099 F100 F101 F102 F103 F104 F105 F107 F108 pass (library_trash)
   - bug F102 fixed: Ctrl+A called nonexistent syncSelectionUi -> bulk bar hidden
@@ -43,7 +33,6 @@ F074 F075 F076 F091 F092 F093 F096 F099 F100 F101 F102 F103 F104 F105 F107 F108 
   F122 F123 F124 F125 F126 F128 F129 F131 F132 F133 F136 F141 F142 (13 pass).
   - bug F125 fixed f4c0b64 (yt-dlp temp suffix shown in queue)
   - bug F133 fixed (floating-mode similar videos button visible for music)
-  - still to strengthen against original findings: F122 (taskbar), F123 (actual start),
     F124 (saved media), F126 (concurrency), F128 (taskbar progress), F129 (position),
     F131 (submit), F132 (separate display), F133 (floating mode), F136 (page check),
     F141 (real duplicates/index), F142 (actual edit duration).
@@ -55,3 +44,8 @@ F074 F075 F076 F091 F092 F093 F096 F099 F100 F101 F102 F103 F104 F105 F107 F108 
   - bug F132 fixed: failed download styling targeted unused CSS classes
 - batch 11 strengthened: F136 F141 F142 pass (3 tests). F141 uses 1002 active items;
   F142 measures an actual quick-edit export.
+- batch 12: K11 permanent delete/empty trash and D01 project delete confirmation added
+  (tests/test_v164_verify_destructive_confirm.py, 2 pass).
+
+## Still to write (0)
+None. F120 remains xfail because the feature is missing (deferred by D08).

@@ -1,7 +1,7 @@
 """v1.6.4 result verification: downloads, task bar, music player, leftovers.
 
 Audit items: F122 F123 F124 F125 F126 F128 F129 F131 F132 F133 F136 F141 F142.
-Download jobs are seeded straight into the mock DB (no network downloads).
+Downloads use a fake backend (no network); static display checks seed the mock DB.
 """
 from __future__ import annotations
 
@@ -302,11 +302,9 @@ def test_f126_queue_keeps_every_item(tmp_path: Path) -> None:
                 lambda: page.locator("#downloadsView .dl-job-row").count() == len(urls),
                 what="F126 every item remains visible",
             )
-            shown = page.locator("#downloadsView .dl-job-title").all_inner_texts()
             dl.release(*current)
             wait_until(page, lambda current=current: all(env.status(u) == "done" for u in current),
                        timeout=20, what="F126 wave completed")
-            assert len(shown) == len(urls)
 
         env.wait_status(urls)
         assert dl.max_running == limit, f"F126: max concurrent downloads {dl.max_running}, expected {limit}"
