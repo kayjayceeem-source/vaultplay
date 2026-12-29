@@ -319,7 +319,7 @@ def test_preview_does_not_save_until_quickview_save_and_baseline_rule(client, tm
     assert st["status"] == "done", st
     assert st["preview_url"]
     # Auto filename: default project title -> first clip title.
-    assert st["title"] == "첫 클립 제목"
+    assert st["title"] == "첫 클립 제목 (편집)"
     pv = client.get(st["preview_url"])
     assert pv.status_code == 200 and pv.headers["content-type"].startswith("video/mp4")
     # Preview alone does not save to the Library and does not set a baseline.
@@ -331,7 +331,7 @@ def test_preview_does_not_save_until_quickview_save_and_baseline_rule(client, tm
     rs = client.post(f"/api/v1/studio/jobs/{job_id}/save", headers={"X-CSRF-Token": csrf})
     assert rs.status_code == 200, rs.text
     assert rs.json()["status"] == "saved"
-    assert rs.json()["result_media"]["title"] == "첫 클립 제목"
+    assert rs.json()["result_media"]["title"] == "첫 클립 제목 (편집)"
     assert _media_count(settings.db_path) == 1
     # Saving twice does not duplicate.
     client.post(f"/api/v1/studio/jobs/{job_id}/save", headers={"X-CSRF-Token": csrf})
@@ -370,4 +370,4 @@ def test_custom_title_wins_for_auto_filename(client, tmp_path):
     )
     assert r.status_code == 202
     st = _wait_done(client, r.json()["job_id"])
-    assert st["status"] == "done" and st["title"] == "우리 가족 여행"
+    assert st["status"] == "done" and st["title"] == "우리 가족 여행 (편집)"

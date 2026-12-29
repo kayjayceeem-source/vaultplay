@@ -353,8 +353,8 @@ def test_e2e_v122_all_features_and_screenshots(v122_page) -> None:
     page.mouse.up()
 
     # Switch to rectangle blur mode & draw a blur rectangle
-    page.click("#photoToolBlur")  # re-open popup (outside click on canvas dismissed it!)
-    page.wait_for_selector("#photoBlurPopup:not([hidden])", timeout=5000)
+    # Drawing on the photo keeps the blur panel open (F037).
+    assert page.locator("#photoBlurPopup").is_visible()
     page.click('#photoBlurPopup [data-blur-mode="rect"]')
     page.mouse.move(cbox["x"] + cbox["width"] * 0.35, cbox["y"] + cbox["height"] * 0.34)
     page.mouse.down()
@@ -362,9 +362,8 @@ def test_e2e_v122_all_features_and_screenshots(v122_page) -> None:
     page.mouse.up()
     assert page.locator("#photoBlurRectsLayer .photo-blur-rect").count() == 1
 
-    # Re-open popup for clean screenshot showing popup + brush + rect
-    page.click("#photoToolBlur")
-    page.wait_for_selector("#photoBlurPopup:not([hidden])", timeout=5000)
+    # The panel is still open for a screenshot showing popup + brush + rect.
+    assert page.locator("#photoBlurPopup").is_visible()
     if capture:
         page.screenshot(path=str(PREVIEW / "photo-edit-blur-popup.png"))
 

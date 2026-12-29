@@ -484,7 +484,7 @@ def test_studio_api_end_to_end_save_encrypted_and_zero_temp_leaks(client, tmp_pa
     elapsed = time.monotonic() - t0
     assert done["status"] == "done", done
     assert done["result_media"] is not None
-    assert done["result_media"]["title"] == "가족 여행 완성본"
+    assert done["result_media"]["title"] == "가족 여행 완성본 (편집)"
     assert done["result_media"]["width"] == 1280
     assert done["result_media"]["height"] == 720
     assert elapsed < 30.0

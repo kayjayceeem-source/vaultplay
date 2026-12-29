@@ -71,12 +71,13 @@ def _crop_top_left(page) -> None:
 
 def _draw_source_blur(page, rect) -> None:
     x0, y0, x1, y1 = rect
-    pts = [page.evaluate(SCREEN_OF_SOURCE, [x, y]) for x, y in [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]]
-    sx0, sx1 = min(p[0] for p in pts), max(p[0] for p in pts)
-    sy0, sy1 = min(p[1] for p in pts), max(p[1] for p in pts)
     page.click("#photoToolBlur")
     page.wait_for_selector("#photoBlurPopup:not([hidden])", timeout=5000)
     page.click('#photoBlurPopup [data-blur-mode="rect"]')
+    # Measure after opening the panel, which resizes the photo area.
+    pts = [page.evaluate(SCREEN_OF_SOURCE, [x, y]) for x, y in [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]]
+    sx0, sx1 = min(p[0] for p in pts), max(p[0] for p in pts)
+    sy0, sy1 = min(p[1] for p in pts), max(p[1] for p in pts)
     page.locator("#photoBlurPopup input[type=range]").last  # strength left at default
     page.mouse.move(sx0, sy0)
     page.mouse.down()

@@ -69,14 +69,15 @@ def _draw_blur_over_marker(page, box) -> None:
     x0, y0, x1, y1 = box
     pad = 0.035
     corners = [(x0 - pad, y0 - pad), (x1 + pad, y0 - pad), (x1 + pad, y1 + pad), (x0 - pad, y1 + pad)]
+    page.click("#photoToolBlur")
+    page.wait_for_selector("#photoBlurPopup:not([hidden])", timeout=5000)
+    page.click('#photoBlurPopup [data-blur-mode="rect"]')
+    # Measure after opening the panel, which resizes the photo area.
     pts = [page.evaluate(SCREEN_OF_SOURCE, [cx, cy]) for cx, cy in corners]
     sx0 = min(p[0] for p in pts)
     sx1 = max(p[0] for p in pts)
     sy0 = min(p[1] for p in pts)
     sy1 = max(p[1] for p in pts)
-    page.click("#photoToolBlur")
-    page.wait_for_selector("#photoBlurPopup:not([hidden])", timeout=5000)
-    page.click('#photoBlurPopup [data-blur-mode="rect"]')
     on_canvas = page.evaluate(
         """([pts]) => pts.every(([x, y]) => { const e = document.elementFromPoint(x, y); return !!e && e.id === 'photoBlurCanvas'; })""",
         [[[sx0, sy0], [sx1, sy1]]],
