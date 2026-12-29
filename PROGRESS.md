@@ -50,3 +50,6 @@ F074 F075 F076 F091 F092 F093 F096 F099 F100 F101 F102 F103 F104 F105 F107 F108 
 - batch 9 strengthened: F122 F123 F124 F125 F126 verify actual downloaded/UI results (6 tests pass).
   - bug F123 fixed: '먼저 받기' and batch actions called undefined toast/refreshAll
   - bug F123 fixed: queue items added in the same second displayed in random-id order
+- batch 10 strengthened: F128 F129 F131 F132 F133 pass (6 tests).
+  - bug F133 root cause fixed: malformed CSS comment disabled .float-only rules
+  - bug F132 fixed: failed download styling targeted unused CSS classes

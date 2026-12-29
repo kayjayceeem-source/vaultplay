@@ -120,52 +120,82 @@ def test_f125_queue_shows_readable_names(tmp_path: Path) -> None:
 # ── F132: failed items are visually distinct from done items ────────────────
 
 def test_f132_failed_items_distinct_from_done(tmp_path: Path) -> None:
-    with _Server(tmp_path) as srv, sync_playwright() as p:
-        browser = _launch(p)
-        page = browser.new_page(viewport={"width": 1440, "height": 900})
-        api = login_ui(page, srv.base)
-        owner = owner_id(srv)
-        failed = seed_job(srv, owner, "failed", uid("fail"))
-        done = seed_job(srv, owner, "done", uid("ok"))
-        db_exec(srv, "UPDATE download_jobs SET error_message = '테스트 실패' WHERE id = ?", (failed,))
-        reload_app(page)
-        open_downloads(page)
-        ft, dt = job_title(srv, failed), job_title(srv, done)
-        job_row(page, ft).first.wait_for(state="visible", timeout=10000)
-        info = page.evaluate("""titles => titles.map(t => {
-            const r = Array.from(document.querySelectorAll('#downloadsView .dl-job-row'))
-                .find(x => (x.querySelector('.dl-job-title') || {}).textContent.includes(t));
-            const badge = r.querySelector('[class*=status], [class*=badge], [class*=state]') || r;
-            const cs = getComputedStyle(badge);
-            return { text: r.innerText, cls: r.className + ' ' + badge.className, color: cs.color, bg: cs.backgroundColor };
-        })""", [ft, dt])
-        f, d = info
-        assert "실패" in f["text"], f"F132: failed row lacks 실패 label: {f}"
-        assert (f["cls"], f["color"], f["bg"]) != (d["cls"], d["color"], d["bg"]) or "완료" in d["text"], \
-            f"F132: failed and done look the same: {info}"
-        browser.close()
+    with download_env(tmp_path) as env:
+        page, dl = env.page, env.dl
+        failed, done = dl.add(), dl.add()
+        reason = "테스트용 다운로드 오류"
+        dl.failures[failed] = reason
+        env.submit(failed, done)
+        env.wait_status([done], "done")
+        env.wait_status([failed], "failed")
+
+        f = page.locator("#dlDoneList .dl-job-row", has=page.locator(".dl-job-err"))
+        f.wait_for(state="visible", timeout=10000)
+        d = env.row(done)
+        d.wait_for(state="visible", timeout=10000)
+        wait_until(
+            page,
+            lambda: "완료" in env.row(done).locator(".dl-job-meta").inner_text().split(" · "),
+            what="F132 completed status rendered",
+        )
+        fmeta = f.locator(".dl-job-meta").inner_text().split(" · ")
+        dmeta = d.locator(".dl-job-meta").inner_text().split(" · ")
+        assert "실패" in fmeta and "완료" not in fmeta, f"F132: failed row status {fmeta}"
+        assert "완료" in dmeta and "실패" not in dmeta, f"F132: done row status {dmeta}"
+        assert f.locator(".dl-job-err").is_visible()
+        assert d.locator(".dl-job-err").count() == 0
+        assert f.get_by_role("button", name="재시도", exact=True).is_visible()
+        assert d.get_by_role("button", name="재시도", exact=True).count() == 0
+        assert d.get_by_role("button", name="열기", exact=True).is_visible()
+        assert f.get_by_role("button", name="열기", exact=True).count() == 0
+
+        colors = [f.locator(".dl-job-err").evaluate("e => getComputedStyle(e).color"),
+                  d.locator(".dl-job-meta").evaluate("e => getComputedStyle(e).color")]
+        assert colors[0] != colors[1], f"F132: failure message looks like normal text: {colors}"
+
+        # Retrying the failed item turns it into a completed one without duplicating the other.
+        f.get_by_role("button", name="재시도", exact=True).click()
+        wait_until(page, lambda: len(env.api.media()) == 2, timeout=20, what="F132 retry saved media")
+        assert sorted(m["title"] for m in env.api.media()) == sorted(dl.titles.values())
 
 
 # ── F129: 전체 일시정지 sits with the download list ─────────────────────────
 
 def test_f129_pause_all_is_on_the_list(tmp_path: Path) -> None:
-    with _Server(tmp_path) as srv, sync_playwright() as p:
-        browser = _launch(p)
-        page = browser.new_page(viewport={"width": 1440, "height": 900})
-        api = login_ui(page, srv.base)
-        owner = owner_id(srv)
-        a = seed_job(srv, owner, "paused", uid("pa"))
-        reload_app(page)
-        open_downloads(page)
+    with download_env(tmp_path, concurrency=1) as env:
+        page, dl = env.page, env.dl
+        urls = [dl.add(held=True) for _ in range(3)]
+        env.submit(*urls)
+        wait_until(page, lambda: len(dl.running) == 1, what="first download running")
+        env.row(urls[0]).wait_for(state="visible", timeout=10000)
         btn = page.locator('[data-testid="dl-pause-all"]')
         btn.wait_for(state="visible", timeout=5000)
-        assert page.locator("#downloadsView").evaluate("(v, b) => v.contains(document.querySelector('[data-testid=dl-pause-all]'))", None)
+        assert env.api.get("/api/downloads?status=active&limit=1")["all_paused"] is False
+
+        pos = page.evaluate("""() => {
+            const b = document.querySelector('#downloadsView [data-testid="dl-pause-all"]');
+            if (!b) return null;
+            const br = b.getBoundingClientRect();
+            const form = document.querySelector('#downloadsView .dl-composer').getBoundingClientRect();
+            const list = document.querySelector('#dlActiveSection').getBoundingClientRect();
+            return {inForm: !!b.closest('.dl-composer'), top: br.top, bottom: br.bottom,
+                    formBottom: form.bottom, listTop: list.top};
+        }""")
+        assert pos and not pos["inForm"], f"F129: pause-all is inside the add form: {pos}"
+        assert pos["top"] >= pos["formBottom"] - 1, f"F129: pause-all is not after the add form: {pos}"
+        assert pos["bottom"] <= pos["listTop"] + 1, f"F129: pause-all is not above the list: {pos}"
+        assert pos["listTop"] - pos["bottom"] < 80, f"F129: pause-all is far from the list: {pos}"
+
         btn.click()
-        # Pausing all is a server-side setting; the button flips to 전체 재개.
-        page.wait_for_function("() => document.querySelector('[data-testid=dl-pause-all]').textContent.includes('재개')", timeout=5000)
+        env.wait_status(urls, "paused")
+        wait_until(page, lambda: page.locator('#dlQueueList .dl-job-row.is-paused').count() == 3,
+                   what="F129 all three rows paused")
+        wait_until(page, lambda: "재개" in btn.inner_text(), what="resume label")
+
+        dl.release()
         btn.click()
-        page.wait_for_function("() => document.querySelector('[data-testid=dl-pause-all]').textContent.includes('일시정지')", timeout=5000)
-        browser.close()
+        env.wait_status(urls, "done")
+        assert len(env.api.media()) == 3
 
 
 # ── F123: 먼저 받기 moves a queued job to the front and starts it ───────────
@@ -290,51 +320,86 @@ def test_f126_queue_keeps_every_item(tmp_path: Path) -> None:
 
 # ── F128: task bar does not cover the trash menu; progress matches ──────────
 
-def test_f128_taskbar_does_not_cover_trash_and_progress_matches(tmp_path: Path) -> None:
-    with _Server(tmp_path) as srv, sync_playwright() as p:
-        browser = _launch(p)
-        page = browser.new_page(viewport={"width": 1440, "height": 900})
-        api = login_ui(page, srv.base)
-        owner = owner_id(srv)
-        dl = seed_job(srv, owner, "downloading", uid("prog"), progress=42.0)
-        reload_app(page)
-        overlap = page.evaluate("""() => {
-            const trash = document.querySelector('[data-testid="nav-trash"]').getBoundingClientRect();
-            const bars = Array.from(document.querySelectorAll('#sidebarTaskbar, #activityBtn, [data-testid="activity-btn"]'))
-                .filter(e => e.offsetParent !== null || e.getClientRects().length);
-            return bars.map(b => { const r = b.getBoundingClientRect();
-                return !(r.right <= trash.left || r.left >= trash.right || r.bottom <= trash.top || r.top >= trash.bottom); });
-        }""")
-        assert not any(overlap), "F128: task/activity bar overlaps the trash menu"
-        page.locator('[data-testid="nav-trash"]').click()
+@pytest.mark.parametrize("viewport", [(1440, 900), (1280, 640)], ids=["desktop", "short-desktop"])
+def test_f128_taskbar_does_not_cover_trash_and_progress_matches(tmp_path: Path, viewport) -> None:
+    with download_env(tmp_path, concurrency=2) as env:
+        page, dl = env.page, env.dl
+        page.set_viewport_size({"width": viewport[0], "height": viewport[1]})
+        first, second = dl.add(held=True), dl.add(held=True)
+        env.submit(first, second)
+        wait_until(page, lambda: len(dl.running) == 2, what="two running downloads")
+        nav(page, "nav-library")
+
+        tile = page.locator("#sidebarTaskbar [data-download-batch]")
+        tile.wait_for(state="visible", timeout=10000)
+        trash = page.locator('[data-testid="nav-trash"]')
+
+        def assert_trash_uncovered():
+            state = page.evaluate("""() => {
+                const t = document.querySelector('[data-testid="nav-trash"]');
+                const b = document.querySelector('#sidebarTaskbar');
+                const tr = t.getBoundingClientRect(), br = b.getBoundingClientRect();
+                const overlap = !(br.right <= tr.left || br.left >= tr.right ||
+                                  br.bottom <= tr.top || br.top >= tr.bottom);
+                const hit = document.elementFromPoint(tr.left + tr.width / 2, tr.top + tr.height / 2);
+                return {overlap, clickable: !!hit && t.contains(hit),
+                        trash: [tr.top, tr.bottom], bar: [br.top, br.bottom]};
+            }""")
+            assert not state["overlap"] and state["clickable"], f"F128: taskbar covers trash menu: {state}"
+
+        for p1, p2 in [(30, 60), (80, 90)]:
+            dl.reporters[first](p1)
+            dl.reporters[second](p2)
+            expected = f"{round((p1 + p2) / 2)}%"
+            wait_until(page, lambda: tile.locator(".tb-export-pct").inner_text() == expected,
+                       what=f"F128 taskbar progress {expected}")
+            ratio = tile.evaluate("""t => t.querySelector('.tb-export-fill').getBoundingClientRect().width /
+                                           t.querySelector('.tb-export-bar').getBoundingClientRect().width""")
+            wait_until(page, lambda: abs(tile.evaluate(
+                """t => t.querySelector('.tb-export-fill').getBoundingClientRect().width /
+                        t.querySelector('.tb-export-bar').getBoundingClientRect().width""") - (p1 + p2) / 200) < 0.02,
+                what=f"F128 rendered progress bar {expected} (was {ratio:.2f})")
+            assert_trash_uncovered()
+
+        tile.click()
+        for u in (first, second):
+            badge = page.locator("#downloadQueuePopover .upq-row", has_text=dl.titles[u]).locator(".upq-badge")
+            badge.wait_for(state="visible", timeout=5000)
+        assert page.locator("#downloadQueuePopover .upq-row", has_text=dl.titles[first]).locator(".upq-badge").inner_text() == "80%"
+        assert page.locator("#downloadQueuePopover .upq-row", has_text=dl.titles[second]).locator(".upq-badge").inner_text() == "90%"
+        page.keyboard.press("Escape")
+        page.locator("#downloadQueuePopover").wait_for(state="hidden", timeout=5000)
+
+        trash.click()
         page.locator("#trashView").wait_for(state="visible", timeout=5000)
-        open_downloads(page)
-        row = job_row(page, job_title(srv, dl))
-        row.first.wait_for(state="visible", timeout=10000)
-        pct = db_rows(srv, "SELECT progress_pct FROM download_jobs WHERE id = ?", (dl,))[0]["progress_pct"]
-        text = row.first.inner_text()
-        width = page.evaluate("t => { const r = Array.from(document.querySelectorAll('#downloadsView .dl-job-row')).find(x => x.innerText.includes(t)); const bar = r && r.querySelector('[class*=progress] > *, .dl-progress-fill, .dl-job-progress-fill'); return bar ? bar.style.width : null; }", job_title(srv, dl))
-        shown = f"{round(pct)}%"
-        assert shown in text or (width and abs(float(width.rstrip('%') or 0) - pct) < 1.5), \
-            f"F128: progress {pct}% not shown (text {text!r}, bar width {width!r})"
-        browser.close()
+        assert_trash_uncovered()
+        dl.release()
+        env.wait_status([first, second])
 
 
 # ── F131: an empty library still offers link import ────────────────────────
 
 def test_f131_empty_library_offers_link_import(tmp_path: Path) -> None:
-    with _Server(tmp_path) as srv, sync_playwright() as p:
-        browser = _launch(p)
-        page = browser.new_page(viewport={"width": 1440, "height": 900})
-        login_ui(page, srv.base)
-        assert db_rows(srv, "SELECT COUNT(*) c FROM media_items")[0]["c"] == 0
+    with download_env(tmp_path) as env:
+        page, dl = env.page, env.dl
+        assert db_rows(env.srv, "SELECT COUNT(*) c FROM media_items")[0]["c"] == 0
+        url = dl.add()
         btn = page.locator('[data-testid="empty-import-link"]')
         btn.wait_for(state="visible", timeout=5000)
         btn.click()
-        # Link import opens the quick download popover with the URL field focused.
         page.locator("#quickDownloadPopover").wait_for(state="visible", timeout=5000)
-        page.locator("#quickDlUrl").wait_for(state="visible", timeout=5000)
-        browser.close()
+        field = page.locator("#quickDlUrl")
+        field.wait_for(state="visible", timeout=5000)
+        field.fill(url)
+        page.locator("#quickDlStartBtn").click()
+
+        env.wait_status([url])
+        media = env.api.media()
+        assert [m["title"] for m in media] == [dl.titles[url]]
+        card = page.locator(f'#mediaGrid [data-media-id="{media[0]["id"]}"]').first
+        card.wait_for(state="visible", timeout=15000)
+        assert dl.titles[url] in card.inner_text()
+        btn.wait_for(state="hidden", timeout=5000)
 
 
 # ── F133: music hides video-only buttons ────────────────────────────────────
@@ -345,25 +410,68 @@ def test_f133_music_hides_video_only_buttons(tmp_path: Path) -> None:
         browser = _launch(p)
         page = browser.new_page(viewport={"width": 1440, "height": 900})
         api = login_ui(page, srv.base)
-        audio = up_audio(api, tmp_path, uid("mus"))
+        audio = up_audio(api, tmp_path, uid("mus"), dur=10.0)
         video = up_video(api, tmp_path, uid("vid"), dur=2.0)
         reload_app(page)
 
         def visible_video_buttons():
-            return page.evaluate("""() => ['#qlSimilarBtn', '#qlFloatSimilarBtn', '#qlVideoZoomIn', '#qlVideoZoomOut', '#qlVideoZoomReset', '#qlFramesBtn', '#qlExtractFramesBtn']
-                .filter(s => { const e = document.querySelector(s); return e && e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden'; })""")
+            return page.evaluate("""() => Array.from(document.querySelectorAll('#quickLookOverlay button'))
+                .filter(e => {
+                    if (!e.checkVisibility({checkOpacity: true, checkVisibilityCSS: true})) return false;
+                    const label = [e.getAttribute('aria-label'), e.getAttribute('title'),
+                                   e.getAttribute('data-tip'), e.innerText].filter(Boolean).join(' ');
+                    const ids = ['qlSimilarBtn', 'qlFloatSimilarBtn', 'qlVideoZoomIn', 'qlVideoZoomOut',
+                                 'qlVideoZoomReset', 'qlFramesBtn', 'qlExtractFramesBtn', 'qlCaptureBtn',
+                                 'qlQualityBtn'];
+                    return ids.includes(e.id) || /유사 영상|추출한 프레임|현재 프레임 캡처|영상 편집|화질 전환/.test(label);
+                })
+                .map(e => e.id || e.getAttribute('aria-label'))""")
 
-        page.locator(f'#mediaGrid [data-media-id="{video}"]').dblclick()
-        page.wait_for_function("() => { const o = document.getElementById('quickLookOverlay'); return o && !o.hidden; }", timeout=5000)
-        page.wait_for_function("() => { const e = document.querySelector('#qlSimilarBtn'); return e && e.getClientRects().length; }", timeout=5000)
-        assert visible_video_buttons(), "F133: video should show video-only buttons (control check)"
-        page.keyboard.press("Escape")
-        page.wait_for_function("() => document.getElementById('quickLookOverlay').hidden", timeout=5000)
-        page.locator(f'#mediaGrid [data-media-id="{audio}"]').dblclick()
-        page.wait_for_function("() => { const o = document.getElementById('quickLookOverlay'); return o && !o.hidden; }", timeout=5000)
-        page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+        def open_item(mid):
+            page.locator(f'#mediaGrid [data-media-id="{mid}"]').first.dblclick()
+            page.locator("#quickLookOverlay").wait_for(state="visible", timeout=5000)
+
+        def settle():
+            page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+
+        def close():
+            page.keyboard.press("Escape")
+            page.locator("#quickLookOverlay").wait_for(state="hidden", timeout=5000)
+
+        open_item(video)
+        page.locator("#qlSimilarBtn").wait_for(state="visible", timeout=5000)
+        control = visible_video_buttons()
+        assert {"qlSimilarBtn", "qlFramesBtn"} <= set(control), f"F133: video controls missing: {control}"
+        close()
+
+        open_item(audio)
+        page.locator("#quickLookOverlay.audio-mode").wait_for(state="visible", timeout=5000)
+        page.locator("#qlAudioCover").wait_for(state="visible", timeout=5000)
+        settle()
         shown = visible_video_buttons()
         assert not shown, f"F133: video-only buttons visible for music: {shown}"
+        assert page.locator("#qlEnterEditBtn").get_attribute("aria-label") == "오디오 편집"
+        # Mini-player-only controls must not leak into the full-size player.
+        assert page.locator("#qlFloatEditBtn").is_hidden()
+        assert page.locator("#qlPlayPauseBtn").is_visible(), "F133: music lost its play button"
+
+        page.locator("#qlFloatBtn").click()
+        page.locator("#qlFloatChrome").wait_for(state="visible", timeout=5000)
+        settle()
+        shown = visible_video_buttons()
+        assert not shown, f"F133: video-only buttons visible in floating music player: {shown}"
+        assert page.locator("#qlFloatEditBtn").is_visible(), "F133: mini-player lost its edit button"
+
+        page.locator("#qlFloatExpandBtn").click()
+        page.locator("#qlFloatChrome").wait_for(state="hidden", timeout=5000)
+        settle()
+        assert not visible_video_buttons(), "F133: restoring music player revealed video-only buttons"
+        close()
+
+        # Switching back to video restores its controls.
+        open_item(video)
+        page.locator("#qlSimilarBtn").wait_for(state="visible", timeout=5000)
+        close()
         browser.close()
 
 
