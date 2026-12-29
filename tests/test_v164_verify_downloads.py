@@ -16,6 +16,7 @@ from verify119_helpers import (
     _Server, _launch, db_exec, db_rows, login_ui, nav, owner_id, uid, wait_until,
 )
 from test_v164_verify_filters import reload_app, up_photo, up_video
+from verify119_downloads import download_env
 
 pytestmark = pytest.mark.ui_v164
 
@@ -41,6 +42,10 @@ def job_title(srv, jid):
     return db_rows(srv, "SELECT title FROM download_jobs WHERE id = ?", (jid,))[0]["title"]
 
 
+def queue_titles(page):
+    return [t.strip() for t in page.locator("#dlQueueList .dl-job-title").all_inner_texts()]
+
+
 def open_downloads(page):
     nav(page, "nav-downloads")
     page.locator("#downloadsView").wait_for(state="visible", timeout=5000)
@@ -49,21 +54,39 @@ def open_downloads(page):
 # ── F122: a paused download is shown as 일시정지 ─────────────────────────────
 
 def test_f122_paused_download_labeled_paused(tmp_path: Path) -> None:
-    with _Server(tmp_path) as srv, sync_playwright() as p:
-        browser = _launch(p)
-        page = browser.new_page(viewport={"width": 1440, "height": 900})
-        api = login_ui(page, srv.base)
-        owner = owner_id(srv)
-        paused = seed_job(srv, owner, "paused", uid("paused"))
-        done = seed_job(srv, owner, "done", uid("done"))
-        reload_app(page)
-        open_downloads(page)
-        row = job_row(page, job_title(srv, paused))
-        row.first.wait_for(state="visible", timeout=10000)
-        text = row.first.inner_text()
-        assert "일시정지" in text, f"F122: paused job row does not say 일시정지: {text!r}"
-        assert "일시정지" not in job_row(page, job_title(srv, done)).first.inner_text()
-        browser.close()
+    with download_env(tmp_path) as env:
+        page, dl = env.page, env.dl
+        url = dl.add(held=True)
+        env.submit(url)
+        wait_until(page, lambda: url in dl.running, what="download running")
+        row = env.row(url)
+        row.wait_for(state="visible", timeout=10000)
+        # Check the status text itself: the row's pause button is also labeled 일시정지.
+        wait_until(page, lambda: "받는 중" in row.locator(".dl-job-meta").inner_text(), what="running status")
+
+        row.get_by_role("button", name="일시정지", exact=True).click()
+        env.wait_status([url], "paused")
+
+        def paused_row():
+            r = env.row(url)
+            return r.count() and "일시정지" in r.locator(".dl-job-meta").inner_text().split(" · ")
+        wait_until(page, paused_row, what="F122 paused label in download row")
+        tile = page.locator("#sidebarTaskbar [data-download-batch]")
+        wait_until(page, lambda: "일시정지" in tile.inner_text(), what="F122 paused label in taskbar")
+        text = tile.inner_text()
+        assert "진행 중" not in text, f"F122: paused download still shown as running: {text!r}"
+        assert tile.locator(".spinner").count() == 0, "F122: paused download still shows a spinner"
+
+        tile.click()
+        popup_row = page.locator("#downloadQueuePopover .upq-row", has_text=dl.titles[url])
+        popup_row.wait_for(state="visible", timeout=5000)
+        assert popup_row.locator(".upq-badge").inner_text() == "일시정지"
+        page.keyboard.press("Escape")
+
+        dl.release(url)
+        env.row(url).get_by_role("button", name="재개", exact=True).click()
+        env.wait_status([url], "done")
+        wait_until(page, lambda: "완료" in env.row(url).locator(".dl-job-meta").inner_text(), what="completed after resume")
 
 
 # ── F125: queue shows human-readable names, not raw URLs / temp names ────────
@@ -72,18 +95,25 @@ def test_f125_queue_shows_readable_names(tmp_path: Path) -> None:
     with _Server(tmp_path) as srv, sync_playwright() as p:
         browser = _launch(p)
         page = browser.new_page(viewport={"width": 1440, "height": 900})
-        api = login_ui(page, srv.base)
+        login_ui(page, srv.base)
         owner = owner_id(srv)
-        temp = seed_job(srv, owner, "paused", "My Clip.f399.mp4", url="https://example.invalid/watch?v=abc123")
-        raw = seed_job(srv, owner, "paused", "", url="https://example.invalid/watch?v=xyz789")
+        names = [uid("My Clip") for _ in range(3)]
+        raw_id = uid("vid")
+        raw_url_id = uid("url")
+        cases = [
+            (f"{names[0]}.f399.mp4", f"https://example.invalid/watch?v={uid('a')}", f"{names[0]}.mp4"),
+            (f"{names[1]}.f140", f"https://example.invalid/watch?v={uid('b')}", names[1]),
+            (f"{names[2]} v1.2", f"https://example.invalid/watch?v={uid('c')}", f"{names[2]} v1.2"),
+            ("", f"https://www.example.invalid/watch?v={raw_id}", f"example.invalid · 영상 {raw_id}"),
+            (f"https://example.invalid/watch?v={raw_url_id}", f"https://example.invalid/watch?v={raw_url_id}",
+             f"example.invalid · 영상 {raw_url_id}"),
+        ]
+        for title, url, _ in cases:
+            seed_job(srv, owner, "paused", title, url=url)
         reload_app(page)
         open_downloads(page)
-        job_row(page, "My Clip").first.wait_for(state="visible", timeout=10000)
-        t1 = job_row(page, "My Clip").first.inner_text()
-        t2 = job_row(page, "xyz789").first.inner_text()
-        assert ".f399" not in t1, f"F125: yt-dlp temp suffix shown: {t1!r}"
-        assert "My Clip" in t1, f"F125: readable title missing: {t1!r}"
-        assert "https://" not in t2, f"F125: raw URL shown as name: {t2!r}"
+        wait_until(page, lambda: len(queue_titles(page)) == len(cases), what="all queue names shown")
+        assert sorted(queue_titles(page)) == sorted(c[2] for c in cases), f"F125: queue names {queue_titles(page)}"
         browser.close()
 
 
@@ -141,70 +171,121 @@ def test_f129_pause_all_is_on_the_list(tmp_path: Path) -> None:
 # ── F123: 먼저 받기 moves a queued job to the front and starts it ───────────
 
 def test_f123_prioritize_moves_job_to_front(tmp_path: Path) -> None:
-    with _Server(tmp_path) as srv, sync_playwright() as p:
-        browser = _launch(p)
-        page = browser.new_page(viewport={"width": 1440, "height": 900})
-        api = login_ui(page, srv.base)
-        owner = owner_id(srv)
+    with download_env(tmp_path, concurrency=1) as env:
+        page, dl = env.page, env.dl
+        blocker = dl.add(held=True)
+        env.submit(blocker)
+        wait_until(page, lambda: blocker in dl.running, what="first download running")
+        queued = [dl.add() for _ in range(3)]
+        for u in queued:
+            env.submit(u)
+        last = queued[-1]
+
+        # Before starting, a job is shown by its site and video id.
+        def queued_name(u):
+            return "media.example.com · 영상 " + u.split("v=")[1]
+
+        # Force equal timestamps: jobs added within the same second must keep insertion order.
+        db_exec(env.srv, "UPDATE download_jobs SET created_at = ? WHERE status = 'queued'",
+                (datetime.now(timezone.utc).isoformat(timespec="seconds"),))
         reload_app(page)
-        open_downloads(page)
-        page.locator('[data-testid="dl-pause-all"]').click()  # keep the queue still
-        page.wait_for_function("() => document.querySelector('[data-testid=dl-pause-all]').textContent.includes('재개')", timeout=5000)
-        first = seed_job(srv, owner, "queued", uid("q1"), minutes_ago=3)
-        second = seed_job(srv, owner, "queued", uid("q2"), minutes_ago=2)
-        last = seed_job(srv, owner, "queued", uid("q3"), minutes_ago=1)
-        page.reload()
-        page.wait_for_selector("#appShell", state="visible")
-        open_downloads(page)
-        row = job_row(page, job_title(srv, last))
-        row.first.wait_for(state="visible", timeout=10000)
-        before = page.evaluate("() => Array.from(document.querySelectorAll('#dlQueueList .dl-job-title')).map(e => e.textContent.trim())")
-        assert before[-1] == job_title(srv, last), f"F123: unexpected initial order {before}"
-        row.first.locator(".dl-prio-btn").click()
-        wait_until(page, lambda: (db_rows(srv, "SELECT queue_priority FROM download_jobs WHERE id = ?", (last,))[0]["queue_priority"] or 0)
-                   > max((db_rows(srv, "SELECT queue_priority FROM download_jobs WHERE id = ?", (j,))[0]["queue_priority"] or 0) for j in (first, second)),
-                   what="priority raised in DB")
-        wait_until(page, lambda: page.evaluate("() => Array.from(document.querySelectorAll('#dlQueueList .dl-job-title')).map(e => e.textContent.trim())")[0] == job_title(srv, last)
-                   or db_rows(srv, "SELECT status FROM download_jobs WHERE id = ?", (last,))[0]["status"] != "queued",
-                   what="job moved to front")
-        st = db_rows(srv, "SELECT status FROM download_jobs WHERE id = ?", (last,))[0]["status"]
-        assert st in ("queued", "downloading", "failed"), f"F123: unexpected status {st}"
-        assert {r["id"] for r in db_rows(srv, "SELECT id FROM download_jobs")} == {first, second, last}, "F123: a job disappeared"
-        browser.close()
+        env.open_downloads()
+        expected = [queued_name(u) for u in queued]
+        wait_until(page, lambda: queue_titles(page) == expected, what=f"F123 initial queue {expected}")
+        row = page.locator("#dlQueueList .dl-job-row").filter(has_text=queued_name(last))
+        with page.expect_response(lambda r: r.url.endswith("/prioritize")) as resp:
+            row.get_by_role("button", name="먼저 받기", exact=True).click()
+        assert resp.value.ok
+        wait_until(page, lambda: queue_titles(page)[:1] == [queued_name(last)], what="F123 promoted job first in queue")
+        page.get_by_text("대기열 맨 앞으로 올렸습니다 (먼저 받기).").wait_for(state="visible", timeout=5000)
+
+        dl.release(blocker)
+        env.wait_status([blocker, *queued])
+        assert dl.started == [blocker, last, *queued[:-1]], f"F123: wrong download order: {[dl.titles[u] for u in dl.started]}"
+        media = env.api.media()
+        assert sorted(m["title"] for m in media) == sorted(dl.titles.values())
+
+
+def test_f123_prioritize_starts_sleeping_job_immediately(tmp_path: Path) -> None:
+    with download_env(tmp_path) as env:
+        page, dl = env.page, env.dl
+        url = dl.add(youtube=True)
+        dl.failures[url] = "ERROR: HTTP Error 429: Too Many Requests"
+        env.submit(url)
+        env.wait_status([url], "sleeping")
+        # A sleeping job may not have reported a title yet; locate its only queue row.
+        btn = page.locator("#dlQueueList").get_by_role("button", name="먼저 받기", exact=True)
+        btn.wait_for(state="visible", timeout=10000)
+        assert dl.started == [url]
+        btn.click()
+        # The cooldown is a minute in production; prioritization must start now.
+        env.wait_status([url], "done", timeout=15)
+        assert dl.started == [url, url]
+        assert [m["title"] for m in env.api.media()] == [dl.titles[url]]
 
 
 # ── F124: downloaded item titles keep the original title ────────────────────
 
-def test_f124_download_title_keeps_original() -> None:
-    from app.ingest import _parse_title_and_channel
-    title, channel = _parse_title_and_channel("Artist - Song Name.mp4", "MeTube")
-    assert title == "Artist - Song Name", f"F124: title lost text before ' - ': {title!r}"
-    assert channel == "Artist"
-    title2, _ = _parse_title_and_channel("Plain Title.mp4", "MeTube")
-    assert title2 == "Plain Title"
+def test_f124_download_title_keeps_original(tmp_path: Path) -> None:
+    with download_env(tmp_path) as env:
+        page, dl = env.page, env.dl
+        titles = [
+            f"{uid('Artist')} - Song Name",
+            f"{uid('강의')} - 1부 - 시작",
+            uid("Plain Title"),
+        ]
+        urls = [dl.add(t) for t in titles]
+        env.submit(*urls)
+        env.wait_status(urls)
+        media = env.api.media()
+        assert sorted(m["title"] for m in media) == sorted(titles), f"F124: saved titles {[m['title'] for m in media]}"
+        wait_until(
+            page,
+            lambda: sorted(page.locator("#dlDoneList .dl-job-title").all_inner_texts()) == sorted(titles),
+            what="F124 original titles in download history",
+        )
+        nav(page, "nav-library")
+        for m in media:
+            card = page.locator(f'#mediaGrid [data-media-id="{m["id"]}"]').first
+            card.wait_for(state="visible", timeout=10000)
+            wait_until(page, lambda card=card, m=m: m["title"] in card.inner_text(), what="F124 original title on library card")
 
 
 # ── F126: concurrent downloads stay bounded and no item disappears ──────────
 
 def test_f126_queue_keeps_every_item(tmp_path: Path) -> None:
-    with _Server(tmp_path) as srv, sync_playwright() as p:
-        browser = _launch(p)
-        page = browser.new_page(viewport={"width": 1440, "height": 900})
-        api = login_ui(page, srv.base)
-        owner = owner_id(srv)
-        reload_app(page)
-        open_downloads(page)
-        page.locator('[data-testid="dl-pause-all"]').click()
-        page.wait_for_function("() => document.querySelector('[data-testid=dl-pause-all]').textContent.includes('재개')", timeout=5000)
-        jobs = [seed_job(srv, owner, "queued", uid("keep"), minutes_ago=i) for i in range(6)]
-        page.reload()
-        page.wait_for_selector("#appShell", state="visible")
-        open_downloads(page)
-        wait_until(page, lambda: page.locator("#dlQueueList .dl-job-row").count() == 6, what="all 6 queued rows shown")
-        titles = set(page.evaluate("() => Array.from(document.querySelectorAll('#dlQueueList .dl-job-title')).map(e => e.textContent.trim())"))
-        assert titles == {job_title(srv, j) for j in jobs}, f"F126: queue shows {titles}"
-        assert len(db_rows(srv, "SELECT id FROM download_jobs")) == 6
-        browser.close()
+    limit = 3
+    with download_env(tmp_path, concurrency=limit) as env:
+        page, dl = env.page, env.dl
+        urls = [dl.add(held=True) for _ in range(9)]
+        env.submit(*urls)
+        wait_until(page, lambda: len(dl.running) >= limit, what="F126 three concurrent downloads")
+
+        # Each release starts the next item; every full wave must use all slots.
+        for wave in range(3):
+            wait_until(page, lambda: len(dl.running) == limit, what=f"F126 wave {wave + 1} running {limit}")
+            assert len(dl.started) == limit * (wave + 1), f"F126: unexpected starts {len(dl.started)}"
+            with dl.lock:
+                current = sorted(dl.running)
+            wait_until(
+                page,
+                lambda: page.locator("#downloadsView .dl-job-row").count() == len(urls),
+                what="F126 every item remains visible",
+            )
+            shown = page.locator("#downloadsView .dl-job-title").all_inner_texts()
+            dl.release(*current)
+            wait_until(page, lambda current=current: all(env.status(u) == "done" for u in current),
+                       timeout=20, what="F126 wave completed")
+            assert len(shown) == len(urls)
+
+        env.wait_status(urls)
+        assert dl.max_running == limit, f"F126: max concurrent downloads {dl.max_running}, expected {limit}"
+        assert sorted(dl.started) == sorted(urls), "F126: an item was skipped or downloaded twice"
+        media = env.api.media()
+        assert sorted(m["title"] for m in media) == sorted(dl.titles.values())
+        wait_until(page, lambda: page.locator("#dlDoneList .dl-job-row").count() == len(urls),
+                   what="F126 all completed items in history")
+        assert sorted(page.locator("#dlDoneList .dl-job-title").all_inner_texts()) == sorted(dl.titles.values())
 
 
 # ── F128: task bar does not cover the trash menu; progress matches ──────────

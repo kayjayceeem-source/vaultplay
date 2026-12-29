@@ -47,3 +47,6 @@ F074 F075 F076 F091 F092 F093 F096 F099 F100 F101 F102 F103 F104 F105 F107 F108 
     F124 (saved media), F126 (concurrency), F128 (taskbar progress), F129 (position),
     F131 (submit), F132 (separate display), F133 (floating mode), F136 (page check),
     F141 (real duplicates/index), F142 (actual edit duration).
+- batch 9 strengthened: F122 F123 F124 F125 F126 verify actual downloaded/UI results (6 tests pass).
+  - bug F123 fixed: '먼저 받기' and batch actions called undefined toast/refreshAll
+  - bug F123 fixed: queue items added in the same second displayed in random-id order
