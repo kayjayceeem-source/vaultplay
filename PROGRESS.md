@@ -33,9 +33,6 @@ F015-F020 F022-F028, F030 F032-F038 K12, F039-F046 D04.
   F122 F123 F124 F125 F126 F128 F129 F131 F132 F133 F136 F141 F142 (13 pass).
   - bug F125 fixed f4c0b64 (yt-dlp temp suffix shown in queue)
   - bug F133 fixed (floating-mode similar videos button visible for music)
-    F124 (saved media), F126 (concurrency), F128 (taskbar progress), F129 (position),
-    F131 (submit), F132 (separate display), F133 (floating mode), F136 (page check),
-    F141 (real duplicates/index), F142 (actual edit duration).
 - batch 9 strengthened: F122 F123 F124 F125 F126 verify actual downloaded/UI results (6 tests pass).
   - bug F123 fixed: '먼저 받기' and batch actions called undefined toast/refreshAll
   - bug F123 fixed: queue items added in the same second displayed in random-id order
@@ -49,3 +46,10 @@ F015-F020 F022-F028, F030 F032-F038 K12, F039-F046 D04.
 
 ## Still to write (0)
 None. F120 remains xfail because the feature is missing (deferred by D08).
+
+## Final
+- Full verification run: 115 passed, 1 failed (F037), 1 xfailed in 437.77s.
+  - bug F037 fixed: starting a blur stroke closed the blur panel and moved the photo mid-drag.
+- Rerun after fix: whole photo edit file plus existing scheduler/download queue tests, 26 passed.
+- Combined verification result: 116 passed, 1 xfailed (F120).
+- Coverage: /workspace/kp-audit-151/v164-coverage.csv. 120/121 automatable items verified, 1 xfail.
