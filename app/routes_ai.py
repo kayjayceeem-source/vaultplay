@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .ai_search import OcrDisabledError, get_ai_settings, save_ai_settings
-from .auth import AuthenticatedUser, require_user
+from .auth import AuthenticatedUser, require_user, require_destructive_confirm
 from .routes_media import NO_STORE_HEADERS
 from .face_engine import cluster_owner_faces
 
@@ -248,6 +248,7 @@ def reset_user_faces(
 ) -> dict[str, Any]:
     """Strictly per-user face/people reset + immediate background rescan."""
     engine = _require_unlocked(request)
+    require_destructive_confirm(request)
     res = engine.reset_owner_faces(user.id)
     response.headers.update(NO_STORE_HEADERS)
     return {"ok": True, **res}

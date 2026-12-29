@@ -460,15 +460,20 @@ class DownloadWorker:
 
     def _watchdog_check(self, stalled_since: float | None, stall_sec: float = 60.0) -> float | None:
         """If queued jobs sit with nothing running, no cooldown and no pause, log and re-dispatch."""
-        with db_conn(self.settings.db_path) as con:
-            queued = int(con.execute("SELECT COUNT(*) FROM download_jobs WHERE status = 'queued'").fetchone()[0])
         with self._slot_cond:
             running = self._running_global
             paused_users = set(self._paused_users)
-            pending_owners = set(self._pending_by_user)
+        with db_conn(self.settings.db_path) as con:
+            if paused_users:
+                marks = ",".join("?" for _ in paused_users)
+                queued = int(con.execute(
+                    f"SELECT COUNT(*) FROM download_jobs WHERE status = 'queued' AND owner_id NOT IN ({marks})",
+                    tuple(paused_users),
+                ).fetchone()[0])
+            else:
+                queued = int(con.execute("SELECT COUNT(*) FROM download_jobs WHERE status = 'queued'").fetchone()[0])
         cooldown = self.get_youtube_cooldown_remaining()
-        blocked_by_pause = bool(paused_users) and not (pending_owners - paused_users) and not pending_owners.difference(paused_users)
-        if queued <= 0 or running > 0 or cooldown > 0 or (paused_users and pending_owners and pending_owners <= paused_users):
+        if queued <= 0 or running > 0 or cooldown > 0:
             return None
         now = time.monotonic()
         if stalled_since is None:
@@ -485,29 +490,36 @@ class DownloadWorker:
 
     def _requeue_orphaned_queued(self) -> int:
         """Put DB 'queued' jobs that are missing from the in-memory pending lists back in line."""
-        with self._slot_cond:
-            known = {spec[0] for jobs in self._pending_by_user.values() for spec in jobs}
-            for ids in self._running_by_user.values():
-                known |= set(ids)
-        with db_conn(self.settings.db_path) as con:
-            rows = con.execute(
-                "SELECT id, owner_id, url, preset, options_json, collection_id FROM download_jobs "
-                "WHERE status = 'queued' ORDER BY queue_priority DESC, created_at ASC"
-            ).fetchall()
         added = 0
-        for row in rows:
-            job_id = str(row["id"])
-            if job_id in known:
-                continue
-            owner_id = int(row["owner_id"])
-            preset = str(row["preset"])
-            try:
-                opts = normalize_options(preset, json.loads(row["options_json"] or "{}"))
-            except (ValueError, json.JSONDecodeError):
-                opts = normalize_options(preset, {})
-            url = str(row["url"])
-            self._schedule_job(job_id, owner_id, url, preset, opts, row["collection_id"], detect_url_kind(url))
-            added += 1
+        with self._slot_cond:
+            # M1: read the DB and register under the same lock so a concurrent
+            # enqueue/resume/prioritize cannot insert the same job_id twice.
+            with db_conn(self.settings.db_path) as con:
+                rows = con.execute(
+                    "SELECT id, owner_id, url, preset, options_json, collection_id FROM download_jobs "
+                    "WHERE status = 'queued' ORDER BY queue_priority DESC, created_at ASC"
+                ).fetchall()
+            for row in rows:
+                job_id = str(row["id"])
+                if self._job_already_tracked_locked(job_id):
+                    continue
+                owner_id = int(row["owner_id"])
+                if owner_id in self._paused_users:
+                    continue  # I1: paused users are not requeued until resumed
+                preset = str(row["preset"])
+                try:
+                    opts = normalize_options(preset, json.loads(row["options_json"] or "{}"))
+                except (ValueError, json.JSONDecodeError):
+                    opts = normalize_options(preset, {})
+                url = str(row["url"])
+                self._pending_by_user.setdefault(owner_id, []).append(
+                    (job_id, owner_id, url, preset, opts, row["collection_id"], detect_url_kind(url))
+                )
+                added += 1
+            if added:
+                self._slot_cond.notify_all()
+        if added:
+            self._ensure_dispatch_thread()
         return added
 
     def stop(self, timeout: float = 5.0) -> None:
@@ -1146,7 +1158,8 @@ class DownloadWorker:
                 if idx > 0:
                     spec = pend.pop(idx)
                     pend.insert(0, spec)
-            else:
+            elif not any(job_id in ids for ids in self._running_by_user.values()):
+                # M1: do not queue a second copy of a job that is already running.
                 pend.insert(0, (job_id, owner_id, url, preset, opts, col_id, url_info))
             self._slot_cond.notify_all()
         self._ensure_dispatch_thread()
@@ -1491,6 +1504,10 @@ class DownloadWorker:
         with self._slot_cond:
             self._paused_users.add(owner_id)
             self._auto_paused_users.discard(owner_id)
+            if self._canary_job_id in set(job_ids):
+                logger.warning("download canary paused by pause_all job=%s; releasing canary", self._canary_job_id)
+                self._canary_job_id = None
+                self._canary_verified = False
             for jid in job_ids:
                 self._auto_paused_jobs.discard(jid)
                 self._paused_jobs.add(jid)
@@ -1830,11 +1847,19 @@ class DownloadWorker:
     ) -> None:
         """Queue a job for fair-share dispatch (no thread is held while it waits)."""
         with self._slot_cond:
+            if self._job_already_tracked_locked(job_id):
+                return
             self._pending_by_user.setdefault(owner_id, []).append(
                 (job_id, owner_id, url, preset, opts, collection_id, url_info)
             )
             self._slot_cond.notify_all()
         self._ensure_dispatch_thread()
+
+    def _job_already_tracked_locked(self, job_id: str) -> bool:
+        """True when job_id is already pending or running. Caller holds _slot_cond."""
+        if any(job_id in ids for ids in self._running_by_user.values()):
+            return True
+        return any(spec[0] == job_id for jobs in self._pending_by_user.values() for spec in jobs)
 
     def _ensure_dispatch_thread(self) -> None:
         with self._lock:
@@ -1887,8 +1912,14 @@ class DownloadWorker:
                     if not self._pending_by_user[pick]:
                         self._pending_by_user.pop(pick, None)
                     self._rr_last_user = pick
-                    self._running_global += 1
-                    self._running_by_user.setdefault(pick, set()).add(spec[0])
+                    # M1: never reserve a second slot for a job that is already running.
+                    if spec[0] in self._running_by_user.get(pick, ()):
+                        logger.warning("download dispatch skipped duplicate running job=%s", spec[0])
+                        spec = None
+                        self._slot_cond.notify_all()
+                    else:
+                        self._running_global += 1
+                        self._running_by_user.setdefault(pick, set()).add(spec[0])
             if spec is None:
                 self._slot_cond.wait(timeout=0.5)
                 return

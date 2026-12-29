@@ -286,7 +286,7 @@ def test_m2b_faces_encrypted_crops_clustering_idor_merge_and_delete_sync(vp_env,
     assert rn.status_code == 200 and rn.json()["name"] == "민지"
 
     # Self-merge rejected with 400
-    r_self = client.post("/api/people/merge", json={"target_id": alice["id"], "source_ids": [alice["id"]]}, headers=h1)
+    r_self = client.post("/api/people/merge", json={"target_id": alice["id"], "source_ids": [alice["id"]]}, headers={**h1, "X-Confirm-Destructive": "1"})
     assert r_self.status_code == 400
 
     # Multi-user isolation: User 2 gets 404 on User 1's person, rename, merge, and face thumbnail!
@@ -294,7 +294,7 @@ def test_m2b_faces_encrypted_crops_clustering_idor_merge_and_delete_sync(vp_env,
     h2 = {"X-CSRF-Token": csrf2}
     assert client.get(f"/api/people/{alice['id']}", headers=h2).status_code == 404
     assert client.patch(f"/api/people/{alice['id']}", json={"name": "hacked"}, headers=h2).status_code == 404
-    assert client.post("/api/people/merge", json={"target_id": alice["id"], "source_ids": [bob["id"]]}, headers=h2).status_code == 404
+    assert client.post("/api/people/merge", json={"target_id": alice["id"], "source_ids": [bob["id"]]}, headers={**h2, "X-Confirm-Destructive": "1"}).status_code == 404
     assert client.get(f"/api/faces/{frow['id']}/thumbnail", headers=h2).status_code == 404
     assert client.get(f"/api/people/{alice['id']}/thumbnail", headers=h2).status_code == 404
     assert client.get("/api/search/hybrid", params={"person_ids": alice["id"]}, headers=h2).json()["items"] == []
@@ -311,7 +311,7 @@ def test_m2b_faces_encrypted_crops_clustering_idor_merge_and_delete_sync(vp_env,
         bob_face = con.execute("SELECT thumb_asset_id FROM media_faces WHERE media_id = ?", (mids[3],)).fetchone()
     bob_crop = asset_path(vp_env["settings"].vault_dir, str(bob_face["thumb_asset_id"]))
     assert bob_crop.exists()
-    assert client.delete(f"/api/media/{mids[3]}?permanent=true", headers=h1).status_code == 200
+    assert client.delete(f"/api/media/{mids[3]}?permanent=true", headers={**h1, "X-Confirm-Destructive": "1"}).status_code == 200
     assert not bob_crop.exists(), "Permanent delete MUST unlink encrypted face crop on disk"
     assert client.get(f"/api/people/{bob['id']}", headers=h1).status_code == 404, "Orphan person MUST be cleaned up"
 

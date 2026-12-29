@@ -25,7 +25,7 @@ from app.studio import StudioOverlay
 from tests.conftest import login_client
 
 ROOT = Path(__file__).resolve().parents[1]
-PREVIEW = Path("/workspace/kp-v1213-preview")
+PREVIEW = Path(__file__).resolve().parents[1] / "artifacts" / "kp-v1213-preview"
 
 
 # ---------------------------------------------------------------- unit / API

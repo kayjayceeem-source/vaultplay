@@ -24,7 +24,7 @@ from app.ingest import encrypt_and_register_video
 from app.main import create_app
 from app.proxy import generate_proxy_for_media
 
-OUT_DIR = Path("/workspace/vaultplay-v101-shots")
+OUT_DIR = Path(__file__).resolve().parents[1] / "artifacts" / "vaultplay-v101-shots"
 
 
 def _free_port() -> int:

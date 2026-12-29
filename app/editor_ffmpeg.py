@@ -317,6 +317,20 @@ def _fallback_video_maxrate_bps(width: int, height: int) -> int:
     return 2_000_000
 
 
+def _absolute_video_maxrate_bps(width: int, height: int) -> int:
+    """Resolution-scaled ceiling: 1080p 15 Mbps, 4K 35 Mbps (review I2)."""
+    short_side = min(max(1, int(width)), max(1, int(height)))
+    if short_side >= 2160:
+        return 35_000_000
+    if short_side >= 1440:
+        return 24_000_000
+    if short_side >= 1080:
+        return 15_000_000
+    if short_side >= 720:
+        return 8_000_000
+    return 4_000_000
+
+
 def probe_stream_bitrates(src_file: Path) -> dict[str, int]:
     """Return video_bps, audio_bps, width, height via ffprobe (0 when unknown)."""
     out = {"video_bps": 0, "audio_bps": 0, "width": 0, "height": 0}
@@ -576,6 +590,8 @@ def _build_ffmpeg_command(
     if base_vbps <= 0:
         base_vbps = _fallback_video_maxrate_bps(br_info["width"] or 1920, br_info["height"] or 1080)
     maxrate_bps = max(400_000, int(round(base_vbps * pixel_ratio * 1.10)))
+    # I2: a corrupt or crafted bit_rate must not lift the cap without bound.
+    maxrate_bps = min(maxrate_bps, _absolute_video_maxrate_bps(br_info["width"] or 1920, br_info["height"] or 1080))
     bufsize_bps = maxrate_bps * 2
 
     use_nvenc = encoder == "h264_nvenc"

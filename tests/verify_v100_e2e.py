@@ -1,7 +1,7 @@
 """KeepPlay v1.0.0 Playwright E2E verification & screenshot capture.
 
 Runs completely offline with a mocked yt-dlp runner and captures 4 visual
-verification screenshots in /workspace/vaultplay/artifacts-v100/.
+verification screenshots in artifacts/artifacts-v100/.
 """
 
 from __future__ import annotations

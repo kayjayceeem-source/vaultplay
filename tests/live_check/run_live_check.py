@@ -98,7 +98,7 @@ def _collect_ssh_resources(ssh_host: str) -> dict[str, Any]:
     )
     try:
         proc = subprocess.run(
-            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", ssh_host, cmd],
+            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "--", ssh_host, cmd],
             capture_output=True, text=True, timeout=15, check=False,
         )
         return {"host": ssh_host, "ok": proc.returncode == 0, "output": proc.stdout.strip()}
@@ -175,9 +175,11 @@ def _start_mock_server(tmp_dir: Path):
 
 
 def run_check(base_url: str, username: str, password: str, out_dir: Path, ssh_host: str = "", sample_url: str = "") -> dict[str, Any]:
-    out_dir.mkdir(parents=True, exist_ok=True)
+    out_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    out_dir.chmod(0o700)
     ss_dir = out_dir / "screenshots"
-    ss_dir.mkdir(parents=True, exist_ok=True)
+    ss_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    ss_dir.chmod(0o700)
 
     created_media_ids: list[str] = []
     created_collection_ids: list[str] = []

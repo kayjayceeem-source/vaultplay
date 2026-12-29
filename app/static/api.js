@@ -219,7 +219,7 @@
     deleteMedia: function (id, permanent) {
       return request(
         "/api/v1/media/" + encodeURIComponent(id) + (permanent ? "?permanent=1" : ""),
-        { method: "DELETE" }
+        permanent ? { method: "DELETE", headers: { "X-Confirm-Destructive": "1" } } : { method: "DELETE" }
       );
     },
     restoreMedia: function (id) {
@@ -228,7 +228,7 @@
       });
     },
     emptyTrash: function () {
-      return request("/api/v1/trash/empty", { method: "POST" });
+      return request("/api/v1/trash/empty", { method: "POST", headers: { "X-Confirm-Destructive": "1" } });
     },
     createEditJob: function (mediaId, params) {
       return request("/api/v1/media/" + encodeURIComponent(mediaId) + "/edit", {
@@ -684,7 +684,7 @@
       return request("/api/ai/recluster", { method: "POST", body: { reset: Boolean(reset) } });
     },
     resetAiFaces: function () {
-      return request("/api/ai/faces/reset", { method: "POST" });
+      return request("/api/ai/faces/reset", { method: "POST", headers: { "X-Confirm-Destructive": "1" } });
     },
     getMediaDuplicates: function () {
       return request("/api/media/duplicates");
@@ -703,7 +703,7 @@
       return request("/api/people/" + encodeURIComponent(personId), { method: "PATCH", body: payload });
     },
     mergePeople: function (targetId, sourceIds) {
-      return request("/api/people/merge", { method: "POST", body: { target_id: targetId, source_ids: sourceIds } });
+      return request("/api/people/merge", { method: "POST", headers: { "X-Confirm-Destructive": "1" }, body: { target_id: targetId, source_ids: sourceIds } });
     },
     deletePerson: function (personId) {
       return request("/api/people/" + encodeURIComponent(personId), { method: "DELETE" });

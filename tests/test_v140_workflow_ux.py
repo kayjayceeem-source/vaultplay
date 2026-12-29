@@ -615,7 +615,9 @@ def test_fresh_saved_highlight_pill_and_clear(tmp_path: Path) -> None:
             assert highlighted.count() == 1
             pill = highlighted.locator(".card-fresh-saved-pill")
             assert pill.count() == 1
-            assert pill.inner_text().strip() == "방금 저장됨"
+            # textContent is the label itself. inner_text can be empty when content-visibility skips painting.
+            assert (pill.text_content() or "").strip() == "방금 저장됨"
+            assert pill.is_visible()
             radius = pill.evaluate("el => getComputedStyle(el).borderRadius")
             assert radius.endswith("px") and float(radius.replace("px", "")) >= 10
 
@@ -636,7 +638,7 @@ def test_fresh_saved_highlight_pill_and_clear(tmp_path: Path) -> None:
 
             nav_after = page.locator(".sidebar .nav-item, aside .nav-item").count()
             assert nav_after == nav_before
-            sidebar_html = Path("/workspace/vaultplay/app/static/index.html").read_text(encoding="utf-8")
+            sidebar_html = (Path(__file__).resolve().parents[1] / "app" / "static" / "index.html").read_text(encoding="utf-8")
             assert "방금 저장됨" not in sidebar_html
             browser.close()
     finally:

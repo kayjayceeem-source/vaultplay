@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from .ai_search import get_ai_settings
-from .auth import AuthenticatedUser, require_user, utc_now_iso
+from .auth import AuthenticatedUser, require_user, require_destructive_confirm, utc_now_iso
 from .routes_media import NO_STORE_HEADERS
 from .db import db_conn
 from .face_engine import (
@@ -296,6 +296,7 @@ def post_merge_people(
     user: AuthenticatedUser = Depends(require_user),
 ) -> dict[str, Any]:
     _require_unlocked(request)
+    require_destructive_confirm(request)
     try:
         res = merge_people(
             request.app.state.settings.db_path,

@@ -109,7 +109,7 @@ def test_grid_justified_layout_no_stretch_and_local_date_grouping(tmp_path: Path
                 assert b and b["width"] < grid_box["width"] * 0.45, f"Portrait card {mid} stretched: {b}"
 
             # Save screenshot for visual confirmation
-            out_dir = Path("/workspace/vaultplay-v160/tests/live_check")
+            out_dir = Path(__file__).resolve().parent / "live_check"
             out_dir.mkdir(parents=True, exist_ok=True)
             page.screenshot(path=str(out_dir / "grid_layout_verify.png"), full_page=True)
             browser.close()

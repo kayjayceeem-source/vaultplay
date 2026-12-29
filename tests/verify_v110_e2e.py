@@ -21,7 +21,7 @@ from app.db import init_db
 from app.main import create_app
 
 
-SHOTS_DIR = Path("/workspace/vaultplay-v110-shots")
+SHOTS_DIR = Path(__file__).resolve().parents[1] / "artifacts" / "vaultplay-v110-shots"
 
 
 def _free_port() -> int:

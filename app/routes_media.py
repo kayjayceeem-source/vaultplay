@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from .auth import AuthenticatedUser, require_user, utc_now_iso
+from .auth import AuthenticatedUser, require_user, require_destructive_confirm, utc_now_iso
 from .crypto import VaultCryptoError, decrypt_all, decrypt_range, read_header
 from .db import db_conn, db_write_conn
 from .duplicates import find_owner_duplicates
@@ -830,6 +830,8 @@ def delete_media(
     user: AuthenticatedUser = Depends(require_user),
 ) -> dict:
     settings = request.app.state.settings
+    if permanent:
+        require_destructive_confirm(request)
     if not permanent:
         now = utc_now_iso()
         with db_conn(settings.db_path) as con:
@@ -942,6 +944,7 @@ def empty_trash(
     response: Response,
     user: AuthenticatedUser = Depends(require_user),
 ) -> dict:
+    require_destructive_confirm(request)
     settings = request.app.state.settings
     asset_ids: list[str] = []
     trash_cache_paths: list[Path] = []
@@ -1403,19 +1406,33 @@ class BulkMediaIdsRequest(BaseModel):
 def bulk_trash_media(
     payload: BulkMediaIdsRequest,
     request: Request,
+    response: Response,
     user: AuthenticatedUser = Depends(require_user),
 ) -> dict:
     ids = [str(x).strip() for x in (payload.media_ids or []) if str(x).strip()]
+    response.headers.update(NO_STORE_HEADERS)
     if not ids:
         return {"ok": True, "trashed": 0}
-    db_path: Path = request.app.state.settings.db_path
+    settings = request.app.state.settings
     now = utc_now_iso()
     placeholders = ",".join("?" for _ in ids)
-    with db_write_conn(db_path) as conn:
+    with db_write_conn(settings.db_path) as conn:
         cur = conn.execute(
             f"UPDATE media_items SET deleted_at = ? "
             f"WHERE owner_id = ? AND deleted_at IS NULL AND id IN ({placeholders})",
             [now, user.id, *ids],
         )
         changed = cur.rowcount
+    # Same derived-data cleanup as a single soft delete (L3).
+    sem = getattr(request.app.state, "semantic_service", None)
+    ai_eng = getattr(request.app.state, "ai_engine", None)
+    warmup = getattr(request.app.state, "studio_warmup", None)
+    for media_id in ids:
+        remove_legacy_plaintext_filmstrip_for_media(settings.vault_dir, user.id, media_id)
+        if sem is not None:
+            sem.remove_media(user.id, media_id)
+        if ai_eng is not None:
+            ai_eng.remove_media_from_index(user.id, media_id)
+        if warmup is not None:
+            warmup.invalidate_media(media_id, user.id)
     return {"ok": True, "trashed": int(changed or 0)}

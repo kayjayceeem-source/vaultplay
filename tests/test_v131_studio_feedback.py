@@ -137,9 +137,12 @@ def test_face_engine_detects_real_face_when_models_installed(tmp_path: Path) -> 
         for fname in ("yunet.onnx", "sface.onnx"):
             shutil.copyfile(source / fname, models / fname)
     backend = OnnxFaceBackend(models)
-    if backend.unavailable_reason is not None or not Path("/workspace/keepplay-v131-models/face.jpg").is_file():
+    face_jpg = (source / "face.jpg") if source is not None else None
+    if face_jpg is None or not face_jpg.is_file():
+        face_jpg = Path(__file__).resolve().parent / "fixtures" / "face.jpg"
+    if backend.unavailable_reason is not None or face_jpg is None or not face_jpg.is_file():
         pytest.skip("optional face models not installed")
-    img = Image.open("/workspace/keepplay-v131-models/face.jpg")
+    img = Image.open(face_jpg)
     faces = backend.detect_and_embed(img, min_score=0.6)
     assert len(faces) >= 1
     assert faces[0].embedding.shape[0] == 128

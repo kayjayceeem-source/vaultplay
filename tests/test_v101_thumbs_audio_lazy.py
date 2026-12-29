@@ -158,7 +158,7 @@ def test_thumb_v_param_r_fallback_webp_etag_and_owner_isolation(vp_env, tmp_path
     client.post("/api/auth/logout", headers={"X-CSRF-Token": csrf2})
     csrf1 = login_client(client)
     assert client.delete(f"/api/media/{media_id}", headers={"X-CSRF-Token": csrf1}).status_code == 200
-    assert client.delete(f"/api/media/{media_id}?permanent=true", headers={"X-CSRF-Token": csrf1}).status_code == 200
+    assert client.delete(f"/api/media/{media_id}?permanent=true", headers={"X-CSRF-Token": csrf1, "X-Confirm-Destructive": "1"}).status_code == 200
     assert vp_env["app"].state.thumb_cache.get(uid, thumb_rev, "webp") is None
     assert client.get(f"/api/media/{media_id}/thumb?v={thumb_rev}", headers={"Accept": "image/webp"}).status_code == 404
 

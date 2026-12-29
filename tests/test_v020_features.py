@@ -73,7 +73,7 @@ def test_source_sha256_dedupe_and_reingest_after_permanent_delete(vp_env) -> Non
     assert not src3.exists()
 
     # Permanent delete allows re-ingest!
-    assert client.delete(f"/api/v1/media/{ids1[0]}?permanent=1", headers={"X-CSRF-Token": csrf}).status_code == 200
+    assert client.delete(f"/api/v1/media/{ids1[0]}?permanent=1", headers={"X-CSRF-Token": csrf, "X-Confirm-Destructive": "1"}).status_code == 200
     src4 = inbox / "AfterPermanentDelete.mp4"
     src4.write_bytes(raw_bytes)
     ids4 = _ingest_all(worker, settings)
@@ -340,7 +340,7 @@ def test_streaming_zip_and_direct_upload_and_trash(vp_env, tmp_path: Path) -> No
     assert client.post(f"/api/v1/media/{id_a}/restore", headers={"X-CSRF-Token": csrf}).status_code == 200
     assert len(client.get("/api/v1/media").json()["items"]) == 2
     assert client.delete(f"/api/v1/media/{id_a}", headers={"X-CSRF-Token": csrf}).status_code == 200
-    emp = client.post("/api/v1/trash/empty", headers={"X-CSRF-Token": csrf})
+    emp = client.post("/api/v1/trash/empty", headers={"X-CSRF-Token": csrf, "X-Confirm-Destructive": "1"})
     assert emp.status_code == 200 and emp.json()["deleted_count"] == 1
     assert len(client.get("/api/v1/media?trashed=true").json()["items"]) == 0
 

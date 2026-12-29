@@ -33,7 +33,7 @@ from app.routes_system import PATCH_NOTES
 from tests.conftest import login_client
 
 ROOT = Path(__file__).resolve().parents[1]
-PREVIEW = Path("/workspace/kp-v122-preview")
+PREVIEW = Path(__file__).resolve().parents[1] / "artifacts" / "kp-v122-preview"
 
 
 def _make_rich_test_photo(w: int = 800, h: int = 600) -> bytes:

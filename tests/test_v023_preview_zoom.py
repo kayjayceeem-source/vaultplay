@@ -176,7 +176,7 @@ def test_legacy_preview_upgrades_to_summary_and_owner_check(vp_env, tmp_path: Pa
     wait_for_preview_jobs()
     csrf = login_client(client)
     client.delete(f"/api/media/{mid}", headers={"X-CSRF-Token": csrf})
-    res = client.delete(f"/api/media/{mid}?permanent=true", headers={"X-CSRF-Token": csrf})
+    res = client.delete(f"/api/media/{mid}?permanent=true", headers={"X-CSRF-Token": csrf, "X-Confirm-Destructive": "1"})
     assert res.status_code == 200, res.text
     assert not any(p.exists() for p in preview_cache_paths(settings.vault_dir, pa))
     for d in (settings.vault_dir, settings.tmp_dir, settings.inbox_dir):

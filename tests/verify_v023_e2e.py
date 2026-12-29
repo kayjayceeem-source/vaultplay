@@ -20,7 +20,7 @@ from app.db import init_db
 from app.ingest import encrypt_and_register_video
 from app.main import create_app
 
-SHOTS_DIR = Path("/workspace/vaultplay-v023-screenshots")
+SHOTS_DIR = Path(__file__).resolve().parents[1] / "artifacts" / "vaultplay-v023-screenshots"
 SHOTS_DIR.mkdir(parents=True, exist_ok=True)
 
 

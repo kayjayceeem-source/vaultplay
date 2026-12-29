@@ -1,7 +1,7 @@
 """Playwright E2E verification & 10-screenshot showcase for KeepPlay v1.0.0 Phase 2.
 
 Uses 100% synthetic generated demo media (zero personal filenames/data).
-Captures 10 crisp 1440x900 PNGs in /workspace/vaultplay/artifacts-v100-p2/.
+Captures 10 crisp 1440x900 PNGs in artifacts/artifacts-v100-p2/.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ from app.ingest import encrypt_and_register_video
 from app.main import create_app
 from app.quotas import set_default_quota_mb, set_user_quota
 
-OUT_DIR = Path("/workspace/vaultplay/artifacts-v100-p2")
+OUT_DIR = Path(__file__).resolve().parents[1] / "artifacts" / "artifacts-v100-p2"
 
 
 def _free_port() -> int:

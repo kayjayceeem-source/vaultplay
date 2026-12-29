@@ -368,7 +368,7 @@ def test_real_video_multipoint_extraction_and_per_user_reset_isolation(env):
 
     # Alice resets her faces -> ONLY Alice's faces/crops/face_scanned_at are wiped; Bob's stay 100% intact!
     csrf_a = _login(env["client"], "alice", "AlicePass123!")
-    r = env["client"].post("/api/ai/faces/reset", headers={"X-CSRF-Token": csrf_a})
+    r = env["client"].post("/api/ai/faces/reset", headers={"X-CSRF-Token": csrf_a, "X-Confirm-Destructive": "1"})
     assert r.status_code == 200
     assert r.json()["ok"] is True
 
@@ -878,7 +878,7 @@ def test_l1_face_reset_during_scan_discards_inflight_result(env):
     t.start()
     assert started.wait(timeout=20)
     csrf = _login(env["client"], "alice", "AlicePass123!")
-    r = env["client"].post("/api/ai/faces/reset", headers={"X-CSRF-Token": csrf})
+    r = env["client"].post("/api/ai/faces/reset", headers={"X-CSRF-Token": csrf, "X-Confirm-Destructive": "1"})
     assert r.status_code == 200
     release.set()
     t.join(timeout=30)

@@ -20,7 +20,7 @@ from app.crypto import generate_master_key
 from app.db import init_db
 from app.main import create_app
 
-PREVIEW_DIR = Path("/workspace/kp-v120-preview")
+PREVIEW_DIR = Path(__file__).resolve().parents[1] / "artifacts" / "kp-v120-preview"
 
 
 def _free_port() -> int:

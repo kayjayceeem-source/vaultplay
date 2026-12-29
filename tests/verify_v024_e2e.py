@@ -26,7 +26,7 @@ from app.ingest import encrypt_and_register_video
 from app.main import create_app
 from app.proxy import generate_proxy_for_media
 
-SHOTS_DIR = Path("/workspace/vaultplay-v024-screens")
+SHOTS_DIR = Path(__file__).resolve().parents[1] / "artifacts" / "vaultplay-v024-screens"
 SHOTS_DIR.mkdir(parents=True, exist_ok=True)
 
 

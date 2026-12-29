@@ -403,7 +403,7 @@ def test_filmstrip_waveform_keyframes_security_and_invalidation(vp_env):
     assert client.get(f"/api/media/{mid}/keyframes").status_code == 404
 
     csrf_admin = _login(client, "admin", "AdminPass123!")
-    r_del = client.delete(f"/api/v1/media/{mid}?permanent=1", headers={"X-CSRF-Token": csrf_admin})
+    r_del = client.delete(f"/api/v1/media/{mid}?permanent=1", headers={"X-CSRF-Token": csrf_admin, "X-Confirm-Destructive": "1"})
     assert r_del.status_code == 200
     assert not cdir.exists(), "Timeline cache dir must be deleted on permanent delete"
 
@@ -450,6 +450,12 @@ def test_2b_m1_photo_overwrite_purges_stale_ocr_faces_and_crops(vp_env):
         crop_rows = con.execute("SELECT thumb_asset_id FROM media_faces WHERE media_id = ?", (mid,)).fetchall()
     crop_files = [asset_path(cfg.vault_dir, r["thumb_asset_id"]) for r in crop_rows if r["thumb_asset_id"]]
     assert crop_files and all(p.is_file() for p in crop_files)
+
+    # Overwrite wakes the background AI drain. Where an OCR engine is installed
+    # (accel-agi), the stub can rewrite the same text onto the new image before
+    # the assertion. Stop the drain so this checks the purge itself. A later
+    # rescan of the overwritten image is allowed and is not stale data.
+    app.state.ai_engine.stop()
 
     r_ow = client.post(
         f"/api/media/{mid}/edit-photo",
