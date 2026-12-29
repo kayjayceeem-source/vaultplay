@@ -323,7 +323,7 @@
       if (el.edToolFlipH) el.edToolFlipH.classList.toggle("active", !!st.flipH);
       if (el.edToolFlipV) el.edToolFlipV.classList.toggle("active", !!st.flipV);
       if (el.edToolMute) el.edToolMute.classList.toggle("active", !!st.mute);
-      if (el.edToolCrop) el.edToolCrop.classList.toggle("active", ctx.isCropActive() || !!st.crop);
+      if (el.edToolCrop) el.edToolCrop.classList.toggle("active", ctx.isCropActive());
       if (el.edQualityBtn) {
         el.edQualityBtn.textContent = st.quality === "high" ? "고화질" : (st.quality === "balanced" ? "균형" : "원본");
       }
@@ -589,7 +589,7 @@
           flip_v: !!st.flipV,
           mute: !!st.mute,
           quality: st.quality || "original",
-          save_mode: st.saveMode || "copy",
+          save_mode: "copy",
           trim_mode: (st.trimMode === "lossless" && !hasEdColor(st.color) && !st.crop && !st.flipH && !st.flipV) ? "lossless" : "accurate",
           keyframe_snap: !!st.keyframeSnap,
         };
@@ -597,7 +597,7 @@
           payload.segments = st.segments.map(function (seg) {
             return { start: Number(seg.start.toFixed(3)), end: Number(seg.end.toFixed(3)) };
           });
-        } else if (dur > 0 && (st.trimStart > 0.05 || (st.trimEnd > 0 && st.trimEnd < dur - 0.05))) {
+        } else if (dur > 0 && (st.trimStart > 0.0005 || (st.trimEnd > 0 && st.trimEnd < dur - 0.0005))) {
           payload.trim_start = Number(st.trimStart.toFixed(3));
           payload.trim_end = Number(st.trimEnd.toFixed(3));
         }

@@ -36,6 +36,7 @@
       <symbol id="i-studio" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M3 9h18M8 4l3 5M14 4l3 5M10 13.5l5 2.75-5 2.75z"/></symbol>
       <symbol id="i-logout" viewBox="0 0 24 24"><path d="M9.5 4.5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h3.5"/><path d="M15 16.5 19.5 12 15 7.5"/><path d="M19.5 12H9.5"/></symbol>
       <symbol id="i-heart" viewBox="0 0 24 24"><path d="M12 19.2S4.8 14.6 4.8 9.6A3.8 3.8 0 0 1 12 7.6a3.8 3.8 0 0 1 7.2 2c0 5-7.2 9.6-7.2 9.6z"/></symbol>
+      <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.1"/></symbol>
       <symbol id="i-check" viewBox="0 0 24 24"><path d="m6 12.4 3.8 3.8 8.2-8.2"/></symbol>
       <symbol id="i-x" viewBox="0 0 24 24"><path d="m7 7 10 10M17 7 7 17"/></symbol>
       <symbol id="i-min" viewBox="0 0 24 24"><path d="M6 12h12"/></symbol>
@@ -346,22 +347,83 @@
 
         <section id="shortsView" class="shorts-view" hidden aria-label="쇼츠">
           <div id="shortsStage" class="shorts-stage" data-testid="shorts-stage">
+            <div id="shortsTopBar" class="shorts-top-bar shorts-auto-fade">
+              <div class="uk-glass-bar uk-player-glass shorts-header">
+                <button id="shortsBackBtn" type="button" class="uk-btn uk-btn-sm uk-btn-ghost" data-testid="shorts-back" data-uk-tip="이전 화면으로 돌아가기 (Esc)" data-uk-tip-pos="bottom" data-uk-tip-align="left" aria-label="뒤로"><svg aria-hidden="true"><use href="#i-prev"/></svg><span class="uk-player-label">뒤로</span></button>
+                <span class="shorts-heading">쇼츠</span>
+                <span id="shortsVideoTitle" class="uk-player-title" data-testid="shorts-title" data-uk-tip-pos="bottom" data-uk-tip-align="left"><span class="uk-ellipsis"></span></span>
+                <span id="shortsDate" class="shorts-date" data-testid="shorts-date"></span>
+              </div>
+              <div class="uk-glass-bar uk-player-glass shorts-header">
+                <button id="shortsHelpBtn" type="button" class="uk-btn uk-btn-sm uk-btn-ghost" data-testid="shorts-help" data-uk-tip-pos="bottom" data-uk-tip-align="right" data-uk-tip="쇼츠 조작 방법 보기" aria-label="조작 안내"><span class="uk-player-label">조작 안내</span></button>
+              </div>
+            </div>
             <div id="shortsEmpty" class="empty-state" hidden>
               <p>표시할 쇼츠 영상이 없습니다 (세로 4:5 이하 · 90초 이하).</p>
             </div>
             <div id="shortsPlayerWrap" class="shorts-player-wrap" hidden>
-              <video id="shortsVideoA" class="shorts-video active" playsinline loop preload="auto"></video>
-              <video id="shortsVideoB" class="shorts-video" playsinline loop preload="auto" hidden></video>
-              <div class="shorts-overlay-info">
-                <div id="shortsTitle" class="shorts-title"></div>
-                <div id="shortsMeta" class="shorts-meta"></div>
+              <div class="shorts-left">
+                <aside id="shortsHint" class="uk-glass-popover uk-player-glass shorts-hint" aria-labelledby="shortsHintTitle" data-testid="shorts-hint" hidden>
+                  <h2 id="shortsHintTitle" class="uk-popover-title">쇼츠 조작 안내</h2>
+                  <dl class="shorts-hint-list">
+                    <div><dt><kbd>휠 ↓</kbd> <kbd>↓</kbd></dt><dd>다음 쇼츠</dd></div>
+                    <div><dt><kbd>휠 ↑</kbd> <kbd>↑</kbd></dt><dd>이전 쇼츠</dd></div>
+                    <div><dt><kbd>Space</kbd></dt><dd>일시정지 / 재생</dd></div>
+                    <div><dt><kbd>M</kbd></dt><dd>소리 끄기 / 켜기</dd></div>
+                    <div><dt><kbd>F</kbd></dt><dd>즐겨찾기</dd></div>
+                  </dl>
+                  <p class="shorts-hint-note">영상을 클릭하면 일시정지하거나 재생합니다.</p>
+                  <button id="shortsHintDismiss" data-uk-tip-disabled="true" type="button" class="uk-btn uk-btn-sm uk-btn-full" data-testid="shorts-hint-dismiss" data-uk-tip="조작 안내 닫기 (Esc)" aria-label="알겠습니다"><span class="uk-player-label">알겠습니다</span></button>
+                </aside>
               </div>
-              <div class="shorts-side-actions">
-                <button id="shortsPrevBtn" type="button" class="glass-circle" data-testid="shorts-prev" title="이전 쇼츠 (↑ / 휠 위)" aria-label="이전 쇼츠"><svg><use href="#i-prev"/></svg></button>
-                <button id="shortsNextBtn" type="button" class="glass-circle" data-testid="shorts-next" title="다음 쇼츠 (↓ / 휠 아래)" aria-label="다음 쇼츠"><svg><use href="#i-next"/></svg></button>
-                <button id="shortsFavBtn" type="button" class="glass-circle" data-testid="shorts-fav" title="즐겨찾기" aria-label="즐겨찾기">♡</button>
-                <button id="shortsMuteBtn" type="button" class="glass-circle" data-testid="shorts-mute" title="음소거 (M)" aria-label="음소거"><svg><use href="#i-vol"/></svg></button>
-                <button id="shortsOpenFullBtn" type="button" class="glass-circle" data-testid="shorts-open-full" title="전체 보기에서 열기" aria-label="전체 보기">⤢</button>
+
+              <div id="shortsFrame" class="shorts-frame">
+                <div class="shorts-video-clip">
+                <video id="shortsVideoA" class="shorts-video active" playsinline loop preload="auto" data-testid="shorts-video-a"></video>
+                <video id="shortsVideoB" class="shorts-video" playsinline loop preload="auto" hidden data-testid="shorts-video-b"></video>
+                </div>
+                <button id="shortsPausedBtn" type="button" class="uk-btn uk-player-glass shorts-paused" data-testid="shorts-resume" data-uk-tip="재생 (Space)" aria-label="재생 재개" hidden><svg aria-hidden="true"><use href="#i-play"/></svg><span class="uk-player-label">일시정지됨 · 재생</span></button>
+                <div class="uk-glass-bar uk-player-glass shorts-playback shorts-auto-fade">
+                  <button id="shortsPlayBtn" type="button" class="uk-icon-btn uk-player-compact" data-testid="shorts-play" data-uk-tip="일시정지 (Space)" aria-label="일시정지"><svg aria-hidden="true"><use href="#i-pause"/></svg><span class="uk-player-label">일시정지</span></button>
+                  <span id="shortsElapsed" class="shorts-time">0:00</span>
+                  <input id="shortsSeek" class="uk-player-slider" type="range" min="0" max="1000" step="1" value="0" data-testid="shorts-seek" data-uk-tip="재생 위치 · 끌어서 이동 (← / →)" data-uk-tip-pos="top" aria-label="재생 위치" />
+                  <span id="shortsDuration" class="shorts-time">0:00</span>
+                </div>
+              </div>
+
+              <div class="shorts-right">
+                <div class="uk-glass-popover uk-player-glass shorts-side-actions shorts-auto-fade" role="group" aria-label="쇼츠 작업">
+                  <button id="shortsFavBtn" type="button" class="uk-icon-btn uk-player-action" data-testid="shorts-fav" data-uk-tip="즐겨찾기 (F)" data-uk-tip-pos="left" aria-label="즐겨찾기" aria-pressed="false"><svg aria-hidden="true"><use id="shortsFavIcon" href="#i-heart"/></svg><span id="shortsFavLabel" class="uk-player-label">즐겨찾기</span></button>
+                  <button id="shortsEditBtn" type="button" class="uk-icon-btn uk-player-action" data-testid="shorts-edit" data-uk-tip="영상 편집 · 자르기 (E)" aria-label="편집" data-uk-tip-pos="left"><svg aria-hidden="true"><use href="#i-trim"/></svg><span class="uk-player-label">편집</span></button>
+                  <button id="shortsInfoBtn" type="button" class="uk-icon-btn uk-player-action" data-testid="shorts-info" data-uk-tip="영상 정보 (I)" aria-label="정보" data-uk-tip-pos="left" aria-haspopup="dialog"><svg aria-hidden="true"><use href="#i-info"/></svg><span class="uk-player-label">정보</span></button>
+                  <button id="shortsMuteBtn" type="button" class="uk-icon-btn uk-player-action" data-testid="shorts-mute" data-uk-tip="소리 끄기 (M)" data-uk-tip-pos="left" aria-label="소리 끄기" aria-pressed="false"><svg aria-hidden="true"><use id="shortsMuteIcon" href="#i-vol"/></svg><span id="shortsMuteLabel" class="uk-player-label">소리 끄기</span></button>
+                  <button id="shortsMoreBtn" type="button" class="uk-icon-btn uk-player-action" data-testid="shorts-more" data-uk-tip="더 많은 작업" aria-label="더 보기" data-uk-tip-pos="left" aria-haspopup="dialog"><svg aria-hidden="true"><use href="#i-more"/></svg><span class="uk-player-label">더 보기</span></button>
+                </div>
+                <div class="uk-glass-dock uk-player-glass shorts-navigation shorts-auto-fade" role="group" aria-label="쇼츠 이동">
+                  <button id="shortsPrevBtn" type="button" class="uk-icon-btn uk-player-action uk-player-action-nav" data-testid="shorts-prev" data-uk-tip="이전 쇼츠 (↑ / 휠 위)" aria-label="이전"><svg aria-hidden="true"><use href="#i-chev-up"/></svg><span class="uk-player-label">이전</span></button>
+                  <button id="shortsNextBtn" type="button" class="uk-icon-btn uk-player-action uk-player-action-nav" data-testid="shorts-next" data-uk-tip="다음 쇼츠 (↓ / 휠 아래)" aria-label="다음"><svg aria-hidden="true"><use href="#i-chev-down"/></svg><span class="uk-player-label">다음</span></button>
+                </div>
+              </div>
+            </div>
+
+            <div id="shortsInfoLayer" class="uk-modal-layer shorts-modal" hidden>
+              <div class="uk-popover-dialog uk-player-glass" role="dialog" aria-modal="true" aria-labelledby="shortsInfoTitle">
+                <div class="shorts-dialog-head">
+                  <h2 id="shortsInfoTitle" class="uk-popover-title">영상 정보</h2>
+                </div>
+                <dl id="shortsInfoList" class="shorts-info-list" data-testid="shorts-info-list"></dl>
+                <div class="uk-popover-actions">
+                  <button id="shortsInfoClose" type="button" class="uk-btn uk-btn-sm" data-testid="shorts-info-close" data-uk-tip="정보 닫기 (Esc)" aria-label="닫기"><span class="uk-player-label">닫기</span></button>
+                </div>
+              </div>
+            </div>
+            <div id="shortsMoreLayer" class="uk-modal-layer shorts-modal shorts-more-layer" hidden>
+              <div class="uk-popover-dialog uk-player-glass shorts-more-dialog" role="dialog" aria-modal="true" aria-labelledby="shortsMoreTitle">
+                <h2 id="shortsMoreTitle" class="uk-popover-title">더 보기</h2>
+                <button id="shortsOpenFullBtn" type="button" class="uk-btn uk-player-menu-item" data-testid="shorts-open-full" data-uk-tip="전체 보기에서 이 영상 열기" aria-label="전체 보기로 열기"><svg aria-hidden="true"><use href="#i-expand"/></svg><span class="uk-player-label">전체 보기로 열기</span></button>
+                <button id="shortsCollectionBtn" type="button" class="uk-btn uk-player-menu-item" data-testid="shorts-collection" data-uk-tip="이 영상을 컬렉션에 추가" aria-label="컬렉션에 추가"><svg aria-hidden="true"><use href="#i-folder-add"/></svg><span class="uk-player-label">컬렉션에 추가</span></button>
+                <button id="shortsReplayHintBtn" type="button" class="uk-btn uk-player-menu-item" data-testid="shorts-more-help" data-uk-tip="쇼츠 조작 방법 다시 보기" aria-label="조작 안내"><svg aria-hidden="true"><use href="#i-note"/></svg><span class="uk-player-label">조작 안내</span></button>
+                <button id="shortsMoreClose" type="button" class="uk-btn uk-player-menu-item" data-testid="shorts-more-close" data-uk-tip="더 보기 닫기 (Esc)" aria-label="닫기"><svg aria-hidden="true"><use href="#i-x"/></svg><span class="uk-player-label">닫기</span></button>
               </div>
             </div>
           </div>
@@ -1248,16 +1310,34 @@
 
         <!-- Top-Left Glass Info Pill -->
         <div class="ql-top-left ql-auto-fade uk-ql-controls">
-          <div class="glass-pill">
-            <button id="edBackToPlayerBtn" type="button" class="ql-back-btn edit-only" hidden title="플레이어로 돌아가기" data-testid="btn-edbacktoplayer">
+          <div class="glass-pill ql-video-title-bar">
+            <button id="edBackToPlayerBtn" type="button" class="uk-btn uk-btn-sm uk-btn-ghost ql-back-btn edit-only" hidden title="플레이어로 돌아가기" data-testid="btn-edbacktoplayer">
               <svg><use href="#i-prev"/></svg><span>플레이어로</span>
             </button>
-            <button id="edCompareOrigBtn" type="button" class="ql-back-btn edit-only video-only-tool" data-testid="video-edit-compare-original" hidden title="누르고 있는 동안 원본 보기">
+            <button id="edCompareOrigBtn" type="button" class="uk-btn uk-btn-sm uk-btn-ghost ql-back-btn edit-only video-only-tool" data-testid="video-edit-compare-original" hidden title="누르고 있는 동안 원본 보기">
               <svg><use href="#i-prev"/></svg><span>원본 보기</span>
             </button>
             <span id="qlVideoTitle" class="ql-title"></span>
             <span id="qlVideoMeta" class="ql-meta play-only"></span>
             <span id="edStateBadge" class="ed-badge edit-only" hidden>편집 중</span>
+<div id="edHeaderActions" class="uk-player-header-actions edit-only" hidden>
+            <button id="edQualityBtn" type="button" class="uk-btn uk-btn-sm uk-btn-ghost video-only-tool" data-uk-tip="내보내기 화질" data-uk-tip-pos="bottom" data-testid="btn-edquality">원본</button>
+            <button id="edMoreBtn" type="button" class="uk-icon-btn uk-icon-btn-sm" data-uk-tip="더보기" data-uk-tip-pos="bottom" aria-label="더보기" data-testid="btn-edmore">
+              <svg><use href="#i-more"/></svg>
+            </button>
+            <button id="edMinBtn" type="button" class="uk-btn uk-btn-sm uk-btn-ghost" data-uk-tip="최소화 (작업표시줄)" data-uk-tip-pos="bottom" aria-label="최소화 (작업표시줄)" data-testid="btn-edmin">
+              <svg><use href="#i-min"/></svg><span>최소화</span>
+            </button>
+<div id="edSaveActions" class="uk-player-tool-group uk-player-save-actions">
+                <button id="edOpenStudioBtn" type="button" class="uk-btn uk-btn-ghost dock-studio-btn video-only-tool float-hide" data-testid="video-edit-open-studio" title="구간 블러·다중 클립은 편집실에서">편집실에서 열기</button>
+                <button id="edCancelBtn" type="button" class="uk-btn uk-btn-ghost dock-cancel-btn video-only-tool" data-testid="video-edit-cancel">취소</button>
+                <div class="uk-seg dock-save-seg video-only-tool" role="group" aria-label="저장 방식">
+                  <button id="edSaveOverwriteBtn" type="button" class="dock-seg-btn uk-seg-item" data-save-mode="overwrite" data-testid="btn-edsaveoverwrite">원본</button>
+                  <button id="edSaveCopyBtn" type="button" class="dock-seg-btn active uk-seg-item" data-save-mode="copy" data-testid="btn-edsavecopy">사본</button>
+                </div>
+                <button id="edExportBtn" type="button" class="uk-btn uk-btn-primary dock-export-btn video-only-tool" data-testid="video-edit-export">내보내기</button>
+</div>
+</div>
           </div>
         </div>
 
@@ -1289,21 +1369,12 @@
             </button>
           </div>
 
-          <div class="ql-ed-right edit-only" hidden>
-            <button id="edQualityBtn" type="button" class="glass-pill ql-txt-btn video-only-tool" data-tip="내보내기 화질" data-testid="btn-edquality">원본</button>
-            <button id="edMoreBtn" type="button" class="glass-circle" data-tip="더보기" aria-label="더보기" data-testid="btn-edmore">
-              <svg><use href="#i-more"/></svg>
-            </button>
-            <button id="edMinBtn" type="button" class="glass-pill ql-txt-btn ql-min-btn" data-tip="최소화 (작업표시줄)" aria-label="최소화 (작업표시줄)" data-testid="btn-edmin">
-              <svg><use href="#i-min"/></svg><span>최소화</span>
-            </button>
-          </div>
         </div>
 
         <!-- Bottom-Center: Playback Pill OR Unified 2-Row Connected Frosted-Glass Edit Dock -->
         <div class="ql-bottom-center ql-auto-fade uk-ql-controls">
-          <div id="qlPlayControls" class="glass-pill ql-video-controls play-only">
-            <button id="qlVideoPrev" type="button" class="uk-icon-btn uk-icon-btn-sm float-hide" data-testid="ql-video-prev" data-tip="이전 항목 (←)" aria-label="이전 항목"><svg><use href="#i-prev"/></svg></button>
+          <div id="qlPlayControls" class="glass-pill ql-video-controls">
+            <button id="qlVideoPrev" type="button" class="uk-icon-btn uk-icon-btn-sm float-hide play-only" data-testid="ql-video-prev" data-tip="이전 항목 (←)" aria-label="이전 항목"><svg><use href="#i-prev"/></svg></button>
             <button id="qlPlayPauseBtn" type="button" class="uk-icon-btn uk-icon-btn-sm" data-testid="ql-video-play" data-tip="재생 / 일시정지 (Space)" aria-label="재생 또는 일시정지">
               <svg><use href="#i-play"/></svg>
             </button>
@@ -1311,11 +1382,14 @@
             <div id="qlSeekTrack" class="ql-track" role="slider" aria-label="재생 위치" tabindex="0">
               <div id="qlSeekFill" class="ql-track-fill"></div>
               <div id="qlSeekKnob" class="ql-track-knob"></div>
+                  <div id="edTimelineViewport" class="ed-timeline-viewport uk-edit-timeline" data-testid="ed-timeline-viewport" data-uk-frame-timeline="quick-edit" data-track-count="1" hidden>
+                  <input id="edTimelineScrollBar" data-testid="ed-timeline-scroll" type="range" min="0" max="0" step="0.01" value="0" class="ed-timeline-scroll" aria-label="타임라인 이동" hidden />
+                  </div>
             </div>
             <span id="qlTimeDur" class="ql-time">0:00</span>
-            <span class="glass-sep float-hide"></span>
-            <button id="qlVideoNext" type="button" class="uk-icon-btn uk-icon-btn-sm float-hide" data-testid="ql-video-next" data-tip="다음 항목 (→)" aria-label="다음 항목"><svg><use href="#i-next"/></svg></button>
-            <button id="qlVideoFavBtn" type="button" class="uk-icon-btn uk-icon-btn-sm ql-fav-btn float-hide" data-testid="ql-video-fav" data-tip="즐겨찾기" aria-label="즐겨찾기" aria-pressed="false">♡</button>
+            <span class="glass-sep float-hide play-only"></span>
+            <button id="qlVideoNext" type="button" class="uk-icon-btn uk-icon-btn-sm float-hide play-only" data-testid="ql-video-next" data-tip="다음 항목 (→)" aria-label="다음 항목"><svg><use href="#i-next"/></svg></button>
+            <button id="qlVideoFavBtn" type="button" class="uk-icon-btn uk-icon-btn-sm ql-fav-btn float-hide play-only" data-testid="ql-video-fav" data-tip="즐겨찾기" aria-label="즐겨찾기" aria-pressed="false">♡</button>
             <button id="qlSpeedBtn" type="button" class="ql-txt-btn float-hide" data-tip="재생 속도" data-testid="btn-qlspeed">1.0x</button>
             <button id="qlMuteBtn" type="button" class="uk-icon-btn uk-icon-btn-sm" data-tip="음소거 (M)" aria-label="음소거" data-testid="btn-qlmute">
               <svg><use href="#i-vol"/></svg>
@@ -1329,19 +1403,19 @@
             <button id="qlCaptureBtn" type="button" class="uk-icon-btn uk-icon-btn-sm float-hide" data-tip="현재 프레임 캡처 (Shift+S)" aria-label="프레임 캡처" data-testid="btn-qlcapture">
               <svg><use href="#i-cam"/></svg>
             </button>
-            <span class="glass-sep float-hide"></span>
-            <button id="qlVideoZoomOut" type="button" class="uk-icon-btn uk-icon-btn-xs float-hide" data-tip="축소" aria-label="축소" data-testid="btn-qlvideozoomout">−</button>
-            <button id="qlVideoZoomReset" data-testid="ql-video-zoom-reset" type="button" class="ql-zoom-readout float-hide" data-tip="줌 초기화 (100%)">100%</button>
-            <button id="qlVideoZoomIn" type="button" class="uk-icon-btn uk-icon-btn-xs float-hide" data-tip="확대/축소 (휠)" aria-label="확대" data-testid="btn-qlvideozoomin">+</button>
-            <button id="qlCompressBtn" data-testid="ql-compress-btn" type="button" class="ql-txt-btn float-hide" title="같은 해상도로 용량 줄이기">용량 줄이기</button>
-            <a id="qlVideoDownload" class="uk-icon-btn uk-icon-btn-sm float-hide" data-tip="다운로드" aria-label="다운로드" download>
+            <span class="glass-sep float-hide play-only"></span>
+            <button id="qlVideoZoomOut" type="button" class="uk-icon-btn uk-icon-btn-xs float-hide play-only" data-tip="축소" aria-label="축소" data-testid="btn-qlvideozoomout">−</button>
+            <button id="qlVideoZoomReset" data-testid="ql-video-zoom-reset" type="button" class="ql-zoom-readout float-hide play-only" data-tip="줌 초기화 (100%)">100%</button>
+            <button id="qlVideoZoomIn" type="button" class="uk-icon-btn uk-icon-btn-xs float-hide play-only" data-tip="확대/축소 (휠)" aria-label="확대" data-testid="btn-qlvideozoomin">+</button>
+            <button id="qlCompressBtn" data-testid="ql-compress-btn" type="button" class="ql-txt-btn float-hide play-only" title="같은 해상도로 용량 줄이기">용량 줄이기</button>
+            <a id="qlVideoDownload" class="uk-icon-btn uk-icon-btn-sm float-hide play-only" data-tip="다운로드" aria-label="다운로드" download>
               <svg><use href="#i-download"/></svg>
             </a>
           </div>
 
-          <!-- Unified Bottom-Connected 2-Row Glass Edit Dock (Full QuickView + Mini-Player) -->
+          <!-- Shared Quick Edit: the existing player bar is moved into this dock while editing. -->
           <div id="qlEditDock" class="ql-bottom-dock edit-only" hidden>
-            <div id="edAudioExtractPanel" class="ed-audio-extract-panel float-hide" hidden role="dialog" aria-label="오디오 추출">
+            <div id="edAudioExtractPanel" class="uk-glass-popover ed-audio-extract-panel float-hide" hidden role="dialog" aria-label="오디오 추출">
               <div class="ed-audio-panel-meta">
                 <span class="ed-audio-panel-title">오디오 추출</span>
                 <span id="edAudioRangeLabel" class="ed-audio-range-chip">전체</span>
@@ -1356,17 +1430,7 @@
               </div>
               <p class="ed-audio-panel-hint">구간 오디오 추출 · 아래 타임라인에서 구간을 고르면 그 구간만 추출합니다</p>
             </div>
-            <div id="edCropAspectBar" class="ed-crop-aspect-pill video-only-tool" hidden>
-              <button type="button" class="crop-ar-btn active" data-crop-aspect="free" data-testid="btn-crop-ar-btn-2">자유</button>
-              <button type="button" class="crop-ar-btn" data-crop-aspect="9:16" data-testid="btn-9-16-2">9:16</button>
-              <button type="button" class="crop-ar-btn" data-crop-aspect="16:9" data-testid="btn-16-9-2">16:9</button>
-              <button type="button" class="crop-ar-btn" data-crop-aspect="1:1" data-testid="btn-1-1-2">1:1</button>
-              <button type="button" class="crop-ar-btn" data-crop-aspect="4:5" data-testid="btn-4-5-2">4:5</button>
-              <button type="button" class="crop-ar-btn" data-crop-aspect="4:3" data-testid="btn-4-3-2">4:3</button>
-              <button id="edAutoCropBtn" type="button" class="crop-ar-btn" data-testid="video-tool-auto-crop" title="검은 띠를 감지해 크롭 시작값을 제안합니다">검은 띠 제거</button>
-            </div>
-            <!-- v1.3.0 M2C: Anchored Floating Glass Color Grading Popover (Video QuickEdit) -->
-            <div id="edColorPopup" class="photo-float-popup ed-color-popup video-only-tool" hidden role="dialog" aria-label="영상 색보정">
+            <div id="edColorPopup" class="uk-glass-popover photo-float-popup ed-color-popup video-only-tool" hidden role="dialog" aria-label="영상 색보정">
               <div class="color-preset-row" role="group" aria-label="색보정 프리셋">
                 <button type="button" class="color-preset-btn active" data-ed-color-preset="original" data-testid="btn-color-preset-btn-6">원본</button>
                 <button type="button" class="color-preset-btn" data-ed-color-preset="vivid" data-testid="btn-color-preset-btn-7">선명하게</button>
@@ -1398,30 +1462,26 @@
                 <button id="edColorResetBtn" type="button" class="photo-blur-act-btn" data-testid="btn-edcolorreset">색보정 초기화</button>
               </div>
             </div>
-
-            <div class="glass-dock-shell">
-              <div id="edToolsBar" class="dock-row dock-tools-row" role="toolbar" aria-label="편집 도구">
-                <button id="edToolTrim" data-testid="video-tool-trim" type="button" class="dock-btn active" data-tip="구간 자르기 (I / O)"><svg><use href="#i-trim"/></svg><span class="dock-lbl">구간</span></button>
-                <button id="edToolCrop" data-testid="video-tool-crop" data-testid="video-edit-crop" type="button" class="dock-btn video-only-tool" data-tip="크롭 영역 지정"><svg><use href="#i-crop"/></svg><span class="dock-lbl">크롭</span></button>
-                <button id="edToolColor" type="button" class="dock-btn video-only-tool" data-tip="색보정" data-testid="btn-edtoolcolor"><span class="dock-glyph" aria-hidden="true">◐</span><span class="dock-lbl">색보정</span></button>
-                <button id="edToolRotate" data-testid="video-tool-rotate" data-testid="video-edit-rotate" type="button" class="dock-btn video-only-tool" data-tip="90° 회전"><svg><use href="#i-rotate"/></svg><span class="dock-lbl">90° 회전</span></button>
-                <button id="edToolFlipH" type="button" class="dock-btn video-only-tool" data-tip="좌우 반전" data-testid="btn-edtoolfliph"><svg><use href="#i-fliph"/></svg><span class="dock-lbl">좌우반전</span></button>
-                <button id="edToolFlipV" type="button" class="dock-btn video-only-tool" data-tip="상하 반전" data-testid="btn-edtoolflipv"><svg><use href="#i-flipv"/></svg><span class="dock-lbl">상하반전</span></button>
-                <button id="edToolMute" data-testid="video-tool-mute" data-testid="video-edit-mute" type="button" class="dock-btn video-only-tool" data-tip="오디오 음소거"><svg><use href="#i-mute"/></svg><span class="dock-lbl">음소거</span></button>
-                <button id="edToolCapture" type="button" class="dock-btn video-only-tool" data-tip="현재 프레임 캡처" data-testid="btn-edtoolcapture"><svg><use href="#i-cam"/></svg><span class="dock-lbl">캡처</span></button>
-                <button id="edToolExtractAudio" type="button" class="dock-btn video-only-tool float-hide" data-tip="구간 오디오 추출 (전체 보기)" data-testid="btn-edtoolextractaudio"><svg><use href="#i-music"/></svg><span class="dock-lbl">오디오 추출</span></button>
-                <span class="glass-sep"></span>
-                <button id="edToolUndo" type="button" class="dock-btn" data-testid="video-edit-undo" data-tip="실행 취소 (Ctrl+Z)"><svg><use href="#i-undo"/></svg><span class="dock-lbl">실행취소</span></button>
-                <button id="edToolRedo" type="button" class="dock-btn" data-testid="video-edit-redo" data-tip="다시 실행 (Ctrl+Shift+Z)" disabled><span class="dock-glyph" aria-hidden="true">↷</span><span class="dock-lbl">다시실행</span></button>
-                <button id="edToolReset" type="button" class="dock-btn" data-tip="편집 초기화" data-testid="btn-edtoolreset"><svg><use href="#i-reset"/></svg><span class="dock-lbl">초기화</span></button>
-                <span class="glass-sep"></span>
-                <div class="dock-save-seg video-only-tool" role="group" aria-label="저장 방식">
-                  <button id="edSaveOverwriteBtn" type="button" class="dock-seg-btn" data-save-mode="overwrite" data-testid="btn-edsaveoverwrite">원본</button>
-                  <button id="edSaveCopyBtn" type="button" class="dock-seg-btn active" data-save-mode="copy" data-testid="btn-edsavecopy">사본</button>
-                </div>
-                <button id="edOpenStudioBtn" type="button" class="uk-btn uk-btn-ghost dock-studio-btn video-only-tool float-hide" data-testid="video-edit-open-studio" title="구간 블러·다중 클립은 편집실에서">편집실에서 열기</button>
-                <button id="edCancelBtn" type="button" class="uk-btn uk-btn-ghost dock-cancel-btn video-only-tool" data-testid="video-edit-cancel">취소</button>
-                <button id="edExportBtn" type="button" class="uk-btn uk-btn-primary dock-export-btn video-only-tool" data-testid="video-edit-export">내보내기</button>
+            <div id="edDockShell" class="glass-dock-shell uk-player-glass uk-glass-dock uk-edit-dock">
+              <div id="edToolsBar" class="dock-row dock-tools-row uk-player-tool-row" role="toolbar" aria-label="편집 도구">
+<div class="uk-player-tool-group" role="group" aria-label="편집 도구">
+                <button id="edToolTrim" data-testid="video-tool-trim" type="button" class="dock-btn active uk-btn uk-btn-sm" data-uk-tip="구간 자르기 (I / O)" data-uk-tip-pos="top"><svg><use href="#i-trim"/></svg><span class="dock-lbl">구간</span></button>
+                <button id="edToolCrop" data-testid="video-tool-crop" data-testid="video-edit-crop" type="button" class="dock-btn video-only-tool uk-btn uk-btn-sm" data-uk-tip="크롭 영역 지정" data-uk-tip-pos="top"><svg><use href="#i-crop"/></svg><span class="dock-lbl">크롭</span></button>
+                <button id="edToolColor" type="button" class="dock-btn video-only-tool uk-btn uk-btn-sm" data-uk-tip="색보정" data-uk-tip-pos="top" data-testid="btn-edtoolcolor"><span class="dock-glyph" aria-hidden="true">◐</span><span class="dock-lbl">색보정</span></button>
+                <button id="edToolRotate" data-testid="video-tool-rotate" data-testid="video-edit-rotate" type="button" class="dock-btn video-only-tool uk-btn uk-btn-sm" data-uk-tip="90° 회전" data-uk-tip-pos="top"><svg><use href="#i-rotate"/></svg><span class="dock-lbl">90° 회전</span></button>
+                <button id="edToolFlipH" type="button" class="dock-btn video-only-tool uk-btn uk-btn-sm" data-uk-tip="좌우 반전" data-uk-tip-pos="top" data-testid="btn-edtoolfliph"><svg><use href="#i-fliph"/></svg><span class="dock-lbl">좌우반전</span></button>
+                <button id="edToolFlipV" type="button" class="dock-btn video-only-tool uk-btn uk-btn-sm" data-uk-tip="상하 반전" data-uk-tip-pos="top" data-testid="btn-edtoolflipv"><svg><use href="#i-flipv"/></svg><span class="dock-lbl">상하반전</span></button>
+                <button id="edToolCapture" type="button" class="dock-btn video-only-tool uk-btn uk-btn-sm" data-uk-tip="현재 프레임 캡처" data-uk-tip-pos="top" data-testid="btn-edtoolcapture"><svg><use href="#i-cam"/></svg><span class="dock-lbl">캡처</span></button>
+</div>
+<div class="uk-player-tool-group" role="group" aria-label="오디오">
+                <button id="edToolMute" data-testid="video-tool-mute" data-testid="video-edit-mute" type="button" class="dock-btn video-only-tool uk-btn uk-btn-sm" data-uk-tip="오디오 음소거" data-uk-tip-pos="top"><svg><use href="#i-mute"/></svg><span class="dock-lbl">음소거</span></button>
+                <button id="edToolExtractAudio" type="button" class="dock-btn video-only-tool float-hide uk-btn uk-btn-sm" data-uk-tip="구간 오디오 추출 (전체 보기)" data-uk-tip-pos="top" data-testid="btn-edtoolextractaudio"><svg><use href="#i-music"/></svg><span class="dock-lbl">오디오 추출</span></button>
+</div>
+<div class="uk-player-tool-group" role="group" aria-label="편집 기록">
+                <button id="edToolUndo" type="button" class="dock-btn uk-btn uk-btn-sm" data-testid="video-edit-undo" data-uk-tip="실행 취소 (Ctrl+Z)" data-uk-tip-pos="top"><svg><use href="#i-undo"/></svg><span class="dock-lbl">실행취소</span></button>
+                <button id="edToolRedo" type="button" class="dock-btn uk-btn uk-btn-sm" data-testid="video-edit-redo" data-uk-tip="다시 실행 (Ctrl+Shift+Z)" data-uk-tip-pos="top" disabled><span class="dock-glyph" aria-hidden="true">↷</span><span class="dock-lbl">다시실행</span></button>
+                <button id="edToolReset" type="button" class="dock-btn uk-btn uk-btn-sm" data-uk-tip="편집 초기화" data-uk-tip-pos="top" data-testid="btn-edtoolreset"><svg><use href="#i-reset"/></svg><span class="dock-lbl">초기화</span></button>
+</div>
                 <div id="edAudioDirectBar" class="ed-audio-direct-bar audio-only-tool">
                   <div class="ed-audio-fmt-seg" role="group" aria-label="오디오 형식">
                     <button type="button" class="ed-audio-fmt-btn active" data-a-audio-fmt="mp3" data-testid="btn-mp3-3">MP3</button>
@@ -1431,12 +1491,27 @@
                   <button id="edAudioDownloadBtn" type="button" class="ed-audio-action-btn" data-testid="btn-edaudiodownload">다운로드</button>
                 </div>
               </div>
+              <div id="edContextRow" class="uk-player-context-row video-only-tool">
+            <div id="edCropAspectBar" class="uk-seg ed-crop-aspect-pill video-only-tool" hidden>
+              <button type="button" class="crop-ar-btn active uk-seg-item" data-crop-aspect="free" data-testid="btn-crop-ar-btn-2">자유</button>
+              <button type="button" class="crop-ar-btn uk-seg-item" data-crop-aspect="9:16" data-testid="btn-9-16-2">9:16</button>
+              <button type="button" class="crop-ar-btn uk-seg-item" data-crop-aspect="16:9" data-testid="btn-16-9-2">16:9</button>
+              <button type="button" class="crop-ar-btn uk-seg-item" data-crop-aspect="1:1" data-testid="btn-1-1-2">1:1</button>
+              <button type="button" class="crop-ar-btn uk-seg-item" data-crop-aspect="4:5" data-testid="btn-4-5-2">4:5</button>
+              <button type="button" class="crop-ar-btn uk-seg-item" data-crop-aspect="4:3" data-testid="btn-4-3-2">4:3</button>
+              <button id="edAutoCropBtn" type="button" class="crop-ar-btn uk-seg-item" data-testid="video-tool-auto-crop" title="검은 띠를 감지해 크롭 시작값을 제안합니다">검은 띠 제거</button>
+            </div>
               <div id="edSegmentsBar" class="dock-row ed-segments-bar video-only-tool float-hide">
-                <button id="edKeyframeSnapBtn" type="button" class="ed-seg-toggle-btn" aria-pressed="false" title="키프레임 위치에 자동 스냅" data-testid="btn-edkeyframesnap">키프레임 스냅</button>
-                <button id="edLosslessModeBtn" type="button" class="ed-seg-toggle-btn" aria-pressed="false" title="재인코딩 없는 초고속 무손실 컷" data-testid="btn-edlosslessmode">무손실 컷</button>
-                <button id="edAddSegmentBtn" type="button" class="ed-seg-add-btn" title="현재 트림 구간을 유지 목록에 추가" data-testid="btn-edaddsegment">+ 구간 추가</button>
+                <button id="edKeyframeSnapBtn" type="button" class="uk-btn uk-btn-xs ed-seg-toggle-btn" aria-pressed="false" title="키프레임 위치에 자동 스냅" data-testid="btn-edkeyframesnap">키프레임 스냅</button>
+                <button id="edLosslessModeBtn" type="button" class="uk-btn uk-btn-xs ed-seg-toggle-btn" aria-pressed="false" title="재인코딩 없는 초고속 무손실 컷" data-testid="btn-edlosslessmode">무손실 컷</button>
+                <button id="edAddSegmentBtn" type="button" class="uk-btn uk-btn-xs ed-seg-add-btn" title="현재 트림 구간을 유지 목록에 추가" data-testid="btn-edaddsegment">+ 구간 추가</button>
                 <div id="edSegmentsList" class="ed-segments-list" aria-label="유지 구간 목록"></div>
               </div>
+                <div class="uk-player-trim-inputs">
+                <input id="edTrimStartInput" data-testid="video-edit-trim-start" type="text" class="trim-time-input" aria-label="시작 시간" title="시작 시간 (예: 0:01.5)" value="0:00" />
+                  <span aria-hidden="true">–</span>
+                <input id="edTrimEndInput" data-testid="video-edit-trim-end" type="text" class="trim-time-input" aria-label="끝 시간" title="끝 시간 (예: 0:05.0)" value="0:00" />
+                </div>
               <div id="edTimelineZoomBar" class="dock-row ed-zoom-bar video-only-tool" data-testid="ed-zoom-bar">
                 <button id="edZoomOutBtn" data-testid="ed-zoom-out" type="button" class="uk-btn uk-btn-ghost uk-btn-xs" aria-label="타임라인 축소">−</button>
                 <span id="edZoomLabel" class="ed-zoom-label">1.0×</span>
@@ -1444,25 +1519,13 @@
                 <button id="edZoomFitBtn" data-testid="ed-zoom-fit" type="button" class="uk-btn uk-btn-ghost uk-btn-xs">전체</button>
                 <span id="edDragTimeBadge" class="ed-drag-time-badge" hidden>0:00</span>
               </div>
-              <div id="qlEditTimeline" class="dock-row dock-timeline-row">
-                <button id="edPlayBtn" type="button" class="uk-icon-btn uk-icon-btn-sm" aria-label="재생/일시정지" data-testid="btn-edplay"><svg><use href="#i-play"/></svg></button>
-                <input id="edTrimStartInput" data-testid="video-edit-trim-start" type="text" class="trim-time-input" aria-label="시작 시간" title="시작 시간 (예: 0:01.5)" value="0:00" />
-                <div id="edTimelineViewport" class="ed-timeline-viewport" data-testid="ed-timeline-viewport">
-                  <div id="edTimelineRuler" class="ed-timeline-ruler" data-testid="ed-timeline-ruler"></div>
-                  <div id="edTrimTrack" class="ed-trim-track">
-                    <div id="edTrimFilmstrip" class="ed-trim-filmstrip" aria-hidden="true"></div>
-                    <div id="edTrimRange" class="ed-trim-range"></div>
-                    <div id="edTrimPlayhead" class="ed-trim-playhead"></div>
-                    <button id="edTrimStartHandle" type="button" class="ed-handle start" title="시작 지점 (I)" aria-label="시작 지점" data-testid="btn-edtrimstarthandle"></button>
-                    <button id="edTrimEndHandle" type="button" class="ed-handle end" title="종료 지점 (O)" aria-label="종료 지점" data-testid="btn-edtrimendhandle"></button>
-                  </div>
-                  <input id="edTimelineScrollBar" data-testid="ed-timeline-scroll" type="range" min="0" max="0" step="0.01" value="0" class="ed-timeline-scroll" aria-label="타임라인 이동" hidden />
-                </div>
-                <input id="edTrimEndInput" data-testid="video-edit-trim-end" type="text" class="trim-time-input" aria-label="끝 시간" title="끝 시간 (예: 0:05.0)" value="0:00" />
+                <div id="qlEditTimeline" class="uk-player-edit-summary" hidden>
                 <span id="edCurTime" class="ql-time float-hide" hidden>0:00</span>
                 <span id="edRangeMeta" class="ql-time float-hide" hidden>0:00 – 0:00</span>
                 <span id="edStateSummary" class="ed-inline-summary float-hide"></span>
+                </div>
               </div>
+              <div id="edFloatingSaveSlot"></div>
             </div>
           </div>
         </div>
@@ -1593,8 +1656,9 @@
   <script defer src="/static/jobs.js"></script>
   <script defer src="/static/audio-eq.js"></script>
   <script defer src="/static/media_cache.js"></script>
+  <script defer src="/static/shorts-controls.js"></script>
   <script defer src="/static/shorts.js"></script>
-  <script defer src="/static/timeline-ruler.js"></script>
+  <script defer src="/static/ui-kit/frame-timeline.js"></script>
   <script defer src="/static/compress-ui.js"></script>
   <script defer src="/static/quicklook.js"></script>
   <script defer src="/static/views.js"></script>

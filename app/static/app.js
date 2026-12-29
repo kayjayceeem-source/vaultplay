@@ -1500,7 +1500,7 @@
       markMediaCacheDirty();
       renderCurrentMediaGrid({ partial: true });
     }
-    window.VP_API.patchMedia(item.id, { favorite: item.favorite }).catch(function (err) {
+    return window.VP_API.patchMedia(item.id, { favorite: item.favorite }).catch(function (err) {
       if (gen !== userSessionGen) return;
       item.favorite = prev;
       var rolled = window.VP_VIEWS && window.VP_VIEWS.patchCardFavorite
@@ -3070,14 +3070,28 @@
     container: shortsView,
     onToggleFavorite: function (item) {
       if (!item || !item.id) return;
-      optimisticToggleFavorite(item);
+      return optimisticToggleFavorite(item);
     },
     onOpenFull: function (item) {
       if (item) openMediaItem(item);
     },
+    onEdit: function (item, inline) {
+      if (!item || !inline) return false;
+      quickLook.openVideo(item, {
+        enterEdit: true,
+        currentTime: inline.currentTime,
+        inlineHost: { host: inline.host, onClose: inline.onClose }
+      });
+      return true;
+    },
+    onCloseEdit: function () {
+      quickLook.closeInlineEdit();
+    },
+    onAddToCollection: function (item) {
+      if (item) openCollectionPickerModal([item.id]);
+    },
     onBack: function () {
-      if (window.history.length > 1) window.history.back();
-      else switchView("library");
+      switchView(shortsReturnView || "library");
     },
     onToast: showToast,
     onCardMenu: function (item, x, y) { openMediaCardMenu(item, x, y); },
@@ -3087,12 +3101,17 @@
     toast: showToast,
   }) : null;
 
+  var shortsReturnView = "library";
+
   function switchView(nextView, opts) {
     if (!(opts && opts.fromPop) && nextView !== state.view && window.UIKit && window.UIKit.nav) {
       window.UIKit.nav.pushState("view:" + nextView);
     }
     if (window.VP_UI && window.VP_UI.exitFullscreenSafe) window.VP_UI.exitFullscreenSafe();
     var prevView = state.view;
+    if (nextView === "shorts" && prevView !== "shorts") {
+      shortsReturnView = prevView || "library";
+    }
     // v1.3.1 review L2: the project popover belongs to the Library view only.
     closeStudioTargetPopover();
     // v1.5.1 review L3: the duplicate cleanup overlay lives on document.body.
@@ -3825,6 +3844,7 @@
     if (window.VP_VIEWS.clearHoverPreviews) window.VP_VIEWS.clearHoverPreviews();
     if (window.VP_MEDIA_CACHE && window.VP_MEDIA_CACHE.clear) window.VP_MEDIA_CACHE.clear();
     clearFreshSavedMedia();
+    if (shortsCtrl) shortsCtrl.clearSession();
     quickLook.clearSession();
     jobsMgr.clearSession();
     if (downloader) downloader.clearSession();

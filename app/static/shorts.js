@@ -33,8 +33,6 @@
     var wrapEl = document.getElementById("shortsPlayerWrap");
     var videoA = document.getElementById("shortsVideoA");
     var videoB = document.getElementById("shortsVideoB");
-    var titleEl = document.getElementById("shortsTitle");
-    var metaEl = document.getElementById("shortsMeta");
     var prevBtn = document.getElementById("shortsPrevBtn");
     var nextBtn = document.getElementById("shortsNextBtn");
     var favBtn = document.getElementById("shortsFavBtn");
@@ -48,6 +46,12 @@
     var histIdx = -1;
     var muted = false;
     var wheelLockUntil = 0;
+    var controls = null;
+    var isOpen = false;
+    var userPaused = false;
+    var inlineEditing = null;
+
+    function currentItem() { return histIdx >= 0 ? history[histIdx] : null; }
 
     // F067: vertical shorts support the same right-click menu as library cards.
     if (stageEl) {
@@ -106,23 +110,14 @@
     }
 
     function syncMeta(item) {
-      if (!item) return;
-      if (titleEl) titleEl.textContent = item.title || "";
-      if (metaEl) {
-        var dur = Math.round(Number(item.duration_sec || 0));
-        var m = Math.floor(dur / 60);
-        var s = dur % 60;
-        metaEl.textContent = (item.width || 0) + "×" + (item.height || 0) + " · " + m + ":" + (s < 10 ? "0" : "") + s;
-      }
-      if (favBtn) {
-        favBtn.textContent = item.favorite ? "♥" : "♡";
-        favBtn.classList.toggle("active", Boolean(item.favorite));
-      }
-      if (muteBtn) muteBtn.classList.toggle("active", muted);
+      if (!item || !controls) return;
+      controls.syncItem(item, histIdx > 0, muted);
     }
 
     function showItem(item) {
       if (!item || !videoA || !videoB) return;
+      userPaused = false;
+      if (endHintEl) endHintEl.hidden = true;
       var sb = standbyVideo();
       var cur = activeVideo();
       var url = streamUrlFor(item);
@@ -168,34 +163,169 @@
       endHintTimer = setTimeout(function () { endHintEl.hidden = true; }, 1600);
     }
 
-    function step(dir) {
-      if (!pool.length) return;
+    // Change history without starting intermediate videos when inputs arrive together.
+    function advance(dir) {
+      if (!pool.length) return null;
       if (dir < 0) {
         if (histIdx > 0) {
           histIdx -= 1;
-          showItem(history[histIdx]);
+          return history[histIdx];
         }
-        return;
+        return null;
       }
       if (histIdx + 1 < history.length) {
         histIdx += 1;
-        showItem(history[histIdx]);
-        return;
+        return history[histIdx];
       }
       var curId = histIdx >= 0 && history[histIdx] ? history[histIdx].id : null;
       var nxt = nextFromDeck(curId);
-      if (!nxt) return;
+      if (!nxt) return null;
       // v1.6.2: with a single Short there is nowhere to go; keep playing instead of restarting.
       if (pool.length === 1 && curId && nxt.id === curId) {
         showEndHint();
-        return;
+        return null;
       }
       history.push(nxt);
       histIdx = history.length - 1;
-      showItem(nxt);
+      return nxt;
+    }
+
+    function step(dir) {
+      var item = advance(dir);
+      if (item) showItem(item);
+    }
+
+    // The centered frame and all controls stay fixed. Only the video moves and fades.
+    var frameEl = document.getElementById("shortsFrame");
+    var queuedSteps = [];
+    var transitionAnimations = [];
+    var transitionPhase = "idle";
+    var transitionDirection = 1;
+    var BLACKOUT_MS = 120;
+    var REVEAL_MS = 180;
+    var SCROLL_DISTANCE = 0.15;
+    var SCROLL_EASING = "cubic-bezier(0.22, 0.61, 0.36, 1)";
+
+    function stopTransitionAnimations() {
+      transitionAnimations.forEach(function (animation) { animation.cancel(); });
+      transitionAnimations = [];
+    }
+
+    function cancelTransition() {
+      queuedSteps = [];
+      stopTransitionAnimations();
+      transitionPhase = "idle";
+    }
+
+    function translate(y) {
+      return "translate3d(0, " + y + "px, 0)";
+    }
+
+    function animatePhase(reveal) {
+      var duration = reveal ? REVEAL_MS : BLACKOUT_MS;
+      var video = activeVideo();
+      var distance = (frameEl ? frameEl.offsetHeight : video.offsetHeight) * SCROLL_DISTANCE;
+      var offset = (reveal ? 1 : -1) * transitionDirection * distance;
+      stopTransitionAnimations();
+
+      var animation = video.animate([
+        { opacity: reveal ? 0 : 1, transform: translate(reveal ? offset : 0) },
+        { opacity: reveal ? 1 : 0, transform: translate(reveal ? 0 : offset) }
+      ], { duration: duration, easing: SCROLL_EASING, fill: "forwards" });
+      transitionAnimations.push(animation);
+      animation.onfinish = function () {
+        if (transitionAnimations[0] !== animation) return;
+        if (!reveal) {
+          finishScrollOut();
+          return;
+        }
+        stopTransitionAnimations();
+        transitionPhase = "idle";
+      };
+    }
+
+    function finishScrollOut() {
+      transitionPhase = "in";
+      var before = histIdx;
+      var target = null;
+      var directions = queuedSteps;
+      queuedSteps = [];
+      directions.forEach(function (d) {
+        var next = advance(d);
+        if (next) target = next;
+      });
+      if (histIdx !== before) transitionDirection = histIdx > before ? 1 : -1;
+      if (target && isOpen) showItem(target);
+      if (controls) controls.wake();
+      animatePhase(true);
+    }
+
+    function navigateDuringReveal(dir) {
+      var before = histIdx;
+      step(dir);
+      if (histIdx === before) return;
+
+      var previous = transitionAnimations[0];
+      if (!previous || dir !== transitionDirection) {
+        transitionDirection = dir;
+        animatePhase(true);
+        return;
+      }
+
+      // Carry the current fade-in over to the latest video without a flash.
+      var replacement = activeVideo().animate(previous.effect.getKeyframes(), {
+        duration: REVEAL_MS, easing: SCROLL_EASING, fill: "forwards"
+      });
+      var start = previous.startTime;
+      previous.cancel();
+      transitionAnimations[0] = replacement;
+      replacement.onfinish = function () {
+        if (transitionAnimations[0] !== replacement) return;
+        stopTransitionAnimations();
+        transitionPhase = "idle";
+      };
+      if (start !== null) {
+        replacement.startTime = start;
+      }
+    }
+
+    function navigate(dir) {
+      if (!pool.length || !isOpen) return;
+      var reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      var video = activeVideo();
+      if (!video || reduced || !currentItem() || typeof video.animate !== "function") {
+        cancelTransition();
+        step(dir);
+        return;
+      }
+
+      // During fade-in, switch straight to the newest target.
+      if (transitionPhase === "in") {
+        navigateDuringReveal(dir);
+        return;
+      }
+
+      if (transitionPhase === "out") {
+        queuedSteps.push(dir);
+        return;
+      }
+
+      if ((dir < 0 && histIdx <= 0) || (dir > 0 && pool.length === 1)) {
+        step(dir);
+        return;
+      }
+
+      transitionPhase = "out";
+      transitionDirection = dir;
+      queuedSteps = [dir];
+      animatePhase(false);
     }
 
     function open(items) {
+      cancelTransition();
+      isOpen = true;
+      userPaused = false;
+      if (endHintEl) endHintEl.hidden = true;
       pool = (items || []).filter(isShortEligible);
       history = [];
       histIdx = -1;
@@ -204,20 +334,81 @@
         if (emptyEl) emptyEl.hidden = false;
         if (wrapEl) wrapEl.hidden = true;
         pause();
+        if (controls) controls.clear();
         return;
       }
       if (emptyEl) emptyEl.hidden = true;
       if (wrapEl) wrapEl.hidden = false;
       refillDeck(null);
       step(1);
+      if (controls) controls.firstHint();
     }
 
     function pause() {
+      cancelTransition();
       if (videoA) videoA.pause();
       if (videoB) videoB.pause();
     }
 
+    function togglePlay() {
+      var v = activeVideo();
+      if (!v || !currentItem()) return;
+      if (v.paused) {
+        userPaused = false;
+        v.play().catch(function () {});
+      } else {
+        userPaused = true;
+        v.pause();
+      }
+      if (controls) {
+        controls.syncPause();
+        controls.wake();
+      }
+    }
+
+    function syncState() {
+      if (controls) controls.syncState(muted);
+    }
+
+    function toggleMute() {
+      muted = !muted;
+      if (videoA) videoA.muted = muted;
+      if (videoB) videoB.muted = muted;
+      syncState();
+    }
+
+    function toggleFavorite() {
+      var cur = currentItem();
+      if (!cur || typeof opts.onToggleFavorite !== "function") return;
+      var result = opts.onToggleFavorite(cur);
+      syncState();
+      if (result && typeof result.then === "function") {
+        result.then(syncState, syncState);
+      }
+    }
+
+    function back() {
+      if (typeof opts.onBack === "function") opts.onBack();
+    }
+
+    function close() {
+      isOpen = false;
+      if (inlineEditing) {
+        inlineEditing = null;
+        viewEl.classList.remove("shorts-editing");
+        stageEl.inert = false;
+        if (typeof opts.onCloseEdit === "function") opts.onCloseEdit();
+      }
+      pause();
+      if (controls) controls.clear();
+      clearTimeout(endHintTimer);
+      if (endHintEl) endHintEl.hidden = true;
+    }
+
+    // Account switch / logout: close Shorts and drop every trace of the previous
+    // account's media (v1.6.3.1 behavior), including the top-bar video title.
     function clearSession() {
+      close();
       [videoA, videoB].forEach(function (v, index) {
         if (!v) return;
         v.pause();
@@ -233,44 +424,24 @@
       deck = [];
       history = [];
       histIdx = -1;
-      if (titleEl) titleEl.textContent = "";
-      if (metaEl) metaEl.textContent = "";
-      if (favBtn) {
-        favBtn.textContent = "♡";
-        favBtn.classList.remove("active");
-      }
+      userPaused = false;
       if (wrapEl) wrapEl.hidden = true;
-      clearTimeout(endHintTimer);
-      if (endHintEl) endHintEl.hidden = true;
       preloadLinks.forEach(function (lnk) { if (lnk.parentNode) lnk.parentNode.removeChild(lnk); });
       preloadLinks = [];
     }
 
-    if (prevBtn) prevBtn.addEventListener("click", function () { step(-1); });
-    if (nextBtn) nextBtn.addEventListener("click", function () { step(1); });
-    if (muteBtn) {
-      muteBtn.addEventListener("click", function () {
-        muted = !muted;
-        if (videoA) videoA.muted = muted;
-        if (videoB) videoB.muted = muted;
-        muteBtn.classList.toggle("active", muted);
-      });
-    }
-    if (favBtn) {
-      favBtn.addEventListener("click", function () {
-        var cur = histIdx >= 0 ? history[histIdx] : null;
-        if (!cur) return;
-        if (typeof opts.onToggleFavorite === "function") {
-          opts.onToggleFavorite(cur);
-          syncMeta(cur);
-        }
-      });
-    }
+    if (prevBtn) prevBtn.addEventListener("click", function () { navigate(-1); });
+    if (nextBtn) nextBtn.addEventListener("click", function () { navigate(1); });
+    if (muteBtn) muteBtn.addEventListener("click", toggleMute);
+    if (favBtn) favBtn.addEventListener("click", toggleFavorite);
     if (openFullBtn) {
       openFullBtn.addEventListener("click", function () {
         var cur = histIdx >= 0 ? history[histIdx] : null;
         if (!cur) return;
+        if (controls) controls.closeDialog();
+        userPaused = true;
         pause();
+        if (controls) controls.syncPause();
         if (typeof opts.onOpenFull === "function") opts.onOpenFull(cur);
       });
     }
@@ -280,6 +451,7 @@
       stageEl.addEventListener("wheel", function (ev) {
         if (!viewEl || viewEl.hidden) return;
         ev.preventDefault();
+        if (controls && (controls.dialogOpen() || controls.externalOverlayOpen())) return;
         var now = Date.now();
         if (now < wheelLockUntil) return;
         if (now - wheelLastTs > 260 || (wheelAccum !== 0 && (wheelAccum > 0) !== (ev.deltaY > 0))) {
@@ -291,30 +463,131 @@
         var dir = wheelAccum > 0 ? 1 : -1;
         wheelAccum = 0;
         wheelLockUntil = now + 260;
-        step(dir);
+        navigate(dir);
       }, { passive: false });
     }
-    document.addEventListener("keydown", function (ev) {
-      if (!viewEl || viewEl.hidden) return;
-      var tag = ev.target && ev.target.tagName ? ev.target.tagName.toLowerCase() : "";
-      if (tag === "input" || tag === "textarea" || tag === "select") return;
-      if (ev.key === "ArrowDown") { ev.preventDefault(); step(1); }
-      else if (ev.key === "ArrowUp") { ev.preventDefault(); step(-1); }
-      else if (ev.key.toLowerCase() === "m") {
-        muted = !muted;
-        if (videoA) videoA.muted = muted;
-        if (videoB) videoB.muted = muted;
-        if (muteBtn) muteBtn.classList.toggle("active", muted);
-      } else if (ev.key === " ") {
-        ev.preventDefault();
-        var v = activeVideo();
-        if (v) { if (v.paused) v.play().catch(function () {}); else v.pause(); }
+    function shortcutKey(ev) {
+      var key = String(ev.key || "").toLowerCase();
+      // Physical letter shortcuts also work while a Korean input method is active.
+      if (/^[가-힣ㄱ-ㅎㅏ-ㅣ]$/.test(key) && /^Key[A-Z]$/.test(ev.code || "")) {
+        return ev.code.slice(3).toLowerCase();
       }
+      return key;
+    }
+
+    function handleShortcut(ev, key) {
+      if (key === "arrowdown") { ev.preventDefault(); navigate(1); }
+      else if (key === "arrowup") { ev.preventDefault(); navigate(-1); }
+      else if (key === "arrowleft" || key === "arrowright") {
+        ev.preventDefault();
+        if (controls) controls.seekRelative(key === "arrowleft" ? -5 : 5);
+      } else if (key === "m") {
+        if (!ev.repeat) toggleMute();
+      } else if (key === "f") {
+        if (!ev.repeat) toggleFavorite();
+      } else if (key === " ") {
+        ev.preventDefault();
+        if (!ev.repeat) togglePlay();
+      } else if (key === "e" && !ev.repeat && currentItem()) {
+        callItem("onEdit");
+      } else if (key === "i" && !ev.repeat && controls) {
+        controls.openDialog("info");
+      } else if (key === "escape" && controls && !ev.repeat) {
+        ev.preventDefault();
+        if (!controls.closeTransient()) back();
+      }
+    }
+
+    document.addEventListener("keydown", function (ev) {
+      if (!viewEl || viewEl.hidden || !isOpen || ev.defaultPrevented) return;
+      if (ev.ctrlKey || ev.metaKey || ev.altKey || ev.isComposing) return;
+      var target = ev.target;
+      var tag = target && target.tagName ? target.tagName.toLowerCase() : "";
+      if (inlineEditing) return;
+      if (controls && (controls.externalOverlayOpen() || controls.dialogOpen())) return;
+      if (target && target.isContentEditable) return;
+      var key = shortcutKey(ev);
+      if (tag === "input" || tag === "textarea" || tag === "select") {
+        // The seek slider owns its arrow keys; Space still pauses or resumes.
+        if (!target || target.id !== "shortsSeek" || key !== " ") return;
+      }
+      handleShortcut(ev, key);
+      if (controls && transitionPhase !== "out") controls.wake();
     });
+
+    function finishInlineEdit(session) {
+      if (inlineEditing !== session) return;
+      inlineEditing = null;
+      viewEl.classList.remove("shorts-editing");
+      stageEl.inert = false;
+      if (!isOpen) return;
+      var v = session.video;
+      if (currentItem() && currentItem().id === session.item.id && v === activeVideo()) {
+        if (Math.abs(v.currentTime - session.time) > 0.01) v.currentTime = session.time;
+        userPaused = !session.wasPlaying;
+        if (session.wasPlaying) v.play().catch(function () {});
+        else v.pause();
+      }
+      if (controls) {
+        controls.syncPause();
+        controls.wake();
+      }
+      var editButton = document.getElementById("shortsEditBtn");
+      if (editButton && !viewEl.hidden) editButton.focus({ preventScroll: true });
+    }
+
+    function callItem(name) {
+      var cur = currentItem();
+      if (!cur || typeof opts[name] !== "function") return;
+      if (name === "onEdit") {
+        if (inlineEditing) return;
+        var v = activeVideo();
+        var session = {
+          item: cur,
+          video: v,
+          time: v ? v.currentTime : 0,
+          wasPlaying: !!(v && !v.paused && !userPaused)
+        };
+        userPaused = true;
+        pause();
+        inlineEditing = session;
+        viewEl.classList.add("shorts-editing");
+        if (controls) controls.stopTimer();
+        var opened = opts.onEdit(cur, {
+          host: viewEl,
+          currentTime: session.time,
+          onClose: function () { finishInlineEdit(session); }
+        });
+        if (opened !== false) {
+          // The editor is a sibling of the stage, so only the underlying Shorts controls are inert.
+          stageEl.inert = true;
+        } else {
+          finishInlineEdit(session);
+          return;
+        }
+        if (controls) controls.syncPause();
+        return;
+      }
+      opts[name](cur);
+      if (controls) controls.syncPause();
+    }
+
+    if (window.VP_SHORTS_CONTROLS) {
+      controls = window.VP_SHORTS_CONTROLS.create({
+        videos: [videoA, videoB],
+        video: activeVideo,
+        isOpen: function () { return isOpen; },
+        userPaused: function () { return userPaused; },
+        togglePlay: togglePlay,
+        callItem: callItem,
+        back: back
+      });
+    }
 
     return {
       open: open,
-      pause: pause, close: pause,
+      pause: pause,
+      close: close,
       clearSession: clearSession,
       step: step,
       isShortEligible: isShortEligible,

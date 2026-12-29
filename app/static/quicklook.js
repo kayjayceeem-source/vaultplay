@@ -173,6 +173,38 @@
       return remove;
     }
     var overlay = document.getElementById("quickLookOverlay");
+    var inlineEdit = null;
+    var inlineHome = overlay ? overlay.parentNode : null;
+    var inlineNext = overlay ? overlay.nextSibling : null;
+
+    function mountInlineEdit(options) {
+      inlineEdit = {
+        onClose: options.onClose,
+        host: options.host
+      };
+      options.host.appendChild(overlay);
+      overlay.classList.add("ql-shorts-inline");
+      var back = document.getElementById("edBackToPlayerBtn");
+      var label = back && back.querySelector("span");
+      if (label) label.textContent = "쇼츠로";
+      return inlineEdit;
+    }
+
+    function unmountInlineEdit() {
+      if (!inlineEdit) return;
+      var session = inlineEdit;
+      inlineEdit = null;
+      qlOpenGen += 1;
+      if (inlineHome) {
+        if (inlineNext && inlineNext.parentNode === inlineHome) inlineHome.insertBefore(overlay, inlineNext);
+        else inlineHome.appendChild(overlay);
+      }
+      overlay.classList.remove("ql-shorts-inline");
+      var back = document.getElementById("edBackToPlayerBtn");
+      var label = back && back.querySelector("span");
+      if (label) label.textContent = "플레이어로";
+      if (typeof session.onClose === "function") session.onClose();
+    }
     var sheet = document.getElementById("quickLookSheet");
 
     // Photo elements
@@ -297,8 +329,8 @@
     var edMoreBtn = document.getElementById("edMoreBtn");
     var edMinBtn = document.getElementById("edMinBtn");
     var edExportBtn = document.getElementById("edExportBtn");
-    var edPlayBtn = document.getElementById("edPlayBtn");
     var edCurTime = document.getElementById("edCurTime");
+    var edFrameTimeline = document.getElementById("edTimelineViewport").frameTimeline;
     var edTrimTrack = document.getElementById("edTrimTrack");
     var edTimelineViewport = document.getElementById("edTimelineViewport");
     var edTimelineRuler = document.getElementById("edTimelineRuler");
@@ -333,51 +365,38 @@
       var vDur = getEdViewDuration();
       edViewStart = clamp(edViewStart, 0, Math.max(0, dur - vDur));
     }
+    var edPlayheadTime = document.getElementById("edPlayheadTime");
+    function updateEdPlayheadTime() {
+      if (!edPlayheadTime || !videoEl) return;
+      var pct = edTimeToPct(videoEl.currentTime || 0);
+      var text = fmtSec(videoEl.currentTime || 0);
+      if (edPlayheadTime.textContent !== text) edPlayheadTime.textContent = text;
+      // Keep the label inside the timeline at either end.
+      edPlayheadTime.dataset.edge = pct < 5 ? "start" : (pct > 95 ? "end" : "middle");
+    }
+
     function refreshEdZoomedFilmstrip() {
       edFilmstripRaf = 0;
       if (!edTrimFilmstrip || !currentMedia || !(overlay && overlay.classList.contains("editing-mode"))) return;
-      var dur = getEdDur();
-      var vDur = getEdViewDuration();
-      // Zoomed in: show more, narrower cells so the visible span is sampled more densely.
-      var baseCols = Math.min(16, Math.max(6, Math.round((edTrimTrack ? edTrimTrack.clientWidth : 240) / 32)));
-      var cols = edZoom > 1.01 ? Math.min(40, Math.round(baseCols * Math.min(3, Math.sqrt(edZoom) + 0.5))) : baseCols;
-      // Use the real filmstrip sprite (frames across the whole clip); fall back to the poster thumb.
-      var rec = ensureQlFilmstripDims(currentMedia.id);
-      var useStrip = !!(rec && rec.loaded);
-      var frames = useStrip ? Math.max(1, rec.frames || 12) : 1;
-      var stripUrl = useStrip ? rec.url : (currentMedia.thumb_url || ("/api/media/" + encodeURIComponent(currentMedia.id) + "/thumb"));
-      if (rec && !rec.loaded && !rec.edHooked) {
-        rec.edHooked = true;
-        var waitImg = new Image();
-        waitImg.onload = function () {
-          if (!edFilmstripRaf) edFilmstripRaf = requestAnimationFrame(refreshEdZoomedFilmstrip);
-        };
-        waitImg.src = rec.url;
-      }
-      var frag = document.createDocumentFragment();
-      for (var i = 0; i < cols; i++) {
-        var cell = document.createElement("div");
-        cell.className = "ed-trim-filmstrip-cell";
-        var tSample = edViewStart + ((i + 0.5) / cols) * vDur;
-        cell.dataset.sampleSec = tSample.toFixed(3);
-        cell.style.backgroundImage = "url('" + stripUrl + "')";
-        if (useStrip) {
-          var frac = clamp(tSample / dur, 0, 0.9999);
-          var idx = Math.min(frames - 1, Math.floor(frac * frames));
-          cell.dataset.frameIdx = String(idx);
-          cell.style.backgroundSize = (frames * 100) + "% 100%";
-          cell.style.backgroundPosition = (frames > 1 ? (idx / (frames - 1)) * 100 : 0).toFixed(2) + "% 50%";
-        }
-        frag.appendChild(cell);
-      }
-      edTrimFilmstrip.innerHTML = "";
-      edTrimFilmstrip.appendChild(frag);
-      edTrimFilmstrip.dataset.sampleSpan = vDur.toFixed(3);
+      var R = window.FrameTimeline;
+      if (!R) return;
+      var rec = isAudioMedia(currentMedia) ? null : ensureQlFilmstripDims(currentMedia.id);
+      edFrameTimeline.renderFrames(edTrimTrack, {
+        url: rec && rec.loaded ? rec.url : "",
+        frames: rec && rec.loaded ? Math.max(1, rec.frames || 12) : 12,
+        width: Math.max(1, edTrimTrack.clientWidth || 240),
+        height: Math.max(1, edTrimTrack.clientHeight || 48),
+        duration: getEdDur(),
+        viewStart: edViewStart,
+        viewDuration: getEdViewDuration(),
+        zoom: edZoom,
+      });
     }
+
     // Single place that maps a time to its horizontal % inside the visible (possibly zoomed) window.
     // updateTrimVisuals, timeupdate and renderEdTimelineView all use it so handles, playhead and ruler never disagree.
     function edTimeToPct(sec) {
-      var R = window.VaultPlayTimelineRuler;
+      var R = window.FrameTimeline;
       if (!R || !(overlay && overlay.classList.contains("editing-mode"))) {
         var d0 = videoEl.duration || (currentMedia && currentMedia.duration_sec) || 1;
         return clamp((Number(sec) || 0) / d0 * 100, 0, 100);
@@ -395,9 +414,9 @@
       var dur = getEdDur();
       var vDur = getEdViewDuration();
       var trackW = Math.max(1, (edTrimTrack && edTrimTrack.clientWidth) || 300);
-      var R = window.VaultPlayTimelineRuler;
+      var R = window.FrameTimeline;
       if (R && edTimelineRuler) {
-        edLastStep = R.renderRuler(edTimelineRuler, {
+        edLastStep = edFrameTimeline.renderRuler({
           viewStart: edViewStart,
           viewDuration: vDur,
           duration: dur,
@@ -413,27 +432,35 @@
         edTimelineScrollBar.value = edViewStart.toFixed(3);
       }
       if (R && edTrimTrack) {
-        var sx = clamp(R.timeToX(editState.trimStart, edViewStart, vDur, trackW), 0, trackW);
-        var ex = clamp(R.timeToX(editState.trimEnd, edViewStart, vDur, trackW), 0, trackW);
-        var sp = (sx / trackW) * 100;
-        var ep = (ex / trackW) * 100;
-        if (edTrimStartHandle) edTrimStartHandle.style.left = sp + "%";
-        if (edTrimEndHandle) edTrimEndHandle.style.left = ep + "%";
-        if (edTrimRange) {
-          edTrimRange.style.left = sp + "%";
-          edTrimRange.style.width = Math.max(0, ep - sp) + "%";
-        }
+        edFrameTimeline.setTrim(edTrimTrack, {
+          start: editState.trimStart,
+          end: editState.trimEnd,
+          viewStart: edViewStart,
+          viewDuration: vDur,
+          width: trackW,
+        });
         if (edTrimPlayhead && videoEl) {
-          var px = clamp(R.timeToX(videoEl.currentTime || 0, edViewStart, vDur, trackW), 0, trackW);
-          edTrimPlayhead.style.left = ((px / trackW) * 100) + "%";
+          edFrameTimeline.setPlayhead(videoEl.currentTime || 0, {
+            viewStart: edViewStart, viewDuration: vDur, width: trackW,
+          });
         }
       }
       if (!edFilmstripRaf) edFilmstripRaf = requestAnimationFrame(refreshEdZoomedFilmstrip);
     }
+    if (edTrimTrack && window.ResizeObserver) {
+      var edLastTrackWidth = 0;
+      new ResizeObserver(function () {
+        var width = edTrimTrack.clientWidth;
+        if (width === edLastTrackWidth) return;
+        edLastTrackWidth = width;
+        if (width > 0 && overlay.classList.contains("editing-mode")) renderEdTimelineView();
+      }).observe(edTrimTrack);
+    }
+
     function setEdZoom(nextZoom, anchorPx) {
       var dur = getEdDur();
       var trackW = Math.max(1, (edTrimTrack && edTrimTrack.clientWidth) || 300);
-      var R = window.VaultPlayTimelineRuler;
+      var R = window.FrameTimeline;
       var oldVDur = getEdViewDuration();
       var px = typeof anchorPx === "number" ? clamp(anchorPx, 0, trackW) : trackW / 2;
       var anchorSec = R ? R.xToTime(px, edViewStart, oldVDur, trackW) : (edViewStart + (px / trackW) * oldVDur);
@@ -1338,7 +1365,77 @@
       return mode === "editor" || (mode === "floating" && floatingEditing);
     }
 
+    // Both viewers reuse this editor. Move the original playback controls into
+    // the single editing dock and put them back when returning to playback.
+    var editorPlayerControls = document.getElementById("qlPlayControls");
+    var editorPlayerHome = editorPlayerControls.parentNode;
+    var editorPlayerNext = editorPlayerControls.nextSibling;
+    var editorDockShell = document.getElementById("edDockShell");
+    var editorSpeed = document.getElementById("qlSpeedBtn");
+    var editorSpeedNext = editorSpeed.nextSibling;
+    var editorContext = document.getElementById("edContextRow");
+    var editorHeader = document.querySelector("#qlVideoStage .ql-video-title-bar");
+    var editorHeaderActions = document.getElementById("edHeaderActions");
+    var editorSaveActions = document.getElementById("edSaveActions");
+    var editorFloatingSave = document.getElementById("edFloatingSaveSlot");
+    var editorSegments = document.getElementById("edSegmentsBar");
+
+    function placeEditorControls(isEditor) {
+      if (isEditor) {
+        if (editorPlayerControls.parentNode !== editorDockShell) {
+          editorDockShell.insertBefore(editorPlayerControls, editorDockShell.firstChild);
+        }
+        if (!isAudioMedia(currentMedia) && editorSpeed.parentNode !== editorContext) {
+          editorContext.insertBefore(editorSpeed, editorSegments.nextSibling);
+        }
+        var saveHome = overlay.classList.contains("floating-mode") ? editorFloatingSave : editorHeaderActions;
+        if (editorSaveActions.parentNode !== saveHome) saveHome.appendChild(editorSaveActions);
+      } else {
+        if (editorSpeed.parentNode !== editorPlayerControls) {
+          editorPlayerControls.insertBefore(editorSpeed, editorSpeedNext);
+        }
+        if (editorPlayerControls.parentNode !== editorPlayerHome) {
+          editorPlayerHome.insertBefore(editorPlayerControls, editorPlayerNext);
+        }
+        if (editorSaveActions.parentNode !== editorHeaderActions) {
+          editorHeaderActions.appendChild(editorSaveActions);
+        }
+      }
+      editorHeader.classList.toggle("uk-player-glass", !!isEditor);
+      editorHeader.classList.toggle("uk-edit-header", !!isEditor);
+      edTimelineViewport.hidden = !isEditor;
+      seekFill.hidden = !!isEditor;
+      document.getElementById("qlSeekKnob").hidden = !!isEditor;
+      seekTrack.setAttribute("role", isEditor ? "group" : "slider");
+    }
+
+    var cancelPendingTrimSeek = null;
+    var edTrimKeyboard = null;
+    var edTrimLoop = null;
+    function isVideoTrimEditing() {
+      return !!(currentMedia && !isAudioMedia(currentMedia) && overlay && !overlay.hidden &&
+        overlay.classList.contains("editing-mode"));
+    }
+    function resetTrimPreview() {
+      if (edTrimKeyboard) edTrimKeyboard.reset();
+      if (edTrimLoop) edTrimLoop.reset();
+    }
+
     function setVideoUiMode(isEditor) {
+      placeEditorControls(isEditor);
+      if (isEditor || currentMedia) {
+        overlay.classList.toggle("uk-quick-video-edit", !!(isEditor && currentMedia && !isAudioMedia(currentMedia)));
+      } else {
+        overlay.classList.remove("uk-quick-video-edit");
+      }
+      if (!isEditor) resetTrimPreview();
+      if (!isEditor) {
+        if (edFilmstripRaf) {
+          cancelAnimationFrame(edFilmstripRaf);
+          edFilmstripRaf = 0;
+        }
+        window.FrameTimeline.clearClipFrames(edTrimFilmstrip);
+      }
       videoStage.querySelectorAll(".play-only").forEach(function (el) { el.hidden = isEditor; });
       videoStage.querySelectorAll(".edit-only").forEach(function (el) { el.hidden = !isEditor; });
       if (qlEditDock) qlEditDock.hidden = !isEditor;
@@ -1362,6 +1459,7 @@
     }
 
     function openPhoto(items, startIndex) {
+      if (inlineEdit) closeCompletely();
       currentPhotoMedia = null;
       photoCropActive = false;
       if (mode === "floating") closeCompletely();
@@ -1399,6 +1497,10 @@
         rec.loaded = true;
         if (img.naturalWidth >= 160) {
           rec.frames = Math.max(1, Math.round(img.naturalWidth / 160));
+        }
+        if (qlFilmstripDims[key] === rec && currentMedia && String(currentMedia.id) === key &&
+            overlay.classList.contains("editing-mode") && !edFilmstripRaf) {
+          edFilmstripRaf = requestAnimationFrame(refreshEdZoomedFilmstrip);
         }
       };
       img.src = url;
@@ -1674,6 +1776,7 @@
     }
 
     function openVaultPhoto(media, opts) {
+      if (inlineEdit) closeCompletely();
       opts = opts || {};
       if (mode === "floating") closeCompletely();
       currentPhotoMedia = media;
@@ -1739,6 +1842,8 @@
 
     function openVideo(media, opts) {
       opts = opts || {};
+      if (inlineEdit) closeCompletely();
+      var editSession = opts.inlineHost ? mountInlineEdit(opts.inlineHost) : null;
       if (mode === "floating" && currentMedia && currentMedia.id !== media.id) {
         detachVideo();
       }
@@ -1763,7 +1868,7 @@
       if (vZoomReset) vZoomReset.hidden = isAudio;
       if (vZoomIn) vZoomIn.hidden = isAudio;
       syncFavButtons(media);
-      if (window.UIKit && window.UIKit.nav) window.UIKit.nav.pushState("quicklook-video");
+      if (!inlineEdit && window.UIKit && window.UIKit.nav) window.UIKit.nav.pushState("quicklook-video");
       if (window.UIKit && window.UIKit.layers) {
         window.UIKit.layers.push({
           id: "quicklook",
@@ -1881,12 +1986,22 @@
         exitFullscreenSafe().then(function () {
           return ensureEditor(isAudio ? "audio" : "video");
         }).then(function () {
+          // Keep both guards: the account session (v1.6.3.1) and the inline Shorts edit session.
           if (!editorSession()) return;
+          if (editSession && inlineEdit !== editSession) return;
           setVideoUiMode(true);
           applyVideoEditTransform();
         }).catch(function () {
-          if (editorSession()) setVideoUiMode(true);
+          if (!editorSession()) return;
+          if (editSession && inlineEdit !== editSession) return;
+          setVideoUiMode(true);
         });
+        if (editSession) {
+          videoEl.pause();
+          if (videoEl.getAttribute("src") && videoEl.readyState >= 1) {
+            videoEl.currentTime = opts.currentTime || 0;
+          }
+        }
         if (opts.currentTime) {
           listenOnceForSession(videoEl, "loadedmetadata", function () {
             if (myOpenGen !== qlOpenGen) return;
@@ -1935,8 +2050,16 @@
       cropActive = false;
       photoCropActive = false;
       floatingEditing = false;
-      overlay.classList.remove("editing-mode");
+      resetTrimPreview();
+      overlay.classList.remove("editing-mode", "uk-quick-video-edit");
       overlay.classList.remove("audio-mode");
+      placeEditorControls(false);
+      if (edFilmstripRaf) {
+        cancelAnimationFrame(edFilmstripRaf);
+        edFilmstripRaf = 0;
+      }
+      if (window.FrameTimeline) window.FrameTimeline.clearClipFrames(edTrimFilmstrip);
+      unmountInlineEdit();
       if (qlAudioCover) qlAudioCover.hidden = true;
       if (hooks && hooks.getEqualizer) {
         var eqStop = hooks.getEqualizer();
@@ -2226,6 +2349,14 @@
     if (edRedoBtnEl) edRedoBtnEl.addEventListener("click", redoVideoEdit);
 
     function syncEditUi() {
+      if (edToolTrim) {
+        edToolTrim.classList.toggle("active", !cropActive);
+        edToolTrim.setAttribute("aria-pressed", String(!cropActive));
+      }
+      var showingCrop = !!(cropActive && !isAudioMedia(currentMedia));
+      editorSegments.hidden = showingCrop;
+      var trimInputs = editorContext.querySelector(".uk-player-trim-inputs");
+      if (trimInputs) trimInputs.hidden = showingCrop;
       if ((overlay && overlay.classList.contains("editing-mode")) && edTimelineRuler) renderEdTimelineView();
       var dur = videoEl.duration || (currentMedia && currentMedia.duration_sec) || 0;
       if (dur > 0 && (!editState.trimEnd || editState.trimEnd > dur)) {
@@ -2238,6 +2369,7 @@
         edStateSummary.textContent = summarizeEdit(editState, dur);
       }
       updateTrimVisuals();
+      if (edTrimLoop) edTrimLoop.sync();
       if (isAudioMedia(currentMedia)) {
         if (audioEditorApi && typeof audioEditorApi.syncUi === "function") audioEditorApi.syncUi();
       } else {
@@ -2256,13 +2388,15 @@
       }
       if (edTrimStartHandle) edTrimStartHandle.style.left = sPct + "%";
       if (edTrimEndHandle) edTrimEndHandle.style.left = ePct + "%";
-      if (edTrimPlayhead) edTrimPlayhead.style.left = pPct + "%";
+      if (edTrimPlayhead) edFrameTimeline.setPlayhead(pPct, { viewStart: 0, viewDuration: 100, width: 100 });
+      if (overlay.classList.contains("editing-mode")) updateEdPlayheadTime();
       if (edTrimStartInput && document.activeElement !== edTrimStartInput) {
-        edTrimStartInput.value = fmtSecPrecise(editState.trimStart);
+        edTrimStartInput.value = window.FrameTimeline.formatTrimTime(editState.trimStart);
       }
       if (edTrimEndInput && document.activeElement !== edTrimEndInput) {
-        edTrimEndInput.value = fmtSecPrecise(editState.trimEnd || dur);
+        edTrimEndInput.value = window.FrameTimeline.formatTrimTime(editState.trimEnd || dur);
       }
+      if (typeof edTrimKeyboard !== "undefined" && edTrimKeyboard) edTrimKeyboard.refresh();
     }
 
     function getCropRatioValue(id) {
@@ -2290,6 +2424,11 @@
         }
         try { videoEl.currentTime = target; } catch (_e) {}
       }
+      cancelPendingTrimSeek = function () {
+        if (trimSeekRaf) cancelAnimationFrame(trimSeekRaf);
+        trimSeekRaf = 0;
+        pendingTrimSec = null;
+      };
       function startHandle(which, e) {
         e.stopPropagation();
         e.preventDefault();
@@ -2298,7 +2437,7 @@
         var rect = edTrimTrack.getBoundingClientRect();
         var dur = videoEl.duration || (currentMedia && currentMedia.duration_sec) || 1;
         function onMove(ev) {
-          var R = window.VaultPlayTimelineRuler;
+          var R = window.FrameTimeline;
           var vDur = getEdViewDuration();
           var relX = clamp(ev.clientX - rect.left, 0, Math.max(1, rect.width));
           var rawSec = R ? R.xToTime(relX, edViewStart, vDur, rect.width) : (edViewStart + (relX / Math.max(1, rect.width)) * vDur);
@@ -2353,7 +2492,7 @@
           var rect = edTrimTrack.getBoundingClientRect();
           var dur = videoEl.duration || (currentMedia && currentMedia.duration_sec) || 0;
           if (dur > 0) {
-            var R = window.VaultPlayTimelineRuler;
+            var R = window.FrameTimeline;
             var relX = clamp(e.clientX - rect.left, 0, Math.max(1, rect.width));
             var rawT = R ? R.xToTime(relX, edViewStart, getEdViewDuration(), rect.width) : ((relX / Math.max(1, rect.width)) * dur);
             videoEl.currentTime = R ? R.snapTime(rawT, edLastStep.snapSec, dur) : rawT;
@@ -2367,6 +2506,44 @@
     var currentNotes = [];
     var currentFrames = [];
 
+
+    edTrimKeyboard = edFrameTimeline.bindTrimKeyboard({
+      startHandle: edTrimStartHandle,
+      endHandle: edTrimEndHandle,
+      enabled: isVideoTrimEditing,
+      getState: function () {
+        return {
+          start: editState.trimStart,
+          end: editState.trimEnd || videoEl.duration || (currentMedia && currentMedia.duration_sec) || 0,
+          duration: videoEl.duration || (currentMedia && currentMedia.duration_sec) || 0,
+          fps: getEdFps()
+        };
+      },
+      onChange: function (edge, value, recordUndo) {
+        if (cancelPendingTrimSeek) cancelPendingTrimSeek();
+        if (recordUndo) pushUndo();
+        editState[edge === "start" ? "trimStart" : "trimEnd"] = value;
+        videoEl.pause();
+        videoEl.currentTime = value;
+        if (edZoom > 1.01 && (value < edViewStart || value > edViewStart + getEdViewDuration())) {
+          edViewStart = value < edViewStart ? value : value - getEdViewDuration();
+          clampEdViewStart();
+        }
+        syncEditUi();
+      }
+    });
+    edTrimLoop = edFrameTimeline.bindTrimLoop({
+      video: videoEl,
+      enabled: isVideoTrimEditing,
+      getRange: function () {
+        return {
+          start: editState.trimStart,
+          end: editState.trimEnd,
+          duration: currentMedia && currentMedia.duration_sec
+        };
+      },
+      onLoop: function () { updateTrimVisuals(); }
+    });
 
     function fmtInfoBytes(bytes) {
       var n = Number(bytes) || 0;
@@ -2827,13 +3004,14 @@
       var iconId = videoEl.paused ? "#i-play" : "#i-pause";
       var svgHtml = '<svg><use href="' + iconId + '"/></svg>';
       if (playPauseBtn) playPauseBtn.innerHTML = svgHtml;
-      if (edPlayBtn) edPlayBtn.innerHTML = svgHtml;
       if (floatPlayBtn) floatPlayBtn.innerHTML = svgHtml;
     }
 
     function togglePlay() {
-      if (videoEl.paused) videoEl.play().catch(function () {});
-      else videoEl.pause();
+      if (videoEl.paused) {
+        if (edTrimLoop) edTrimLoop.prepare();
+        videoEl.play().catch(function () {});
+      } else videoEl.pause();
     }
 
     videoEl.addEventListener("play", function () { syncPlayIcons(); setIdleAutoFade(); if (window.UIKit && window.UIKit.probeVideoHwDecode) window.UIKit.probeVideoHwDecode(); });
@@ -2859,7 +3037,8 @@
         var pct = clamp((cur / dur) * 100, 0, 100) + "%";
         if (seekFill) seekFill.style.width = pct;
         if (seekKnob) seekKnob.style.left = pct;
-        if (edTrimPlayhead) edTrimPlayhead.style.left = edTimeToPct(cur) + "%";
+        if (edTrimPlayhead) edFrameTimeline.setPlayhead(edTimeToPct(cur), { viewStart: 0, viewDuration: 100, width: 100 });
+        if (overlay.classList.contains("editing-mode")) updateEdPlayheadTime();
       }
     });
 
@@ -2867,6 +3046,16 @@
       seekTrack.addEventListener("click", function (e) {
         var dur = videoEl.duration || 0;
         if (!dur) return;
+        if (overlay.classList.contains("editing-mode")) {
+          // The edit timeline owns seeking. Trim-handle clicks must not seek again.
+          if (edTimelineRuler.contains(e.target)) {
+            var editRect = edTrimTrack.getBoundingClientRect();
+            var fraction = clamp((e.clientX - editRect.left) / Math.max(1, editRect.width), 0, 1);
+            videoEl.currentTime = clamp(edViewStart + fraction * getEdViewDuration(), 0, dur);
+            updateTrimVisuals();
+          }
+          return;
+        }
         var rect = seekTrack.getBoundingClientRect();
         videoEl.currentTime = clamp((e.clientX - rect.left) / Math.max(1, rect.width), 0, 1) * dur;
       });
@@ -2874,7 +3063,6 @@
 
     // v1.5.1 N1: idle fade & edge reveal are handled solely by pointermove above.
     if (playPauseBtn) playPauseBtn.addEventListener("click", togglePlay);
-    if (edPlayBtn) edPlayBtn.addEventListener("click", togglePlay);
     if (floatPlayBtn) floatPlayBtn.addEventListener("click", function (e) { e.stopPropagation(); togglePlay(); });
     if (floatExpandBtn) floatExpandBtn.addEventListener("click", function (e) { e.stopPropagation(); exitFloatingToQuickLook(); });
     if (floatCloseBtn) floatCloseBtn.addEventListener("click", function (e) { e.stopPropagation(); closeCompletely(); });
@@ -3161,6 +3349,10 @@
     }
 
     function exitVideoEditClean() {
+      if (inlineEdit) {
+        closeCompletely();
+        return;
+      }
       if (window.UIKit && window.UIKit.layers) window.UIKit.layers.pop("quicklook-editor");
       mode = "video";
       cropActive = false;
@@ -3793,6 +3985,7 @@
       bindUser: bindDockUser,
       clearSession: clearDockSession,
       listenOnceForSession: listenOnceForSession,
+      closeInlineEdit: function () { if (inlineEdit) closeCompletely(); },
       computeLockedCropBox: computeLockedCropBox,
     };
   }

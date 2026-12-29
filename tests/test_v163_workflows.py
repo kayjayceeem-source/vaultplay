@@ -1202,31 +1202,36 @@ def test_w8_shorts_continuous_browse_crop_copy_size_cap(tmp_path: Path) -> None:
         # Open Shorts & browse continuously (next -> next -> prev) + test favorite fix
         sc.click('[data-testid="nav-shorts"]')
         page.wait_for_selector('[data-testid="shorts-next"]', state="visible", timeout=8000)
-        t_first = page.locator("#shortsTitle").text_content()
+        t_first = page.locator("#shortsView video.shorts-video.active").get_attribute("data-media-id")
         sc.click('[data-testid="shorts-next"]')
-        page.wait_for_timeout(200)
-        t_second = page.locator("#shortsTitle").text_content()
+        page.wait_for_function("(id) => document.querySelector('#shortsView video.shorts-video.active').dataset.mediaId !== id", arg=t_first)
+        t_second = page.locator("#shortsView video.shorts-video.active").get_attribute("data-media-id")
         sc.click('[data-testid="shorts-next"]')
-        page.wait_for_timeout(200)
+        page.wait_for_function("(ids) => !ids.includes(document.querySelector('#shortsView video.shorts-video.active').dataset.mediaId)", arg=[t_first, t_second])
         sc.click('[data-testid="shorts-prev"]')
-        page.wait_for_timeout(200)
+        page.wait_for_function("(id) => document.querySelector('#shortsView video.shorts-video.active').dataset.mediaId === id", arg=t_second)
         assert t_first != t_second, f"Shorts did not advance: {t_first} == {t_second}"
-        t_back = page.locator("#shortsTitle").text_content()
+        t_back = page.locator("#shortsView video.shorts-video.active").get_attribute("data-media-id")
         assert t_back == t_second, f"Shorts prev did not return to the second short: {t_back!r} != {t_second!r}"
 
         # Regression test for v1.6.3 Shorts favorite fix!
         sc.click('[data-testid="shorts-fav"]')
         page.wait_for_timeout(250)
-        assert page.locator('[data-testid="shorts-fav"]').text_content() == "♥"
+        assert page.locator('[data-testid="shorts-fav"]').get_attribute("aria-pressed") == "true"
 
-        # Open full viewer -> Quick Edit -> 1:1 crop -> save copy -> verify size cap
-        sc.click('[data-testid="shorts-open-full"]')
-        page.wait_for_selector('[data-testid="ql-video-edit"]', state="visible", timeout=8000)
-        sc.click('[data-testid="ql-video-edit"]')
-        page.wait_for_selector('[data-testid="video-tool-crop"]', state="visible", timeout=8000)
+        # Inline Quick Edit in Shorts -> 1:1 crop -> save copy -> verify size cap
+        page.wait_for_function("""() => document.getElementById('shortsView').getAnimations({subtree:true})
+            .every(a => a instanceof CSSTransition)""")
+        page.mouse.move(310, 820)
+        page.mouse.move(320, 825)
+        sc.click('[data-testid="shorts-edit"]')
+        page.wait_for_selector('#shortsView [data-testid="video-tool-crop"]', state="visible", timeout=8000)
         sc.click('[data-testid="video-tool-crop"]')
         sc.click('[data-testid="btn-1-1-2"]')
         sc.click('[data-testid="video-edit-export"]')
+        page.wait_for_selector("#quickLookOverlay", state="hidden", timeout=8000)
+        assert page.locator("#shortsView").is_visible()
+        assert page.locator("#shortsView video.shorts-video.active").get_attribute("data-media-id") == t_back
 
         copy_row = None
         for _ in range(80):

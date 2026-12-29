@@ -395,7 +395,7 @@ def test_b1_b2_b3_b5_b6_b8_playwright_ui(tmp_path: Path):
             assert not any("Unsupported 'as'" in w for w in console_warns), console_warns
 
             # B5: Small trackpad wheel deltas (e.g. 5 x 12px = 60px) accumulate and advance Shorts
-            title_before = page.locator("#shortsTitle").inner_text()
+            title_before = page.locator("#shortsView video.shorts-video.active").get_attribute("data-media-id")
             stage = page.locator("#shortsStage")
             box = stage.bounding_box()
             page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
@@ -403,7 +403,7 @@ def test_b1_b2_b3_b5_b6_b8_playwright_ui(tmp_path: Path):
                 page.mouse.wheel(0, 12)
                 page.wait_for_timeout(30)
             page.wait_for_timeout(350)
-            title_after = page.locator("#shortsTitle").inner_text()
+            title_after = page.locator("#shortsView video.shorts-video.active").get_attribute("data-media-id")
             assert title_after != title_before, f"Shorts did not advance on accumulated small wheel deltas: {title_before} -> {title_after}"
 
             browser.close()
