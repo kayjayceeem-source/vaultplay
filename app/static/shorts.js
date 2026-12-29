@@ -209,6 +209,7 @@
     function stopTransitionAnimations() {
       transitionAnimations.forEach(function (animation) { animation.cancel(); });
       transitionAnimations = [];
+      viewEl.classList.remove("shorts-transitioning");
     }
 
     function cancelTransition() {
@@ -246,6 +247,7 @@
         return animation;
       }
 
+      viewEl.classList.add("shorts-transitioning");
       var leader = add(video, reveal ? 0 : 1, reveal ? 1 : 0);
       overlays.forEach(function (el, i) {
         add(el, overlayFrom[i], reveal ? 1 : 0);

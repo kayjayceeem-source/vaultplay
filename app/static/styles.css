@@ -6328,6 +6328,8 @@ body.studio-picker-active .media-card {
 .shorts-stage { position: relative; width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; }
 .shorts-player-wrap { position: absolute; inset: 68px 16px 16px; display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; column-gap: 16px; }
 .shorts-frame { --shorts-frame-width: min(calc((100cqh - 116px) * var(--shorts-ratio, 0.5625)), calc(100cqw - 440px)); position: relative; width: var(--shorts-frame-width); height: calc(var(--shorts-frame-width) / var(--shorts-ratio, 0.5625)); background: #000; border-radius: 16px; box-shadow: 0 12px 36px rgba(0, 0, 0, 0.2); }
+.shorts-video-clip { position: absolute; inset: 0; overflow: clip; border-radius: 16px; }
+#shortsView.shorts-transitioning [data-uk-tip]::after { visibility: hidden; }
 .shorts-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; border-radius: 16px; opacity: 0; pointer-events: none; cursor: pointer; }
 .shorts-video.active { opacity: 1; pointer-events: auto; }
 .shorts-top-bar { position: absolute; top: 12px; left: 16px; right: 16px; display: flex; align-items: center; justify-content: space-between; gap: 8px; z-index: 6; pointer-events: none; }

@@ -76,3 +76,9 @@ There is no position counter.
 
 The transition retains the second video element because it preloads the next Short.
 The separate full-player Shorts navigation remains unchanged.
+
+## Inline editing
+편집 and E open the existing Quick Edit module over the current Short.
+The Short pauses while editing. Saving creates a copy through the existing editor.
+Closing or saving restores the same Short and playback position without reloading.
+Previously paused Shorts remain paused. "편집실에서 열기" explicitly opens the separate Studio.
