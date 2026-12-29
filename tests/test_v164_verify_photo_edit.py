@@ -125,7 +125,13 @@ def test_f032_unsaved_edit_not_shown_in_library_thumbnail(tmp_path: Path) -> Non
 
 
 def _taskbar_tiles(page):
-    return page.locator("#sidebarTaskbarList .tb-tile")
+    return page.locator('#activityPopover [data-activity-key^="draft:"]')
+
+
+def _open_activity(page):
+    if not page.locator("#activityPopover").is_visible():
+        page.locator("#activityBtn").click()
+    page.locator("#activityPopover").wait_for(state="visible", timeout=5000)
 
 
 def test_f033_minimized_edit_close_button_closes_immediately(tmp_path: Path) -> None:
@@ -138,13 +144,14 @@ def test_f033_minimized_edit_close_button_closes_immediately(tmp_path: Path) -> 
         open_photo_edit(page, mid)
         page.locator('#photoToolRotate').click()
         page.locator('[data-testid="btn-photoedmin"]').click()
+        _open_activity(page)
         _taskbar_tiles(page).first.wait_for(state="visible", timeout=8000)
         assert _taskbar_tiles(page).count() == 1
-        _taskbar_tiles(page).first.locator(".tb-tile-close").click()
+        _taskbar_tiles(page).first.locator('[data-testid="activity-edit-close"]').click()
         # "Immediately": the tile is gone and no discard question blocks it... but a dirty
         # draft may legitimately ask. Record whether a confirm appeared.
         page.wait_for_function(
-            "() => document.querySelectorAll('#sidebarTaskbarList .tb-tile').length === 0 || (!document.getElementById('modalLayer').hidden)",
+            "() => document.querySelectorAll('#activityPopover [data-activity-key^="draft:"]').length === 0 || (!document.getElementById('modalLayer').hidden)",
             timeout=5000,
         )
         asked = page.evaluate("() => !document.getElementById('modalLayer').hidden")
@@ -165,13 +172,17 @@ def test_f034_new_save_clears_previous_minimized_draft(tmp_path: Path) -> None:
         open_photo_edit(page, mid)
         page.locator('#photoToolRotate').click()
         page.locator('[data-testid="btn-photoedmin"]').click()
+        _open_activity(page)
         _taskbar_tiles(page).first.wait_for(state="visible", timeout=8000)
         # Re-open the same photo, edit and save a copy.
+        page.locator("#activityBtn").click()
+        page.locator("#activityPopover").wait_for(state="hidden", timeout=5000)
         open_photo_edit(page, mid)
         page.locator('[data-testid="btn-phototoolflipv"]').click()
         before_ids = set(api.media_ids())
         page.locator('[data-testid="photo-edit-save"]').click()
         wait_until(page, lambda: len(set(api.media_ids()) - before_ids) == 1, timeout=20, what="F034: copy saved")
+        _open_activity(page)
         wait_until(page, lambda: _taskbar_tiles(page).count() == 0, what="F034: old minimized draft cleared after save")
         browser.close()
 

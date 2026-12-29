@@ -19,21 +19,21 @@ pytestmark = pytest.mark.ui_v164
 def active_short(page) -> str:
     return page.evaluate(
         """() => { const a = document.querySelector('#shortsStage video.active') || document.getElementById('shortsVideoA');
-                   return (document.getElementById('shortsTitle') || {}).textContent || ''; }""").strip()
+                   return (document.getElementById('shortsVideoTitle') || {}).textContent || ''; }""").strip()
 
 
 def open_shorts(page):
     nav(page, "nav-shorts")
     page.wait_for_selector("#shortsView", state="visible", timeout=8000)
     page.wait_for_function(
-        "() => { const t = document.getElementById('shortsTitle'); const e = document.getElementById('shortsEmpty'); "
+        "() => { const t = document.getElementById('shortsVideoTitle'); const e = document.getElementById('shortsEmpty'); "
                  "return (t && t.textContent.trim()) || (e && !e.hidden); }", timeout=10000)
 
 
 def step_shorts(page, direction=1) -> str:
     before = active_short(page)
     page.locator('[data-testid="shorts-next"]' if direction > 0 else '[data-testid="shorts-prev"]').click()
-    page.wait_for_function("b => { const t = (document.getElementById('shortsTitle') || {}).textContent || ''; return t.trim() && t.trim() !== b; }",
+    page.wait_for_function("b => { const t = (document.getElementById('shortsVideoTitle') || {}).textContent || ''; return t.trim() && t.trim() !== b; }",
                            arg=before, timeout=5000)
     return active_short(page)
 

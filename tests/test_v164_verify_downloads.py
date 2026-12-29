@@ -71,17 +71,17 @@ def test_f122_paused_download_labeled_paused(tmp_path: Path) -> None:
             r = env.row(url)
             return r.count() and "일시정지" in r.locator(".dl-job-meta").inner_text().split(" · ")
         wait_until(page, paused_row, what="F122 paused label in download row")
-        tile = page.locator("#sidebarTaskbar [data-download-batch]")
-        wait_until(page, lambda: "일시정지" in tile.inner_text(), what="F122 paused label in taskbar")
+        page.locator("#activityBtn").click()
+        tile = page.locator('#activityPopover [data-activity-key^="download:"]', has_text=dl.titles[url])
+        tile.wait_for(state="visible", timeout=10000)
+        detail = tile.locator(".uk-activity-detail")
+        wait_until(page, lambda: detail.inner_text() == "일시정지", what="F122 paused label in activity panel")
         text = tile.inner_text()
-        assert "진행 중" not in text, f"F122: paused download still shown as running: {text!r}"
+        assert "진행 중" not in text and "받는 중" not in text, f"F122: paused download still shown as running: {text!r}"
         assert tile.locator(".spinner").count() == 0, "F122: paused download still shows a spinner"
-
-        tile.click()
-        popup_row = page.locator("#downloadQueuePopover .upq-row", has_text=dl.titles[url])
-        popup_row.wait_for(state="visible", timeout=5000)
-        assert popup_row.locator(".upq-badge").inner_text() == "일시정지"
+        assert not page.locator("#activityBtn").evaluate("e => e.classList.contains('is-running')")
         page.keyboard.press("Escape")
+        page.locator("#activityPopover").wait_for(state="hidden", timeout=5000)
 
         dl.release(url)
         env.row(url).get_by_role("button", name="재개", exact=True).click()
@@ -328,45 +328,51 @@ def test_f128_taskbar_does_not_cover_trash_and_progress_matches(tmp_path: Path, 
         wait_until(page, lambda: len(dl.running) == 2, what="two running downloads")
         nav(page, "nav-library")
 
-        tile = page.locator("#sidebarTaskbar [data-download-batch]")
-        tile.wait_for(state="visible", timeout=10000)
+        panel = page.locator("#activityPopover")
+
+        def activity_row(url):
+            return panel.locator('[data-activity-key^="download:"]', has_text=dl.titles[url])
+
         trash = page.locator('[data-testid="nav-trash"]')
 
         def assert_trash_uncovered():
             state = page.evaluate("""() => {
                 const t = document.querySelector('[data-testid="nav-trash"]');
-                const b = document.querySelector('#sidebarTaskbar');
-                const tr = t.getBoundingClientRect(), br = b.getBoundingClientRect();
-                const overlap = !(br.right <= tr.left || br.left >= tr.right ||
-                                  br.bottom <= tr.top || br.top >= tr.bottom);
+                const tr = t.getBoundingClientRect();
+                const bars = [document.getElementById('activityBtn'), document.getElementById('activityPopover')]
+                    .filter(b => b && !b.hidden);
+                const overlap = bars.some(b => {
+                    const br = b.getBoundingClientRect();
+                    return !(br.right <= tr.left || br.left >= tr.right ||
+                             br.bottom <= tr.top || br.top >= tr.bottom);
+                });
                 const hit = document.elementFromPoint(tr.left + tr.width / 2, tr.top + tr.height / 2);
-                return {overlap, clickable: !!hit && t.contains(hit),
-                        trash: [tr.top, tr.bottom], bar: [br.top, br.bottom]};
+                return {overlap, clickable: !!hit && t.contains(hit)};
             }""")
-            assert not state["overlap"] and state["clickable"], f"F128: taskbar covers trash menu: {state}"
+            assert not state["overlap"] && state["clickable"], f"F128: activity panel covers trash menu: {state}"
+
+        page.locator("#activityBtn").click()
+        panel.wait_for(state="visible", timeout=5000)
 
         for p1, p2 in [(30, 60), (80, 90)]:
             dl.reporters[first](p1)
             dl.reporters[second](p2)
-            expected = f"{round((p1 + p2) / 2)}%"
-            wait_until(page, lambda: tile.locator(".tb-export-pct").inner_text() == expected,
-                       what=f"F128 taskbar progress {expected}")
-            ratio = tile.evaluate("""t => t.querySelector('.tb-export-fill').getBoundingClientRect().width /
-                                           t.querySelector('.tb-export-bar').getBoundingClientRect().width""")
-            wait_until(page, lambda: abs(tile.evaluate(
-                """t => t.querySelector('.tb-export-fill').getBoundingClientRect().width /
-                        t.querySelector('.tb-export-bar').getBoundingClientRect().width""") - (p1 + p2) / 200) < 0.02,
-                what=f"F128 rendered progress bar {expected} (was {ratio:.2f})")
+            for url, progress in [(first, p1), (second, p2)]:
+                row = activity_row(url)
+                row.wait_for(state="visible", timeout=10000)
+                wait_until(
+                    page,
+                    lambda row=row, progress=progress: row.count() == 1
+                        and row.locator(".uk-activity-detail").inner_text() == f"받는 중 · {progress}%"
+                        and row.locator("progress").evaluate("e => e.value / e.max") == progress / 100,
+                    what=f"F128 activity progress {progress}%",
+                )
+                assert row.locator("progress").is_visible()
             assert_trash_uncovered()
 
-        tile.click()
-        for u in (first, second):
-            badge = page.locator("#downloadQueuePopover .upq-row", has_text=dl.titles[u]).locator(".upq-badge")
-            badge.wait_for(state="visible", timeout=5000)
-        assert page.locator("#downloadQueuePopover .upq-row", has_text=dl.titles[first]).locator(".upq-badge").inner_text() == "80%"
-        assert page.locator("#downloadQueuePopover .upq-row", has_text=dl.titles[second]).locator(".upq-badge").inner_text() == "90%"
         page.keyboard.press("Escape")
-        page.locator("#downloadQueuePopover").wait_for(state="hidden", timeout=5000)
+        panel.wait_for(state="hidden", timeout=5000)
+        assert_trash_uncovered()
 
         trash.click()
         page.locator("#trashView").wait_for(state="visible", timeout=5000)
@@ -510,11 +516,10 @@ def test_f136_no_unused_download_dock(tmp_path: Path) -> None:
         ]
         assert not hits, f"F136: leftover #downloadDock in {hits}"
 
-        tile = page.locator("#sidebarTaskbar [data-download-batch]")
+        page.locator("#activityBtn").click()
+        tile = page.locator('#activityPopover [data-activity-key^="download:"]', has_text=dl.titles[url])
         tile.wait_for(state="visible", timeout=10000)
-        tile.click()
-        page.locator("#downloadQueuePopover").wait_for(state="visible", timeout=5000)
-        assert dl.titles[url] in page.locator("#downloadQueuePopover").inner_text()
+        assert tile.locator(".uk-activity-detail").inner_text() == '완료'
 
 
 # ── F141: list and duplicate check stay correct and bounded as the library grows ──

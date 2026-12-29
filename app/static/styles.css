@@ -4077,6 +4077,9 @@ html[data-theme="dark"] .dl-fmt-badge.is-audio { color: #fbbf24; }
 
 /* F133: the floating-mode "similar videos" button is video-only; .uk-icon-btn's
    hide it explicitly whenever the current item is audio. */
+.ql-overlay.audio-mode #qlVideoZoomOut,
+.ql-overlay.audio-mode #qlVideoZoomReset,
+.ql-overlay.audio-mode #qlVideoZoomIn,
 .ql-overlay.audio-mode #qlFloatSimilarBtn {
   display: none !important;
 }

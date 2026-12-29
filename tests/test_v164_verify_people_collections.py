@@ -21,10 +21,8 @@ pytestmark = pytest.mark.ui_v164
 
 
 def detail_ids(page):
-    # Person detail cards carry no data-media-id; the thumbnail URL holds the id.
-    return page.evaluate(
-        r"""() => Array.from(document.querySelectorAll('#personDetailGrid .kp-person-media-card img'))
-            .map(i => (i.getAttribute('src').match(/media\/([^/]+)\//) || [])[1])""")
+    return page.locator('#personDetailGrid [data-testid="person-media-card"]').evaluate_all(
+        "cards => cards.map(c => c.getAttribute('data-uk-mg-id'))")
 
 
 def open_person(page, pid):
@@ -55,7 +53,7 @@ def test_f109_person_detail_photo_opens_viewer(tmp_path: Path) -> None:
         reload_app(page)
         open_person(page, pid)
         wait_until(page, lambda: detail_ids(page) == [m], what="person detail shows its photo")
-        page.locator('#personDetailGrid .kp-person-media-card').first.click()
+        page.locator('#personDetailGrid [data-testid="person-media-card-open"]').first.click()
         page.wait_for_function("() => { const o = document.getElementById('quickLookOverlay'); return o && !o.hidden; }", timeout=5000)
         shown = page.evaluate("""() => Array.from(document.querySelectorAll('#quickLookOverlay img'))
             .filter(i => i.getBoundingClientRect().width > 100).map(i => [i.naturalWidth, i.getBoundingClientRect().width])""")

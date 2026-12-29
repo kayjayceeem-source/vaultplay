@@ -269,6 +269,11 @@ def test_f026_escape_closes_studio_recent_projects_popover(tmp_path: Path) -> No
         api.post("/api/v1/studio/projects", {"name": uid("proj")})
         nav(page, "nav-studio")
         page.locator("#stProjListNewBtn").click()
+        # A new project opens the media picker; close it to start with an empty project.
+        picker = page.locator(".stp-window")
+        picker.wait_for(state="visible", timeout=10000)
+        page.locator('[data-testid="studio-picker-cancel"]').click()
+        picker.wait_for(state="detached", timeout=10000)
         btn = page.locator("#stRecentProjectsBtn")
         btn.wait_for(state="visible", timeout=10000)
         btn.click()
