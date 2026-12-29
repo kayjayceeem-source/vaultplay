@@ -4069,6 +4069,12 @@ html[data-theme="dark"] .dl-fmt-badge.is-audio { color: #fbbf24; }
   display: none !important;
 }
 
+/* F133: the floating-mode "similar videos" button is video-only; .uk-icon-btn's
+   later display rule overrides .float-only, so hide it explicitly for music. */
+.ql-overlay.audio-mode #qlFloatSimilarBtn {
+  display: none !important;
+}
+
 /* Admin Settings View */
 .admin-view {
   max-width: 1040px;
