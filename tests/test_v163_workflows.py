@@ -861,9 +861,11 @@ def test_w5_batch_30_downloads_429_pause_resume_complete(tmp_path: Path, monkeyp
         srv.app.state.download_worker.set_url_resolver(lambda host, port, **_kw: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", port))])
         srv.app.state.download_worker.set_master_key(srv.app.state.master_key)
         srv.app.state.download_worker.start()
-        monkeypatch.setattr("app.downloader._YT_BACKOFF_STEPS", (0.1, 0.1, 0.1), raising=False)
-        monkeypatch.setattr("app.downloader.YT_PACING_INTERVAL_SEC", 0.0, raising=False)
-        monkeypatch.setattr(srv.app.state.download_worker, "_pacing_delay", lambda *_a, **_k: 0.0, raising=False)
+        # Keep the real 429 -> sleep -> canary recovery path, but shorten production delays.
+        worker = srv.app.state.download_worker
+        monkeypatch.setattr("app.downloader.SLEEP_TIME_SCALE", 0.03)
+        monkeypatch.setattr(worker, "_cooldown_schedule", (1.0, 2.0, 3.0))
+        monkeypatch.setattr("app.downloader.BULK_DISPATCH_JITTER_SEC", (0.0, 0.0))
 
         browser = _launch(p)
         page = browser.new_context(viewport={"width": 1440, "height": 900}).new_page()
@@ -878,8 +880,7 @@ def test_w5_batch_30_downloads_429_pause_resume_complete(tmp_path: Path, monkeyp
             batch_urls = "\n".join(f"https://www.youtube.com/watch?v=w5id{i:02d}" for i in range(start_i, start_i + 15))
             page.locator("#dlTabUrl").fill(batch_urls)
             sc.steps += 1
-            sc.click('[data-testid="download-submit"]')
-            page.wait_for_timeout(300)
+            _click_and_wait_response(page, sc, '[data-testid="download-submit"]', "POST", "/api/downloads/batch")
 
         # Pause all -> Resume all via the UI buttons (both must be real, visible buttons)
         pause_btn = page.locator('[data-testid="dl-pause-all"]')
