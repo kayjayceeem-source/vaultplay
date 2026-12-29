@@ -195,7 +195,7 @@
       if (item) showItem(item);
     }
 
-    // The centered frame stays fixed. Video, seek bar and controls move and fade together.
+    // The centered frame and all controls stay fixed. Only the video moves and fades.
     var frameEl = document.getElementById("shortsFrame");
     var queuedSteps = [];
     var transitionAnimations = [];
@@ -209,17 +209,12 @@
     function stopTransitionAnimations() {
       transitionAnimations.forEach(function (animation) { animation.cancel(); });
       transitionAnimations = [];
-      viewEl.classList.remove("shorts-transitioning");
     }
 
     function cancelTransition() {
       queuedSteps = [];
       stopTransitionAnimations();
       transitionPhase = "idle";
-    }
-
-    function overlayControls() {
-      return Array.prototype.slice.call(viewEl.querySelectorAll(".shorts-auto-fade"));
     }
 
     function translate(y) {
@@ -229,40 +224,17 @@
     function animatePhase(reveal) {
       var duration = reveal ? REVEAL_MS : BLACKOUT_MS;
       var video = activeVideo();
-      var overlays = overlayControls();
       var distance = (frameEl ? frameEl.offsetHeight : video.offsetHeight) * SCROLL_DISTANCE;
       var offset = (reveal ? 1 : -1) * transitionDirection * distance;
-      var overlayFrom = overlays.map(function (el) {
-        return reveal ? 0 : Number(getComputedStyle(el).opacity);
-      });
       stopTransitionAnimations();
 
-      var options = { duration: duration, easing: SCROLL_EASING, fill: "forwards" };
-      function add(el, fromOpacity, toOpacity) {
-        var animation = el.animate([
-          { opacity: fromOpacity, transform: translate(reveal ? offset : 0) },
-          { opacity: toOpacity, transform: translate(reveal ? 0 : offset) }
-        ], options);
-        transitionAnimations.push(animation);
-        return animation;
-      }
-
-      viewEl.classList.add("shorts-transitioning");
-      var leader = add(video, reveal ? 0 : 1, reveal ? 1 : 0);
-      overlays.forEach(function (el, i) {
-        add(el, overlayFrom[i], reveal ? 1 : 0);
-      });
-
-      // Align every layer to the same start, so movement and fading stay synchronized.
-      leader.ready.then(function () {
-        if (transitionAnimations[0] !== leader || leader.startTime === null) return;
-        transitionAnimations.forEach(function (animation) {
-          if (animation.startTime !== leader.startTime) animation.startTime = leader.startTime;
-        });
-      }).catch(function () {});
-
-      leader.onfinish = function () {
-        if (transitionAnimations[0] !== leader) return;
+      var animation = video.animate([
+        { opacity: reveal ? 0 : 1, transform: translate(reveal ? offset : 0) },
+        { opacity: reveal ? 1 : 0, transform: translate(reveal ? 0 : offset) }
+      ], { duration: duration, easing: SCROLL_EASING, fill: "forwards" });
+      transitionAnimations.push(animation);
+      animation.onfinish = function () {
+        if (transitionAnimations[0] !== animation) return;
         if (!reveal) {
           finishScrollOut();
           return;
@@ -314,12 +286,6 @@
       };
       if (start !== null) {
         replacement.startTime = start;
-      } else {
-        transitionAnimations[1].ready.then(function () {
-          if (transitionAnimations[0] !== replacement) return;
-          var other = transitionAnimations[1];
-          if (other.startTime !== null) replacement.startTime = other.startTime;
-        }).catch(function () {});
       }
     }
 

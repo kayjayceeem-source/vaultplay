@@ -67,8 +67,8 @@ The centered video frame keeps the same layout and position.
 Next moves the current video up 15% while fading to black over 220 ms.
 The preloaded next video then moves up from 15% below while fading in over 300 ms.
 Previous reverses the direction. Both phases use the same ease-out curve.
-The video, action rail, navigation buttons, top bar and seek bar use one timeline,
-matching the way controls scroll with videos in Reels and TikTok.
+Only the video moves and fades. The action rail, navigation buttons, top bar and
+seek bar stay still and fully visible. The seek bar resets to 0 for the new video.
 Controls hide after 2.5 seconds of inactivity. Initial opening has no transition.
 Reduced-motion preference uses an instant cut. Repeated input during fade-out is
 combined into one swap; input during fade-in goes directly to the latest target.

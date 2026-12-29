@@ -579,7 +579,7 @@ START_SAMPLING = r"""() => {
   const initial=document.querySelector('#shortsView video.active');
   const firstId=initial.dataset.mediaId;
   const next=[...document.querySelectorAll('#shortsView video')].find(v=>!v.classList.contains('active'));
-  window.__scrollTest={samples:[],done:false,reloads:0,shown:[]};
+  window.__scrollTest={samples:[],done:false,reloads:0,shown:[],seekResets:[]};
   let switched=false;
   const onLoad=()=>{ if(!switched) window.__scrollTest.reloads++; };
   next.addEventListener('loadstart',onLoad);
@@ -587,7 +587,16 @@ START_SAMPLING = r"""() => {
     const v=document.querySelector('#shortsView video.active');
     const id=v && v.dataset.mediaId;
     const shown=window.__scrollTest.shown;
-    if(id && shown[shown.length-1]!==id) shown.push(id);
+    if(id && shown[shown.length-1]!==id) {
+      shown.push(id);
+      const seek=document.getElementById('shortsSeek');
+      window.__scrollTest.seekResets.push({
+        id,
+        value:Number(seek.value),
+        progress:seek.style.getPropertyValue('--uk-player-progress-value'),
+        elapsed:document.getElementById('shortsElapsed').textContent
+      });
+    }
   });
   observer.observe(frame,{subtree:true,attributes:true,attributeFilter:['class','data-media-id','hidden']});
   const start=performance.now();
@@ -596,6 +605,22 @@ START_SAMPLING = r"""() => {
     const c=getComputedStyle(el);
     const m=c.transform==='none' ? null : new DOMMatrixReadOnly(c.transform);
     return {opacity:Number(c.opacity),y:m ? m.m42 : 0};
+  }
+  function controlState(el) {
+    const r=el.getBoundingClientRect();
+    const c=getComputedStyle(el);
+    const m=c.transform==='none' ? null : new DOMMatrixReadOnly(c.transform);
+    let opacity=1;
+    for(let node=el;node;node=node.parentElement) {
+      opacity*=Number(getComputedStyle(node).opacity);
+    }
+    return {
+      opacity,
+      x:m ? m.m41 : 0,
+      y:m ? m.m42 : 0,
+      rect:[r.x,r.y,r.width,r.height],
+      visibility:c.visibility
+    };
   }
   function sample() {
     const v=document.querySelector('#shortsView video.active');
@@ -612,9 +637,10 @@ START_SAMPLING = r"""() => {
       preloaded:v===next,
       height:frame.offsetHeight,
       frame:[r.x,r.y,r.width,r.height].map(Math.round),
-      controls:['#shortsTopBar','.shorts-playback','.shorts-side-actions','.shorts-navigation']
-        .map(sel=>layer(document.querySelector('#shortsView '+sel))),
+      controls:['#shortsTopBar','.shorts-playback','#shortsSeek','.shorts-side-actions','.shorts-navigation']
+        .map(sel=>controlState(document.querySelector('#shortsView '+sel))),
       animations:animations.map(a=>({
+        video:a.effect.target.tagName==='VIDEO',
         duration:a.effect.getTiming().duration,
         easing:a.effect.getTiming().easing,
         start:a.startTime,
@@ -664,13 +690,23 @@ def assert_scroll(result, first, direction):
         assert abs(x["y"]) <= x["height"] * 0.18, x
         expected = x["height"] * 0.15 * (1 - x["opacity"])
         assert abs(abs(x["y"]) - expected) < 2, x
-        for control in x["controls"]:
-            assert abs(control["y"] - x["y"]) < 2, x
-            assert abs(control["opacity"] - x["opacity"]) < 0.05, x
+    # Only the video moves or fades; every control keeps its position and opacity.
+    for x in samples:
+        for control, initial in zip(x["controls"], samples[0]["controls"], strict=True):
+            assert control["opacity"] == 1, x
+            assert control["visibility"] == "visible", x
+            assert abs(control["x"]) < 0.1 and abs(control["y"]) < 0.1, x
+            assert all(abs(a - b) <= 0.5 for a, b in zip(control["rect"], initial["rect"], strict=True)), x
+    assert result["seekResets"], result
+    for reset in result["seekResets"]:
+        assert reset["value"] == 0, reset
+        assert reset["progress"] == "0.00%", reset
+        assert reset["elapsed"] == "0:00", reset
     for x in samples:
         anims = x["animations"]
         if not anims:
             continue
+        assert all(a["video"] for a in anims), x
         assert len({a["duration"] for a in anims}) == 1, x
         assert len({a["easing"] for a in anims}) == 1, x
         assert anims[0]["duration"] == (220 if x["id"] == first else 300), x
