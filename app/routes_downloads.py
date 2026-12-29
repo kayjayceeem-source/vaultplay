@@ -208,7 +208,9 @@ def list_downloads(
     data = worker.list_jobs_paginated(
         user.id, limit=limit, offset=offset, status=status, group_batches=group_batches
     )
-    data["youtube_cooldown_sec"] = round(worker.get_youtube_cooldown_remaining(), 1)
+    rem_cd = round(worker.get_youtube_cooldown_remaining(), 1)
+    data["youtube_cooldown_sec"] = rem_cd
+    data["yt_cooldown_remaining_sec"] = rem_cd
     response.headers.update(NO_STORE_HEADERS)
     return data
 

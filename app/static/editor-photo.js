@@ -799,7 +799,7 @@
         }
         ctx.setPhotoCropActive(next);
         var st = ctx.getPhotoEditState();
-        if (next && !st.crop) st.crop = { x: 0.1, y: 0.1, w: 0.8, h: 0.8 };
+        if (next && !st.crop) st.crop = { x: 0, y: 0, w: 1, h: 1 };
         if (el.photoCropOverlay) el.photoCropOverlay.hidden = !next;
         photoLastCropKey = "";
         syncUi();
@@ -1290,7 +1290,7 @@
           var b = getPhotoRenderBounds();
           var ratio = ctx.getCropRatioValue(aspectId);
           if (!ratio) {
-            if (!st.crop) st.crop = { x: 0.1, y: 0.1, w: 0.8, h: 0.8 };
+            if (!st.crop) st.crop = { x: 0, y: 0, w: 1, h: 1 };
           } else {
             var w = b.width * 0.82;
             var h = w / ratio;

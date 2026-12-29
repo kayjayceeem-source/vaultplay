@@ -3577,3 +3577,27 @@
   background: var(--uk-icon-bg-hover);
   box-shadow: var(--uk-icon-glow-shadow);
 }
+
+/* v1.6.0 F047: Dedicated Blur Timeline Track */
+.st-nle-lane.blur { height: 30px; position: relative; border-top: 1px dashed rgba(148, 163, 184, 0.28); display: flex; align-items: center; }
+.st-nle-blur-clip { position: absolute; top: 3px; height: 24px; border-radius: 6px; background: rgba(139, 92, 246, 0.28); border: 1px solid rgba(139, 92, 246, 0.75); color: inherit; font-size: 11px; font-weight: 600; padding: 0 10px; display: inline-flex; align-items: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: grab; user-select: none; }
+
+/* v1.6.0 F134: Light theme studio chrome (canvas backdrop stays neutral gray) */
+html[data-theme="light"] .st-workspace,
+html[data-theme="light"] .st-topbar,
+html[data-theme="light"] .st-nle-timeline,
+html[data-theme="light"] .st-nle-toolbar,
+html[data-theme="light"] .st-nle-header {
+  background: var(--surface-card, #ffffff);
+  color: var(--fg, #111318);
+  border-color: var(--border, rgba(15, 23, 42, 0.12));
+}
+html[data-theme="light"] .st-stage-wrap,
+html[data-theme="light"] .st-preview-stage {
+  background: var(--media-canvas-bg, #262930);
+}
+html[data-theme="light"] .st-ghost-btn,
+html[data-theme="light"] .st-nle-tb-btn {
+  color: var(--fg, #111318);
+  border-color: var(--border, rgba(15, 23, 42, 0.16));
+}

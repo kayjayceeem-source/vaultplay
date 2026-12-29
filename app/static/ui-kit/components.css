@@ -640,3 +640,22 @@ html[data-theme="dark"] .uk-btn.active,
 @media (prefers-reduced-motion: reduce) {
   .ql-auto-fade { transition: none; }
 }
+
+/* Undo toast */
+.toast-undo {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  pointer-events: auto;
+}
+.toast-undo-btn {
+  color: #fff;
+  border-color: rgba(255, 255, 255, 0.35);
+  background: rgba(255, 255, 255, 0.14);
+  font-weight: 600;
+  padding: 3px 9px;
+  border-radius: 6px;
+}
+.toast-undo-btn:hover {
+  background: rgba(255, 255, 255, 0.25);
+}

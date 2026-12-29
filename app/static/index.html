@@ -96,14 +96,14 @@
       <form id="loginForm" class="login-form" autocomplete="on">
         <label class="field">
           <span>사용자 이름</span>
-          <input id="loginUsername" name="username" type="text" autocomplete="username" required />
+          <input id="loginUsername" data-testid="login-username" name="username" type="text" autocomplete="username" required />
         </label>
         <label class="field">
           <span>비밀번호</span>
-          <input id="loginPassword" name="password" type="password" autocomplete="current-password" required />
+          <input id="loginPassword" data-testid="login-password" name="password" type="password" autocomplete="current-password" required />
         </label>
         <p id="loginError" class="form-error" hidden></p>
-        <button id="loginSubmit" type="submit" class="uk-btn uk-btn-primary login-btn">로그인</button>
+        <button id="loginSubmit" data-testid="login-submit" type="submit" class="uk-btn uk-btn-primary login-btn">로그인</button>
       </form>
     </div>
   </section>
@@ -121,37 +121,41 @@
       </div>
 
       <nav class="sidebar-nav">
-        <button type="button" class="nav-item active" data-view="library" aria-current="page" title="보관함">
+        <button type="button" class="nav-item active" data-view="library" data-testid="nav-library" aria-current="page" title="보관함">
           <svg><use href="#i-library"/></svg>
           <span class="nav-label">보관함</span>
         </button>
-        <button type="button" class="nav-item" data-view="edited" title="편집본">
+        <button type="button" class="nav-item" data-view="shorts" data-testid="nav-shorts" title="쇼츠 (세로·90초 이하)">
+          <svg><use href="#i-play"/></svg>
+          <span class="nav-label">쇼츠</span>
+        </button>
+        <button type="button" class="nav-item" data-view="edited" data-testid="nav-edited" title="편집본">
           <svg><use href="#i-edited"/></svg>
           <span class="nav-label">편집본</span>
         </button>
-        <button id="studioNavBtn" type="button" class="nav-item" data-view="studio" title="편집실">
+        <button id="studioNavBtn" type="button" class="nav-item" data-view="studio" data-testid="nav-studio" title="편집실">
           <svg><use href="#i-studio"/></svg>
           <span class="nav-label">편집실</span>
           <span id="studioNavBadge" class="nav-badge" hidden></span>
         </button>
-        <button type="button" class="nav-item" data-view="collections" title="컬렉션">
+        <button type="button" class="nav-item" data-view="collections" data-testid="nav-collections" title="컬렉션">
           <svg><use href="#i-collections"/></svg>
           <span class="nav-label">컬렉션</span>
         </button>
-        <button type="button" class="nav-item" data-view="people" title="인물">
+        <button type="button" class="nav-item" data-view="people" data-testid="nav-people" title="인물">
           <svg><use href="#i-people"/></svg>
           <span class="nav-label">인물</span>
         </button>
-        <button type="button" class="nav-item" data-view="downloads" title="다운로드">
+        <button type="button" class="nav-item" data-view="downloads" data-testid="nav-downloads" title="다운로드">
           <svg><use href="#i-download"/></svg>
           <span class="nav-label">다운로드</span>
           <span id="downloadsNavBadge" class="nav-badge" hidden></span>
         </button>
-        <button type="button" class="nav-item" data-view="jobs" title="작업">
+        <button type="button" class="nav-item" data-view="jobs" data-testid="nav-jobs" title="작업">
           <svg><use href="#i-jobs"/></svg>
           <span class="nav-label">작업</span>
         </button>
-        <button type="button" class="nav-item" data-view="trash" title="휴지통">
+        <button type="button" class="nav-item" data-view="trash" data-testid="nav-trash" title="휴지통">
           <svg><use href="#i-trash"/></svg>
           <span class="nav-label">휴지통</span>
         </button>
@@ -203,11 +207,11 @@
         <div class="sidebar-quota-track"><div id="sidebarQuotaFill" class="sidebar-quota-fill"></div></div>
       </div>
       <div class="sidebar-footer">
-        <button id="aiSettingsNavBtn" type="button" class="nav-item footer-item" data-view="ai-settings" title="AI · 얼굴 인식 설정">
+        <button id="aiSettingsNavBtn" type="button" class="nav-item footer-item" data-view="ai-settings" data-testid="nav-ai-settings" title="AI · 얼굴 인식 설정">
           <svg><use href="#i-ai-knobs"/></svg>
           <span class="nav-label">AI · 얼굴 설정</span>
         </button>
-        <button id="adminNavBtn" type="button" class="nav-item footer-item" data-view="admin" title="관리자 설정" hidden>
+        <button id="adminNavBtn" type="button" class="nav-item footer-item" data-view="admin" data-testid="nav-admin" title="관리자 설정" hidden>
           <svg><use href="#i-admin"/></svg>
           <span class="nav-label">관리자 설정</span>
         </button>
@@ -221,7 +225,7 @@
           <span class="nav-label">로그아웃</span>
         </button>
         <div class="sidebar-version-row">
-          <button id="sidebarVersionBtn" type="button" class="sidebar-version-pill" title="패치노트 보기">v1.5.1</button>
+          <button id="sidebarVersionBtn" type="button" class="sidebar-version-pill" data-testid="sidebar-version" title="패치노트 보기">v1.6.0</button>
         </div>
       </div>
       <div id="sidebarResizeHandle" class="sidebar-resize-handle" role="separator" aria-orientation="vertical" aria-label="사이드바 너비 조절" title="드래그하여 너비 조절 (더블클릭 초기화)"></div>
@@ -237,8 +241,8 @@
         <div class="search-cluster">
           <div class="search-pill">
             <svg class="search-ico"><use href="#i-search"/></svg>
-            <input id="searchInput" type="search" placeholder="제목, #해시태그, 키워드 검색" autocomplete="off" />
-            <button id="searchClearBtn" type="button" class="search-clear-btn" hidden aria-label="검색어 지우기" title="검색어 지우기">
+            <input id="searchInput" data-testid="search-input" data-testid="library-search" type="search" placeholder="제목, #해시태그, 키워드 검색" autocomplete="off" />
+            <button id="searchClearBtn" data-testid="search-clear" type="button" class="search-clear-btn" hidden aria-label="검색어 지우기" title="검색어 지우기">
               <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.5" class="search-clear-disc"/><path d="m8.8 8.8 6.4 6.4M15.2 8.8l-6.4 6.4" class="search-clear-x"/></svg>
             </button>
           </div>
@@ -282,11 +286,11 @@
           <span id="viewCount" class="view-count"></span>
         </div>
         <div id="viewHeaderActions" class="view-header-actions">
-          <button id="newCollectionBtn" type="button" class="uk-btn uk-btn-ghost" hidden>
+          <button id="newCollectionBtn" data-testid="collection-new-btn" type="button" class="uk-btn uk-btn-ghost" hidden>
             <svg><use href="#i-plus"/></svg>
             <span>새 컬렉션</span>
           </button>
-          <button id="emptyTrashBtn" type="button" class="uk-btn uk-btn-danger-ghost" hidden>휴지통 비우기</button>
+          <button id="emptyTrashBtn" data-testid="trash-empty-btn" type="button" class="uk-btn uk-btn-danger-ghost" hidden>휴지통 비우기</button>
           <button id="jobsRetryAllBtn" type="button" class="uk-btn uk-btn-ghost" hidden>실패 재시도</button>
         </div>
       </div>
@@ -298,7 +302,7 @@
           <button type="button" class="chip" data-filter-kind="video">영상</button>
           <button type="button" class="chip" data-filter-kind="photo">사진</button>
           <button type="button" class="chip" data-filter-kind="audio">음악</button>
-          <button id="filterDropdownBtn" type="button" class="chip filter-trigger-btn" aria-haspopup="dialog" aria-expanded="false">
+          <button id="filterDropdownBtn" data-testid="filter-trigger" type="button" class="chip filter-trigger-btn" aria-haspopup="dialog" aria-expanded="false">
             <svg><use href="#i-filter"/></svg>
             <span>필터</span>
             <span id="filterBadge" class="filter-badge" hidden></span>
@@ -353,6 +357,29 @@
           </div>
         </section>
 
+        <section id="shortsView" class="shorts-view" hidden aria-label="쇼츠">
+          <div id="shortsStage" class="shorts-stage" data-testid="shorts-stage">
+            <div id="shortsEmpty" class="empty-state" hidden>
+              <p>표시할 쇼츠 영상이 없습니다 (세로 4:5 이하 · 90초 이하).</p>
+            </div>
+            <div id="shortsPlayerWrap" class="shorts-player-wrap" hidden>
+              <video id="shortsVideoA" class="shorts-video active" playsinline loop preload="auto"></video>
+              <video id="shortsVideoB" class="shorts-video" playsinline loop preload="auto" hidden></video>
+              <div class="shorts-overlay-info">
+                <div id="shortsTitle" class="shorts-title"></div>
+                <div id="shortsMeta" class="shorts-meta"></div>
+              </div>
+              <div class="shorts-side-actions">
+                <button id="shortsPrevBtn" type="button" class="glass-circle" data-testid="shorts-prev" title="이전 쇼츠 (↑ / 휠 위)" aria-label="이전 쇼츠"><svg><use href="#i-prev"/></svg></button>
+                <button id="shortsNextBtn" type="button" class="glass-circle" data-testid="shorts-next" title="다음 쇼츠 (↓ / 휠 아래)" aria-label="다음 쇼츠"><svg><use href="#i-next"/></svg></button>
+                <button id="shortsFavBtn" type="button" class="glass-circle" data-testid="shorts-fav" title="즐겨찾기" aria-label="즐겨찾기">♡</button>
+                <button id="shortsMuteBtn" type="button" class="glass-circle" data-testid="shorts-mute" title="음소거 (M)" aria-label="음소거"><svg><use href="#i-vol"/></svg></button>
+                <button id="shortsOpenFullBtn" type="button" class="glass-circle" data-testid="shorts-open-full" title="전체 보기에서 열기" aria-label="전체 보기">⤢</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
         <section id="trashView" class="tab-view" hidden>
           <div id="trashGrid" class="media-grid"></div>
           <div id="trashEmpty" class="empty-state" hidden>
@@ -363,12 +390,12 @@
         <section id="downloadsView" class="tab-view downloads-view" hidden>
           <div class="dl-composer">
             <div class="dl-input-row dl-input-row-multi">
-              <textarea id="dlTabUrl" rows="2" class="dl-url-input dl-url-textarea" placeholder="영상 · 음악 · YouTube 채널(@핸들) · 재생목록 링크를 붙여넣으세요 (줄바꿈으로 최대 20개 일괄 등록)" autocomplete="off"></textarea>
+              <textarea id="dlTabUrl" data-testid="download-url-input" rows="2" class="dl-url-input dl-url-textarea" placeholder="영상 · 음악 · YouTube 채널(@핸들) · 재생목록 링크를 붙여넣으세요 (줄바꿈으로 최대 20개 일괄 등록)" autocomplete="off"></textarea>
               <div class="dl-input-btns">
                 <button id="dlTabPasteBtn" type="button" class="uk-btn uk-btn-ghost uk-btn-sm">
                   <svg><use href="#i-paste"/></svg><span>붙여넣기</span>
                 </button>
-                <button id="dlTabStartBtn" type="button" class="uk-btn uk-btn-primary uk-btn-sm">
+                <button id="dlTabStartBtn" data-testid="download-submit" type="button" class="uk-btn uk-btn-primary uk-btn-sm">
                   <svg><use href="#i-download"/></svg><span>다운로드</span>
                 </button>
               </div>
@@ -684,7 +711,7 @@
       <section id="adminView" class="tab-view admin-view" hidden>
           <div class="admin-top-bar">
             <div class="admin-top-bar-title">시스템 · 사용자 · 동시성 설정</div>
-            <button id="adminVersionBtn" type="button" class="uk-btn uk-btn-ghost uk-btn-sm">v1.0.0 · 패치노트</button>
+            <button id="adminVersionBtn" type="button" class="uk-btn uk-btn-ghost uk-btn-sm" data-testid="admin-version">v1.6.0 · 패치노트</button>
           </div>
           <div class="admin-summary-grid">
             <div class="admin-card">
@@ -813,7 +840,7 @@
     <div id="filterPopover" class="vp-popover filter-popover" role="dialog" aria-label="필터 선택" hidden>
       <div id="filterPopoverBody" class="vp-popover-body filter-popover-body"></div>
       <div class="vp-popover-foot">
-        <button id="filterResetBtn" type="button" class="uk-btn uk-btn-ghost uk-btn-xs">필터 해제</button>
+        <button id="filterResetBtn" data-testid="filter-reset" type="button" class="uk-btn uk-btn-ghost uk-btn-xs">필터 해제</button>
         <button id="filterApplyBtn" type="button" class="uk-btn uk-btn-primary uk-btn-xs">적용</button>
       </div>
     </div>
@@ -897,18 +924,7 @@
       </div>
     </div>
 
-    <!-- Bottom-Right Live Download Dock -->
-    <div id="downloadDock" class="dl-dock" hidden>
-      <div class="dl-dock-head">
-        <button id="downloadDockOpenBtn" type="button" class="dl-dock-head-btn">
-          <svg><use href="#i-download"/></svg>
-          <span>다운로드 진행</span>
-          <span id="downloadDockCount" class="dl-dock-count"></span>
-        </button>
-        <button id="downloadDockDismissBtn" type="button" class="uk-icon-btn uk-icon-btn-xs" aria-label="접기"><svg><use href="#i-x"/></svg></button>
-      </div>
-      <div id="downloadDockList" class="dl-dock-list"></div>
-    </div>
+
 
 
   </div>
@@ -920,8 +936,8 @@
     <button id="bulkStudioBtn" type="button" class="uk-btn uk-btn-primary uk-btn-sm"><svg aria-hidden="true"><use href="#i-studio"/></svg><span>편집실에 추가</span></button>
     <button id="bulkCollectionBtn" type="button" class="uk-btn uk-btn-ghost uk-btn-sm"><svg aria-hidden="true"><use href="#i-collections"/></svg><span>컬렉션</span></button>
     <button id="bulkDownloadBtn" type="button" class="uk-btn uk-btn-ghost uk-btn-sm"><svg aria-hidden="true"><use href="#i-download"/></svg><span>ZIP 다운로드</span></button>
-    <button id="bulkTrashBtn" type="button" class="uk-btn uk-btn-danger-ghost uk-btn-sm"><svg aria-hidden="true"><use href="#i-trash"/></svg><span>휴지통</span></button>
-    <button id="bulkClearBtn" type="button" class="uk-icon-btn uk-icon-btn-xs" aria-label="선택 해제" title="선택 해제">
+    <button id="bulkTrashBtn" data-testid="bulk-trash" type="button" class="uk-btn uk-btn-danger-ghost uk-btn-sm"><svg aria-hidden="true"><use href="#i-trash"/></svg><span>휴지통</span></button>
+    <button id="bulkClearBtn" data-testid="bulk-clear" type="button" class="uk-icon-btn uk-icon-btn-xs" aria-label="선택 해제" title="선택 해제">
       <svg><use href="#i-x"/></svg>
     </button>
   </div>
@@ -1002,8 +1018,8 @@
 
         <div class="ql-top-left">
           <div class="glass-pill">
-            <button id="photoEdBackBtn" type="button" class="ql-back-btn photo-edit-only" hidden title="보기로 돌아가기">
-              <svg><use href="#i-prev"/></svg><span>완료 전 보기</span>
+            <button id="photoEdBackBtn" type="button" class="ql-back-btn photo-edit-only" data-testid="photo-edit-compare-original" hidden title="누르고 있는 동안 원본 보기">
+              <svg><use href="#i-prev"/></svg><span>원본 보기</span>
             </button>
             <span id="qlPhotoTitle" class="ql-title"></span>
             <span id="qlPhotoMeta" class="ql-meta photo-view-only"></span>
@@ -1015,7 +1031,7 @@
           <button id="qlPhotoInfoBtn" type="button" class="glass-circle photo-view-only" title="파일 정보 (i)" aria-label="파일 정보">
             <span class="ql-info-glyph" aria-hidden="true">i</span>
           </button>
-          <button id="qlPhotoEditBtn" type="button" class="glass-circle photo-view-only" hidden title="사진 편집" aria-label="사진 편집">
+          <button id="qlPhotoEditBtn" data-testid="ql-photo-edit" type="button" class="glass-circle photo-view-only" hidden title="사진 편집" aria-label="사진 편집">
             <svg><use href="#i-edited"/></svg>
           </button>
           <button id="photoEdMinBtn" type="button" class="glass-pill ql-txt-btn ql-min-btn photo-edit-only" hidden title="최소화 (작업표시줄)" aria-label="최소화 (작업표시줄)">
@@ -1024,7 +1040,7 @@
           <button id="qlPhotoMoreBtn" type="button" class="glass-circle photo-view-only" title="더보기" aria-label="더보기">
             <svg><use href="#i-more"/></svg>
           </button>
-          <button id="qlPhotoCloseBtn" type="button" class="glass-circle photo-view-only" title="닫기 (Esc)" aria-label="닫기 (Esc)">
+          <button id="qlPhotoCloseBtn" data-testid="ql-photo-close" type="button" class="glass-circle photo-view-only" title="닫기 (Esc)" aria-label="닫기 (Esc)">
             <svg><use href="#i-x"/></svg>
           </button>
         </div>
@@ -1039,7 +1055,8 @@
             <button id="qlPhotoZoomReset" type="button" class="ql-zoom-readout" title="원래 크기">100%</button>
             <button id="qlPhotoZoomIn" type="button" class="uk-icon-btn uk-icon-btn-sm" title="확대" aria-label="확대">+</button>
             <span class="glass-sep"></span>
-            <button id="qlPhotoRotate" type="button" class="uk-icon-btn uk-icon-btn-sm" title="90° 회전" aria-label="회전"><svg><use href="#i-rotate"/></svg></button>
+            <button id="qlPhotoFavBtn" type="button" class="uk-icon-btn uk-icon-btn-sm ql-fav-btn" data-testid="ql-photo-fav" title="즐겨찾기" aria-label="즐겨찾기" aria-pressed="false">♡</button>
+            <button id="qlPhotoRotate" type="button" class="uk-icon-btn uk-icon-btn-sm" data-testid="ql-photo-rotate" title="90° 회전" aria-label="회전"><svg><use href="#i-rotate"/></svg></button>
             <a id="qlPhotoDownload" class="uk-icon-btn uk-icon-btn-sm" title="다운로드" aria-label="다운로드" download><svg><use href="#i-download"/></svg></a>
           </div>
 
@@ -1137,23 +1154,24 @@
 
             <div class="glass-dock-shell">
               <div class="dock-row dock-tools-row" role="toolbar" aria-label="사진 편집 도구">
-                <button id="photoToolCrop" type="button" class="dock-btn" data-tip="크롭 영역 지정"><svg><use href="#i-crop"/></svg><span class="dock-lbl">크롭</span></button>
+                <button id="photoToolCrop" data-testid="photo-tool-crop" data-testid="photo-edit-crop" type="button" class="dock-btn" data-tip="크롭 영역 지정"><svg><use href="#i-crop"/></svg><span class="dock-lbl">크롭</span></button>
                 <button id="photoToolTilt" type="button" class="dock-btn" data-tip="기울기·원근 보정"><svg><use href="#i-tilt"/></svg><span class="dock-lbl">기울기·원근</span></button>
-                <button id="photoToolBlur" type="button" class="dock-btn" data-tip="가우시안 블러"><svg><use href="#i-blur"/></svg><span class="dock-lbl">블러</span></button>
+                <button id="photoToolBlur" data-testid="photo-tool-blur" data-testid="photo-edit-blur" type="button" class="dock-btn" data-tip="가우시안 블러"><svg><use href="#i-blur"/></svg><span class="dock-lbl">블러</span></button>
                 <button id="photoToolColor" type="button" class="dock-btn" data-tip="색보정 (밝기·대비·채도·색온도)"><span class="dock-glyph" aria-hidden="true">◐</span><span class="dock-lbl">색보정</span></button>
-                <button id="photoToolRotate" type="button" class="dock-btn" data-tip="90° 회전"><svg><use href="#i-rotate"/></svg><span class="dock-lbl">90° 회전</span></button>
+                <button id="photoToolRotate" data-testid="photo-tool-rotate" data-testid="photo-edit-rotate" type="button" class="dock-btn" data-tip="90° 회전"><svg><use href="#i-rotate"/></svg><span class="dock-lbl">90° 회전</span></button>
                 <button id="photoToolFlipH" type="button" class="dock-btn" data-tip="좌우 반전"><svg><use href="#i-fliph"/></svg><span class="dock-lbl">좌우반전</span></button>
                 <button id="photoToolFlipV" type="button" class="dock-btn" data-tip="상하 반전"><svg><use href="#i-flipv"/></svg><span class="dock-lbl">상하반전</span></button>
                 <span class="glass-sep"></span>
-                <button id="photoToolUndo" type="button" class="dock-btn" data-tip="실행 취소 (Ctrl+Z)"><svg><use href="#i-undo"/></svg><span class="dock-lbl">실행취소</span></button>
-                <button id="photoToolRedo" type="button" class="dock-btn" data-tip="다시 실행 (Ctrl+Shift+Z)" disabled><span class="dock-glyph" aria-hidden="true">↷</span><span class="dock-lbl">다시실행</span></button>
+                <button id="photoToolUndo" data-testid="photo-edit-undo" type="button" class="dock-btn" data-tip="실행 취소 (Ctrl+Z)"><svg><use href="#i-undo"/></svg><span class="dock-lbl">실행취소</span></button>
+                <button id="photoToolRedo" data-testid="photo-edit-redo" type="button" class="dock-btn" data-tip="다시 실행 (Ctrl+Shift+Z)" disabled><span class="dock-glyph" aria-hidden="true">↷</span><span class="dock-lbl">다시실행</span></button>
                 <button id="photoToolReset" type="button" class="dock-btn" data-tip="초기화"><svg><use href="#i-reset"/></svg><span class="dock-lbl">초기화</span></button>
                 <span class="glass-sep"></span>
                 <div class="dock-save-seg" role="group" aria-label="저장 방식">
                   <button id="photoSaveOverwrite" type="button" class="dock-seg-btn" data-photo-save="overwrite">원본</button>
                   <button id="photoSaveCopy" type="button" class="dock-seg-btn active" data-photo-save="copy">사본</button>
                 </div>
-                <button id="photoSaveBtn" type="button" class="uk-btn uk-btn-primary dock-export-btn">저장</button>
+                <button id="photoEdCancelBtn" type="button" class="uk-btn uk-btn-ghost dock-cancel-btn" data-testid="photo-edit-cancel">취소</button>
+                <button id="photoSaveBtn" type="button" class="uk-btn uk-btn-primary dock-export-btn" data-testid="photo-edit-save">저장</button>
               </div>
             </div>
           </div>
@@ -1228,7 +1246,7 @@
             <button id="qlFloatBtn" type="button" class="uk-icon-btn uk-icon-btn-sm" data-tip="미니 플레이어" aria-label="미니 플레이어">
               <svg><use href="#i-pip"/></svg>
             </button>
-            <button id="qlEnterEditBtn" type="button" class="uk-icon-btn uk-icon-btn-sm" data-tip="영상 편집" aria-label="영상 편집">
+            <button id="qlEnterEditBtn" data-testid="ql-video-edit" type="button" class="uk-icon-btn uk-icon-btn-sm" data-tip="영상 편집" aria-label="영상 편집">
               <svg><use href="#i-edited"/></svg>
             </button>
             <button id="qlSimilarBtn" type="button" class="uk-icon-btn uk-icon-btn-sm" data-tip="유사 영상" aria-label="유사 영상">
@@ -1262,7 +1280,8 @@
         <!-- Bottom-Center: Playback Pill OR Unified 2-Row Connected Frosted-Glass Edit Dock -->
         <div class="ql-bottom-center ql-auto-fade uk-ql-controls">
           <div id="qlPlayControls" class="glass-pill ql-video-controls play-only">
-            <button id="qlPlayPauseBtn" type="button" class="uk-icon-btn uk-icon-btn-sm" data-tip="재생 / 일시정지 (Space)" aria-label="재생 또는 일시정지">
+            <button id="qlVideoPrev" type="button" class="uk-icon-btn uk-icon-btn-sm float-hide" data-testid="ql-video-prev" data-tip="이전 항목 (←)" aria-label="이전 항목"><svg><use href="#i-prev"/></svg></button>
+            <button id="qlPlayPauseBtn" type="button" class="uk-icon-btn uk-icon-btn-sm" data-testid="ql-video-play" data-tip="재생 / 일시정지 (Space)" aria-label="재생 또는 일시정지">
               <svg><use href="#i-play"/></svg>
             </button>
             <span id="qlTimeCur" class="ql-time">0:00</span>
@@ -1272,6 +1291,8 @@
             </div>
             <span id="qlTimeDur" class="ql-time">0:00</span>
             <span class="glass-sep float-hide"></span>
+            <button id="qlVideoNext" type="button" class="uk-icon-btn uk-icon-btn-sm float-hide" data-testid="ql-video-next" data-tip="다음 항목 (→)" aria-label="다음 항목"><svg><use href="#i-next"/></svg></button>
+            <button id="qlVideoFavBtn" type="button" class="uk-icon-btn uk-icon-btn-sm ql-fav-btn float-hide" data-testid="ql-video-fav" data-tip="즐겨찾기" aria-label="즐겨찾기" aria-pressed="false">♡</button>
             <button id="qlSpeedBtn" type="button" class="ql-txt-btn float-hide" data-tip="재생 속도">1.0x</button>
             <button id="qlMuteBtn" type="button" class="uk-icon-btn uk-icon-btn-sm" data-tip="음소거 (M)" aria-label="음소거">
               <svg><use href="#i-vol"/></svg>
@@ -1287,7 +1308,7 @@
             </button>
             <span class="glass-sep float-hide"></span>
             <button id="qlVideoZoomOut" type="button" class="uk-icon-btn uk-icon-btn-xs float-hide" data-tip="축소" aria-label="축소">−</button>
-            <button id="qlVideoZoomReset" type="button" class="ql-zoom-readout float-hide" data-tip="줌 초기화 (100%)">100%</button>
+            <button id="qlVideoZoomReset" data-testid="ql-video-zoom-reset" type="button" class="ql-zoom-readout float-hide" data-tip="줌 초기화 (100%)">100%</button>
             <button id="qlVideoZoomIn" type="button" class="uk-icon-btn uk-icon-btn-xs float-hide" data-tip="확대" aria-label="확대">+</button>
             <a id="qlVideoDownload" class="uk-icon-btn uk-icon-btn-sm float-hide" data-tip="다운로드" aria-label="다운로드" download>
               <svg><use href="#i-download"/></svg>
@@ -1355,24 +1376,27 @@
 
             <div class="glass-dock-shell">
               <div id="edToolsBar" class="dock-row dock-tools-row" role="toolbar" aria-label="편집 도구">
-                <button id="edToolTrim" type="button" class="dock-btn active" data-tip="구간 자르기 (I / O)"><svg><use href="#i-trim"/></svg><span class="dock-lbl">구간</span></button>
-                <button id="edToolCrop" type="button" class="dock-btn video-only-tool" data-tip="크롭 영역 지정"><svg><use href="#i-crop"/></svg><span class="dock-lbl">크롭</span></button>
+                <button id="edToolTrim" data-testid="video-tool-trim" type="button" class="dock-btn active" data-tip="구간 자르기 (I / O)"><svg><use href="#i-trim"/></svg><span class="dock-lbl">구간</span></button>
+                <button id="edToolCrop" data-testid="video-tool-crop" data-testid="video-edit-crop" type="button" class="dock-btn video-only-tool" data-tip="크롭 영역 지정"><svg><use href="#i-crop"/></svg><span class="dock-lbl">크롭</span></button>
                 <button id="edToolColor" type="button" class="dock-btn video-only-tool" data-tip="색보정"><span class="dock-glyph" aria-hidden="true">◐</span><span class="dock-lbl">색보정</span></button>
-                <button id="edToolRotate" type="button" class="dock-btn video-only-tool" data-tip="90° 회전"><svg><use href="#i-rotate"/></svg><span class="dock-lbl">90° 회전</span></button>
+                <button id="edToolRotate" data-testid="video-tool-rotate" data-testid="video-edit-rotate" type="button" class="dock-btn video-only-tool" data-tip="90° 회전"><svg><use href="#i-rotate"/></svg><span class="dock-lbl">90° 회전</span></button>
                 <button id="edToolFlipH" type="button" class="dock-btn video-only-tool" data-tip="좌우 반전"><svg><use href="#i-fliph"/></svg><span class="dock-lbl">좌우반전</span></button>
                 <button id="edToolFlipV" type="button" class="dock-btn video-only-tool" data-tip="상하 반전"><svg><use href="#i-flipv"/></svg><span class="dock-lbl">상하반전</span></button>
-                <button id="edToolMute" type="button" class="dock-btn video-only-tool" data-tip="오디오 음소거"><svg><use href="#i-mute"/></svg><span class="dock-lbl">음소거</span></button>
+                <button id="edToolMute" data-testid="video-tool-mute" data-testid="video-edit-mute" type="button" class="dock-btn video-only-tool" data-tip="오디오 음소거"><svg><use href="#i-mute"/></svg><span class="dock-lbl">음소거</span></button>
                 <button id="edToolCapture" type="button" class="dock-btn video-only-tool" data-tip="현재 프레임 캡처"><svg><use href="#i-cam"/></svg><span class="dock-lbl">캡처</span></button>
                 <button id="edToolExtractAudio" type="button" class="dock-btn video-only-tool float-hide" data-tip="구간 오디오 추출 (전체 보기)"><svg><use href="#i-music"/></svg><span class="dock-lbl">오디오 추출</span></button>
                 <span class="glass-sep"></span>
-                <button id="edToolUndo" type="button" class="dock-btn" data-tip="실행 취소"><svg><use href="#i-undo"/></svg><span class="dock-lbl">실행취소</span></button>
+                <button id="edToolUndo" type="button" class="dock-btn" data-testid="video-edit-undo" data-tip="실행 취소 (Ctrl+Z)"><svg><use href="#i-undo"/></svg><span class="dock-lbl">실행취소</span></button>
+                <button id="edToolRedo" type="button" class="dock-btn" data-testid="video-edit-redo" data-tip="다시 실행 (Ctrl+Shift+Z)" disabled><span class="dock-glyph" aria-hidden="true">↷</span><span class="dock-lbl">다시실행</span></button>
                 <button id="edToolReset" type="button" class="dock-btn" data-tip="편집 초기화"><svg><use href="#i-reset"/></svg><span class="dock-lbl">초기화</span></button>
                 <span class="glass-sep"></span>
                 <div class="dock-save-seg video-only-tool" role="group" aria-label="저장 방식">
                   <button id="edSaveOverwriteBtn" type="button" class="dock-seg-btn" data-save-mode="overwrite">원본</button>
                   <button id="edSaveCopyBtn" type="button" class="dock-seg-btn active" data-save-mode="copy">사본</button>
                 </div>
-                <button id="edExportBtn" type="button" class="uk-btn uk-btn-primary dock-export-btn video-only-tool">내보내기</button>
+                <button id="edOpenStudioBtn" type="button" class="uk-btn uk-btn-ghost dock-studio-btn video-only-tool float-hide" data-testid="video-edit-open-studio" title="구간 블러·다중 클립은 편집실에서">편집실에서 열기</button>
+                <button id="edCancelBtn" type="button" class="uk-btn uk-btn-ghost dock-cancel-btn video-only-tool" data-testid="video-edit-cancel">취소</button>
+                <button id="edExportBtn" type="button" class="uk-btn uk-btn-primary dock-export-btn video-only-tool" data-testid="video-edit-export">내보내기</button>
                 <div id="edAudioDirectBar" class="ed-audio-direct-bar audio-only-tool">
                   <div class="ed-audio-fmt-seg" role="group" aria-label="오디오 형식">
                     <button type="button" class="ed-audio-fmt-btn active" data-a-audio-fmt="mp3">MP3</button>
@@ -1390,14 +1414,14 @@
               </div>
               <div id="qlEditTimeline" class="dock-row dock-timeline-row">
                 <button id="edPlayBtn" type="button" class="uk-icon-btn uk-icon-btn-sm" aria-label="재생/일시정지"><svg><use href="#i-play"/></svg></button>
-                <input id="edTrimStartInput" type="text" class="trim-time-input" aria-label="시작 시간" title="시작 시간 (예: 0:01.5)" value="0:00" />
+                <input id="edTrimStartInput" data-testid="video-edit-trim-start" type="text" class="trim-time-input" aria-label="시작 시간" title="시작 시간 (예: 0:01.5)" value="0:00" />
                 <div id="edTrimTrack" class="ed-trim-track">
                   <div id="edTrimRange" class="ed-trim-range"></div>
                   <div id="edTrimPlayhead" class="ed-trim-playhead"></div>
                   <button id="edTrimStartHandle" type="button" class="ed-handle start" title="시작 지점 (I)" aria-label="시작 지점"></button>
                   <button id="edTrimEndHandle" type="button" class="ed-handle end" title="종료 지점 (O)" aria-label="종료 지점"></button>
                 </div>
-                <input id="edTrimEndInput" type="text" class="trim-time-input" aria-label="끝 시간" title="끝 시간 (예: 0:05.0)" value="0:00" />
+                <input id="edTrimEndInput" data-testid="video-edit-trim-end" type="text" class="trim-time-input" aria-label="끝 시간" title="끝 시간 (예: 0:05.0)" value="0:00" />
                 <span id="edCurTime" class="ql-time float-hide" hidden>0:00</span>
                 <span id="edRangeMeta" class="ql-time float-hide" hidden>0:00 – 0:00</span>
                 <span id="edStateSummary" class="ed-inline-summary float-hide"></span>
@@ -1509,6 +1533,7 @@
   <script defer src="/static/jobs.js"></script>
   <script defer src="/static/audio-eq.js"></script>
   <script defer src="/static/media_cache.js"></script>
+  <script defer src="/static/shorts.js"></script>
   <script defer src="/static/quicklook.js"></script>
   <script defer src="/static/views.js"></script>
   <script defer src="/static/downloads.js"></script>

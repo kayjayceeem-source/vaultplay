@@ -1838,7 +1838,10 @@
     flushActiveNow().catch(function () { return null; });
     hooks.onPickFromLibrary({
       projectId: activeProjectId,
-      title: (project.title || "편집실 프로젝트").trim() || "편집실 프로젝트",
+      title: (function () {
+        var base = (project.title || "편집실 프로젝트").trim() || "편집실 프로젝트";
+        return /\(편집\)$/.test(base) ? base : (base + " (편집)");
+      })(),
     });
   }
 
@@ -3958,22 +3961,31 @@
       delB.type = "button";
       delB.className = "st-proj-act-btn danger";
       delB.textContent = "삭제";
+      delB.setAttribute("data-testid", "studio-project-delete");
       delB.addEventListener("click", function (ev) {
         ev.stopPropagation();
         if (!window.VP_API || !window.VP_API.deleteStudioProject) return;
-        settleSavesBeforeDelete().then(function () {
-          return window.VP_API.deleteStudioProject(p.id);
-        }).then(function () {
-          if (p.id === activeProjectId) {
-            activeProjectId = null;
-            project = defaultProject();
-            var key = draftStorageKey();
-            if (key) { try { localStorage.removeItem(key); } catch (_e) {} }
-          }
-          toast("프로젝트를 삭제했습니다");
-          openProjectsListView();
-        }).catch(function (err) {
-          toast((err && err.message) || "삭제 실패", true);
+        window.UIKit.confirmDialog({
+          title: "프로젝트 삭제",
+          message: "'" + (p.title || "편집 프로젝트") + "' 프로젝트를 영구 삭제할까요? 이 작업은 되돌릴 수 없습니다.",
+          confirmLabel: "삭제",
+          danger: true,
+          onConfirm: function () {
+            settleSavesBeforeDelete().then(function () {
+              return window.VP_API.deleteStudioProject(p.id);
+            }).then(function () {
+              if (p.id === activeProjectId) {
+                activeProjectId = null;
+                project = defaultProject();
+                var key = draftStorageKey();
+                if (key) { try { localStorage.removeItem(key); } catch (_e) {} }
+              }
+              toast("프로젝트를 삭제했습니다");
+              openProjectsListView();
+            }).catch(function (err) {
+              toast((err && err.message) || "삭제 실패", true);
+            });
+          },
         });
       });
 
@@ -4039,29 +4051,33 @@
     delProjBtn.hidden = !activeProjectId;
     // Deleting asks once inside the menu so a stray click cannot remove a project.
     var delArmed = false;
+    delProjBtn.setAttribute("data-testid", "studio-active-project-delete");
     delProjBtn.addEventListener("click", function (ev) {
       ev.stopPropagation();
       if (!activeProjectId || !window.VP_API || !window.VP_API.deleteStudioProject) return;
-      if (!delArmed) {
-        delArmed = true;
-        delProjBtn.textContent = "정말 삭제할까요? 한 번 더 누르기";
-        delProjBtn.classList.add("armed");
-        return;
-      }
       var pid = activeProjectId;
-      settleSavesBeforeDelete().then(function () {
-        return window.VP_API.deleteStudioProject(pid);
-      }).then(function () {
-        if (activeProjectId === pid) {
-          activeProjectId = null;
-          project = defaultProject();
-          var key = draftStorageKey();
-          if (key) { try { localStorage.removeItem(key); } catch (_e) {} }
-        }
-        toast("프로젝트를 삭제했습니다");
-        openProjectsListView();
-      }).catch(function (err) {
-        toast((err && err.message) || "삭제 실패", true);
+      closeMoreMenu();
+      window.UIKit.confirmDialog({
+        title: "프로젝트 삭제",
+        message: "'" + (project.title || "편집 프로젝트") + "' 프로젝트를 영구 삭제할까요? 이 작업은 되돌릴 수 없습니다.",
+        confirmLabel: "삭제",
+        danger: true,
+        onConfirm: function () {
+          settleSavesBeforeDelete().then(function () {
+            return window.VP_API.deleteStudioProject(pid);
+          }).then(function () {
+            if (activeProjectId === pid) {
+              activeProjectId = null;
+              project = defaultProject();
+              var key = draftStorageKey();
+              if (key) { try { localStorage.removeItem(key); } catch (_e) {} }
+            }
+            toast("프로젝트를 삭제했습니다");
+            openProjectsListView();
+          }).catch(function (err) {
+            toast((err && err.message) || "삭제 실패", true);
+          });
+        },
       });
     });
     var titleIn = document.createElement("input");
@@ -4143,7 +4159,8 @@
     dlBtn.type = "button";
     dlBtn.className = "st-ghost-btn";
     dlBtn.id = "stExportDownloadBtn";
-    dlBtn.textContent = "다운로드";
+    dlBtn.setAttribute("data-testid", "studio-export-download");
+    dlBtn.textContent = "MP4 다운로드";
     dlBtn.disabled = project.clips.length === 0;
     dlBtn.addEventListener("click", function () { startExport("download", dlBtn); });
 
@@ -4151,7 +4168,8 @@
     saveBtn.type = "button";
     saveBtn.className = "st-primary-btn";
     saveBtn.id = "stExportSaveBtn";
-    saveBtn.textContent = "저장";
+    saveBtn.setAttribute("data-testid", "studio-export-save");
+    saveBtn.textContent = "보관함에 내보내기";
     saveBtn.disabled = project.clips.length === 0;
     saveBtn.addEventListener("click", function () { startExport("save", saveBtn); });
 
@@ -4188,12 +4206,17 @@
       moreMenu.hidden = !open;
       moreBtn.setAttribute("aria-expanded", open ? "true" : "false");
     });
-    document.addEventListener("pointerdown", function (ev) {
-      if (!moreMenu.hidden && !moreWrap.contains(ev.target)) closeMoreMenu();
-    });
-    document.addEventListener("keydown", function (ev) {
-      if (ev.key === "Escape" && !moreMenu.hidden) closeMoreMenu();
-    });
+    if (window._stMoreMenuDetach) {
+      try { window._stMoreMenuDetach(); } catch (_e) {}
+    }
+    if (window.UIKit && window.UIKit.bindDismissable) {
+      window._stMoreMenuDetach = window.UIKit.bindDismissable(
+        moreMenu,
+        moreBtn,
+        function () { return !moreMenu.hidden; },
+        closeMoreMenu
+      );
+    }
     moreWrap.appendChild(moreBtn);
     moreWrap.appendChild(moreMenu);
     tRight.appendChild(moreWrap);
@@ -4251,6 +4274,7 @@
     var expOptsBtn = document.createElement("button");
     expOptsBtn.type = "button";
     expOptsBtn.id = "stExportOptsBtn";
+    expOptsBtn.setAttribute("data-testid", "studio-export-opts");
     expOptsBtn.className = "st-ghost-btn";
     expOptsBtn.textContent = "내보내기 설정";
     expOptsBtn.title = "FPS · 코덱(HEVC) · 화질 · 예상 용량";
@@ -4275,7 +4299,12 @@
           var dur = Math.max(1, totalTimelineDuration());
           var resMap = { "720p": [1280, 720], "1080p": [1920, 1080], "4k": [3840, 2160] };
           var wh = resMap[project.resolution] || [1920, 1080];
-          var fpsNum = project.fps === "original" ? 30 : Number(project.fps || 30);
+          var srcFps = 30;
+          for (var fi = 0; fi < (project.clips || []).length; fi++) {
+            var cf = Number(project.clips[fi] && project.clips[fi].fps);
+            if (cf && cf > 1 && cf <= 240) { srcFps = Math.round(cf); break; }
+          }
+          var fpsNum = project.fps === "original" ? srcFps : Number(project.fps || srcFps);
           window.VP_API.estimateStudioSize({
             duration_sec: Number(dur.toFixed(2)),
             width: wh[0],
@@ -4345,7 +4374,8 @@
         var pSave = document.createElement("button");
         pSave.type = "button";
         pSave.className = "st-primary-btn";
-        pSave.textContent = "보관함에 저장";
+        pSave.setAttribute("data-testid", "studio-export-save-pop");
+        pSave.textContent = "보관함에 내보내기";
         pSave.addEventListener("click", function () { closePopover(); startExport("save", saveBtn); });
         var pDl = document.createElement("button");
         pDl.type = "button";
@@ -4783,6 +4813,7 @@
     var ovLane = document.createElement("div");
     ovLane.className = "st-nle-lane overlay";
     ovLane.id = "stOverlayTrackLane";
+    ovLane.setAttribute("data-testid", "studio-overlay-track");
     (project.overlays || []).forEach(function (ov) {
       var stS = Math.max(0, Number(ov.start_sec) || 0);
       var enS = Math.max(stS + 0.5, Number(ov.end_sec) || (stS + 3));
@@ -4807,6 +4838,7 @@
       var ovEmpty = document.createElement("button");
       ovEmpty.type = "button";
       ovEmpty.className = "st-nle-ov-empty";
+      ovEmpty.setAttribute("data-testid", "studio-add-overlay");
       ovEmpty.textContent = "+ 오버레이 추가 (텍스트 · 이미지)";
       ovEmpty.addEventListener("click", function () { addTextOverlay("텍스트 오버레이"); });
       ovLane.appendChild(ovEmpty);
@@ -4819,6 +4851,7 @@
     var aLane = document.createElement("div");
     aLane.className = "st-nle-lane audio";
     aLane.id = "stAudioTrackLane";
+    aLane.setAttribute("data-testid", "studio-audio-track");
     var aCursor = 0;
     (project.audioClips || []).forEach(function (a) {
       var ad = audioClipDuration(a);
@@ -4866,6 +4899,111 @@
     canvas.appendChild(aLane);
     if (pendingOverlayLane) canvas.appendChild(pendingOverlayLane);
     pendingOverlayLane = null;
+
+    // v1.6.0 F047: Dedicated Blur Timeline Track mapped to clip.timed_blurs
+    var blurLane = document.createElement("div");
+    blurLane.className = "st-nle-lane blur";
+    blurLane.id = "stBlurTrackLane";
+    blurLane.setAttribute("data-testid", "studio-blur-track");
+    var blurCount = 0;
+    lay.items.forEach(function (it) {
+      var c = it.clip;
+      if (!c || c.is_photo || !Array.isArray(c.timed_blurs) || !c.timed_blurs.length) return;
+      var cIn = Number(c.in_sec) || 0;
+      var cOut = Number(c.out_sec) || Number(c.duration_sec) || 1;
+      var spd = Math.max(0.25, Number(c.speed) || 1);
+      c.timed_blurs.forEach(function (tb, tbIdx) {
+        blurCount++;
+        var bStart = Math.max(cIn, Number(tb.start) || cIn);
+        var bEnd = Math.min(cOut, Math.max(bStart + 0.2, Number(tb.end) || (bStart + 1)));
+        var tlStart = it.start + Math.max(0, (bStart - cIn) / spd);
+        var tlEnd = it.start + Math.max(0.2, (bEnd - cIn) / spd);
+        var bb = document.createElement("div");
+        bb.className = "st-nle-blur-clip";
+        bb.setAttribute("data-testid", "studio-blur-block");
+        bb.style.left = (tlStart * pxPerSec).toFixed(1) + "px";
+        bb.style.width = Math.max(42, (tlEnd - tlStart) * pxPerSec).toFixed(1) + "px";
+        bb.textContent = "블러 #" + (tbIdx + 1) + " (" + (bEnd - bStart).toFixed(1) + "s)";
+        bb.title = "드래그하여 블러 구간 이동 · 클릭해 클립 선택";
+        bb.addEventListener("pointerdown", function (ev) {
+          if (ev.target && ev.target.classList && ev.target.classList.contains("st-ov-trim")) return;
+          ev.stopPropagation();
+          selectClipItem("video", c.uid);
+          var startX = ev.clientX;
+          var origS = bStart;
+          var origE = bEnd;
+          var span = origE - origS;
+          var moved = false;
+          function onMove(mv) {
+            var dx = mv.clientX - startX;
+            if (Math.abs(dx) > 3) moved = true;
+            if (!moved) return;
+            var dt = (dx / pxPerSec) * spd;
+            var ns = Math.max(cIn, Math.min(cOut - span, origS + dt));
+            tb.start = Number(ns.toFixed(2));
+            tb.end = Number((ns + span).toFixed(2));
+            var nTl = it.start + (tb.start - cIn) / spd;
+            bb.style.left = (nTl * pxPerSec).toFixed(1) + "px";
+          }
+          function onUp() {
+            window.removeEventListener("pointermove", onMove);
+            window.removeEventListener("pointerup", onUp);
+            if (moved) { pushHistory("블러 구간 이동"); persistDraft(); render(); }
+          }
+          window.addEventListener("pointermove", onMove);
+          window.addEventListener("pointerup", onUp);
+        });
+        ["left", "right"].forEach(function (edge) {
+          var h = document.createElement("span");
+          h.className = "st-ov-trim " + edge;
+          h.addEventListener("pointerdown", function (ev) {
+            ev.stopPropagation();
+            var startX = ev.clientX;
+            var origS = bStart;
+            var origE = bEnd;
+            function onMove(mv) {
+              var dt = ((mv.clientX - startX) / pxPerSec) * spd;
+              if (edge === "left") tb.start = Number(Math.max(cIn, Math.min(origE - 0.2, origS + dt)).toFixed(2));
+              else tb.end = Number(Math.min(cOut, Math.max(origS + 0.2, origE + dt)).toFixed(2));
+              var nTlS = it.start + (tb.start - cIn) / spd;
+              var nTlE = it.start + (tb.end - cIn) / spd;
+              bb.style.left = (nTlS * pxPerSec).toFixed(1) + "px";
+              bb.style.width = Math.max(42, (nTlE - nTlS) * pxPerSec).toFixed(1) + "px";
+            }
+            function onUp() {
+              window.removeEventListener("pointermove", onMove);
+              window.removeEventListener("pointerup", onUp);
+              pushHistory("블러 구간 조절"); persistDraft(); render();
+            }
+            window.addEventListener("pointermove", onMove);
+            window.addEventListener("pointerup", onUp);
+          });
+          bb.appendChild(h);
+        });
+        blurLane.appendChild(bb);
+      });
+    });
+    if (!blurCount) {
+      var blurEmpty = document.createElement("button");
+      blurEmpty.type = "button";
+      blurEmpty.className = "st-nle-ov-empty";
+      blurEmpty.setAttribute("data-testid", "studio-add-blur");
+      blurEmpty.textContent = "+ 구간 블러 추가";
+      blurEmpty.addEventListener("click", function () {
+        var targetClip = getSelectedVideoClip() || (project.clips && project.clips.find(function (x) { return !x.is_photo; }));
+        if (!targetClip) { toast("블러를 적용할 영상 클립이 없습니다", true); return; }
+        if (!Array.isArray(targetClip.timed_blurs)) targetClip.timed_blurs = [];
+        if (targetClip.timed_blurs.length >= 20) return;
+        var cIn = Number(targetClip.in_sec) || 0;
+        var cOut = Number(targetClip.out_sec) || Number(targetClip.duration_sec) || 3;
+        var s = cIn;
+        var e = Math.min(cOut, Math.max(cIn + 0.5, cIn + Math.min(3, (cOut - cIn) * 0.5)));
+        targetClip.timed_blurs.push({ start: Number(s.toFixed(2)), end: Number(e.toFixed(2)), x: 0.35, y: 0.35, w: 0.3, h: 0.3, strength: 16, mode: "blur" });
+        pushHistory("구간 블러 추가"); persistDraft(); render();
+      });
+      blurLane.appendChild(blurEmpty);
+    }
+    canvas.appendChild(blurLane);
 
     scroll.appendChild(canvas);
     body.appendChild(scroll);
@@ -5772,8 +5910,6 @@
     } else if (ev.key === "ArrowRight") {
       ev.preventDefault();
       seekTimeline(Math.min(totalTimelineDuration(), playheadSec + (ev.shiftKey ? 5 : 1)), { play: false });
-    } else if (ev.key === "Escape") {
-      closePopover();
     }
   }
 

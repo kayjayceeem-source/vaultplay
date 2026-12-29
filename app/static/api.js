@@ -619,6 +619,12 @@
     openStudioProject: function (projectId) {
       return request("/api/v1/studio/projects/" + encodeURIComponent(projectId));
     },
+    renameStudioProject: function (projectId, title) {
+      return request("/api/v1/studio/projects/" + encodeURIComponent(projectId), {
+        method: "PATCH",
+        body: { title: title },
+      });
+    },
     deleteStudioProject: function (projectId) {
       return request("/api/v1/studio/projects/" + encodeURIComponent(projectId), { method: "DELETE" });
     },

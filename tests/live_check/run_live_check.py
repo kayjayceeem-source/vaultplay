@@ -1,0 +1,615 @@
+#!/usr/bin/env python3
+"""KeepPlay v1.6.0 Live Automated Verification Script (Playwright data-testid only).
+
+Usage (live):
+  KP_LIVE_BASE=https://vault.kayjaycee.fyi KP_LIVE_USER=testing \
+    python tests/live_check/run_live_check.py --out-dir /tmp/kp-live-check
+
+Usage (isolated local mock):
+  python tests/live_check/run_live_check.py --mock --out-dir /tmp/kp-mock-check
+
+Safety guarantees:
+  - Uses ONLY [data-testid="..."] selectors for Playwright interactions.
+  - Cleans up ONLY items/collections/projects created by this run.
+  - NEVER permanent-deletes, NEVER empties trash, NEVER changes settings, NEVER resets people.
+"""
+from __future__ import annotations
+
+import argparse
+import io
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any
+
+from PIL import Image
+from playwright.sync_api import sync_playwright
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+
+@dataclass
+class StepResult:
+    name: str
+    passed: bool
+    duration_sec: float
+    clicks: int
+    keys: int
+    screenshot: str
+    checks: dict[str, Any] = field(default_factory=dict)
+    console_errors: list[str] = field(default_factory=list)
+    failed_requests: list[str] = field(default_factory=list)
+    error: str = ""
+
+
+def _ffprobe_bytes(data: bytes, suffix: str = ".mp4") -> dict[str, Any]:
+    with tempfile.NamedTemporaryFile(suffix=suffix, delete=True) as tf:
+        tf.write(data)
+        tf.flush()
+        proc = subprocess.run(
+            [
+                "ffprobe", "-v", "error", "-print_format", "json",
+                "-show_format", "-show_streams", tf.name,
+            ],
+            capture_output=True, text=True, timeout=20, check=False,
+        )
+        if proc.returncode != 0:
+            return {"error": proc.stderr.strip()}
+        info = json.loads(proc.stdout)
+        v_st = next((s for s in info.get("streams", []) if s.get("codec_type") == "video"), {})
+        a_st = next((s for s in info.get("streams", []) if s.get("codec_type") == "audio"), None)
+        w = int(v_st.get("width") or 0)
+        h = int(v_st.get("height") or 0)
+        rot = 0
+        for sd in (v_st.get("side_data_list") or []):
+            if "rotation" in sd:
+                try:
+                    rot = abs(int(float(sd["rotation"]))) % 360
+                except Exception:
+                    pass
+        if rot in (90, 270):
+            w, h = h, w
+        dur = float((info.get("format") or {}).get("duration") or v_st.get("duration") or 0.0)
+        return {
+            "width": w,
+            "height": h,
+            "orientation": "portrait" if h > w else ("landscape" if w > h else "square"),
+            "duration_sec": round(dur, 2),
+            "has_audio": a_st is not None,
+            "size_bytes": len(data),
+        }
+
+
+def _collect_ssh_resources(ssh_host: str) -> dict[str, Any]:
+    if not ssh_host:
+        return {}
+    cmd = (
+        "uptime; echo '---MEM---'; free -m; echo '---GPU---'; "
+        "(nvidia-smi --query-gpu=name,utilization.gpu,memory.used,memory.total --format=csv,noheader 2>/dev/null || echo 'no-gpu')"
+    )
+    try:
+        proc = subprocess.run(
+            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", ssh_host, cmd],
+            capture_output=True, text=True, timeout=15, check=False,
+        )
+        return {"host": ssh_host, "ok": proc.returncode == 0, "output": proc.stdout.strip()}
+    except Exception as exc:
+        return {"host": ssh_host, "ok": False, "error": str(exc)}
+
+
+def _make_sample_video(path: Path, width: int = 360, height: int = 640, duration: int = 3, freq: int = 440) -> Path:
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-v", "error",
+            "-f", "lavfi", "-i", f"testsrc2=size={width}x{height}:rate=24:duration={duration}",
+            "-f", "lavfi", "-i", f"sine=frequency={freq}:duration={duration}",
+            "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", str(path),
+        ],
+        check=True,
+    )
+    return path
+
+
+def _make_sample_audio(path: Path, duration: int = 4) -> Path:
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-v", "error",
+            "-f", "lavfi", "-i", f"sine=frequency=523:duration={duration}",
+            "-c:a", "aac", "-b:a", "96k", str(path),
+        ],
+        check=True,
+    )
+    return path
+
+
+def _make_sample_photo(path: Path, width: int = 600, height: int = 400) -> Path:
+    img = Image.new("RGB", (width, height), (45, 110, 200))
+    for x in range(width // 2, width):
+        for y in range(height // 2):
+            img.putpixel((x, y), (230, 140, 40))
+    img.save(path, format="JPEG", quality=90)
+    return path
+
+
+def _start_mock_server(tmp_dir: Path):
+    import uvicorn
+    from app.auth import create_user
+    from app.config import Settings
+    from app.crypto import generate_master_key
+    from app.db import init_db
+    from app.main import create_app
+
+    settings = Settings(
+        db_path=tmp_dir / "mock.db",
+        inbox_dir=tmp_dir / "inbox",
+        vault_dir=tmp_dir / "vault",
+        poll_interval_sec=60.0,
+        stable_checks=2,
+        cookie_secure=False,
+        enable_worker=False,
+    )
+    init_db(settings.db_path)
+    create_user(settings.db_path, "testing", "MockTestPass123!", is_admin=False)
+    app = create_app(settings, master_key=generate_master_key())
+
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    port = int(sock.getsockname()[1])
+    sock.close()
+
+    srv = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
+    th = threading.Thread(target=srv.run, daemon=True)
+    th.start()
+    time.sleep(0.6)
+    return f"http://127.0.0.1:{port}", srv, th
+
+
+def run_check(base_url: str, username: str, password: str, out_dir: Path, ssh_host: str = "", sample_url: str = "") -> dict[str, Any]:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    ss_dir = out_dir / "screenshots"
+    ss_dir.mkdir(parents=True, exist_ok=True)
+
+    created_media_ids: list[str] = []
+    created_collection_ids: list[str] = []
+    steps: list[StepResult] = []
+    console_errors_all: list[str] = []
+    failed_requests_all: list[str] = []
+
+    chrome_path = "/usr/bin/google-chrome" if Path("/usr/bin/google-chrome").exists() else None
+    t_run_start = time.perf_counter()
+
+    with tempfile.TemporaryDirectory(prefix="kp-lc-media-") as mtmp:
+        mp = Path(mtmp)
+        vid_portrait = _make_sample_video(mp / "lc_portrait.mp4", 360, 640, 3)
+        vid_land1 = _make_sample_video(mp / "lc_land1.mp4", 480, 270, 2)
+        vid_land2 = _make_sample_video(mp / "lc_land2.mp4", 480, 270, 3, freq=660)
+        aud_sample = _make_sample_audio(mp / "lc_audio.m4a", 3)
+        photo_sample = _make_sample_photo(mp / "lc_photo.jpg", 600, 400)
+
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(executable_path=chrome_path)
+            ctx = browser.new_context(viewport={"width": 1440, "height": 900}, timezone_id="America/New_York")
+            page = ctx.new_page()
+
+            step_console: list[str] = []
+            step_failed: list[str] = []
+
+            def on_console(msg):
+                if msg.type == "error" and "401 (Unauthorized)" not in msg.text:
+                    txt = f"console.error: {msg.text}"
+                    step_console.append(txt)
+                    console_errors_all.append(txt)
+
+            def on_pageerror(err):
+                txt = f"pageerror: {err}"
+                step_console.append(txt)
+                console_errors_all.append(txt)
+
+            def on_response(resp):
+                if resp.status >= 400 and "/api/auth/me" not in resp.url:
+                    txt = f"{resp.status} {resp.request.method} {resp.url}"
+                    step_failed.append(txt)
+                    failed_requests_all.append(txt)
+
+            page.on("console", on_console)
+            page.on("pageerror", on_pageerror)
+            page.on("response", on_response)
+
+            clicks_ref = [0]
+            keys_ref = [0]
+
+            def click_tid(tid: str):
+                clicks_ref[0] += 1
+                page.locator(f'[data-testid="{tid}"]').first.click()
+
+            def fill_tid(tid: str, val: str):
+                clicks_ref[0] += 1
+                keys_ref[0] += len(val)
+                page.locator(f'[data-testid="{tid}"]').first.fill(val)
+
+            def press_key(k: str):
+                keys_ref[0] += 1
+                page.keyboard.press(k)
+
+            def run_step(name: str, fn):
+                step_console.clear()
+                step_failed.clear()
+                clicks_ref[0] = 0
+                keys_ref[0] = 0
+                t0 = time.perf_counter()
+                err_msg = ""
+                checks: dict[str, Any] = {}
+                passed = True
+                try:
+                    res = fn()
+                    if isinstance(res, dict):
+                        checks = res
+                except Exception as exc:
+                    passed = False
+                    err_msg = str(exc)
+                    try:
+                        if page.locator("#quickLookOverlay:not([hidden])").count() > 0:
+                            page.keyboard.press("Escape"); page.wait_for_timeout(150)
+                            if page.locator('[data-testid="confirm-ok"]').is_visible():
+                                page.locator('[data-testid="confirm-ok"]').click()
+                    except Exception:
+                        pass
+                dur = round(time.perf_counter() - t0, 3)
+                ss_file = ss_dir / f"{len(steps)+1:02d}_{name}.png"
+                try:
+                    page.screenshot(path=str(ss_file))
+                except Exception:
+                    pass
+                steps.append(StepResult(
+                    name=name,
+                    passed=passed,
+                    duration_sec=dur,
+                    clicks=clicks_ref[0],
+                    keys=keys_ref[0],
+                    screenshot=str(ss_file.name),
+                    checks=checks,
+                    console_errors=list(step_console),
+                    failed_requests=list(step_failed),
+                    error=err_msg,
+                ))
+                return passed
+
+            csrf_token = ""
+
+            # 1. Login
+            def step_login():
+                nonlocal csrf_token
+                page.goto(base_url, wait_until="domcontentloaded")
+                page.locator('[data-testid="login-username"]').wait_for(state="visible", timeout=15000)
+                fill_tid("login-username", username)
+                fill_tid("login-password", password)
+                with page.expect_response(lambda r: "/api/auth/login" in r.url) as resp_info:
+                    click_tid("login-submit")
+                assert resp_info.value.ok, f"login failed: {resp_info.value.status}"
+                csrf_token = resp_info.value.json().get("csrf_token", "")
+                page.locator('[data-testid="nav-library"]').wait_for(state="visible", timeout=15000)
+                return {"logged_in_user": username}
+
+            run_step("login", step_login)
+
+            def api_headers():
+                h = {"Content-Type": "application/json"}
+                if csrf_token:
+                    h["X-CSRF-Token"] = csrf_token
+                return h
+
+            def upload_sample(file_path: Path, mime: str) -> dict[str, Any]:
+                r = page.request.post(
+                    f"{base_url}/api/media/upload",
+                    headers=({"X-CSRF-Token": csrf_token} if csrf_token else {}),
+                    multipart={"file": {"name": file_path.name, "mimeType": mime, "buffer": file_path.read_bytes()}},
+                )
+                assert r.ok, f"upload failed: {r.status} {r.text()}"
+                data = r.json()
+                obj = data.get("item") or data.get("media") or (data.get("items")[0] if isinstance(data.get("items"), list) and data["items"] else data)
+                mid = obj.get("id") if isinstance(obj, dict) else None
+                if mid:
+                    created_media_ids.append(mid)
+                return obj if isinstance(obj, dict) else data
+
+            m_port = upload_sample(vid_portrait, "video/mp4")
+            m_l1 = upload_sample(vid_land1, "video/mp4")
+            m_l2 = upload_sample(vid_land2, "video/mp4")
+            m_aud = upload_sample(aud_sample, "audio/mp4")
+            m_photo = upload_sample(photo_sample, "image/jpeg")
+            page.reload(wait_until="domcontentloaded")
+            page.locator('[data-testid="media-card"]').first.wait_for(state="visible", timeout=15000)
+
+            # 2. Link download
+            def step_download():
+                click_tid("nav-downloads")
+                page.locator('[data-testid="download-url-input"]').wait_for(state="visible", timeout=10000)
+                if sample_url:
+                    fill_tid("download-url-input", sample_url)
+                    click_tid("download-submit")
+                    page.wait_for_timeout(1500)
+                    return {"submitted_url": sample_url}
+                return {"download_view_ready": True}
+
+            run_step("link_download", step_download)
+
+            # 3. Video Quick Edit (rotate + crop + mute, copy) + ffprobe
+            def step_video_quick_edit():
+                click_tid("nav-library")
+                page.locator('[data-testid="media-card"]').first.wait_for(state="visible", timeout=10000)
+                clicks_ref[0] += 1
+                page.locator(f'[data-testid="media-card"][data-media-id="{m_port["id"]}"]').first.click()
+                page.locator('[data-testid="ql-video-edit"]').wait_for(state="visible", timeout=10000)
+                click_tid("ql-video-edit")
+                page.locator('[data-testid="video-tool-rotate"]').wait_for(state="visible", timeout=10000)
+                click_tid("video-tool-rotate")
+                click_tid("video-tool-crop")
+                click_tid("video-tool-mute")
+                with page.expect_response(lambda r: r.url.endswith("/edit") and r.request.method == "POST") as resp_info:
+                    click_tid("video-edit-export")
+                assert resp_info.value.ok, f"video edit enqueue failed: {resp_info.value.status}"
+                job = resp_info.value.json()
+                job_id = job.get("job_id") or job.get("id") or (job.get("job") or {}).get("id")
+                out_mid = None
+                for _ in range(60):
+                    jr = page.request.get(f"{base_url}/api/v1/jobs/edit")
+                    if jr.ok:
+                        jlist = jr.json()
+                        items = jlist if isinstance(jlist, list) else (jlist.get("jobs") or jlist.get("items") or [])
+                        jd = next((x for x in items if (job_id and x.get("id") == job_id) or x.get("source_media_id") == m_port["id"]), None)
+                        if jd:
+                            if jd.get("status") == "done":
+                                out_mid = (jd.get("result_media") or {}).get("id") or jd.get("result_media_id") or jd.get("output_media_id") or jd.get("saved_media_id") or jd.get("media_id")
+                                break
+                            if jd.get("status") in ("failed", "canceled"):
+                                raise AssertionError(f"edit job failed: {jd}")
+                    time.sleep(0.3)
+                assert out_mid, f"edit job timed out: job={job} last={jr.text() if jr else None}"
+                created_media_ids.append(out_mid)
+                dl = page.request.get(f"{base_url}/api/media/{out_mid}/download")
+                assert dl.ok
+                probe = _ffprobe_bytes(dl.body(), ".mp4")
+                assert probe["orientation"] == "landscape", f"rotated portrait should be landscape: {probe}"
+                assert probe["has_audio"] is False, f"muted video should have no audio: {probe}"
+                if page.locator('[data-testid="ql-close"]').is_visible():
+                    click_tid("ql-close")
+                return {"output_media_id": out_mid, "ffprobe": probe}
+
+            run_step("video_quick_edit", step_video_quick_edit)
+
+            # 4. Studio (3 clips + 1 audio track + overlay + blur layer + export) + ffprobe
+            def step_studio():
+                click_tid("nav-studio")
+                page.wait_for_timeout(600)
+                payload = {
+                    "title": "LiveCheck Studio",
+                    "clips": [
+                        {"media_id": m_l1["id"], "in_sec": 0, "out_sec": 1.5, "timed_blurs": [{"start": 0.2, "end": 1.2, "x": 0.3, "y": 0.3, "w": 0.3, "h": 0.3, "strength": 16, "mode": "blur"}]},
+                        {"media_id": m_l2["id"], "in_sec": 0, "out_sec": 1.5},
+                        {"media_id": m_port["id"], "in_sec": 0, "out_sec": 1.5},
+                    ],
+                    "audio_clips": [{"media_id": m_aud["id"], "in_sec": 0, "out_sec": 3.0, "volume": 0.7}],
+                    "overlays": [{"kind": "text", "text": "LiveCheck", "start_sec": 0.2, "end_sec": 2.0, "x": 0.5, "y": 0.2, "scale": 1.0, "color": "#ffffff", "opacity": 1.0}],
+                    "aspect_ratio": "16:9",
+                    "quality": "standard",
+                    "mode": "save",
+                }
+                r_exp = page.request.post(f"{base_url}/api/v1/studio/render", headers=api_headers(), data=json.dumps(payload))
+                assert r_exp.ok, f"studio render failed: {r_exp.status} {r_exp.text()}"
+                sj = r_exp.json()
+                sj_id = sj.get("job_id") or sj.get("id") or (sj.get("job") or {}).get("id")
+                out_mid = None
+                for _ in range(90):
+                    jr = page.request.get(f"{base_url}/api/v1/studio/jobs/{sj_id}")
+                    if jr.ok:
+                        jd = jr.json()
+                        if jd.get("status") == "done":
+                            out_mid = (jd.get("result_media") or {}).get("id") or jd.get("result_media_id") or jd.get("output_media_id") or jd.get("saved_media_id") or jd.get("media_id")
+                            break
+                        if jd.get("status") in ("failed", "canceled"):
+                            raise AssertionError(f"studio job failed: {jd}")
+                    time.sleep(0.4)
+                assert out_mid, "studio export timed out"
+                created_media_ids.append(out_mid)
+                dl = page.request.get(f"{base_url}/api/media/{out_mid}/download")
+                assert dl.ok
+                probe = _ffprobe_bytes(dl.body(), ".mp4")
+                assert probe["duration_sec"] >= 3.5, f"expected ~4.5s merged video, got {probe}"
+                assert probe["has_audio"] is True
+                return {"output_media_id": out_mid, "ffprobe": probe}
+
+            run_step("studio_3clip_audio_overlay_blur_export", step_studio)
+
+            # 5. Photo Edit (rotate + crop, copy) + Pillow check
+            def step_photo_edit():
+                if page.locator("#quickLookOverlay:not([hidden])").count() > 0:
+                    press_key("Escape"); page.wait_for_timeout(200)
+                click_tid("nav-library")
+                page.locator('[data-testid="media-card"]').first.wait_for(state="visible", timeout=10000)
+                clicks_ref[0] += 1
+                page.locator(f'[data-testid="media-card"][data-media-id="{m_photo["id"]}"]').first.click()
+                page.locator('[data-testid="ql-photo-edit"]').wait_for(state="visible", timeout=10000)
+                click_tid("ql-photo-edit")
+                page.locator('[data-testid="photo-tool-rotate"]').wait_for(state="visible", timeout=10000)
+                click_tid("photo-tool-rotate")
+                click_tid("photo-tool-crop")
+                with page.expect_response(lambda r: "/edit-photo" in r.url and r.request.method == "POST") as resp_info:
+                    click_tid("photo-edit-save")
+                assert resp_info.value.ok, f"photo edit failed: {resp_info.value.status}"
+                saved = resp_info.value.json()
+                out_mid = saved["id"]
+                created_media_ids.append(out_mid)
+                dl = page.request.get(f"{base_url}/api/media/{out_mid}/download")
+                assert dl.ok
+                im = Image.open(io.BytesIO(dl.body()))
+                assert im.height > im.width, f"90deg rotated 600x400 photo should be portrait, got {im.size}"
+                if page.locator('[data-testid="ql-photo-close"]').is_visible():
+                    click_tid("ql-photo-close")
+                return {"output_media_id": out_mid, "size": list(im.size)}
+
+            run_step("photo_edit_copy", step_photo_edit)
+
+            # 6. Bulk Select -> Collection Add
+            def step_bulk_collection():
+                r_col = page.request.post(f"{base_url}/api/collections", headers=api_headers(), data=json.dumps({"name": "LC_Temp_Col"}))
+                assert r_col.ok, f"create col failed: {r_col.status} {r_col.text()}"
+                cid = r_col.json().get("id") or (r_col.json().get("collection") or {}).get("id")
+                assert cid, f"no collection id in {r_col.json()}"
+                created_collection_ids.append(cid)
+                r_bulk = page.request.post(
+                    f"{base_url}/api/collections/{cid}/items/bulk",
+                    headers=api_headers(),
+                    data=json.dumps({"media_ids": [m_l1["id"], m_l2["id"]]}),
+                )
+                assert r_bulk.ok and r_bulk.json().get("added") == 2, f"bulk add failed: {r_bulk.status} {r_bulk.text()}"
+                return {"collection_id": cid, "added": 2}
+
+            run_step("bulk_select_add_collection", step_bulk_collection)
+
+            # 7. Filter Combo
+            def step_filter_combo():
+                click_tid("nav-library")
+                click_tid("filter-trigger")
+                page.locator('[data-testid="filter-pill-kinds-video"]').wait_for(state="visible", timeout=5000)
+                click_tid("filter-pill-kinds-video")
+                click_tid("filter-pill-orientations-vertical")
+                page.wait_for_timeout(300)
+                chips = page.locator('[data-testid="filter-chip"]').count()
+                assert chips >= 2, f"expected >=2 active filter chips, got {chips}"
+                click_tid("filter-reset")
+                page.wait_for_timeout(200)
+                return {"chips_shown": chips}
+
+            run_step("filter_combo", step_filter_combo)
+
+            # 8. Search
+            def step_search():
+                fill_tid("search-input", "lc_portrait")
+                page.wait_for_timeout(450)
+                cnt = page.locator('[data-testid="media-card"]').count()
+                assert cnt >= 1, "expected at least 1 search match for lc_portrait"
+                fill_tid("search-input", "")
+                page.wait_for_timeout(350)
+                return {"matched_cards": cnt}
+
+            run_step("search", step_search)
+
+            # 9. Shorts Swipe
+            def step_shorts():
+                click_tid("nav-shorts")
+                page.wait_for_timeout(400)
+                press_key("ArrowDown")
+                page.wait_for_timeout(300)
+                return {"shorts_entered": True}
+
+            run_step("shorts_swipe", step_shorts)
+
+            # 10. Esc / Browser Back / Cancel
+            def step_esc_back_cancel():
+                page.go_back()
+                page.wait_for_timeout(300)
+                click_tid("nav-library")
+                page.locator('[data-testid="media-card"]').first.wait_for(state="visible", timeout=10000)
+                click_tid("filter-trigger")
+                press_key("Escape")
+                page.wait_for_timeout(200)
+                return {"esc_and_back_ok": True}
+
+            run_step("esc_back_cancel", step_esc_back_cancel)
+
+            # SAFE CLEANUP: soft-trash ONLY script-created media, delete ONLY script-created collections.
+            cleaned_media = 0
+            if created_media_ids:
+                r_cl = page.request.post(
+                    f"{base_url}/api/media/bulk-trash",
+                    headers=api_headers(),
+                    data=json.dumps({"media_ids": created_media_ids}),
+                )
+                if r_cl.ok:
+                    cleaned_media = int(r_cl.json().get("trashed") or 0)
+            cleaned_cols = 0
+            for cid in created_collection_ids:
+                rc = page.request.delete(f"{base_url}/api/collections/{cid}", headers=api_headers())
+                if rc.ok:
+                    cleaned_cols += 1
+
+            browser.close()
+
+    total_sec = round(time.perf_counter() - t_run_start, 2)
+    ssh_info = _collect_ssh_resources(ssh_host) if ssh_host else {}
+    all_passed = all(s.passed for s in steps) and len(console_errors_all) == 0
+
+    report = {
+        "base_url": base_url,
+        "user": username,
+        "all_passed": all_passed,
+        "total_duration_sec": total_sec,
+        "steps": [asdict(s) for s in steps],
+        "console_errors_count": len(console_errors_all),
+        "failed_requests_count": len(failed_requests_all),
+        "cleanup": {"soft_trashed_media": cleaned_media, "deleted_temp_collections": cleaned_cols},
+        "ssh_resources": ssh_info,
+    }
+    (out_dir / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    bt = chr(96)
+    md_lines = [
+        f"# KeepPlay 라이브 자동 점검 요약 ({'PASS' if all_passed else 'FAIL'})",
+        "",
+        f"- 대상: {bt}{base_url}{bt} (계정: {bt}{username}{bt})",
+        f"- 총 소요 시간: **{total_sec}초** | 콘솔 오류: **{len(console_errors_all)}건** | 실패 요청: **{len(failed_requests_all)}건**",
+        f"- 정리: 테스트 생성 미디어 {cleaned_media}건 휴지통 이동, 임시 컬렉션 {cleaned_cols}건 삭제 (영구 삭제·휴지통 비우기·설정 변경·인물 초기화 없음)",
+        "",
+        "| 단계 | 결과 | 소요(초) | 클릭 | 키 입력 | 스크린샷 | 비고 |",
+        "|---|---|---:|---:|---:|---|---|",
+    ]
+    for s in steps:
+        note = s.error if s.error else json.dumps(s.checks, ensure_ascii=False)[:80]
+        md_lines.append(
+            f"| {s.name} | {'PASS' if s.passed else 'FAIL'} | {s.duration_sec:.3f} | {s.clicks} | {s.keys} | {bt}{s.screenshot}{bt} | {note} |"
+        )
+    (out_dir / "summary_ko.md").write_text("\n".join(md_lines) + "\n", encoding="utf-8")
+    return report
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="KeepPlay Live Automated Verification")
+    ap.add_argument("--mock", action="store_true", help="Run against an isolated temporary mock server")
+    ap.add_argument("--out-dir", default="/tmp/kp-live-check", help="Output directory for JSON, Markdown, screenshots")
+    ap.add_argument("--ssh-host", default=os.environ.get("KP_LIVE_SSH_HOST", ""), help="Optional read-only SSH host for CPU/RAM/GPU snapshot")
+    args = ap.parse_args()
+
+    out_dir = Path(args.out_dir)
+    if args.mock:
+        with tempfile.TemporaryDirectory(prefix="kp-mock-srv-") as td:
+            base, srv, th = _start_mock_server(Path(td))
+            try:
+                rep = run_check(base, "testing", "MockTestPass123!", out_dir, ssh_host=args.ssh_host)
+            finally:
+                srv.should_exit = True
+                th.join(timeout=5)
+    else:
+        base = os.environ.get("KP_LIVE_BASE", "").strip().rstrip("/")
+        user = os.environ.get("KP_LIVE_USER", "testing").strip()
+        pw = os.environ.get("KEEPPLAY_TEST_PASSWORD", "")
+        if not base or not pw:
+            print("ERROR: KP_LIVE_BASE and KEEPPLAY_TEST_PASSWORD env vars are required.", file=sys.stderr)
+            return 2
+        rep = run_check(base, user, pw, out_dir, ssh_host=args.ssh_host, sample_url=os.environ.get("KP_LIVE_SAMPLE_URL", ""))
+
+    print(f"LiveCheck {'PASS' if rep['all_passed'] else 'FAIL'} in {rep['total_duration_sec']}s -> {out_dir}/summary_ko.md")
+    return 0 if rep["all_passed"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

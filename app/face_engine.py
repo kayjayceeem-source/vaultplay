@@ -973,23 +973,31 @@ def purge_media_faces(db_path: Path, vault_dir: Path, owner_id: int, media_id: s
     return len(thumb_assets)
 
 
-def purge_owner_faces(db_path: Path, vault_dir: Path, owner_id: int) -> int:
-    """Purge all face crops, media_faces, and people for an owner (account deletion)."""
-    thumb_assets: list[str] = []
-    with db_conn(db_path) as con:
-        rows = con.execute(
-            "SELECT thumb_asset_id FROM media_faces WHERE owner_id = ?",
-            (int(owner_id),),
-        ).fetchall()
-        for r in rows:
-            if r["thumb_asset_id"]:
-                thumb_assets.append(str(r["thumb_asset_id"]))
-        con.execute("DELETE FROM media_faces WHERE owner_id = ?", (int(owner_id),))
-        con.execute("DELETE FROM people WHERE owner_id = ?", (int(owner_id),))
+def purge_owner_faces_in_tx(con: Any, owner_id: int) -> list[str]:
+    """Delete media_faces and people for owner_id inside caller's active transaction."""
+    oid = int(owner_id)
+    rows = con.execute(
+        "SELECT thumb_asset_id FROM media_faces WHERE owner_id = ?",
+        (oid,),
+    ).fetchall()
+    thumb_assets = [str(r["thumb_asset_id"]) for r in rows if r["thumb_asset_id"]]
+    con.execute("DELETE FROM media_faces WHERE owner_id = ?", (oid,))
+    con.execute("DELETE FROM people WHERE owner_id = ?", (oid,))
+    return thumb_assets
 
+
+def unlink_face_crops(vault_dir: Path, thumb_assets: list[str]) -> int:
+    """Unlink encrypted face crop files on disk (best-effort after DB commit)."""
     for aid in thumb_assets:
         try:
             asset_path(vault_dir, aid).unlink(missing_ok=True)
         except OSError:
             pass
     return len(thumb_assets)
+
+
+def purge_owner_faces(db_path: Path, vault_dir: Path, owner_id: int) -> int:
+    """Purge all face crops, media_faces, and people for an owner (account deletion)."""
+    with db_conn(db_path) as con:
+        thumb_assets = purge_owner_faces_in_tx(con, owner_id)
+    return unlink_face_crops(vault_dir, thumb_assets)

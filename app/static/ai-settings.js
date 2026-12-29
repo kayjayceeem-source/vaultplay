@@ -209,18 +209,13 @@
             resetFacesBtn.disabled = false;
           });
         };
-        if (ui && typeof ui.openConfirmDialog === "function") {
-          ui.openConfirmDialog({
-            title: "인물 데이터 초기화 후 재스캔",
-            message: "현재 로그인한 내 계정의 기존 얼굴 라벨·인물 그룹·암호화 얼굴 크롭만 모두 정리하고 새 품질 기준으로 처음부터 자동 재스캔합니다. 다른 사용자 계정에는 영향이 없습니다.",
-            confirmText: "초기화 후 재스캔",
-            danger: true,
-            anchor: resetFacesBtn,
-            onConfirm: doReset,
-          });
-        } else {
-          doReset();
-        }
+        window.UIKit.confirmDialog({
+          title: "인물 데이터 초기화 후 재스캔",
+          message: "현재 로그인한 내 계정의 기존 얼굴 라벨·인물 그룹·암호화 얼굴 크롭만 모두 정리하고 새 품질 기준으로 처음부터 자동 재스캔합니다. 다른 사용자 계정에는 영향이 없습니다.",
+          confirmLabel: "초기화 후 재스캔",
+          danger: true,
+          onConfirm: doReset,
+        });
       });
     }
 

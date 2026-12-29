@@ -102,10 +102,20 @@
         }
       });
       var effActive = Math.max(active, actCnt);
-      var pct = actCnt > 0 ? (sumPct / actCnt) : (effActive > 0 ? 10 : 100);
+      var runningCnt = 0;
+      var pausedCnt = 0;
+      downloadJobs.forEach(function (j) {
+        if (j.status === "downloading" || j.status === "ingesting" || j.status === "queued" || j.status === "sleeping") runningCnt += 1;
+        else if (j.status === "paused") pausedCnt += 1;
+      });
+      var allPausedOnly = (runningCnt === 0 && (pausedCnt > 0 || !!downloadCounts.allPaused) && effActive > 0);
+      var pct = actCnt > 0 ? (sumPct / actCnt) : (effActive > 0 ? (allPausedOnly ? 0 : 10) : 100);
       return {
         total: Math.max(downloadJobs.length, effActive),
         active: effActive,
+        running: runningCnt,
+        paused: pausedCnt,
+        allPausedOnly: allPausedOnly,
         done: Math.max(done, downloadCounts.completed || 0),
         failed: Math.max(failed, downloadCounts.failed || 0),
         pct: pct,
@@ -224,7 +234,7 @@
       var head = document.createElement("div");
       head.className = "tb-tile-head";
 
-      if (sum.active > 0) {
+      if (sum.active > 0 && !sum.allPausedOnly) {
         var spin = document.createElement("span");
         spin.className = "spinner tiny";
         head.appendChild(spin);
@@ -237,7 +247,9 @@
 
       var titleEl = document.createElement("span");
       titleEl.className = "tb-tile-title";
-      if (sum.active > 0) {
+      if (sum.allPausedOnly) {
+        titleEl.textContent = "다운로드 " + sum.active + "개 일시정지";
+      } else if (sum.active > 0) {
         titleEl.textContent = "다운로드 " + sum.active + "개 진행 중";
       } else if (sum.failed > 0) {
         titleEl.textContent = "다운로드 실패 " + sum.failed + "건";
@@ -765,18 +777,66 @@
 
 
       if (listEl) {
-        listEl.textContent = "";
+        // F033: Reconcile tiles by stable data-tile-key so 700ms polling never destroys
+        // an existing tile or drops an in-flight click on its × close button.
+        var desired = [];
         if (upSum) {
-          listEl.appendChild(buildUploadBatchTile(upSum));
+          desired.push({
+            key: "upload",
+            sig: "up:" + upSum.active + ":" + upSum.done + ":" + upSum.failed + ":" + Math.round(upSum.pct || 0),
+            build: function () { return buildUploadBatchTile(upSum); },
+          });
         }
         if (dlSum) {
-          listEl.appendChild(buildDownloadBatchTile(dlSum));
+          desired.push({
+            key: "download",
+            sig: "dl:" + dlSum.active + ":" + (dlSum.allPausedOnly ? 1 : 0) + ":" + dlSum.done + ":" + dlSum.failed + ":" + Math.round(dlSum.pct || 0),
+            build: function () { return buildDownloadBatchTile(dlSum); },
+          });
         }
         minimizedEdits.forEach(function (snap) {
-          listEl.appendChild(buildEditTile(snap));
+          desired.push({
+            key: "edit:" + snap.mediaId,
+            sig: "ed:" + snap.mediaId + ":" + (snap.title || "") + ":" + (snap.summary || ""),
+            build: function () { return buildEditTile(snap); },
+          });
         });
         activeExportJobs.forEach(function (job) {
-          listEl.appendChild(buildExportTile(job));
+          desired.push({
+            key: "export:" + job.id,
+            sig: "ex:" + job.id + ":" + job.status + ":" + Math.round(job.progress || 0),
+            build: function () { return buildExportTile(job); },
+          });
+        });
+
+        var existingByKey = {};
+        Array.prototype.slice.call(listEl.children).forEach(function (ch) {
+          var k = ch.getAttribute("data-tile-key");
+          if (k) existingByKey[k] = ch;
+        });
+        var wantedKeys = {};
+        desired.forEach(function (d) { wantedKeys[d.key] = true; });
+        Object.keys(existingByKey).forEach(function (k) {
+          if (!wantedKeys[k] && existingByKey[k].parentNode === listEl) {
+            listEl.removeChild(existingByKey[k]);
+          }
+        });
+        desired.forEach(function (d, idx) {
+          var cur = existingByKey[d.key];
+          if (cur && cur.getAttribute("data-tile-sig") === d.sig) {
+            // Keep exact DOM node intact (preserves hover & click targets)
+            return;
+          }
+          var nextEl = d.build();
+          nextEl.setAttribute("data-tile-key", d.key);
+          nextEl.setAttribute("data-tile-sig", d.sig);
+          if (cur && cur.parentNode === listEl) {
+            listEl.replaceChild(nextEl, cur);
+          } else if (listEl.children[idx]) {
+            listEl.insertBefore(nextEl, listEl.children[idx]);
+          } else {
+            listEl.appendChild(nextEl);
+          }
         });
       }
 

@@ -158,7 +158,27 @@ def validate_edit_params(raw: dict[str, Any], duration_sec: float) -> EditParams
     if save_mode not in ("copy", "replace"):
         raise ValueError("저장 모드는 copy 또는 replace만 지원합니다.")
 
-    trim_mode = str(raw.get("trim_mode") or "accurate").strip().lower()
+    raw_trim_mode = raw.get("trim_mode")
+    if raw_trim_mode is None or str(raw_trim_mode).strip() == "":
+        # v1.6.0: Trim-only edits default to lossless stream copy (keyframe-aligned);
+        # any visual/audio/quality edit defaults to accurate H.264 MP4 re-encode.
+        _has_crop = raw.get("crop") is not None
+        _has_color = bool(raw.get("color")) and not is_neutral_color(raw.get("color"))
+        _has_blurs = bool(raw.get("timed_blurs"))
+        _q = str(raw.get("quality") or "original").strip().lower()
+        _trim_only = (
+            rotate == 0
+            and not flip_h
+            and not flip_v
+            and not mute
+            and not _has_crop
+            and not _has_color
+            and not _has_blurs
+            and _q == "original"
+        )
+        trim_mode = "lossless" if _trim_only else "accurate"
+    else:
+        trim_mode = str(raw_trim_mode).strip().lower()
     if trim_mode not in ("accurate", "lossless"):
         raise ValueError("트림 모드는 accurate 또는 lossless만 지원합니다.")
 
@@ -282,7 +302,54 @@ def validate_edit_params(raw: dict[str, Any], duration_sec: float) -> EditParams
 
 
 # x264 CRF (and NVENC CQ) per editor quality choice.
-QUALITY_CRF = {"original": 16, "high": 20, "balanced": 24}
+QUALITY_CRF = {"original": 20, "high": 20, "balanced": 24}
+QUALITY_NVENC_CQ = {"original": 21, "high": 21, "balanced": 25}
+
+
+def _fallback_video_maxrate_bps(width: int, height: int) -> int:
+    short_side = min(max(1, int(width)), max(1, int(height)))
+    if short_side >= 2160:
+        return 18_000_000
+    if short_side >= 1080:
+        return 6_000_000
+    if short_side >= 720:
+        return 3_500_000
+    return 2_000_000
+
+
+def probe_stream_bitrates(src_file: Path) -> dict[str, int]:
+    """Return video_bps, audio_bps, width, height via ffprobe (0 when unknown)."""
+    out = {"video_bps": 0, "audio_bps": 0, "width": 0, "height": 0}
+    try:
+        proc = subprocess.run(
+            [
+                "ffprobe", "-v", "error", "-print_format", "json",
+                "-show_format", "-show_streams", str(src_file),
+            ],
+            capture_output=True, text=True, timeout=15, check=False,
+        )
+        if proc.returncode != 0 or not proc.stdout:
+            return out
+        data = json.loads(proc.stdout)
+        fmt_bps = int(float((data.get("format") or {}).get("bit_rate") or 0))
+        for st in (data.get("streams") or []):
+            ctype = st.get("codec_type")
+            sbps = int(float(st.get("bit_rate") or 0))
+            if ctype == "video" and out["width"] == 0:
+                out["width"] = int(st.get("width") or 0)
+                out["height"] = int(st.get("height") or 0)
+                if sbps > 0:
+                    out["video_bps"] = sbps
+            elif ctype == "audio" and out["audio_bps"] == 0:
+                if sbps > 0:
+                    out["audio_bps"] = sbps
+        if out["video_bps"] <= 0 and fmt_bps > 0:
+            est = fmt_bps - out["audio_bps"]
+            if est > 100_000:
+                out["video_bps"] = est
+    except Exception:
+        pass
+    return out
 
 
 def _decrypt_to_file(
@@ -396,14 +463,8 @@ def segments_need_reencode(params: EditParams) -> bool:
 
 
 def output_ext_for_edit(src_ext: str, params: EditParams, *, force_reencode: bool = False) -> str:
-    """Container safety: any re-encoded output is .mp4; lossless copies keep a compatible source container."""
-    if params.segments:
-        reencode = segments_need_reencode(params) or force_reencode
-    else:
-        reencode = edit_needs_reencode(params, force_reencode=force_reencode)
-    if reencode:
-        return ".mp4"
-    return ".mp4" if src_ext in (".mp4", ".m4v", ".mov") else src_ext
+    """v1.6.0: Output container is fixed to H.264 .mp4 (never re-encode to VP9/AV1 or emit .webm)."""
+    return ".mp4"
 
 
 def _build_ffmpeg_command(
@@ -419,6 +480,10 @@ def _build_ffmpeg_command(
     """Construct the optimal 4K-safe ffmpeg command (returns (cmd, used_nvenc))."""
     has_trim = params.trim_start is not None and params.trim_end is not None
     needs_reencode = edit_needs_reencode(params, force_reencode=force_reencode)
+    # v1.6.0: Output codec is fixed to H.264 MP4. Non-H.264 sources (e.g. VP9/AV1/WebM)
+    # cannot be stream-copied as H.264 MP4 and auto-fall back to bitrate-capped H.264 re-encode.
+    if not needs_reencode and src_codec and src_codec.lower() not in ("h264", "avc", "avc1"):
+        needs_reencode = True
 
     cmd = ["ffmpeg", "-y", "-v", "error", "-progress", "pipe:1", "-nostats"]
 
@@ -501,33 +566,56 @@ def _build_ffmpeg_command(
     elif vfilters:
         cmd.extend(["-vf", ",".join(vfilters)])
 
+    # v1.6.0: Cap output bitrate to source_video_bps * pixel_ratio * 1.1 so re-encoding
+    # already-compressed Shorts/Web videos never balloons file size (e.g. 10MB -> 75MB).
+    br_info = probe_stream_bitrates(src_file)
+    pixel_ratio = 1.0
+    if params.crop is not None:
+        pixel_ratio = max(0.1, min(1.0, float(params.crop.w) * float(params.crop.h)))
+    base_vbps = br_info["video_bps"]
+    if base_vbps <= 0:
+        base_vbps = _fallback_video_maxrate_bps(br_info["width"] or 1920, br_info["height"] or 1080)
+    maxrate_bps = max(400_000, int(round(base_vbps * pixel_ratio * 1.10)))
+    bufsize_bps = maxrate_bps * 2
+
     use_nvenc = encoder == "h264_nvenc"
     if use_nvenc:
         cmd.extend([
             "-c:v", "h264_nvenc",
             "-preset", "p4",
-            "-cq", str(QUALITY_CRF.get(params.quality, 16)),
+            "-rc", "vbr",
+            "-cq", str(QUALITY_NVENC_CQ.get(params.quality, 21)),
+            "-b:v", "0",
+            "-maxrate", str(maxrate_bps),
+            "-bufsize", str(bufsize_bps),
             "-pix_fmt", "yuv420p",
         ])
     else:
         cmd.extend([
             "-c:v", "libx264",
             "-preset", "veryfast",
-            "-crf", str(QUALITY_CRF.get(params.quality, 16)),
+            "-crf", str(QUALITY_CRF.get(params.quality, 20)),
+            "-maxrate", str(maxrate_bps),
+            "-bufsize", str(bufsize_bps),
             "-pix_fmt", "yuv420p",
             "-threads", str(max(1, ffmpeg_threads)),
         ])
     if has_trim:
-        # Zero B-frame reorder delay keeps first-frame PTS <= 0.05s and makes trimmed playback seek-instant.
-        cmd.extend(["-bf", "0"])
+        # Keep B-frames enabled for compression efficiency; force frame 0 as IDR keyframe
+        # alongside setpts=PTS-STARTPTS + asetpts=PTS-STARTPTS + avoid_negative_ts make_zero.
+        cmd.extend(["-force_key_frames", "expr:eq(n,0)"])
     cmd.extend(["-avoid_negative_ts", "make_zero", "-movflags", "+faststart"])
     if params.mute:
         cmd.append("-an")
     else:
-        # Audio safety: a re-encode always writes .mp4, where copied Opus/Vorbis/FLAC/PCM
-        # streams are not allowed. Always encode AAC; videos without audio stay silent
-        # because no audio stream is mapped implicitly when none exists.
-        cmd.extend(["-c:a", "aac", "-b:a", "192k"])
+        # Do not upscale <=128k source audio to 192k; match source bitrate when <=128k.
+        src_abps = br_info["audio_bps"]
+        if 0 < src_abps <= 128_000:
+            ak = max(64, min(128, int(round(src_abps / 1000.0))))
+            a_bitrate = f"{ak}k"
+        else:
+            a_bitrate = "192k"
+        cmd.extend(["-c:a", "aac", "-b:a", a_bitrate])
         if has_trim:
             # v1.4.0: reset audio PTS on accurate trim so negative-PTS packets
             # cannot shift video start forward by 0.3-0.9s (fixes <1s initial freeze).
@@ -687,7 +775,11 @@ def serialize_edit_job(row: Any) -> dict[str, Any]:
         "result_title": str(row["result_title"]) if "result_title" in row.keys() and row["result_title"] else "",
         "created_at": created_at,
         "updated_at": updated_at,
-        "duration_ms": _compute_duration_ms(created_at, updated_at, status),
+        "duration_ms": (
+            int(row["duration_ms"])
+            if "duration_ms" in row.keys() and row["duration_ms"] is not None
+            else _compute_duration_ms(created_at, updated_at, status)
+        ),
     }
 
 

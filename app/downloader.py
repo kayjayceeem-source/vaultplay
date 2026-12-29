@@ -348,6 +348,7 @@ class DownloadWorker:
             delay = float(self._cooldown_schedule[idx])
             self._yt_backoff_step = min(self._yt_backoff_step + 1, len(self._cooldown_schedule))
             self._yt_cooldown_until = self._now_fn() + delay
+            logger.info("youtube 429 cooldown set delay=%.1fs", delay)
             return delay
 
     def _clear_youtube_rate_limit(self) -> None:
@@ -956,24 +957,58 @@ class DownloadWorker:
             )
             new_p = max_p + 1
             now = utc_now_iso()
-            new_st = "queued" if st in ("queued", "sleeping") else st
+            new_st = "queued"
             con.execute(
-                "UPDATE download_jobs SET queue_priority = ?, status = ?, wake_at = NULL, updated_at = ? "
+                "UPDATE download_jobs SET queue_priority = ?, status = ?, error_message = '', pause_reason = NULL, wake_at = NULL, updated_at = ? "
                 "WHERE id = ? AND owner_id = ?",
                 (new_p, new_st, now, job_id, int(owner_id)),
             )
             updated = con.execute("SELECT * FROM download_jobs WHERE id = ?", (job_id,)).fetchone()
 
-        # Move to index 0 of in-memory FIFO queue so dispatcher picks it next immediately
+        url = str(row["url"])
+        preset = str(row["preset"])
+        try:
+            raw_opts = json.loads(row["options_json"] or "{}")
+        except json.JSONDecodeError:
+            raw_opts = {}
+        try:
+            opts = normalize_options(preset, raw_opts)
+        except ValueError:
+            opts = normalize_options(preset, {})
+        url_info = detect_url_kind(url)
+        col_id = row["collection_id"]
+
+        # Promote to canary if YouTube cooldown is active so '먼저 받기' immediately probes 1x
+        if url_info.get("is_youtube"):
+            rem = self.get_youtube_cooldown_remaining()
+            if rem > 0:
+                with self._lock:
+                    self._canary_job_id = job_id
+                    self._canary_verified = False
+                logger.info(
+                    "download canary promoted via prioritize_job job=%s owner=%s cooldown_rem=%.1fs",
+                    job_id, owner_id, rem,
+                )
+
+        # Move to index 0 (or insert at index 0 if sleeping/paused wasn't in _pending_by_user)
         with self._slot_cond:
+            self._paused_jobs.discard(job_id)
+            self._auto_paused_jobs.discard(job_id)
             self._sleeping_jobs.discard(job_id)
-            pend = self._pending_by_user.get(owner_id)
-            if pend:
-                idx = next((i for i, sp in enumerate(pend) if sp[0] == job_id), None)
-                if idx is not None and idx > 0:
+            self._paused_users.discard(owner_id)
+            self._queued_by_user.setdefault(owner_id, set()).add(job_id)
+            if url_info.get("is_youtube"):
+                self._active_yt_jobs.add(job_id)
+            pend = self._pending_by_user.setdefault(owner_id, [])
+            idx = next((i for i, sp in enumerate(pend) if sp[0] == job_id), None)
+            if idx is not None:
+                if idx > 0:
                     spec = pend.pop(idx)
                     pend.insert(0, spec)
+            else:
+                pend.insert(0, (job_id, owner_id, url, preset, opts, col_id, url_info))
             self._slot_cond.notify_all()
+        self._ensure_dispatch_thread()
         return _serialize_job(updated)
 
     def list_jobs(self, owner_id: int, limit: int = 100) -> list[dict[str, Any]]:
@@ -1144,6 +1179,7 @@ class DownloadWorker:
 
     # Backwards-compatible name used by older call sites.
     def _auto_pause_for_rate_limit(self, owner_id: int, job_id: str, delay: float | None = None) -> None:
+        logger.info("download sleep entered (rate limit) job=%s owner=%s delay=%s", job_id, owner_id, delay)
         self._sleep_for_rate_limit(owner_id, job_id, delay)
 
     def _ensure_wake_thread(self) -> None:
@@ -1190,6 +1226,7 @@ class DownloadWorker:
                     return None
                 self._canary_job_id = jid
                 self._canary_verified = False
+                logger.info("download canary woken job=%s", jid)
             con.execute(
                 "UPDATE download_jobs SET status = 'queued', wake_at = NULL, error_message = '', updated_at = ? "
                 "WHERE id = ? AND status = 'sleeping'",
@@ -1213,6 +1250,7 @@ class DownloadWorker:
             if self._canary_job_id != job_id or self._canary_verified or pct <= 1.0:
                 return
             self._canary_verified = True
+            logger.info("download canary progress verified job=%s pct=%.1f", job_id, pct)
         self._wake_remaining_sleeping()
 
     def _canary_finished(self, job_id: str, success: bool) -> None:
@@ -1220,6 +1258,7 @@ class DownloadWorker:
             if self._canary_job_id != job_id:
                 return
             verified = self._canary_verified or success
+            logger.info("download canary finished job=%s success=%s verified=%s", job_id, success, verified)
             self._canary_job_id = None
             self._canary_verified = False
         if verified:
@@ -1427,7 +1466,7 @@ class DownloadWorker:
             if status not in ("paused", "sleeping"):
                 raise HTTPException(status_code=409, detail="일시정지된 작업만 재개할 수 있습니다.")
             con.execute(
-                "UPDATE download_jobs SET status = 'queued', error_message = '', pause_reason = NULL, "
+                "UPDATE download_jobs SET status = 'queued', error_message = '', pause_reason = NULL, wake_at = NULL, "
                 "updated_at = ? WHERE id = ?",
                 (now, job_id),
             )
@@ -1456,6 +1495,16 @@ class DownloadWorker:
                 self._active_yt_jobs.add(job_id)
             self._slot_cond.notify_all()
 
+        if url_info.get("is_youtube"):
+            rem = self.get_youtube_cooldown_remaining()
+            if rem > 0:
+                with self._lock:
+                    self._canary_job_id = job_id
+                    self._canary_verified = False
+                logger.info(
+                    "download canary promoted via resume_job job=%s owner=%s cooldown_rem=%.1fs",
+                    job_id, owner_id, rem,
+                )
         self._schedule_job(job_id, owner_id, url, preset, opts, col_id, url_info)
         return _serialize_job(updated)
 

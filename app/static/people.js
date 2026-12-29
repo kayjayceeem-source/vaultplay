@@ -84,13 +84,26 @@
     }
 
     function mergeSuggestion(s, done) {
-      api.mergePeople(s.target_id, [s.source_id]).then(function () {
-        toast("인물을 하나로 병합했습니다.", false);
-        if (done) done(true);
-        refresh();
-      }).catch(function (err) {
-        toast((err && err.message) || "병합 실패", true);
-        if (done) done(false);
+      var targetName = personLabel(s.target_name);
+      var sourceName = personLabel(s.source_name);
+      window.UIKit.confirmDialog({
+        title: "인물 병합",
+        message: "'" + sourceName + "' 인물을 '" + targetName + "' 인물로 합칠까요? 합친 뒤에는 되돌리기 어렵습니다.",
+        confirmLabel: "병합",
+        danger: true,
+        onConfirm: function () {
+          api.mergePeople(s.target_id, [s.source_id]).then(function () {
+            toast("인물을 하나로 병합했습니다.", false);
+            if (done) done(true);
+            refresh();
+          }).catch(function (err) {
+            toast((err && err.message) || "병합 실패", true);
+            if (done) done(false);
+          });
+        },
+        onCancel: function () {
+          if (done) done(false);
+        },
       });
     }
 
@@ -564,12 +577,20 @@
           lbl.textContent = (o.name || "이름 없음") + " (" + (o.media_count || 0) + "개)";
           ob.appendChild(lbl);
           ob.addEventListener("click", function () {
-            api.mergePeople(p.id, [o.id]).then(function () {
-              toast("인물을 병합했습니다.", false);
-              closeActionPopover();
-              openPerson(p.id);
-              refreshTopPeople();
-            }).catch(function (err) { toast((err && err.message) || "병합 실패", true); });
+            closeActionPopover();
+            window.UIKit.confirmDialog({
+              title: "인물 병합",
+              message: "'" + (o.name || "이름 없음") + "' 인물을 '" + (p.name || "이름 없음") + "' 인물로 합칠까요?",
+              confirmLabel: "병합",
+              danger: true,
+              onConfirm: function () {
+                api.mergePeople(p.id, [o.id]).then(function () {
+                  toast("인물을 병합했습니다.", false);
+                  openPerson(p.id);
+                  refreshTopPeople();
+                }).catch(function (err) { toast((err && err.message) || "병합 실패", true); });
+              },
+            });
           });
           mList.appendChild(ob);
         });
@@ -638,15 +659,19 @@
           cap.className = "kp-person-media-title";
           cap.textContent = item.title || item.source_name || "";
           card.appendChild(cap);
+          card.setAttribute("data-testid", "person-media-card");
           card.addEventListener("click", function () {
-            onOpenMedia(item);
+            onOpenMedia(item, data.items || []);
           });
           detailGrid.appendChild(card);
         });
       }
     }
 
-    function openPerson(personId) {
+    function openPerson(personId, opts) {
+      if (!(opts && opts.fromPop) && window.UIKit && window.UIKit.nav) {
+        window.UIKit.nav.pushState("person:" + personId);
+      }
       state.activePersonId = personId;
       closeActionPopover();
       return api.getPersonDetail(personId).then(function (data) {
@@ -829,18 +854,13 @@
             resetBtn.disabled = false;
           });
         };
-        if (ui && typeof ui.openConfirmDialog === "function") {
-          ui.openConfirmDialog({
-            title: "인물 데이터 초기화 후 재스캔",
-            message: "현재 로그인한 내 계정의 기존 인물 라벨·얼굴 그룹·얼굴 크롭만 모두 삭제하고, 새 기준(원본 다중 구간·면적 비율·선명도 필터)으로 처음부터 자동 재스캔합니다. 다른 계정의 인물 데이터는 건드리지 않습니다.",
-            confirmText: "초기화 후 재스캔",
-            danger: true,
-            anchor: resetBtn,
-            onConfirm: doReset,
-          });
-        } else {
-          doReset();
-        }
+        window.UIKit.confirmDialog({
+          title: "인물 데이터 초기화 후 재스캔",
+          message: "현재 로그인한 내 계정의 기존 인물 라벨·얼굴 그룹·얼굴 크롭만 모두 삭제하고, 새 기준으로 처음부터 자동 재스캔합니다. 다른 계정의 인물 데이터는 건드리지 않습니다.",
+          confirmLabel: "초기화 후 재스캔",
+          danger: true,
+          onConfirm: doReset,
+        });
       });
     }
     if (detailBackBtn) {
@@ -874,10 +894,24 @@
       }
     }
 
+    function isDetailOpen() {
+      return Boolean(state.activePersonId && detailWrap && !detailWrap.hidden);
+    }
+
+    function closeDetail() {
+      state.activePersonId = null;
+      state.activePersonData = null;
+      if (detailWrap) detailWrap.hidden = true;
+      if (listWrap) listWrap.hidden = false;
+      renderPeopleList();
+    }
+
     return {
       refresh: refresh,
       refreshTopPeople: refreshTopPeople,
       openPerson: openPerson,
+      isDetailOpen: isDetailOpen,
+      closeDetail: closeDetail,
       getSelectedPersonIds: getSelectedPersonIds,
       clearSelectedSearchPeople: clearSelectedSearchPeople,
       closePopovers: function () {

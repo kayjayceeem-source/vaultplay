@@ -123,6 +123,122 @@
     var bodyEl = document.getElementById("filterPopoverBody");
     var resetBtn = document.getElementById("filterResetBtn");
     var applyBtn = document.getElementById("filterApplyBtn");
+    if (applyBtn) applyBtn.hidden = true;
+    if (triggerBtn) triggerBtn.setAttribute("data-testid", "filter-trigger");
+    if (resetBtn) resetBtn.setAttribute("data-testid", "filter-reset");
+    var chipsHost = document.getElementById("activeFilterChips");
+    if (!chipsHost && triggerBtn && triggerBtn.parentNode) {
+      chipsHost = document.createElement("div");
+      chipsHost.id = "activeFilterChips";
+      chipsHost.className = "active-filter-chips";
+      chipsHost.setAttribute("data-testid", "filter-chips");
+      triggerBtn.parentNode.insertBefore(chipsHost, triggerBtn.nextSibling);
+    }
+    var instantTimer = 0;
+    function commitInstant(delayMs) {
+      clearTimeout(instantTimer);
+      var run = function () {
+        // F071: do not send impossible date range
+        if (draft.date_from && draft.date_to && draft.date_from > draft.date_to) {
+          renderBody();
+          return;
+        }
+        applied = cloneState(draft);
+        syncTriggerBadge();
+        renderActiveChips();
+        if (typeof opts.onApply === "function") opts.onApply(cloneState(applied));
+      };
+      if (delayMs && delayMs > 0) instantTimer = setTimeout(run, delayMs);
+      else run();
+    }
+    function renderActiveChips() {
+      if (!chipsHost) return;
+      chipsHost.textContent = "";
+      var chips = [];
+      GROUPS.forEach(function (grp) {
+        if (grp.multi) {
+          (applied[grp.key] || []).forEach(function (val) {
+            var opt = grp.options.find(function (o) { return o.id === val; });
+            chips.push({
+              label: (opt ? opt.label : val),
+              remove: function () {
+                applied[grp.key] = applied[grp.key].filter(function (x) { return x !== val; });
+                draft = cloneState(applied);
+                syncTriggerBadge(); renderActiveChips(); if (isOpen) renderBody();
+                if (typeof opts.onApply === "function") opts.onApply(cloneState(applied));
+              }
+            });
+          });
+        } else if (applied.sort && applied.sort !== "newest") {
+          var sOpt = grp.options.find(function (o) { return o.id === applied.sort; });
+          chips.push({
+            label: "정렬: " + (sOpt ? sOpt.label : applied.sort),
+            remove: function () {
+              applied.sort = "newest"; draft.sort = "newest";
+              syncTriggerBadge(); renderActiveChips(); if (isOpen) renderBody();
+              if (typeof opts.onApply === "function") opts.onApply(cloneState(applied));
+            }
+          });
+        }
+      });
+      if (applied.date_from || applied.date_to) {
+        chips.push({
+          label: "날짜: " + (applied.date_from || "~") + " ~ " + (applied.date_to || "~"),
+          remove: function () {
+            applied.date_from = ""; applied.date_to = ""; draft.date_from = ""; draft.date_to = "";
+            syncTriggerBadge(); renderActiveChips(); if (isOpen) renderBody();
+            if (typeof opts.onApply === "function") opts.onApply(cloneState(applied));
+          }
+        });
+      }
+      if (applied.camera) {
+        chips.push({
+          label: "카메라: " + applied.camera,
+          remove: function () {
+            applied.camera = ""; draft.camera = "";
+            syncTriggerBadge(); renderActiveChips(); if (isOpen) renderBody();
+            if (typeof opts.onApply === "function") opts.onApply(cloneState(applied));
+          }
+        });
+      }
+      if (applied.tag) {
+        chips.push({
+          label: "#" + applied.tag,
+          remove: function () {
+            applied.tag = ""; draft.tag = "";
+            syncTriggerBadge(); renderActiveChips(); if (isOpen) renderBody();
+            if (typeof opts.onApply === "function") opts.onApply(cloneState(applied));
+          }
+        });
+      }
+      if (applied.min_size_mb) {
+        chips.push({
+          label: "용량 ≥" + applied.min_size_mb + "MB",
+          remove: function () {
+            applied.min_size_mb = ""; draft.min_size_mb = "";
+            syncTriggerBadge(); renderActiveChips(); if (isOpen) renderBody();
+            if (typeof opts.onApply === "function") opts.onApply(cloneState(applied));
+          }
+        });
+      }
+      chips.forEach(function (ch) {
+        var el = document.createElement("span");
+        el.className = "active-filter-chip";
+        el.setAttribute("data-testid", "filter-chip");
+        var txt = document.createElement("span");
+        txt.textContent = ch.label;
+        var x = document.createElement("button");
+        x.type = "button";
+        x.className = "active-filter-chip-x";
+        x.setAttribute("data-testid", "filter-chip-remove");
+        x.setAttribute("aria-label", ch.label + " 필터 해제");
+        x.textContent = "×";
+        x.addEventListener("click", function (ev) { ev.stopPropagation(); ch.remove(); });
+        el.appendChild(txt);
+        el.appendChild(x);
+        chipsHost.appendChild(el);
+      });
+    }
 
     var applied = emptyState();
     var draft = emptyState();
@@ -158,6 +274,7 @@
           btn.className = "flt-pill";
           btn.setAttribute("data-flt-group", grp.key);
           btn.setAttribute("data-flt-val", opt.id);
+          btn.setAttribute("data-testid", "filter-pill-" + grp.key + "-" + opt.id);
           btn.textContent = opt.label;
           var active = grp.multi
             ? draft[grp.key].indexOf(opt.id) !== -1
@@ -176,6 +293,7 @@
               draft.sort = opt.id;
             }
             renderBody();
+            commitInstant(0);
           });
           row.appendChild(btn);
         });
@@ -200,7 +318,7 @@
       dfIn.id = "fltDateFrom";
       dfIn.setAttribute("aria-label", "시작 날짜");
       dfIn.value = draft.date_from || "";
-      dfIn.addEventListener("change", function () { draft.date_from = dfIn.value; });
+      dfIn.addEventListener("change", function () { draft.date_from = dfIn.value; commitInstant(0); });
       var dash = document.createElement("span");
       dash.className = "flt-range-sep";
       dash.textContent = "~";
@@ -210,7 +328,7 @@
       dtIn.id = "fltDateTo";
       dtIn.setAttribute("aria-label", "종료 날짜");
       dtIn.value = draft.date_to || "";
-      dtIn.addEventListener("change", function () { draft.date_to = dtIn.value; });
+      dtIn.addEventListener("change", function () { draft.date_to = dtIn.value; commitInstant(0); });
       dateRow.appendChild(dfIn);
       dateRow.appendChild(dash);
       dateRow.appendChild(dtIn);
@@ -282,11 +400,18 @@
       minSizeIn.id = "fltMinSizeMb";
       minSizeIn.placeholder = "최소 용량(MB)";
       minSizeIn.value = draft.min_size_mb || "";
-      minSizeIn.addEventListener("input", function () { draft.min_size_mb = minSizeIn.value; });
+      minSizeIn.addEventListener("input", function () { draft.min_size_mb = minSizeIn.value; commitInstant(250); });
       tagRow.appendChild(tagIn);
       tagRow.appendChild(minSizeIn);
       advSec.appendChild(tagRow);
 
+      if (draft.date_from && draft.date_to && draft.date_from > draft.date_to) {
+        var dw = document.createElement("div");
+        dw.className = "flt-date-warn";
+        dw.setAttribute("data-testid", "filter-date-warn");
+        dw.textContent = "시작 날짜가 종료 날짜보다 늦습니다";
+        advSec.appendChild(dw);
+      }
       bodyEl.appendChild(advSec);
     }
 
@@ -325,6 +450,7 @@
       draft = emptyState();
       renderBody();
       syncTriggerBadge();
+      renderActiveChips();
       if (notify !== false) {
         close();
         if (typeof opts.onApply === "function") opts.onApply(cloneState(applied));
@@ -374,6 +500,7 @@
         applied = cloneState(nextState || emptyState());
         draft = cloneState(applied);
         syncTriggerBadge();
+        renderActiveChips();
         if (isOpen) renderBody();
       },
       getActiveCount: function () { return countActive(applied); },

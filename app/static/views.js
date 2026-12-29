@@ -22,7 +22,7 @@
   }
 
   function fmtDur(sec) {
-    var s = Math.max(0, Math.floor(Number(sec) || 0));
+    var s = Math.max(0, Math.round(Number(sec) || 0));
     var h = Math.floor(s / 3600);
     var m = Math.floor((s % 3600) / 60);
     var r = s % 60;
@@ -43,6 +43,14 @@
   function itemDateKey(item) {
     var raw = (item && (item.taken_at || item.created_at || item.ingested_at)) || "";
     var s = String(raw).trim();
+    if (!s) return "0000-00-00";
+    // Convert UTC / offset-aware timestamps to local date; leave naive EXIF YYYY-MM-DD as-is.
+    if (/[zZ]$|[+-]\d{2}:?\d{2}$/.test(s)) {
+      var dt = new Date(s);
+      if (!isNaN(dt.getTime())) {
+        return dt.getFullYear() + "-" + String(dt.getMonth() + 1).padStart(2, "0") + "-" + String(dt.getDate()).padStart(2, "0");
+      }
+    }
     var m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
     if (m) return m[1] + "-" + m[2] + "-" + m[3];
     return "0000-00-00";
@@ -183,6 +191,7 @@
       var card = document.createElement("article");
       card.className = "media-card" + (isPortrait ? " portrait" : "") + (isAudio ? " is-audio" : "") + (selectedIds.has(item.id) ? " selected" : "");
       card.setAttribute("data-media-id", item.id);
+      card.setAttribute("data-testid", "media-card");
       card.setAttribute("data-index", String(idx));
       var clampedAr = Math.max(0.55, Math.min(2.2, Number.isFinite(ar) && ar > 0 ? ar : (isPortrait ? 0.62 : 1.6)));
       card.setAttribute("data-ar", ar.toFixed(4));
@@ -457,6 +466,12 @@
       }
     }
     var lastDateKey = "";
+    function buildDateSpacer() {
+      var sp = document.createElement("div");
+      sp.className = "media-date-spacer";
+      sp.setAttribute("aria-hidden", "true");
+      return sp;
+    }
     function buildDateHeader(dk) {
       var h = document.createElement("div");
       h.className = "media-date-header";
@@ -489,7 +504,7 @@
       });
       var oldSent = gridEl.querySelector(".media-grid-sentinel");
       if (oldSent && oldSent.parentNode === gridEl) gridEl.removeChild(oldSent);
-      gridEl.querySelectorAll(".media-date-header").forEach(function (h) { if (h.parentNode === gridEl) gridEl.removeChild(h); });
+      gridEl.querySelectorAll(".media-date-header, .media-date-spacer").forEach(function (h) { if (h.parentNode === gridEl) gridEl.removeChild(h); });
 
       // Keep any live uploading placeholder cards pinned at the very top of the grid.
       var cursor = gridEl.firstChild;
@@ -502,6 +517,7 @@
         if (groupByDate) {
           var pdk = itemDateKey(it);
           if (pdk !== partialLastDk) {
+            if (partialLastDk) gridEl.insertBefore(buildDateSpacer(), cursor || null);
             partialLastDk = pdk;
             gridEl.insertBefore(buildDateHeader(pdk), cursor || null);
           }
@@ -537,6 +553,7 @@
         if (groupByDate) {
           var dk = itemDateKey(list[i]);
           if (dk !== lastDateKey) {
+            if (lastDateKey) frag.appendChild(buildDateSpacer());
             lastDateKey = dk;
             frag.appendChild(buildDateHeader(dk));
           }

@@ -895,8 +895,14 @@
       if (extraTransform) t += " " + extraTransform;
       targetEl.style.transform = t;
       var pct = Math.round(zoom.scale * 100) + "%";
-      if (photoZoomReset) photoZoomReset.textContent = pct;
-      if (vZoomReset) vZoomReset.textContent = pct;
+      if (photoZoomReset) {
+        photoZoomReset.textContent = pct;
+        photoZoomReset.classList.toggle("is-zoomed", zoom.scale > 1.01);
+      }
+      if (vZoomReset) {
+        vZoomReset.textContent = zoom.scale > 1.01 ? (pct + " · 100%") : pct;
+        vZoomReset.classList.toggle("is-zoomed", zoom.scale > 1.01);
+      }
     }
 
     function resetZoom() {
@@ -1212,8 +1218,75 @@
       return parts.join(" ");
     }
 
+    var photoComparingOriginal = false;
+
+    function createEmptyPhotoEditState() {
+      return {
+        rotate: 0,
+        flipH: false,
+        flipV: false,
+        crop: null,
+        cropAspect: "free",
+        tilt: { straighten: 0, horizontal: 0, vertical: 0 },
+        blur: { strokes: [], rects: [] },
+        color: { brightness: 0, contrast: 0, saturation: 1, temperature: 0, preset: "original" },
+        saveMode: "copy",
+      };
+    }
+
+    function resetPhotoEditState() {
+      photoEditState = createEmptyPhotoEditState();
+      photoUndoStack = [];
+      photoRedoStack = [];
+      photoCropActive = false;
+      photoComparingOriginal = false;
+      if (photoImg) photoImg.classList.remove("comparing-original");
+    }
+
+    function isPhotoEditDirty() {
+      var st = photoEditState || {};
+      if (st.rotate % 360 !== 0 || st.flipH || st.flipV || st.crop) return true;
+      var t = st.tilt || {};
+      if (Math.abs(t.straighten || 0) > 0.01 || Math.abs(t.horizontal || 0) > 0.01 || Math.abs(t.vertical || 0) > 0.01) return true;
+      var b = st.blur || {};
+      if ((b.strokes && b.strokes.length) || (b.rects && b.rects.length)) return true;
+      var c = st.color || {};
+      if (Math.abs(c.brightness || 0) > 0.01 || Math.abs(c.contrast || 0) > 0.01 || Math.abs((c.saturation === undefined ? 1 : c.saturation) - 1) > 0.01 || Math.abs(c.temperature || 0) > 0.01) return true;
+      return false;
+    }
+
+    function isVideoEditDirty() {
+      var st = editState || {};
+      var dur = videoEl.duration || (currentMedia && currentMedia.duration_sec) || 0;
+      if ((st.rotate || 0) % 360 !== 0 || st.flipH || st.flipV || st.mute || st.crop) return true;
+      if (Array.isArray(st.segments) && st.segments.length > 0) return true;
+      if ((st.trimStart || 0) > 0.05) return true;
+      if (dur > 0 && st.trimEnd && Math.abs(dur - st.trimEnd) > 0.15) return true;
+      var c = st.color || {};
+      if (Math.abs(c.brightness || 0) > 0.01 || Math.abs(c.contrast || 0) > 0.01 || Math.abs((c.saturation === undefined ? 1 : c.saturation) - 1) > 0.01 || Math.abs(c.temperature || 0) > 0.01) return true;
+      return false;
+    }
+
     function applyPhotoEditTransform() {
+      if (photoComparingOriginal) {
+        applyZoomTransform(photoImg, "");
+        if (photoImg) photoImg.style.filter = "";
+        return;
+      }
       var tf = mode === "photo-edit" ? buildPhotoEditTransform() : (photoRot ? "rotate(" + photoRot + "deg)" : "");
+      if (mode === "photo-edit" && (photoEditState.rotate % 180) !== 0 && photoImg && photoImg.naturalWidth && photoImg.naturalHeight) {
+        var vp = photoImg.parentElement;
+        if (vp) {
+          var vw = vp.clientWidth || 1;
+          var vh = vp.clientHeight || 1;
+          var iw = photoImg.clientWidth || photoImg.naturalWidth;
+          var ih = photoImg.clientHeight || photoImg.naturalHeight;
+          if (iw > 0 && ih > 0) {
+            var fitScale = Math.min(1, vw / ih, vh / iw);
+            if (fitScale < 0.995) tf = (tf ? tf + " " : "") + "scale(" + fitScale.toFixed(4) + ")";
+          }
+        }
+      }
       applyZoomTransform(photoImg, tf);
     }
 
@@ -1336,6 +1409,26 @@
 
       var isAudio = media.media_kind === "audio" || String(media.mime_type || "").indexOf("audio/") === 0;
       overlay.classList.toggle("audio-mode", isAudio);
+      if (similarBtn) similarBtn.hidden = isAudio;
+      if (framesBtn) framesBtn.hidden = isAudio;
+      if (qualityBtn) qualityBtn.hidden = isAudio;
+      if (vZoomOut) vZoomOut.hidden = isAudio;
+      if (vZoomReset) vZoomReset.hidden = isAudio;
+      if (vZoomIn) vZoomIn.hidden = isAudio;
+      syncFavButtons(media);
+      if (window.UIKit && window.UIKit.nav) window.UIKit.nav.pushState("quicklook-video");
+      if (window.UIKit && window.UIKit.layers) {
+        window.UIKit.layers.push({
+          id: "quicklook",
+          kind: "viewer",
+          isOpen: function () { return !overlay.hidden && mode !== "floating"; },
+          onClose: function () {
+            if (mode === "editor" || mode === "photo-edit") return requestExitCurrentEdit();
+            closeCompletely();
+            return true;
+          },
+        });
+      }
       if (enterEditBtn) { var tip = isAudio ? "오디오 편집" : "영상 편집"; enterEditBtn.setAttribute("data-tip", tip); enterEditBtn.setAttribute("aria-label", tip); }
       // v1.4.0: cancel stale background fetches immediately so current video owns 100% of bandwidth.
       if (window.VP_MEDIA_CACHE && typeof window.VP_MEDIA_CACHE.cancelExcept === "function") {
@@ -1464,6 +1557,11 @@
       closePopovers();
       clearTimeout(idleTimer);
       detachVideo();
+      if (window.UIKit && window.UIKit.layers) {
+        window.UIKit.layers.pop("quicklook-editor");
+        window.UIKit.layers.pop("quicklook");
+      }
+      resetPhotoEditState();
       overlay.hidden = true;
       overlay.classList.remove("floating-mode");
       sheet.classList.remove("minimizing");
@@ -1733,10 +1831,37 @@
     }
 
     // ===== IN-PLACE EDITOR LOGIC =====
+    var editRedoStack = [];
+    function syncVideoUndoBtns() {
+      var uBtn = document.getElementById("edToolUndo");
+      var rBtn = document.getElementById("edToolRedo");
+      if (uBtn) uBtn.disabled = editUndoStack.length === 0;
+      if (rBtn) rBtn.disabled = editRedoStack.length === 0;
+    }
     function pushUndo() {
       editUndoStack.push(JSON.parse(JSON.stringify(editState)));
       if (editUndoStack.length > 30) editUndoStack.shift();
+      editRedoStack = [];
+      syncVideoUndoBtns();
     }
+    function undoVideoEdit() {
+      if (!editUndoStack.length) return;
+      editRedoStack.push(JSON.parse(JSON.stringify(editState)));
+      editState = editUndoStack.pop();
+      applyVideoEditTransform();
+      syncEditUi();
+      syncVideoUndoBtns();
+    }
+    function redoVideoEdit() {
+      if (!editRedoStack.length) return;
+      editUndoStack.push(JSON.parse(JSON.stringify(editState)));
+      editState = editRedoStack.pop();
+      applyVideoEditTransform();
+      syncEditUi();
+      syncVideoUndoBtns();
+    }
+    var edRedoBtnEl = document.getElementById("edToolRedo");
+    if (edRedoBtnEl) edRedoBtnEl.addEventListener("click", redoVideoEdit);
 
     function syncEditUi() {
       var dur = videoEl.duration || (currentMedia && currentMedia.duration_sec) || 0;
@@ -2417,8 +2542,8 @@
     });
     if (vZoomReset) vZoomReset.addEventListener("click", resetZoom);
 
-    if (photoPrev) photoPrev.addEventListener("click", function () { if (photoItems.length > 1) { photoIdx = (photoIdx - 1 + photoItems.length) % photoItems.length; renderPhoto(); } });
-    if (photoNext) photoNext.addEventListener("click", function () { if (photoItems.length > 1) { photoIdx = (photoIdx + 1) % photoItems.length; renderPhoto(); } });
+    if (photoPrev) photoPrev.addEventListener("click", function () { if (photoItems.length > 1) { resetPhotoEditState(); photoIdx = (photoIdx - 1 + photoItems.length) % photoItems.length; renderPhoto(); } });
+    if (photoNext) photoNext.addEventListener("click", function () { if (photoItems.length > 1) { resetPhotoEditState(); photoIdx = (photoIdx + 1) % photoItems.length; renderPhoto(); } });
     if (photoZoomIn) photoZoomIn.addEventListener("click", function () {
       var r = photoViewport.getBoundingClientRect();
       zoomAtPoint(photoViewport, photoImg, zoom.scale * 1.25, r.left + r.width / 2, r.top + r.height / 2, photoRot ? "rotate(" + photoRot + "deg)" : "");
@@ -2592,7 +2717,24 @@
         exitFullscreenSafe().then(function () {
           return ensureEditor("photo");
         }).then(function () {
+          if (mode !== "photo" || !currentPhotoMedia) return;
           resetZoom();
+          // The pencil starts a new edit. Only the taskbar restores a minimized edit,
+          // directly through openVaultPhoto({ enterEdit: true, editState: ... }).
+          photoEditState = {
+            rotate: 0,
+            flipH: false,
+            flipV: false,
+            crop: null,
+            cropAspect: "free",
+            tilt: { straighten: 0, horizontal: 0, vertical: 0 },
+            blur: { strokes: [], rects: [] },
+            color: { brightness: 0, contrast: 0, saturation: 1, temperature: 0, preset: "original" },
+            saveMode: "copy",
+          };
+          photoUndoStack = [];
+          photoRedoStack = [];
+          photoCropActive = false;
           mode = "photo-edit";
           setPhotoUiMode(true);
         }).catch(function (err) {
@@ -2600,11 +2742,140 @@
         });
       });
     }
+    function exitPhotoEditClean() {
+      if (window.UIKit && window.UIKit.layers) window.UIKit.layers.pop("quicklook-editor");
+      resetPhotoEditState();
+      mode = "photo";
+      setPhotoUiMode(false);
+    }
+
+    function exitVideoEditClean() {
+      if (window.UIKit && window.UIKit.layers) window.UIKit.layers.pop("quicklook-editor");
+      mode = "video";
+      cropActive = false;
+      if (edCropOverlay) edCropOverlay.hidden = true;
+      setVideoUiMode(false);
+    }
+
+    function requestExitCurrentEdit() {
+      if (mode === "photo-edit") {
+        if (isPhotoEditDirty() && window.UIKit && window.UIKit.confirmDialog) {
+          window.UIKit.confirmDialog({
+            title: "편집 취소",
+            message: "저장하지 않은 사진 변경 사항을 버릴까요?",
+            confirmLabel: "버리기",
+            cancelLabel: "계속 편집",
+            danger: true,
+            onConfirm: exitPhotoEditClean,
+          });
+          return false;
+        }
+        exitPhotoEditClean();
+        return true;
+      }
+      if (mode === "editor") {
+        if (isVideoEditDirty() && window.UIKit && window.UIKit.confirmDialog) {
+          window.UIKit.confirmDialog({
+            title: "편집 취소",
+            message: "저장하지 않은 영상 변경 사항을 버릴까요?",
+            confirmLabel: "버리기",
+            cancelLabel: "계속 편집",
+            danger: true,
+            onConfirm: exitVideoEditClean,
+          });
+          return false;
+        }
+        exitVideoEditClean();
+        return true;
+      }
+      return true;
+    }
+
     if (photoEdBackBtn) {
-      photoEdBackBtn.addEventListener("click", function () {
-        mode = "photo";
-        photoCropActive = false;
-        setPhotoUiMode(false);
+      var startCompare = function (ev) {
+        if (ev) ev.preventDefault();
+        photoComparingOriginal = true;
+        photoEdBackBtn.classList.add("active");
+        applyPhotoEditTransform();
+      };
+      var endCompare = function () {
+        if (!photoComparingOriginal) return;
+        photoComparingOriginal = false;
+        photoEdBackBtn.classList.remove("active");
+        applyPhotoEditTransform();
+        syncPhotoEditUi();
+      };
+      photoEdBackBtn.addEventListener("pointerdown", startCompare);
+      photoEdBackBtn.addEventListener("pointerup", endCompare);
+      photoEdBackBtn.addEventListener("pointerleave", endCompare);
+      photoEdBackBtn.addEventListener("pointercancel", endCompare);
+    }
+    var photoEdCancelBtn = document.getElementById("photoEdCancelBtn");
+    if (photoEdCancelBtn) {
+      photoEdCancelBtn.addEventListener("click", function () { requestExitCurrentEdit(); });
+    }
+    var edCancelBtn = document.getElementById("edCancelBtn");
+    if (edCancelBtn) {
+      edCancelBtn.addEventListener("click", function () { requestExitCurrentEdit(); });
+    }
+    var edOpenStudioBtn = document.getElementById("edOpenStudioBtn");
+    if (edOpenStudioBtn) {
+      edOpenStudioBtn.addEventListener("click", function () {
+        var m = currentMedia;
+        if (!m) return;
+        closeCompletely();
+        if (typeof hooks.onSendToStudio === "function") hooks.onSendToStudio(m, null);
+      });
+    }
+    var qlPhotoFavBtn = document.getElementById("qlPhotoFavBtn");
+    var qlVideoFavBtn = document.getElementById("qlVideoFavBtn");
+    function syncFavButtons(m) {
+      var fav = Boolean(m && m.favorite);
+      [qlPhotoFavBtn, qlVideoFavBtn].forEach(function (b) {
+        if (!b) return;
+        b.textContent = fav ? "♥" : "♡";
+        b.classList.toggle("active", fav);
+        b.setAttribute("aria-pressed", fav ? "true" : "false");
+      });
+    }
+    [qlPhotoFavBtn, qlVideoFavBtn].forEach(function (b) {
+      if (!b) return;
+      b.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        var m = mode === "photo" || mode === "photo-edit" ? (currentPhotoMedia || currentMedia) : currentMedia;
+        if (!m) return;
+        if (typeof hooks.onToggleFavorite === "function") {
+          hooks.onToggleFavorite(m);
+          syncFavButtons(m);
+        }
+      });
+    });
+    var qlVideoPrev = document.getElementById("qlVideoPrev");
+    var qlVideoNext = document.getElementById("qlVideoNext");
+    function stepLibraryMedia(dir) {
+      var navList = (hooks && typeof hooks.getNavItems === "function") ? (hooks.getNavItems() || []) : [];
+      if (!navList.length || !currentMedia) return false;
+      var idx = navList.findIndex(function (it) { return it && it.id === currentMedia.id; });
+      if (idx < 0) return false;
+      var nextIdx = (idx + dir + navList.length) % navList.length;
+      if (nextIdx === idx) return false;
+      var nextItem = navList[nextIdx];
+      if (!nextItem) return false;
+      if (nextItem.media_kind === "photo" || String(nextItem.mime_type || "").indexOf("image/") === 0) {
+        openVaultPhoto(nextItem);
+      } else {
+        openVideo(nextItem);
+      }
+      return true;
+    }
+    if (qlVideoPrev) qlVideoPrev.addEventListener("click", function (ev) { ev.stopPropagation(); stepLibraryMedia(-1); });
+    if (qlVideoNext) qlVideoNext.addEventListener("click", function (ev) { ev.stopPropagation(); stepLibraryMedia(1); });
+    var qlVideoZoomReset = document.getElementById("qlVideoZoomReset");
+    if (qlVideoZoomReset) {
+      qlVideoZoomReset.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        resetZoom();
+        qlVideoZoomReset.hidden = true;
       });
     }
     if (photoEdMinBtn) {
@@ -2800,6 +3071,7 @@
     }
 
     function shortsAvailable() {
+      return false;
       if (overlay.hidden || !currentMedia) return false;
       if (mode === "video") return isVideoMedia(currentMedia);
       if (mode === "floating") return !floatingEditing && isVideoMedia(currentMedia);
@@ -3018,24 +3290,35 @@
           closePopovers();
           return;
         }
-        if (mode === "editor" || mode === "photo-edit") minimizeCurrentEdit();
-        else closeCompletely();
-        return;
-      }
-      if (shortsAvailable() && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
-        e.preventDefault();
-        shortsStep(e.key === "ArrowUp" ? -1 : 1);
+        if (mode === "editor" || mode === "photo-edit") {
+          requestExitCurrentEdit();
+        } else {
+          closeCompletely();
+        }
         return;
       }
       if (mode === "photo") {
-        if (e.key === "ArrowLeft" && photoItems.length > 1) { photoIdx = (photoIdx - 1 + photoItems.length) % photoItems.length; renderPhoto(); }
-        else if (e.key === "ArrowRight" && photoItems.length > 1) { photoIdx = (photoIdx + 1) % photoItems.length; renderPhoto(); }
-      } else if (mode === "video" || mode === "editor") {
-        if (e.key === " ") { e.preventDefault(); togglePlay(); }
+        if (e.key === "ArrowLeft" && photoItems.length > 1) { resetPhotoEditState(); photoIdx = (photoIdx - 1 + photoItems.length) % photoItems.length; renderPhoto(); }
+        else if (e.key === "ArrowRight" && photoItems.length > 1) { resetPhotoEditState(); photoIdx = (photoIdx + 1) % photoItems.length; renderPhoto(); }
+      } else if (mode === "video") {
+        if (e.key === "ArrowLeft") { e.preventDefault(); stepLibraryMedia(-1); }
+        else if (e.key === "ArrowRight") { e.preventDefault(); stepLibraryMedia(1); }
+        else if (e.key === " ") { e.preventDefault(); togglePlay(); }
         else if (e.key.toLowerCase() === "m") { videoEl.muted = !videoEl.muted; }
         else if ((e.shiftKey || e.ctrlKey) && e.key.toLowerCase() === "s") { e.preventDefault(); captureCurrentFrame(); }
-        else if (mode === "editor" && e.key.toLowerCase() === "i") { pushUndo(); editState.trimStart = videoEl.currentTime || 0; syncEditUi(); }
-        else if (mode === "editor" && e.key.toLowerCase() === "o") { pushUndo(); editState.trimEnd = videoEl.currentTime || 0; syncEditUi(); }
+      } else if (mode === "editor") {
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+          e.preventDefault();
+          if (e.shiftKey) {
+            if (typeof redoVideoEdit === "function") redoVideoEdit();
+          } else {
+            if (typeof undoVideoEdit === "function") undoVideoEdit();
+          }
+        } else if (e.key === " ") { e.preventDefault(); togglePlay(); }
+        else if (e.key.toLowerCase() === "m") { videoEl.muted = !videoEl.muted; }
+        else if ((e.shiftKey || e.ctrlKey) && e.key.toLowerCase() === "s") { e.preventDefault(); captureCurrentFrame(); }
+        else if (e.key.toLowerCase() === "i") { pushUndo(); editState.trimStart = videoEl.currentTime || 0; syncEditUi(); }
+        else if (e.key.toLowerCase() === "o") { pushUndo(); editState.trimEnd = videoEl.currentTime || 0; syncEditUi(); }
       }
     });
 

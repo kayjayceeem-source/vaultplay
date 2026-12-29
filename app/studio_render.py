@@ -684,18 +684,26 @@ def render_studio_project(
             "-map", out_a,
             "-c:v", enc,
         ]
+        # v1.6.0: Explicit VBR rate control & resolution-aware maxrate cap so exports stay compact.
+        _short_dim = min(W, H)
+        _cap_bps = 18_000_000 if _short_dim >= 2160 else (6_500_000 if _short_dim >= 1080 else (3_500_000 if _short_dim >= 720 else 2_000_000))
+        if q_mode == "compact":
+            _cap_bps = int(_cap_bps * 0.65)
+        elif q_mode == "high":
+            _cap_bps = int(_cap_bps * 1.25)
+        _buf_bps = _cap_bps * 2
         if enc == "h264_nvenc":
-            cq = {"high": "19", "standard": "22", "compact": "28"}.get(q_mode, "22")
-            cmd.extend(["-preset", "p4", "-cq", cq])
+            cq = {"high": "20", "standard": "22", "compact": "27"}.get(q_mode, "22")
+            cmd.extend(["-preset", "p4", "-rc", "vbr", "-cq", cq, "-b:v", "0", "-maxrate", str(_cap_bps), "-bufsize", str(_buf_bps)])
         elif enc == "libx264":
-            crf = {"high": "18", "standard": "20", "compact": "26"}.get(q_mode, "20")
-            cmd.extend(["-preset", "veryfast", "-crf", crf, "-threads", str(max(1, threads))])
+            crf = {"high": "20", "standard": "21", "compact": "26"}.get(q_mode, "21")
+            cmd.extend(["-preset", "veryfast", "-crf", crf, "-maxrate", str(_cap_bps), "-bufsize", str(_buf_bps), "-threads", str(max(1, threads))])
         elif enc == "hevc_nvenc":
-            cq = {"high": "23", "standard": "26", "compact": "31"}.get(q_mode, "26")
-            cmd.extend(["-preset", "p4", "-cq", cq, "-tag:v", "hvc1"])
+            cq = {"high": "24", "standard": "26", "compact": "31"}.get(q_mode, "26")
+            cmd.extend(["-preset", "p4", "-rc", "vbr", "-cq", cq, "-b:v", "0", "-maxrate", str(_cap_bps), "-bufsize", str(_buf_bps), "-tag:v", "hvc1"])
         else:  # libx265
-            crf = {"high": "22", "standard": "25", "compact": "30"}.get(q_mode, "25")
-            cmd.extend(["-preset", "veryfast", "-crf", crf, "-tag:v", "hvc1", "-x265-params", "log-level=error"])
+            crf = {"high": "23", "standard": "25", "compact": "30"}.get(q_mode, "25")
+            cmd.extend(["-preset", "veryfast", "-crf", crf, "-maxrate", str(_cap_bps), "-bufsize", str(_buf_bps), "-tag:v", "hvc1", "-x265-params", "log-level=error"])
         cmd.extend([
             "-pix_fmt", "yuv420p",
             "-c:a", "aac",

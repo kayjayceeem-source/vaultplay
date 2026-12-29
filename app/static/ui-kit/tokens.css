@@ -153,3 +153,7 @@ html.uk-reduced-glass .ql-overlay {
     --uk-glass-bg-elevated: var(--uk-glass-bg-solid);
   }
 }
+
+/* v1.6.0 F134: Theme compromise — neutral gray media canvas only */
+:root, html[data-theme="light"] { --media-canvas-bg: #262930; }
+html[data-theme="dark"] { --media-canvas-bg: #16181d; }

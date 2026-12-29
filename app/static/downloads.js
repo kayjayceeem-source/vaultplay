@@ -58,7 +58,18 @@
   function statusLabel(job) {
     if (job.status === "queued") return "대기 중";
     if (job.status === "paused") return "일시정지";
-    if (job.status === "sleeping") return "잠시 휴식";
+    if (job.status === "sleeping") {
+      var remSec = 0;
+      if (job.wake_at) {
+        var wk = Date.parse(job.wake_at);
+        if (!isNaN(wk)) remSec = Math.max(0, Math.ceil((wk - Date.now()) / 1000));
+      }
+      if (!remSec && ytCooldownSec > 0) remSec = Math.ceil(ytCooldownSec);
+      var reason = job.pause_reason ? (" · " + job.pause_reason) : " · YouTube 요청 제한";
+      if (remSec >= 60) return "잠시 휴식 · 약 " + Math.ceil(remSec / 60) + "분 뒤 1개 먼저 시험" + reason;
+      if (remSec > 0) return "잠시 휴식 · 약 " + remSec + "초 뒤 1개 먼저 시험" + reason;
+      return "잠시 휴식 · 곧 1개 먼저 시험" + reason;
+    }
     if (job.status === "downloading") return "받는 중";
     if (job.status === "ingesting") return "암호화 저장 중";
     if (job.status === "done") return "완료";
@@ -162,6 +173,7 @@
     var popPreset = "1080p";
     var tabPreset = "1080p";
     var pollTimer = 0;
+    var ytCooldownSec = 0;
 
     var activeJobs = [];
     var historyJobs = [];
@@ -625,18 +637,65 @@
           .catch(function (err) { showToast(err.message || "재시도 실패", true); });
       });
     }
+    var _pendingHiddenIds = new Set();
+    var _pendingHideStatuses = new Set();
+
+    function scheduleUndoableDownloadAction(opts) {
+      var o = opts || {};
+      var ids = o.ids || [];
+      var statuses = o.statuses || [];
+      ids.forEach(function (id) { _pendingHiddenIds.add(id); });
+      statuses.forEach(function (st) { _pendingHideStatuses.add(st); });
+      renderAll();
+      if (window.UIKit && window.UIKit.showUndoToast) {
+        window.UIKit.showUndoToast({
+          message: o.message || "정리했습니다.",
+          durationMs: 5000,
+          onUndo: function () {
+            ids.forEach(function (id) { _pendingHiddenIds.delete(id); });
+            statuses.forEach(function (st) { _pendingHideStatuses.delete(st); });
+            renderAll();
+            showToast("실행을 취소했습니다.");
+          },
+          onCommit: function () {
+            Promise.resolve(o.commit()).then(function () {
+              ids.forEach(function (id) { _pendingHiddenIds.delete(id); });
+              statuses.forEach(function (st) { _pendingHideStatuses.delete(st); });
+              if (o.resetPage) currentPage = 1;
+              refresh();
+            }).catch(function (err) {
+              ids.forEach(function (id) { _pendingHiddenIds.delete(id); });
+              statuses.forEach(function (st) { _pendingHideStatuses.delete(st); });
+              renderAll();
+              showToast((err && err.message) || o.errMsg || "처리 실패", true);
+            });
+          },
+        });
+      } else {
+        o.commit();
+      }
+    }
+
     if (clearFailedBtn) {
       clearFailedBtn.addEventListener("click", function () {
-        window.VP_API.bulkDownloadAction("clear-failed")
-          .then(function () { currentPage = 1; refresh(); })
-          .catch(function (err) { showToast(err.message || "정리 실패", true); });
+        scheduleUndoableDownloadAction({
+          statuses: ["failed", "canceled"],
+          message: "실패·취소 기록을 정리했습니다.",
+          resetPage: true,
+          errMsg: "정리 실패",
+          commit: function () { return window.VP_API.bulkDownloadAction("clear-failed"); },
+        });
       });
     }
     if (clearDoneBtn) {
       clearDoneBtn.addEventListener("click", function () {
-        window.VP_API.bulkDownloadAction("clear-done")
-          .then(function () { currentPage = 1; refresh(); })
-          .catch(function (err) { showToast(err.message || "정리 실패", true); });
+        scheduleUndoableDownloadAction({
+          statuses: ["done"],
+          message: "완료 기록을 정리했습니다.",
+          resetPage: true,
+          errMsg: "정리 실패",
+          commit: function () { return window.VP_API.bulkDownloadAction("clear-done"); },
+        });
       });
     }
 
@@ -770,9 +829,12 @@
     }
 
     function cancelJob(id) {
-      return window.VP_API.cancelDownload(id)
-        .then(function () { refresh(); })
-        .catch(function (err) { showToast(err.message || "취소 실패", true); });
+      scheduleUndoableDownloadAction({
+        ids: [id],
+        message: "다운로드를 취소했습니다.",
+        errMsg: "취소 실패",
+        commit: function () { return window.VP_API.cancelDownload(id); },
+      });
     }
 
     function retryJob(id) {
@@ -782,9 +844,12 @@
     }
 
     function deleteJob(id) {
-      return window.VP_API.deleteDownload(id)
-        .then(function () { refresh(); })
-        .catch(function (err) { showToast(err.message || "삭제 실패", true); });
+      scheduleUndoableDownloadAction({
+        ids: [id],
+        message: "다운로드 기록을 삭제했습니다.",
+        errMsg: "삭제 실패",
+        commit: function () { return window.VP_API.deleteDownload(id); },
+      });
     }
 
     function renderPauseAllButton() {
@@ -1063,12 +1128,25 @@
       });
     }
 
+    function isPendingHidden(j) {
+      if (!j) return false;
+      if (_pendingHiddenIds.has(j.id)) return true;
+      if (_pendingHideStatuses.has(j.status)) return true;
+      return false;
+    }
+
+    function renderAll() {
+      renderActiveJobs();
+      renderHistory(true);
+    }
+
     function renderActiveJobs() {
       renderBatches();
-      var runningJobs = activeJobs.filter(function (j) {
+      var visibleActive = activeJobs.filter(function (j) { return !isPendingHidden(j); });
+      var runningJobs = visibleActive.filter(function (j) {
         return j.status === "downloading" || j.status === "ingesting";
       });
-      var queuedJobs = activeJobs.filter(function (j) {
+      var queuedJobs = visibleActive.filter(function (j) {
         return j.status === "queued" || j.status === "paused" || j.status === "sleeping";
       });
 
@@ -1318,8 +1396,9 @@
 
     function renderHistory(force) {
       if (!doneSection || !doneListEl) return;
+      var visibleHistory = historyJobs.filter(function (j) { return !isPendingHidden(j); });
       var sig = historyViewMode + ":" + currentPage + ":" + pageSize + ":" + counts.totalHistory + ":" +
-        historyJobs.map(function (j) { return j.id + "@" + j.status; }).join(",");
+        visibleHistory.map(function (j) { return j.id + "@" + j.status; }).join(",");
       if (!force && sig === lastHistorySig) return;
       lastHistorySig = sig;
 
@@ -1397,9 +1476,26 @@
     function schedulePoll() {
       clearTimeout(pollTimer);
       pollTimer = 0;
+      if (document.hidden) return;
       var hasExpanding = batchGroups.some(function (b) { return b.status === "expanding"; });
       if (counts.active > 0 || hasExpanding) {
-        pollTimer = window.setTimeout(pollActiveOnly, 700);
+        var hasRunningOrQueued = hasExpanding || activeJobs.some(function (j) {
+          return j.status === "downloading" || j.status === "ingesting" || j.status === "queued";
+        });
+        var intervalMs = hasRunningOrQueued ? 1000 : 8000;
+        if (!hasRunningOrQueued) {
+          var soonest = Infinity;
+          activeJobs.forEach(function (j) {
+            if (j.status === "sleeping" && j.wake_at) {
+              var ms = Date.parse(j.wake_at) - Date.now();
+              if (!isNaN(ms) && ms > 0 && ms < soonest) soonest = ms;
+            }
+          });
+          if (isFinite(soonest)) {
+            intervalMs = Math.max(2500, Math.min(10000, Math.round(soonest) + 500));
+          }
+        }
+        pollTimer = window.setTimeout(pollActiveOnly, intervalMs);
       }
     }
 
@@ -1410,6 +1506,7 @@
           activeJobs = Array.isArray(data && data.items) ? data.items : [];
           if (Array.isArray(data && data.batches)) batchGroups = data.batches;
           var prevCompleted = counts.completed;
+          ytCooldownSec = Number(data && (data.yt_cooldown_remaining_sec !== undefined ? data.yt_cooldown_remaining_sec : data.youtube_cooldown_sec)) || 0;
           counts.active = Number(data && data.active_count) || 0;
           counts.paused = Number(data && data.paused_count) || 0;
           if (typeof (data && data.all_paused) === "boolean") allPaused = data.all_paused;
@@ -1437,6 +1534,7 @@
       return window.VP_API.listDownloads({ status: "history", limit: pageSize, offset: offset, group_batches: true })
         .then(function (data) {
           historyJobs = Array.isArray(data && data.items) ? data.items : [];
+          ytCooldownSec = Number(data && (data.yt_cooldown_remaining_sec !== undefined ? data.yt_cooldown_remaining_sec : data.youtube_cooldown_sec)) || 0;
           counts.active = Number(data && data.active_count) || 0;
           counts.completed = Number(data && data.completed_count) || 0;
           counts.failed = Number(data && data.failed_count) || 0;

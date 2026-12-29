@@ -217,16 +217,128 @@
       if (trig && trig.contains && trig.contains(ev.target)) return;
       onClose();
     }
-    function onKey(ev) {
-      if (ev.key === "Escape" && isOpenFn()) onClose();
-    }
+    var entry = { isOpenFn: isOpenFn, onClose: onClose };
+    _dismissables.push(entry);
     document.addEventListener("pointerdown", onDocClick, true);
-    document.addEventListener("keydown", onKey);
     return function () {
       document.removeEventListener("pointerdown", onDocClick, true);
-      document.removeEventListener("keydown", onKey);
+      var idx = _dismissables.indexOf(entry);
+      if (idx >= 0) _dismissables.splice(idx, 1);
     };
   }
+
+  // ===== Shared Layer Stack (Esc priority + History back stack, v1.6.0) =====
+  var _layerStack = [];
+  var _dismissables = [];
+  var _navHandler = null;
+  var _navDepth = 0;
+
+  function pushLayer(entry) {
+    if (!entry || !entry.id) return;
+    popLayer(entry.id);
+    _layerStack.push(entry);
+  }
+
+  function popLayer(id) {
+    for (var i = _layerStack.length - 1; i >= 0; i--) {
+      if (_layerStack[i].id === id) {
+        _layerStack.splice(i, 1);
+      }
+    }
+  }
+
+  function hasLayer(id) {
+    for (var i = 0; i < _layerStack.length; i++) {
+      if (_layerStack[i].id === id) return true;
+    }
+    return false;
+  }
+
+  function closeTopDismissable() {
+    for (var i = _dismissables.length - 1; i >= 0; i--) {
+      var d = _dismissables[i];
+      try {
+        if (d.isOpenFn && d.isOpenFn()) {
+          d.onClose();
+          return true;
+        }
+      } catch (_e) {}
+    }
+    return false;
+  }
+
+  function closeTopLayer(reason) {
+    var ml = document.getElementById("modalLayer");
+    if (ml && !ml.hidden) {
+      for (var m = _layerStack.length - 1; m >= 0; m--) {
+        if (_layerStack[m].kind === "modal") {
+          var mEntry = _layerStack.splice(m, 1)[0];
+          if (typeof mEntry.onClose === "function") mEntry.onClose(reason || "escape");
+          return true;
+        }
+      }
+      ml.hidden = true;
+      var mc = document.getElementById("modalCard");
+      if (mc) mc.textContent = "";
+      ml.classList.remove("anchored");
+      return true;
+    }
+    if (closeTopDismissable()) return true;
+    for (var i = _layerStack.length - 1; i >= 0; i--) {
+      var e = _layerStack[i];
+      if (typeof e.isOpen === "function" && !e.isOpen()) {
+        _layerStack.splice(i, 1);
+        continue;
+      }
+      var res = typeof e.onClose === "function" ? e.onClose(reason || "escape") : true;
+      if (res !== false) {
+        popLayer(e.id);
+      }
+      return true;
+    }
+    return false;
+  }
+
+  document.addEventListener("keydown", function (ev) {
+    if (ev.key !== "Escape") return;
+    if (closeTopLayer("escape")) {
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+    }
+  }, true);
+
+  function initNavHistory() {
+    _navDepth = 0;
+    try { history.replaceState({ kpNav: "root", depth: 0 }, ""); } catch (_e) {}
+  }
+
+  function pushNavState(tag) {
+    _navDepth += 1;
+    try { history.pushState({ kpNav: tag || "layer", depth: _navDepth }, ""); } catch (_e) {}
+  }
+
+  function resetNavHistory(tag) {
+    _navDepth = 0;
+    try { history.replaceState({ kpNav: tag || "login", depth: 0 }, ""); } catch (_e) {}
+  }
+
+  function setNavPopHandler(fn) {
+    _navHandler = typeof fn === "function" ? fn : null;
+  }
+
+  window.addEventListener("popstate", function (ev) {
+    if (closeTopLayer("popstate")) {
+      try {
+        if (!ev.state || !ev.state.kpNav) {
+          history.pushState({ kpNav: "root", depth: 0 }, "");
+        }
+      } catch (_e) {}
+      return;
+    }
+    if (_navHandler) {
+      _navHandler(ev.state || null);
+    }
+  });
 
   function positionPopover(panelEl, anchorEl, opts) {
     return anchorFloating(panelEl, anchorEl, opts);
@@ -292,7 +404,28 @@
     var layer = document.getElementById("modalLayer");
     var card = document.getElementById("modalCard");
     if (!layer || !card) return null;
+    var closed = false;
+
+    function finish(confirmed) {
+      if (closed) return;
+      closed = true;
+      popLayer("uk-confirm-dialog");
+      layer.hidden = true;
+      layer.classList.remove("anchored");
+      card.textContent = "";
+      card.style.left = "";
+      card.style.top = "";
+      if (confirmed) {
+        if (typeof o.onConfirm === "function") o.onConfirm();
+      } else {
+        if (typeof o.onCancel === "function") o.onCancel();
+      }
+    }
+
     card.textContent = "";
+    card.style.left = "";
+    card.style.top = "";
+    layer.classList.remove("anchored");
 
     var h = document.createElement("h2");
     h.className = "uk-popover-title modal-title";
@@ -312,25 +445,88 @@
     var cancelBtn = createButton({
       id: o.cancelId || "modalCancelBtn",
       variant: "ghost",
-      label: o.cancelLabel || "취소",
-      onClick: function () {
-        if (typeof o.onCancel === "function") o.onCancel();
-      },
+      label: o.cancelLabel || o.cancelText || "취소",
+      onClick: function () { finish(false); },
     });
+    cancelBtn.setAttribute("data-testid", o.cancelTestId || "confirm-cancel");
     var okBtn = createButton({
       id: o.confirmId || "modalConfirmBtn",
       variant: o.danger ? "danger" : "primary",
-      label: o.confirmLabel || "확인",
-      onClick: function () {
-        if (typeof o.onConfirm === "function") o.onConfirm();
-      },
+      label: o.confirmLabel || o.confirmText || "확인",
+      onClick: function () { finish(true); },
     });
+    okBtn.setAttribute("data-testid", o.confirmTestId || "confirm-ok");
 
     actions.appendChild(cancelBtn);
     actions.appendChild(okBtn);
     card.appendChild(actions);
 
-    return { cancelBtn: cancelBtn, okBtn: okBtn };
+    layer.hidden = false;
+    pushLayer({
+      id: "uk-confirm-dialog",
+      kind: "modal",
+      isOpen: function () { return !layer.hidden; },
+      onClose: function () { finish(false); },
+    });
+
+    setTimeout(function () {
+      try { (o.danger ? cancelBtn : okBtn).focus(); } catch (_e) {}
+    }, 0);
+
+    return { cancelBtn: cancelBtn, okBtn: okBtn, close: function () { finish(false); } };
+  }
+
+  function showUndoToast(opts) {
+    var o = opts || {};
+    var stack = document.getElementById("toastStack");
+    if (!stack) {
+      if (typeof o.onCommit === "function") o.onCommit();
+      return null;
+    }
+    var settled = false;
+    var durationMs = typeof o.durationMs === "number" ? o.durationMs : 5000;
+    var el = document.createElement("div");
+    el.className = "toast toast-undo";
+    var span = document.createElement("span");
+    span.className = "toast-msg";
+    span.textContent = o.message || "";
+    el.appendChild(span);
+
+    var undoBtn = document.createElement("button");
+    undoBtn.type = "button";
+    undoBtn.className = "uk-btn uk-btn-ghost uk-btn-xs toast-undo-btn";
+    undoBtn.setAttribute("data-testid", "toast-undo");
+    undoBtn.textContent = o.undoLabel || "실행 취소";
+    el.appendChild(undoBtn);
+
+    function commitNow() {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      window.removeEventListener("beforeunload", commitNow);
+      if (el.parentNode) el.remove();
+      if (typeof o.onCommit === "function") o.onCommit();
+    }
+
+    function undoNow() {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      window.removeEventListener("beforeunload", commitNow);
+      if (el.parentNode) el.remove();
+      if (typeof o.onUndo === "function") o.onUndo();
+    }
+
+    undoBtn.addEventListener("click", function (ev) {
+      ev.stopPropagation();
+      undoNow();
+    });
+
+    stack.appendChild(el);
+    var timer = setTimeout(commitNow, durationMs);
+    window.addEventListener("beforeunload", commitNow);
+
+    return { undo: undoNow, commit: commitNow, el: el };
   }
 
   var _hwDecodePromise = null;
@@ -375,13 +571,27 @@
   }
 
   var api = {
-    version: "1.5.0",
+    version: "1.6.0",
     detectReducedGlass: detectReducedGlass,
     hydrateIconTooltips: hydrateIconTooltips,
     createButton: createButton,
     createIconButton: createIconButton,
     createSegmented: createSegmented,
     confirmDialog: confirmDialog,
+    openConfirmDialog: confirmDialog,
+    showUndoToast: showUndoToast,
+    layers: {
+      push: pushLayer,
+      pop: popLayer,
+      has: hasLayer,
+      closeTop: closeTopLayer,
+    },
+    nav: {
+      initRoot: initNavHistory,
+      pushState: pushNavState,
+      reset: resetNavHistory,
+      setPopHandler: setNavPopHandler,
+    },
     probeVideoHwDecode: probeVideoHwDecode,
     exitFullscreenSafe: exitFullscreenSafe,
     formatBytes: formatBytes,

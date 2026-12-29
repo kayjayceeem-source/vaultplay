@@ -424,12 +424,25 @@
             tBtn.className = "uk-btn uk-btn-ghost uk-btn-xs";
             tBtn.textContent = u.is_active ? "비활성화" : "활성화";
             tBtn.addEventListener("click", function () {
-              window.VP_API.patchAdminUser(u.id, { is_active: !u.is_active }).then(function () {
-                if (opts.onToast) opts.onToast(u.username + (u.is_active ? " 계정을 비활성화했습니다." : " 계정을 활성화했습니다."));
-                refresh();
-              }).catch(function (err) {
-                if (opts.onToast) opts.onToast(err.message || "상태 변경 실패", true);
-              });
+              var doToggle = function () {
+                window.VP_API.patchAdminUser(u.id, { is_active: !u.is_active }).then(function () {
+                  if (opts.onToast) opts.onToast(u.username + (u.is_active ? " 계정을 비활성화했습니다." : " 계정을 활성화했습니다."));
+                  refresh();
+                }).catch(function (err) {
+                  if (opts.onToast) opts.onToast(err.message || "상태 변경 실패", true);
+                });
+              };
+              if (u.is_active && window.UIKit && window.UIKit.confirmDialog) {
+                window.UIKit.confirmDialog({
+                  title: "사용자 계정 비활성화",
+                  message: "'" + u.username + "' 계정을 비활성화할까요? 비활성화하면 해당 사용자는 로그인할 수 없습니다.",
+                  confirmLabel: "비활성화",
+                  danger: true,
+                  onConfirm: doToggle,
+                });
+              } else {
+                doToggle();
+              }
             });
             acts.appendChild(tBtn);
           }

@@ -24,6 +24,7 @@ from .auth import utc_now_iso
 from .config import Settings
 from .crypto import VaultCryptoError, encrypt_file, encrypt_file_with_sha256, open_regular_nofollow
 from .db import db_conn
+from .duplicates import extract_bracket_video_id
 from .media_metadata import extract_photo_exif, extract_video_metadata, format_camera_model
 from .quotas import serialized_quota_write
 
@@ -694,8 +695,8 @@ def encrypt_and_register_video(
                   "(id, owner_id, title, channel, description, duration_sec, width, height, "
                   " fps, codec, mime_type, plain_size, video_asset_id, thumb_asset_id, "
                   " preview_asset_id, source_name, source_sha256, parent_media_id, deleted_at, "
-                  " favorite, created_at, ingested_at, preview_summary, taken_at, exif_json, camera_model) "
-                  "VALUES (?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, 0, ?, ?, ?, ?, ?, ?)",
+                  " favorite, created_at, ingested_at, preview_summary, taken_at, exif_json, camera_model, source_video_id) "
+                  "VALUES (?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, 0, ?, ?, ?, ?, ?, ?, ?)",
                   (
                       media_id, owner_id, title, channel,
                       probe.duration_sec, probe.width, probe.height,
@@ -703,6 +704,7 @@ def encrypt_and_register_video(
                       video_asset_id, thumb_asset_id, preview_asset_id,
                       source_name, sha256_hex, done_at, done_at,
                       1 if has_preview else 0, v_taken, v_exif_json, v_cam,
+                      extract_bracket_video_id(source_name) or "",
                   ),
                 )
                 if job_id is not None:

@@ -404,22 +404,19 @@ _INITIALIZED_DBS: set[tuple[str, int, int]] = set()
 
 
 def _db_file_key(db_path: Path) -> tuple[str, int, int] | None:
-    """Identity of the DB file on disk, or None if it does not exist yet.
+    """Identity of the DB file on disk using os.stat() only.
 
-    Also returns None when the file is not 0600 or its header is not in WAL
-    mode (bytes 18-19 of the SQLite header are 2 for WAL). Inode numbers are
-    reused quickly after unlink+replace on some filesystems (e.g. tmpfs), so
-    (dev, ino) alone can miss a replaced file; these cheap checks catch it.
+    NEVER call open() on the SQLite file outside sqlite3 in-process: closing any
+    file descriptor on the same inode releases all POSIX fcntl locks held by
+    SQLite in this process, allowing external readers to delete -wal/-shm and
+    silently drop committed writes. WAL mode is verified via PRAGMA on the
+    sqlite3 connection itself.
     """
     try:
-        st = db_path.stat()
+        st = os.stat(db_path)
         if (st.st_mode & 0o777) != 0o600:
             return None
-        with open(db_path, "rb") as fh:
-            header = fh.read(20)
     except OSError:
-        return None
-    if len(header) < 20 or header[18] != 2 or header[19] != 2:
         return None
     return (str(db_path.resolve()), st.st_dev, st.st_ino)
 
@@ -703,8 +700,45 @@ def _migrate_schema(con: sqlite3.Connection) -> None:
         con.execute("ALTER TABLE media_items ADD COLUMN exif_json TEXT NOT NULL DEFAULT '{}'")
     if "camera_model" not in cols:
         con.execute("ALTER TABLE media_items ADD COLUMN camera_model TEXT NOT NULL DEFAULT ''")
+    _added_face_scanned = False
     if "face_scanned_at" not in cols:
         con.execute("ALTER TABLE media_items ADD COLUMN face_scanned_at TEXT")
+        _added_face_scanned = True
+    # F014: Backfill face_scanned_at for already-processed items so first boot
+    # never re-scans the entire existing library.
+    con.execute(
+        "UPDATE media_items SET face_scanned_at = COALESCE(ingested_at, created_at) "
+        "WHERE face_scanned_at IS NULL "
+        "  AND id IN (SELECT DISTINCT media_id FROM media_faces)"
+    )
+    if _added_face_scanned:
+        con.execute(
+            "UPDATE media_items SET face_scanned_at = COALESCE(ingested_at, created_at) "
+            "WHERE face_scanned_at IS NULL "
+            "  AND owner_id IN (SELECT DISTINCT owner_id FROM media_faces)"
+        )
+    # F141: Indexed source_video_id column for fast duplicate [video_id] lookups.
+    if "source_video_id" not in cols:
+        con.execute("ALTER TABLE media_items ADD COLUMN source_video_id TEXT NOT NULL DEFAULT ''")
+        from .duplicates import extract_bracket_video_id
+        _vid_rows = con.execute(
+            "SELECT id, source_name FROM media_items WHERE source_name LIKE '%[%]%'"
+        ).fetchall()
+        _vid_updates = []
+        for _vr in _vid_rows:
+            _vid = extract_bracket_video_id(_vr["source_name"])
+            if _vid:
+                _vid_updates.append((_vid, _vr["id"]))
+        if _vid_updates:
+            con.executemany("UPDATE media_items SET source_video_id = ? WHERE id = ?", _vid_updates)
+    con.execute(
+        "CREATE INDEX IF NOT EXISTS idx_media_owner_video_id "
+        "ON media_items(owner_id, source_video_id)"
+    )
+    # F142: Sub-second monotonic edit job duration_ms column.
+    ej_cols = {row["name"] for row in con.execute("PRAGMA table_info(edit_jobs)").fetchall()}
+    if ej_cols and "duration_ms" not in ej_cols:
+        con.execute("ALTER TABLE edit_jobs ADD COLUMN duration_ms INTEGER")
     con.execute(
         "CREATE INDEX IF NOT EXISTS idx_media_owner_source_sha "
         "ON media_items(owner_id, source_sha256)"
@@ -913,6 +947,10 @@ def _ensure_ai_schema(con: sqlite3.Connection) -> None:
 
 def init_db(db_path: Path) -> None:
     """Create schema tables, indexes, and non-destructive migrations idempotently."""
+    resolved = str(db_path.resolve()) if db_path.exists() else str(db_path)
+    with _INIT_DB_LOCK:
+        for old in [k for k in _INITIALIZED_DBS if k[0] == resolved]:
+            _INITIALIZED_DBS.discard(old)
     with db_conn(db_path) as con:
         con.executescript(SCHEMA_SQL)
     # Table rebuild needs foreign_keys=OFF, so it uses a dedicated connection.

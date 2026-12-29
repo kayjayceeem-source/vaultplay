@@ -488,3 +488,50 @@ def retry_ingest_job(
 
     response.headers.update(NO_STORE_HEADERS)
     return {"ok": True, "filename": filename, "ingested_ids": ingested}
+
+
+class BulkCollectionItemsPayload(BaseModel):
+    media_ids: list[str] = Field(default_factory=list, max_length=500)
+
+
+@router.post("/collections/{collection_id}/items/bulk")
+def add_collection_items_bulk(
+    collection_id: str,
+    payload: BulkCollectionItemsPayload,
+    request: Request,
+    response: Response,
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict:
+    ids = [str(x).strip() for x in (payload.media_ids or []) if str(x).strip()]
+    db_path: Path = request.app.state.settings.db_path
+    now = utc_now_iso()
+    with db_conn(db_path) as con:
+        col = con.execute(
+            "SELECT id FROM collections WHERE id = ? AND owner_id = ?",
+            (collection_id, user.id),
+        ).fetchone()
+        if col is None:
+            raise HTTPException(status_code=404, detail="컬렉션을 찾을 수 없습니다.")
+        if not ids:
+            response.headers.update(NO_STORE_HEADERS)
+            return {"ok": True, "collection_id": collection_id, "added": 0}
+        placeholders = ",".join("?" for _ in ids)
+        valid_rows = con.execute(
+            f"SELECT id FROM media_items WHERE owner_id = ? AND deleted_at IS NULL AND id IN ({placeholders})",
+            [user.id, *ids],
+        ).fetchall()
+        valid_ids = [r["id"] for r in valid_rows]
+        pos_row = con.execute(
+            "SELECT COALESCE(MAX(position), -1) + 1 AS next_pos FROM collection_items WHERE collection_id = ?",
+            (collection_id,),
+        ).fetchone()
+        next_pos = int(pos_row["next_pos"])
+        rows_to_insert = [(collection_id, mid, next_pos + i, now) for i, mid in enumerate(valid_ids)]
+        if rows_to_insert:
+            con.executemany(
+                "INSERT INTO collection_items (collection_id, media_id, position, added_at) "
+                "VALUES (?, ?, ?, ?) ON CONFLICT(collection_id, media_id) DO NOTHING",
+                rows_to_insert,
+            )
+    response.headers.update(NO_STORE_HEADERS)
+    return {"ok": True, "collection_id": collection_id, "added": len(valid_ids)}

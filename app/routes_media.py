@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 
 from .auth import AuthenticatedUser, require_user, utc_now_iso
 from .crypto import VaultCryptoError, decrypt_all, decrypt_range, read_header
-from .db import db_conn
+from .db import db_conn, db_write_conn
 from .duplicates import find_owner_duplicates
 from .media_metadata import ensure_media_exif
 from .media_timeline_cache import (
@@ -105,6 +105,7 @@ def list_media(
     states: Optional[str] = Query(default=None, max_length=80),
     date_from: Optional[str] = Query(default=None, max_length=20),
     date_to: Optional[str] = Query(default=None, max_length=20),
+    tz_offset_min: Optional[int] = Query(default=None, ge=-840, le=840),
     min_duration: Optional[float] = Query(default=None, ge=0, allow_inf_nan=False),
     max_duration: Optional[float] = Query(default=None, ge=0, allow_inf_nan=False),
     min_size_mb: Optional[float] = Query(default=None, ge=0, allow_inf_nan=False),
@@ -205,8 +206,8 @@ def list_media(
             # vertical 720x1920 video is 720p and must not match 1080p+.
             "4k": "(m.width > 0 AND m.height > 0 AND MIN(m.width, m.height) >= 2160)",
             "1080p": "(m.width > 0 AND m.height > 0 AND MIN(m.width, m.height) >= 1080)",
-            "short": "(m.mime_type NOT LIKE 'image/%' AND m.duration_sec > 0 AND m.duration_sec <= 60.0)",
-            "long": "(m.mime_type NOT LIKE 'image/%' AND m.duration_sec >= 180.0)",
+            "short": "(m.mime_type NOT LIKE 'image/%' AND m.mime_type NOT LIKE 'audio/%' AND m.duration_sec > 0 AND m.duration_sec <= 60.0)",
+            "long": "(m.mime_type NOT LIKE 'image/%' AND m.mime_type NOT LIKE 'audio/%' AND m.duration_sec >= 180.0)",
         },
         "qualities",
     )
@@ -222,18 +223,43 @@ def list_media(
 
     _iso_date_re = re.compile(r"^\d{4}-\d{2}-\d{2}$")
     _date_expr = "COALESCE(NULLIF(m.taken_at, ''), NULLIF(m.created_at, ''), m.ingested_at)"
+    def _local_day_utc_bounds(day_str: str, offset_min: Optional[int]) -> tuple[str, str]:
+        if offset_min is None:
+            return day_str, day_str + "T23:59:59Z"
+        from datetime import datetime, timedelta, timezone
+        base = datetime.strptime(day_str, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+        start_utc = base + timedelta(minutes=int(offset_min))
+        end_utc = start_utc + timedelta(days=1) - timedelta(seconds=1)
+        return start_utc.strftime("%Y-%m-%dT%H:%M:%SZ"), end_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+
     if date_from and date_from.strip():
         df = date_from.strip()
         if not _iso_date_re.match(df):
             raise HTTPException(status_code=422, detail="date_from must be YYYY-MM-DD")
-        where.append(f"{_date_expr} >= ?")
-        params.append(df)
+        utc_start, _ = _local_day_utc_bounds(df, tz_offset_min)
+        if tz_offset_min is not None:
+            where.append(
+                f"(CASE WHEN {_date_expr} LIKE '%Z' OR {_date_expr} LIKE '%+00:00' "
+                f"THEN {_date_expr} >= ? ELSE {_date_expr} >= ? END)"
+            )
+            params.extend([utc_start, df])
+        else:
+            where.append(f"{_date_expr} >= ?")
+            params.append(df)
     if date_to and date_to.strip():
         dt = date_to.strip()
         if not _iso_date_re.match(dt):
             raise HTTPException(status_code=422, detail="date_to must be YYYY-MM-DD")
-        where.append(f"{_date_expr} <= ?")
-        params.append(dt + "T23:59:59Z")
+        _, utc_end = _local_day_utc_bounds(dt, tz_offset_min)
+        if tz_offset_min is not None:
+            where.append(
+                f"(CASE WHEN {_date_expr} LIKE '%Z' OR {_date_expr} LIKE '%+00:00' "
+                f"THEN {_date_expr} <= ? ELSE {_date_expr} <= ? END)"
+            )
+            params.extend([utc_end, dt + "T23:59:59"])
+        else:
+            where.append(f"{_date_expr} <= ?")
+            params.append(dt + "T23:59:59Z")
     if min_duration is not None:
         if not math.isfinite(min_duration):
             raise HTTPException(status_code=422, detail="Invalid min_duration")
@@ -255,9 +281,8 @@ def list_media(
         where.append("m.plain_size <= ?")
         params.append(int(round(max_size_mb * 1024 * 1024)))
     if camera and camera.strip():
-        cam_esc = camera.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        where.append("m.camera_model LIKE ? ESCAPE '\\'")
-        params.append(f"%{cam_esc}%")
+        where.append("LOWER(TRIM(COALESCE(m.camera_model, ''))) = LOWER(?)")
+        params.append(camera.strip())
 
     sem_scores: dict[str, float] = {}
     if q and q.strip():
@@ -270,26 +295,27 @@ def list_media(
         for tok in tokens:
             tag_tok = tok.lstrip("#").strip() if tok.startswith("#") and len(tok) > 1 else ""
             if tag_tok:
-                t_like = f"%{tag_tok}%"
                 tok_clauses.append(
                     "(EXISTS (SELECT 1 FROM media_tags mt_q JOIN tags t_q ON t_q.id = mt_q.tag_id "
-                    "         WHERE mt_q.media_id = m.id AND t_q.name LIKE ?) "
+                    "         WHERE mt_q.media_id = m.id AND t_q.owner_id = ? AND LOWER(t_q.name) = LOWER(?)) "
                     " OR m.title LIKE ? OR m.description LIKE ?)"
                 )
-                tok_params.extend([t_like, f"%{tok}%", f"%{tok}%"])
+                tok_params.extend([user.id, tag_tok, f"%{tok}%", f"%{tok}%"])
             else:
                 like = f"%{tok}%"
                 tok_clauses.append(
                     "(m.title LIKE ? OR m.channel LIKE ? OR m.description LIKE ? OR "
                     "EXISTS (SELECT 1 FROM media_tags mt_q JOIN tags t_q ON t_q.id = mt_q.tag_id "
-                    "        WHERE mt_q.media_id = m.id AND t_q.name LIKE ?))"
+                    "        WHERE mt_q.media_id = m.id AND t_q.name LIKE ?) OR "
+                    "EXISTS (SELECT 1 FROM media_faces f_q JOIN people p_q ON p_q.id = f_q.person_id "
+                    "        WHERE f_q.media_id = m.id AND p_q.owner_id = ? AND p_q.name LIKE ?))"
                 )
-                tok_params.extend([like, like, like, like])
+                tok_params.extend([like, like, like, like, user.id, like])
         lex_clause = "(" + " AND ".join(tok_clauses) + ")" if tok_clauses else "1=1"
         semantic = getattr(request.app.state, "semantic_service", None)
         if semantic is not None and semantic.enabled and not trashed:
             sem_hits = semantic.search_similar(user.id, clean_q, top_k=50)
-            sem_scores = {mid: score for mid, score in sem_hits}
+            sem_scores = {mid: score for mid, score in sem_hits if float(score) >= 0.24}
         if sem_scores:
             placeholders = ",".join("?" for _ in sem_scores)
             where.append(f"({lex_clause} OR m.id IN ({placeholders}))")
@@ -1349,3 +1375,29 @@ def get_media_keyframes(
         )
     except Exception as exc:
         raise HTTPException(status_code=500, detail="키프레임 정보를 추출할 수 없습니다.") from exc
+
+
+class BulkMediaIdsRequest(BaseModel):
+    media_ids: list[str] = Field(default_factory=list, max_length=500)
+
+
+@router.post("/media/bulk-trash")
+def bulk_trash_media(
+    payload: BulkMediaIdsRequest,
+    request: Request,
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict:
+    ids = [str(x).strip() for x in (payload.media_ids or []) if str(x).strip()]
+    if not ids:
+        return {"ok": True, "trashed": 0}
+    db_path: Path = request.app.state.settings.db_path
+    now = utc_now_iso()
+    placeholders = ",".join("?" for _ in ids)
+    with db_write_conn(db_path) as conn:
+        cur = conn.execute(
+            f"UPDATE media_items SET deleted_at = ? "
+            f"WHERE owner_id = ? AND deleted_at IS NULL AND id IN ({placeholders})",
+            [now, user.id, *ids],
+        )
+        changed = cur.rowcount
+    return {"ok": True, "trashed": int(changed or 0)}

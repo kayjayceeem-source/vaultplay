@@ -108,6 +108,23 @@
       return best;
     }
 
+    function snapStartToKeyframe(sec) {
+      if (!cachedKeyframes.length) return sec;
+      var floorKf = null;
+      for (var i = 0; i < cachedKeyframes.length; i++) {
+        if (cachedKeyframes[i] <= sec + 1e-3) floorKf = cachedKeyframes[i];
+      }
+      return floorKf !== null ? floorKf : Math.max(0, sec);
+    }
+
+    function snapEndToKeyframe(sec, dur) {
+      if (!cachedKeyframes.length) return sec;
+      for (var i = 0; i < cachedKeyframes.length; i++) {
+        if (cachedKeyframes[i] >= sec - 1e-3) return cachedKeyframes[i];
+      }
+      return dur > 0 ? Math.min(dur, Math.max(sec, 0)) : sec;
+    }
+
     function renderSegmentsUi() {
       var st = ctx.getEditState();
       if (!Array.isArray(st.segments)) st.segments = [];
@@ -187,7 +204,11 @@
       var media = ctx.getCurrentMedia();
       var vw = el.videoEl.videoWidth || (media && media.width) || 16;
       var vh = el.videoEl.videoHeight || (media && media.height) || 9;
-      var vr = vw / Math.max(1, vh);
+      var st = ctx.getEditState();
+      var rot = ctx.isVideoEditing() ? ((st.rotate % 360) + 360) % 360 : 0;
+      var effW = (rot === 90 || rot === 270) ? vh : vw;
+      var effH = (rot === 90 || rot === 270) ? vw : vh;
+      var vr = effW / Math.max(1, effH);
       var pr = vpRect.width / Math.max(1, vpRect.height);
       var rw, rh;
       if (vr > pr) {
@@ -196,13 +217,6 @@
       } else {
         rh = vpRect.height;
         rw = rh * vr;
-      }
-      var st = ctx.getEditState();
-      var rot = ctx.isVideoEditing() ? ((st.rotate % 360) + 360) % 360 : 0;
-      if (rot === 90 || rot === 270) {
-        var swap = rw;
-        rw = rh;
-        rh = swap;
       }
       return {
         vpW: vpRect.width,
@@ -409,20 +423,37 @@
         var next = !ctx.isCropActive();
         ctx.setCropActive(next);
         var st = ctx.getEditState();
-        if (next && !st.crop) st.crop = { x: 0.1, y: 0.1, w: 0.8, h: 0.8 };
+        if (next && !st.crop) st.crop = { x: 0, y: 0, w: 1, h: 1 };
         if (el.edCropOverlay) el.edCropOverlay.hidden = !next;
         videoLastCropKey = "";
         renderCropBox();
         ctx.syncEditUi();
       });
     }
+    function flipAspectLabel(ar) {
+      var map = { "16:9": "9:16", "9:16": "16:9", "4:3": "3:4", "3:4": "4:3", "4:5": "5:4", "5:4": "4:5" };
+      return map[ar] || ar;
+    }
+
     if (el.edToolRotate) {
       el.edToolRotate.addEventListener("click", function () {
         ctx.pushUndo();
         var st = ctx.getEditState();
         st.rotate = (st.rotate + 90) % 360;
+        if (st.crop) {
+          var c = st.crop;
+          st.crop = {
+            x: ctx.clamp(1 - (c.y + c.h), 0, 1),
+            y: ctx.clamp(c.x, 0, 1),
+            w: ctx.clamp(c.h, 0.05, 1),
+            h: ctx.clamp(c.w, 0.05, 1),
+          };
+          if (st.cropAspect && st.cropAspect !== "free") {
+            st.cropAspect = flipAspectLabel(st.cropAspect);
+          }
+        }
         ctx.applyVideoEditTransform();
-        refitLockedCrop();
+        renderCropBox();
         ctx.syncEditUi();
       });
     }
@@ -592,8 +623,15 @@
             cachedKeyframesMediaId = media.id;
             cachedKeyframes = Array.isArray(res && res.keyframes) ? res.keyframes : [];
             if (cachedKeyframes.length) {
-              st.trimStart = snapToNearestKeyframe(st.trimStart || 0);
-              if (st.trimEnd > st.trimStart + 0.1) st.trimEnd = Math.max(st.trimStart + 0.2, snapToNearestKeyframe(st.trimEnd));
+              var durK = el.videoEl.duration || (media && media.duration_sec) || 0;
+              var origStart = st.trimStart || 0;
+              var origEnd = st.trimEnd || durK;
+              var nextStart = snapStartToKeyframe(origStart);
+              var nextEnd = snapEndToKeyframe(origEnd, durK);
+              if (nextEnd - nextStart >= 0.2) {
+                st.trimStart = nextStart;
+                st.trimEnd = nextEnd;
+              }
               ctx.syncEditUi();
             }
           }).catch(function () {});
@@ -616,10 +654,14 @@
         var s = Number(st.trimStart || 0);
         var e = Number(st.trimEnd || dur);
         if (st.keyframeSnap && cachedKeyframes.length) {
-          s = snapToNearestKeyframe(s);
-          e = Math.max(s + 0.2, snapToNearestKeyframe(e));
+          var snappedS = snapStartToKeyframe(s);
+          var snappedE = snapEndToKeyframe(e, dur);
+          if (snappedE - snappedS >= 0.2) {
+            s = snappedS;
+            e = snappedE;
+          }
         }
-        if (e - s < 0.1) return;
+        if (e - s < 0.2) return;
         ctx.pushUndo();
         if (!Array.isArray(st.segments)) st.segments = [];
         if (st.segments.length >= 50) return;

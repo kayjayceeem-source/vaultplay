@@ -33,3 +33,7 @@ Designed for drop-in reuse across **KeepPlay**, **log-freely**, and future self-
 1. Apply glass (`backdrop-filter`) **only** to floating & navigational layers (sidebar, topbar, popovers, bottom docks, QuickView controls). Keep content grids/cards crisp and minimal.
 2. **Never** animate `backdrop-filter` blur radius. Transition only `opacity`, `background-color`, `border-color`, `color`, and `box-shadow`.
 3. Do not stack `backdrop-filter` on individual `.uk-icon-btn` buttons inside a glass bar; the parent bar holds the blur.
+
+## `data-testid` Naming Convention (v1.6.0)
+
+Interactive elements carry stable `data-testid` attributes using lowercase kebab-case `<view>-<action>` (e.g. `confirm-ok`, `confirm-cancel`, `toast-undo`, `nav-shorts`, `ql-next`, `photo-edit-save`, `studio-blur-track`, `filter-chip-clear`). Automated Playwright checks (`tests/live_check/`) target `data-testid` exclusively so copy or layout changes do not break verification.

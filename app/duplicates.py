@@ -65,17 +65,42 @@ def extract_url_video_id(url: str | None) -> str | None:
 
 
 def get_owner_library_video_ids(con: Any, owner_id: int) -> set[str]:
-    """Return all canonical [video_id] values present in owner_id's non-deleted library."""
-    rows = con.execute(
-        "SELECT source_name FROM media_items WHERE owner_id = ? AND deleted_at IS NULL AND source_name != ''",
-        (int(owner_id),),
-    ).fetchall()
+    """Return all canonical [video_id] values present in owner_id's non-deleted library.
+
+    Uses the indexed source_video_id column (F141) to avoid scanning and regex-parsing
+    every row's source_name on each check, with a narrow fallback for unbackfilled rows.
+    """
+    oid = int(owner_id)
     out: set[str] = set()
-    for r in rows:
-        vid = extract_bracket_video_id(r["source_name"])
-        if vid:
-            out.add(vid)
-    return out
+    try:
+        rows = con.execute(
+            "SELECT source_video_id FROM media_items "
+            "WHERE owner_id = ? AND deleted_at IS NULL AND source_video_id != ''",
+            (oid,),
+        ).fetchall()
+        for r in rows:
+            out.add(str(r["source_video_id"]))
+        fallback_rows = con.execute(
+            "SELECT source_name FROM media_items "
+            "WHERE owner_id = ? AND deleted_at IS NULL "
+            "  AND source_video_id = '' AND source_name LIKE '%[%]%'",
+            (oid,),
+        ).fetchall()
+        for r in fallback_rows:
+            vid = extract_bracket_video_id(r["source_name"])
+            if vid:
+                out.add(vid)
+        return out
+    except Exception:
+        rows = con.execute(
+            "SELECT source_name FROM media_items WHERE owner_id = ? AND deleted_at IS NULL AND source_name != ''",
+            (oid,),
+        ).fetchall()
+        for r in rows:
+            vid = extract_bracket_video_id(r["source_name"])
+            if vid:
+                out.add(vid)
+        return out
 
 
 def _normalize_title(title: str | None, source_name: str | None) -> str:

@@ -807,6 +807,8 @@ def _serialize_job(row: Any) -> dict[str, Any]:
         "queue_priority": int(row["queue_priority"] or 0) if "queue_priority" in row.keys() else 0,
         "created_at": str(row["created_at"]),
         "updated_at": str(row["updated_at"]),
+        "wake_at": str(row["wake_at"]) if "wake_at" in row.keys() and row["wake_at"] else None,
+        "pause_reason": str(row["pause_reason"]) if "pause_reason" in row.keys() and row["pause_reason"] else None,
     }
 
 

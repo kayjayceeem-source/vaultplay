@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import json
+import time
 import logging
 import os
 import shutil
@@ -380,6 +381,7 @@ class EditWorker:
         progress: int | None = None,
         result_media_id: str | None = None,
         error: str | None = None,
+        duration_ms: int | None = None,
     ) -> None:
         sets = ["updated_at = ?"]
         vals: list[Any] = [utc_now_iso()]
@@ -395,6 +397,9 @@ class EditWorker:
         if error is not None:
             sets.append("error = ?")
             vals.append(sanitize_ingest_error(error)[:400])
+        if duration_ms is not None:
+            sets.append("duration_ms = ?")
+            vals.append(max(0, int(duration_ms)))
         vals.extend([job_id, owner_id])
         with db_conn(self.settings.db_path) as con:
             con.execute(
@@ -432,6 +437,9 @@ class EditWorker:
         tmpdir_path, _edit_token = prepare_staging_workdir(self.settings.tmp_dir, source_need, "vp-edit-")
         tmpdir = str(tmpdir_path)
         written_assets: list[Path] = []
+        job_t0 = time.perf_counter()
+        def _elapsed_ms() -> int:
+            return max(0, int(round((time.perf_counter() - job_t0) * 1000)))
         try:
             if self._is_canceled(job_id):
                 self._update_job(job_id, owner_id, status="canceled", error="사용자가 취소함")
@@ -498,7 +506,10 @@ class EditWorker:
                 os.chmod(seg_dir, 0o700)
 
                 lossless_copy_failed = False
-                if params.trim_mode == "lossless" and not has_visual_fx:
+                _src_is_h264 = (src_probe.codec or "").lower() in ("h264", "avc", "avc1")
+                if params.trim_mode == "lossless" and not has_visual_fx and not _src_is_h264:
+                    lossless_copy_failed = True
+                elif params.trim_mode == "lossless" and not has_visual_fx:
                     seg_names: list[str] = []
                     for s_idx, (ss, ee) in enumerate(params.segments):
                         if self._is_canceled(job_id):
@@ -695,13 +706,36 @@ class EditWorker:
                 rc, stderr_text = 0, ""
             else:
                 rc, stderr_text = _run_ffmpeg_once(cmd)
+            # v1.6.0: Also catch lossless-cut keyframe collapse (e.g. 1-3s trim collapsing to 0-0.2s)
+            _copy_collapsed = False
             if (
-                rc != 0
+                rc == 0
+                and not multi_seg_done
+                and stream_copy_attempted
+                and plain_out.exists()
+                and plain_out.stat().st_size > 0
+                and params.trim_start is not None
+                and params.trim_end is not None
+            ):
+                try:
+                    _cp_probe = probe_video(plain_out)
+                    _exp_dur = max(0.1, float(params.trim_end) - float(params.trim_start))
+                    if _cp_probe.duration_sec < max(0.2, _exp_dur * 0.5):
+                        _copy_collapsed = True
+                        logger.warning(
+                            "Lossless stream-copy collapsed duration (%.2fs < %.2fs) for job %s; falling back to H.264 MP4 re-encode",
+                            _cp_probe.duration_sec, _exp_dur, job_id,
+                        )
+                except Exception:
+                    _copy_collapsed = True
+
+            if (
+                (rc != 0 or _copy_collapsed)
                 and not multi_seg_done
                 and stream_copy_attempted
                 and not self._is_canceled(job_id)
             ):
-                logger.warning("Lossless stream-copy failed for job %s; falling back to MP4 re-encode", job_id)
+                logger.warning("Lossless stream-copy failed/collapsed for job %s; falling back to MP4 re-encode", job_id)
                 plain_out.unlink(missing_ok=True)
                 out_ext = ".mp4"
                 plain_out = tmp_root / "out.mp4"
@@ -727,6 +761,7 @@ class EditWorker:
                     self.settings.ffmpeg_threads,
                     encoder="libx264",
                     src_codec=src_probe.codec,
+                    force_reencode=(stream_copy_attempted or _copy_collapsed),
                 )
                 rc, stderr_text = _run_ffmpeg_once(fb_cmd)
 
@@ -740,6 +775,17 @@ class EditWorker:
 
             self._update_job(job_id, owner_id, progress=90)
             out_probe = probe_video(plain_out)
+            try:
+                _src_sz = plain_in.stat().st_size
+                _out_sz = plain_out.stat().st_size
+                _px_r = (float(params.crop.w) * float(params.crop.h)) if params.crop is not None else 1.0
+                if _src_sz > 0 and _out_sz > _src_sz * max(0.1, _px_r) * 1.3:
+                    logger.warning(
+                        "video edit output size (%.2fMB) exceeded 1.3x scaled source (%.2fMB * %.2f) job=%s",
+                        _out_sz / 1_048_576.0, _src_sz / 1_048_576.0, _px_r, job_id,
+                    )
+            except Exception:
+                pass
             if out_probe.duration_sec <= 0:
                 raise RuntimeError('편집 결과 영상 길이가 0초입니다.')
             out_size = plain_out.stat().st_size
@@ -900,6 +946,7 @@ class EditWorker:
                 progress=100,
                 result_media_id=result_media_id,
                 error="",
+                duration_ms=_elapsed_ms(),
             )
             logger.info(
                 "Edit job %s completed (%s): %s -> %s",
@@ -913,10 +960,10 @@ class EditWorker:
                 except OSError:
                     pass
             if self._is_canceled(job_id):
-                self._update_job(job_id, owner_id, status="canceled", error="사용자가 취소함")
+                self._update_job(job_id, owner_id, status="canceled", error="사용자가 취소함", duration_ms=_elapsed_ms())
             else:
                 logger.warning("Edit job %s failed: %s", job_id, exc)
-                self._update_job(job_id, owner_id, status="failed", error=_client_safe_edit_error(exc))
+                self._update_job(job_id, owner_id, status="failed", error=_client_safe_edit_error(exc), duration_ms=_elapsed_ms())
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
             release_staging_workdir(_edit_token)

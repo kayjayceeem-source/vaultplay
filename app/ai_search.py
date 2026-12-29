@@ -46,6 +46,8 @@ from .face_engine import (
     detect_and_store_faces_for_image,
     purge_media_faces,
     purge_owner_faces,
+    purge_owner_faces_in_tx,
+    unlink_face_crops,
     read_face_reset_gen,
 )
 from .ingest import asset_path
@@ -991,20 +993,18 @@ class AISearchEngine:
             )
 
     def reset_owner_faces(self, owner_id: int) -> dict[str, int]:
-        """Strictly per-user reset: wipe ONLY owner_id's faces/people/crops, clear face_scanned_at, trigger rescan."""
+        """Strictly per-user reset: atomically bump gen, wipe faces/people, and clear face_scanned_at in one transaction."""
         oid = int(owner_id)
-        # L1: bump the generation BEFORE purging, so any scan that started earlier
-        # sees a mismatch when it tries to commit its faces.
-        with db_conn(self.settings.db_path) as con:
-            con.execute("BEGIN IMMEDIATE")
+        from .db import db_write_conn
+        with db_write_conn(self.settings.db_path) as con:
             bump_face_reset_gen(con, oid)
-        purged_crops = purge_owner_faces(self.settings.db_path, self.settings.vault_dir, oid)
-        with db_conn(self.settings.db_path) as con:
+            thumb_assets = purge_owner_faces_in_tx(con, oid)
             cur = con.execute(
                 "UPDATE media_items SET face_scanned_at = NULL WHERE owner_id = ?",
                 (oid,),
             )
             reset_media = int(cur.rowcount or 0)
+        purged_crops = unlink_face_crops(self.settings.vault_dir, thumb_assets)
         with self._lock:
             self._attempted_faces.pop(oid, None)
         self.notify_owner(oid)
