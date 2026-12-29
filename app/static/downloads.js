@@ -1143,7 +1143,7 @@
     function readableDownloadTitle(job) {
       var raw = String((job && job.title) || "").trim();
       if (raw && !/^https?:\/\//i.test(raw)) {
-        return raw.replace(/\.f\d+$/i, "");
+        return raw.replace(/\.f\d+(?=\.[A-Za-z0-9]+$|$)/i, "");  // F125: also "Title.f399.mp4"
       }
       var url = String((job && job.url) || raw || "");
       try {
