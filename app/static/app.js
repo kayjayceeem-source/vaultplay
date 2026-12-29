@@ -1315,6 +1315,7 @@
     studioLoadPromise = loadScriptOnce(studioAssetUrl("vendor/wavesurfer/wavesurfer.min.js"))
       .then(function () { return loadScriptOnce(studioAssetUrl("vendor/wavesurfer/regions.min.js")); })
       .then(function () { return loadScriptOnce(studioAssetUrl("studio.js")); })
+      .then(function () { return loadScriptOnce(studioAssetUrl("studio-picker.js")); })
       .then(function () { return window.VP_STUDIO; })
       .catch(function (err) {
         studioLoadPromise = null;
