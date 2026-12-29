@@ -3688,7 +3688,10 @@
     if (sessionChannel) {
       try { sessionChannel.postMessage(msg); } catch (_e) {}
     }
-    try { localStorage.setItem("vp_session_signal", JSON.stringify({ kind: kind, at: Date.now(), nonce: Math.random() })); } catch (_e) {}
+    // Fallback for browsers without BroadcastChannel: identify the account so
+    // another tab of the same user does not reload and re-announce in a loop.
+    var numericId = msg.userId !== null && /^[0-9]+$/.test(msg.userId) ? Number(msg.userId) : null;
+    try { localStorage.setItem("vp_session_signal", JSON.stringify({ kind: kind, userId: numericId, at: Date.now(), nonce: Math.random() })); } catch (_e) {}
   }
 
   function onOtherTabSessionChange(msg) {
@@ -3699,7 +3702,8 @@
     }
     if (msg.kind === "login") {
       var myId = state.user && state.user.id !== undefined ? String(state.user.id) : null;
-      if (myId !== null && myId === msg.userId) return;
+      // BroadcastChannel carries a string id; the localStorage fallback carries a number.
+      if (myId !== null && msg.userId !== undefined && msg.userId !== null && myId === String(msg.userId)) return;
       // Reload so this tab boots from the current cookie: either the new account
       // or the login screen. Nothing from the previous account stays on screen.
       window.location.reload();

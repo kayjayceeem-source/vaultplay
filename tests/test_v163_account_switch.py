@@ -157,6 +157,76 @@ def test_other_tab_drops_previous_account_media_after_logout_and_switch(tmp_path
         browser.close()
 
 
+def test_without_broadcast_channel_tabs_do_not_reload_loop_and_still_switch(tmp_path: Path):
+    from playwright.sync_api import sync_playwright
+
+    with _Server(tmp_path) as srv, sync_playwright() as p:
+        va, vb = _setup_two_users(srv, tmp_path)
+        browser = _launch(p)
+        try:
+            ctx = browser.new_context(viewport={"width": 1400, "height": 900})
+            ctx.add_init_script("""
+                Object.defineProperty(window, 'BroadcastChannel', {value: undefined, configurable: true});
+            """)
+            tab1 = ctx.new_page()
+            tab1.goto(srv.base)
+            tab1.wait_for_selector("#loginUsername", state="visible")
+            _login_ui(tab1, "userb", "PasswordB123!")
+            bid = _upload_ui_session(tab1, srv.base, vb)
+            _logout_ui(tab1)
+            _login_ui(tab1, "tester", "Password123!")
+            aid = _upload_ui_session(tab1, srv.base, va)
+            tab1.reload()
+            tab1.wait_for_selector(f'[data-media-id="{aid}"] img', timeout=10000)
+
+            navigations = {"tab1": 0, "tab2": 0}
+
+            def track(name, page):
+                # Count document requests so in-page hash changes are not treated as reloads.
+                def on_request(req):
+                    if req.is_navigation_request() and req.frame == page.main_frame:
+                        navigations[name] += 1
+                page.on("request", on_request)
+
+            tab2 = ctx.new_page()
+            track("tab1", tab1)
+            track("tab2", tab2)
+            tab2.goto(srv.base)
+            tab1.wait_for_timeout(5000)
+            # The first tab2 navigation is its initial load, not a reload.
+            reloads = {"tab1": navigations["tab1"], "tab2": navigations["tab2"] - 1}
+            assert reloads == {"tab1": 0, "tab2": 0}, reloads
+            for tab in (tab1, tab2):
+                assert tab.evaluate("typeof BroadcastChannel") == "undefined"
+                assert aid in tab.evaluate(VISIBLE_CARDS)
+            me = tab1.evaluate("fetch('/api/auth/me').then(r => r.json())")
+            signal = tab1.evaluate("JSON.parse(localStorage.getItem('vp_session_signal'))")
+            assert signal["kind"] == "login"
+            assert type(signal["userId"]) is int, signal
+
+            # Switch the shared cookie directly to B, without a logout signal.
+            tab1.context.clear_cookies()
+            lr = tab1.request.post(
+                srv.base + "/api/auth/login",
+                data={"username": "userb", "password": "PasswordB123!"},
+            )
+            assert lr.ok, lr.text()
+            tab1.reload()
+            tab2.wait_for_selector(f'#mediaGrid [data-media-id="{bid}"]', timeout=10000)
+            assert aid not in tab2.evaluate(VISIBLE_CARDS)
+            assert tab2.evaluate(
+                """id => [...document.querySelectorAll('[src], [href], [poster]')].filter(el =>
+                    ['src', 'href', 'poster'].some(a => (el.getAttribute(a) || '').includes(id))).length""",
+                aid,
+            ) == 0
+
+            _logout_ui(tab1)
+            tab2.wait_for_selector("#loginUsername", state="visible", timeout=5000)
+            assert tab2.evaluate(ALL_MEDIA_NODES) == 0
+        finally:
+            browser.close()
+
+
 def test_server_denies_other_owner_media_bytes_and_thumbnails_are_not_stored(tmp_path: Path):
     from fastapi.testclient import TestClient
     from test_v161_d_features import _make_app
