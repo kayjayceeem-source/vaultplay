@@ -498,6 +498,9 @@ def test_all_ui_entrypoints_real_click_and_coverage_gate(tmp_path: Path) -> None
         page.locator("#quickLookOverlay").wait_for(state="hidden")
 
         shorts_click("shorts-next")
+        page.wait_for_function("() => !document.getElementById('shortsPrevBtn').disabled")
+        page.wait_for_function("""() => document.getElementById('shortsView').getAnimations({subtree:true})
+            .every(a => a instanceof CSSTransition)""")
         shorts_click("shorts-prev")
         shorts_click("shorts-back")
         page.locator("#shortsView").wait_for(state="hidden")
