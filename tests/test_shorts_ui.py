@@ -330,6 +330,9 @@ def test_shorts_dialogs_idle_and_theme_contrast(shorts, theme):
 
 
 def verify_contrast(page):
+    # Theme changes animate colors; measure only the settled state.
+    page.wait_for_function("""() => document.getAnimations().every(a =>
+        !(a instanceof CSSTransition) || a.playState !== 'running')""")
     results = page.evaluate(r"""() => {
       const parse = c => {
         const n = (c.match(/[\d.]+/g) || []).map(Number);
@@ -373,6 +376,7 @@ def test_shorts_edit_full_view_collection_and_logout(shorts):
     s.click("shorts-more")
     s.click("shorts-open-full")
     page.locator('[data-testid="ql-video-edit"]').wait_for(state="visible")
+    assert page.locator("#shortsMoreLayer").is_hidden()
     assert page.locator('[data-testid="video-tool-crop"]').is_hidden()
 
     # The underlying Shorts player must not react to keys in the full viewer.

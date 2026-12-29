@@ -373,6 +373,7 @@
         return false;
       },
       dialogOpen: function () { return !!dialog; },
+      closeDialog: function () { closeDialog(false); },
       externalOverlayOpen: externalOverlayOpen,
       leave: function () { leaveDialog(); stopTimer(); }
     };

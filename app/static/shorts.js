@@ -284,7 +284,10 @@
       openFullBtn.addEventListener("click", function () {
         var cur = histIdx >= 0 ? history[histIdx] : null;
         if (!cur) return;
+        if (controls) controls.closeDialog();
+        userPaused = true;
         pause();
+        if (controls) controls.syncPause();
         if (typeof opts.onOpenFull === "function") opts.onOpenFull(cur);
       });
     }
