@@ -147,7 +147,9 @@ def test_new_photo_edit_does_not_reuse_previous_edit(
             page.click("#photoEdMinBtn")
             page.wait_for_selector("#quickLookOverlay", state="hidden")
             if scenario == "restore_minimized":
-                page.locator(".tb-tile-title").filter(has_text=first[:-4]).click()
+                # The sidebar tray moved to the top-bar activity panel (v1.6.4).
+                page.click('[data-testid="activity-open"]')
+                page.locator('[data-activity-key^="draft:"]').filter(has_text=first[:-4]).locator('[data-testid="activity-restore"]').click()
                 page.wait_for_selector("#qlPhotoEditDock:not([hidden])")
             else:
                 card.locator(".media-thumb-wrap").click()
