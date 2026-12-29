@@ -6,83 +6,17 @@
 
   function createTaskbar(opts) {
     opts = opts || {};
-    var container = document.getElementById("sidebarTaskbar");
-    var listEl = document.getElementById("sidebarTaskbarList");
-    var countEl = document.getElementById("sidebarTaskbarCount");
     var mobileDock = document.getElementById("minDockMobile");
     var jobsMinSection = document.getElementById("jobsMinimizedSection");
     var jobsMinList = document.getElementById("jobsMinimizedList");
     var jobsMinCount = document.getElementById("jobsMinimizedCount");
 
-    var uploadPopover = document.getElementById("uploadQueuePopover");
-    var uploadPopTitle = document.getElementById("uploadQueueTitle");
-    var uploadPopList = document.getElementById("uploadQueueList");
-    var uploadPopClearBtn = document.getElementById("uploadQueueClearBtn");
-
-    var dlPopover = document.getElementById("downloadQueuePopover");
-    var dlPopTitle = document.getElementById("downloadQueueTitle");
-    var dlPopList = document.getElementById("downloadQueueList");
-    var dlPopClearBtn = document.getElementById("downloadQueueClearBtn");
-    var dlPopOpenTabBtn = document.getElementById("downloadQueueOpenTabBtn");
-    var dlPopPauseBtn = document.getElementById("downloadQueuePauseBtn");
-
     var minimizedEdits = [];
-    var activeExportJobs = [];
     var uploadItems = []; // [{ id, name, status: 'queued'|'uploading'|'encrypting'|'done'|'duplicate'|'failed', progress, error }]
-    var uploadPopupOpen = false;
     var autoClearTimer = 0;
 
     var downloadJobs = []; // recent + active download jobs
     var downloadCounts = { active: 0, paused: 0, allPaused: false, completed: 0, failed: 0 };
-    var dlPopupOpen = false;
-    var miniAudioOpen = false;
-
-    function closeDownloadPopup() {
-      dlPopupOpen = false;
-      if (dlPopover) dlPopover.hidden = true;
-    }
-
-    function openDownloadPopup(anchorEl) {
-      if (!dlPopover) return;
-      dlPopupOpen = true;
-      renderDownloadPopup();
-      dlPopover.hidden = false;
-      var rect = (anchorEl && anchorEl.getBoundingClientRect)
-        ? anchorEl.getBoundingClientRect()
-        : (container ? container.getBoundingClientRect() : { left: 16, right: 240, top: 200, bottom: 260 });
-      if (window.VP_UI && window.VP_UI.positionPopover) {
-        window.VP_UI.positionPopover(dlPopover, rect, { side: "right", width: 356, maxHeight: 420 });
-      }
-    }
-
-    if (window.VP_UI && window.VP_UI.bindDismissable && dlPopover) {
-      window.VP_UI.bindDismissable(
-        dlPopover,
-        function () { return listEl ? listEl.querySelector("[data-download-batch]") : null; },
-        function () { return dlPopupOpen; },
-        closeDownloadPopup
-      );
-    }
-
-    if (dlPopClearBtn) {
-      dlPopClearBtn.addEventListener("click", function (ev) {
-        ev.stopPropagation();
-        if (typeof opts.onClearDownloads === "function") opts.onClearDownloads();
-      });
-    }
-    if (dlPopPauseBtn) {
-      dlPopPauseBtn.addEventListener("click", function (ev) {
-        ev.stopPropagation();
-        if (typeof opts.onTogglePauseAllDownloads === "function") opts.onTogglePauseAllDownloads();
-      });
-    }
-    if (dlPopOpenTabBtn) {
-      dlPopOpenTabBtn.addEventListener("click", function (ev) {
-        ev.stopPropagation();
-        closeDownloadPopup();
-        if (typeof opts.onOpenDownloads === "function") opts.onOpenDownloads();
-      });
-    }
 
     function computeDownloadSummary() {
       if (!downloadJobs.length && !downloadCounts.active) return null;
@@ -122,213 +56,6 @@
       };
     }
 
-    function renderDownloadPopup() {
-      if (!dlPopList) return;
-      var sum = computeDownloadSummary();
-      if (dlPopTitle) {
-        if (!sum) dlPopTitle.textContent = "다운로드 대기열";
-        else if (sum.active > 0) dlPopTitle.textContent = "다운로드 " + sum.active + "개 진행 중";
-        else if (sum.failed > 0) dlPopTitle.textContent = "다운로드 · 실패 " + sum.failed + "건";
-        else dlPopTitle.textContent = "다운로드 완료 (" + sum.done + "건)";
-      }
-      if (dlPopPauseBtn) {
-        var isAllPaused = !!downloadCounts.allPaused;
-        dlPopPauseBtn.textContent = isAllPaused ? "전체 재개" : "전체 일시정지";
-        dlPopPauseBtn.setAttribute("aria-pressed", isAllPaused ? "true" : "false");
-        dlPopPauseBtn.classList.toggle("is-paused", isAllPaused);
-      }
-      if (dlPopClearBtn) {
-        dlPopClearBtn.hidden = !sum || (sum.done === 0);
-      }
-      dlPopList.textContent = "";
-      var shown = downloadJobs.slice(0, 12);
-      if (!shown.length) {
-        var empty = document.createElement("div");
-        empty.className = "upq-empty";
-        empty.textContent = "표시할 다운로드가 없습니다.";
-        dlPopList.appendChild(empty);
-        return;
-      }
-      shown.forEach(function (job) {
-        var row = document.createElement("div");
-        row.className = "upq-row is-" + (job.status || "queued");
-        var top = document.createElement("div");
-        top.className = "upq-row-top";
-        var name = document.createElement("span");
-        name.className = "upq-name";
-        name.textContent = job.title || job.url || "다운로드";
-        name.title = job.title || job.url || "";
-        var badge = document.createElement("span");
-        badge.className = "upq-badge";
-        var isAct = job.status === "queued" || job.status === "paused" || job.status === "downloading" || job.status === "ingesting";
-        if (job.status === "downloading") badge.textContent = Math.round(job.progress_pct || 0) + "%";
-        else if (job.status === "ingesting") badge.textContent = "암호화";
-        else if (job.status === "paused") badge.textContent = "일시정지";
-        else if (job.status === "queued") badge.textContent = "대기";
-        else if (job.status === "done") badge.textContent = "완료";
-        else if (job.status === "canceled") badge.textContent = "취소";
-        else badge.textContent = "실패";
-        top.appendChild(name);
-        top.appendChild(badge);
-        row.appendChild(top);
-
-        if (isAct) {
-          var bar = document.createElement("div");
-          bar.className = "upq-bar";
-          var fill = document.createElement("div");
-          fill.className = "upq-fill";
-          fill.style.width = Math.max(4, Math.min(100, Math.round(job.progress_pct || 0))) + "%";
-          bar.appendChild(fill);
-          row.appendChild(bar);
-        }
-
-        var actRow = document.createElement("div");
-        actRow.className = "dlq-row-acts";
-        if (job.error_message && (job.status === "failed" || job.status === "canceled")) {
-          var err = document.createElement("span");
-          err.className = "upq-err";
-          err.textContent = job.error_message;
-          actRow.appendChild(err);
-        } else if (job.format_label) {
-          var meta = document.createElement("span");
-          meta.className = "dlq-meta";
-          meta.textContent = [job.format_label, job.speed_text, job.eta_text ? ("ETA " + job.eta_text) : ""].filter(Boolean).join(" · ");
-          actRow.appendChild(meta);
-        }
-
-        if (isAct && typeof opts.onCancelDownload === "function") {
-          var cBtn = document.createElement("button");
-          cBtn.type = "button";
-          cBtn.className = "uk-btn uk-btn-ghost uk-btn-xs";
-          cBtn.textContent = "취소";
-          cBtn.addEventListener("click", function (ev) {
-            ev.stopPropagation();
-            opts.onCancelDownload(job.id);
-          });
-          actRow.appendChild(cBtn);
-        } else if ((job.status === "failed" || job.status === "canceled") && typeof opts.onRetryDownload === "function") {
-          var rBtn = document.createElement("button");
-          rBtn.type = "button";
-          rBtn.className = "uk-btn uk-btn-ghost uk-btn-xs";
-          rBtn.textContent = "재시도";
-          rBtn.addEventListener("click", function (ev) {
-            ev.stopPropagation();
-            opts.onRetryDownload(job.id);
-          });
-          actRow.appendChild(rBtn);
-        }
-        row.appendChild(actRow);
-        dlPopList.appendChild(row);
-      });
-    }
-
-    function buildDownloadBatchTile(sum) {
-      var tile = document.createElement("div");
-      tile.className = "tb-tile exporting tb-download-batch" + (sum.active === 0 ? " is-settled" : "") + (sum.failed > 0 && sum.active === 0 ? " is-failed" : "");
-      tile.setAttribute("data-download-batch", "1");
-      tile.setAttribute("role", "button");
-      tile.setAttribute("aria-haspopup", "dialog");
-      tile.setAttribute("aria-expanded", dlPopupOpen ? "true" : "false");
-      tile.tabIndex = 0;
-
-      var head = document.createElement("div");
-      head.className = "tb-tile-head";
-
-      if (sum.active > 0 && !sum.allPausedOnly) {
-        var spin = document.createElement("span");
-        spin.className = "spinner tiny";
-        head.appendChild(spin);
-      } else {
-        var ico = document.createElement("span");
-        ico.className = "tb-type-ico";
-        ico.innerHTML = '<svg><use href="#i-download"/></svg>';
-        head.appendChild(ico);
-      }
-
-      var titleEl = document.createElement("span");
-      titleEl.className = "tb-tile-title";
-      if (sum.allPausedOnly) {
-        titleEl.textContent = "다운로드 " + sum.active + "개 일시정지";
-      } else if (sum.active > 0) {
-        titleEl.textContent = "다운로드 " + sum.active + "개 진행 중";
-      } else if (sum.failed > 0) {
-        titleEl.textContent = "다운로드 실패 " + sum.failed + "건";
-      } else {
-        titleEl.textContent = "다운로드 완료 (" + sum.done + "건)";
-      }
-      head.appendChild(titleEl);
-
-      var pct = document.createElement("span");
-      pct.className = "tb-export-pct";
-      pct.textContent = sum.active > 0
-        ? (Math.max(0, Math.min(100, Math.round(sum.pct))) + "%")
-        : (sum.failed > 0 ? "확인" : "완료");
-      head.appendChild(pct);
-      tile.appendChild(head);
-
-      var bar = document.createElement("div");
-      bar.className = "tb-export-bar";
-      var fill = document.createElement("div");
-      fill.className = "tb-export-fill" + (sum.failed > 0 && sum.active === 0 ? " danger" : "");
-      fill.style.width = Math.max(4, Math.min(100, Math.round(sum.pct))) + "%";
-      bar.appendChild(fill);
-      tile.appendChild(bar);
-
-      function toggle(ev) {
-        ev.stopPropagation();
-        if (dlPopupOpen) closeDownloadPopup();
-        else openDownloadPopup(tile);
-      }
-      tile.addEventListener("click", toggle);
-      tile.addEventListener("keydown", function (ev) {
-        if (ev.key === "Enter" || ev.key === " ") {
-          ev.preventDefault();
-          toggle(ev);
-        }
-      });
-      return tile;
-    }
-
-    function closeUploadPopup() {
-      uploadPopupOpen = false;
-      if (uploadPopover) uploadPopover.hidden = true;
-    }
-
-    function openUploadPopup(anchorEl) {
-      if (!uploadPopover) return;
-      uploadPopupOpen = true;
-      renderUploadPopup();
-      uploadPopover.hidden = false;
-      var rect = (anchorEl && anchorEl.getBoundingClientRect)
-        ? anchorEl.getBoundingClientRect()
-        : (container ? container.getBoundingClientRect() : { left: 16, right: 240, top: 200, bottom: 260 });
-      if (window.VP_UI && window.VP_UI.positionPopover) {
-        window.VP_UI.positionPopover(uploadPopover, rect, { side: "right", width: 340, maxHeight: 400 });
-      }
-    }
-
-    if (window.VP_UI && window.VP_UI.bindDismissable && uploadPopover) {
-      window.VP_UI.bindDismissable(
-        uploadPopover,
-        function () { return listEl ? listEl.querySelector("[data-upload-batch]") : null; },
-        function () { return uploadPopupOpen; },
-        closeUploadPopup
-      );
-    }
-
-    if (uploadPopClearBtn) {
-      uploadPopClearBtn.addEventListener("click", function (ev) {
-        ev.stopPropagation();
-        clearTimeout(autoClearTimer);
-        uploadItems = uploadItems.filter(function (u) {
-          return u.status === "queued" || u.status === "uploading" || u.status === "encrypting";
-        });
-        if (!uploadItems.length) closeUploadPopup();
-        if (typeof opts.onClearUploads === "function") opts.onClearUploads();
-        render();
-      });
-    }
-
     function computeUploadSummary() {
       if (!uploadItems.length) return null;
       var total = uploadItems.length;
@@ -355,132 +82,6 @@
         failed: failed,
         pct: total ? (sumPct / total) : 0,
       };
-    }
-
-    function renderUploadPopup() {
-      if (!uploadPopList) return;
-      var sum = computeUploadSummary();
-      if (uploadPopTitle) {
-        if (!sum) uploadPopTitle.textContent = "업로드 대기열";
-        else if (sum.active > 0) uploadPopTitle.textContent = "업로드 중 (" + (sum.done + sum.failed) + "/" + sum.total + ")";
-        else if (sum.failed > 0) uploadPopTitle.textContent = "업로드 완료 · 실패 " + sum.failed + "건";
-        else uploadPopTitle.textContent = "업로드 완료 (" + sum.done + "건)";
-      }
-      if (uploadPopClearBtn) {
-        uploadPopClearBtn.hidden = !sum || (sum.done + sum.failed) === 0;
-      }
-      uploadPopList.textContent = "";
-      uploadItems.forEach(function (item) {
-        var row = document.createElement("div");
-        row.className = "upq-row status-" + item.status;
-        row.setAttribute("data-upq-id", item.id);
-
-        var top = document.createElement("div");
-        top.className = "upq-row-top";
-
-        var name = document.createElement("span");
-        name.className = "upq-name";
-        name.textContent = item.name || "파일";
-        name.title = item.name || "";
-        top.appendChild(name);
-
-        var badge = document.createElement("span");
-        badge.className = "upq-badge " + item.status;
-        if (item.status === "queued") badge.textContent = "대기";
-        else if (item.status === "uploading") badge.textContent = "업로드 중 " + Math.round(item.progress || 0) + "%";
-        else if (item.status === "encrypting") badge.textContent = "암호화 중";
-        else if (item.status === "done") badge.textContent = "성공";
-        else if (item.status === "duplicate") badge.textContent = "성공 (중복)";
-        else badge.textContent = "실패";
-        top.appendChild(badge);
-        row.appendChild(top);
-
-        if (item.status === "uploading" || item.status === "encrypting" || item.status === "queued") {
-          var bar = document.createElement("div");
-          bar.className = "upq-bar";
-          var fill = document.createElement("div");
-          fill.className = "upq-fill";
-          fill.style.width = Math.max(4, Math.min(100, Math.round(item.progress || 0))) + "%";
-          bar.appendChild(fill);
-          row.appendChild(bar);
-        }
-
-        if (item.status === "failed" && item.error) {
-          var err = document.createElement("div");
-          err.className = "upq-error";
-          err.textContent = "실패 · " + item.error;
-          row.appendChild(err);
-        }
-
-        uploadPopList.appendChild(row);
-      });
-    }
-
-    function buildUploadBatchTile(sum) {
-      var tile = document.createElement("div");
-      tile.className = "tb-tile uploading" + (sum.failed > 0 && sum.active === 0 ? " has-error" : "");
-      tile.setAttribute("data-upload-batch", "1");
-      tile.setAttribute("role", "button");
-      tile.setAttribute("aria-haspopup", "dialog");
-      tile.setAttribute("aria-expanded", uploadPopupOpen ? "true" : "false");
-      tile.tabIndex = 0;
-
-      var head = document.createElement("div");
-      head.className = "tb-tile-head";
-
-      if (sum.active > 0) {
-        var spin = document.createElement("span");
-        spin.className = "spinner tiny";
-        head.appendChild(spin);
-      } else {
-        var ico = document.createElement("span");
-        ico.className = "tb-type-ico";
-        ico.innerHTML = sum.failed > 0 ? '<svg><use href="#i-x"/></svg>' : '<svg><use href="#i-check"/></svg>';
-        head.appendChild(ico);
-      }
-
-      var titleEl = document.createElement("span");
-      titleEl.className = "tb-tile-title";
-      if (sum.active > 0) {
-        titleEl.textContent = sum.total > 1
-          ? ("업로드 중 (" + Math.min(sum.done + sum.failed + 1, sum.total) + "/" + sum.total + ")")
-          : "업로드 중";
-      } else if (sum.failed > 0) {
-        titleEl.textContent = "업로드 실패 " + sum.failed + "건";
-      } else {
-        titleEl.textContent = "업로드 완료 (" + sum.done + "건)";
-      }
-      head.appendChild(titleEl);
-
-      var pct = document.createElement("span");
-      pct.className = "tb-export-pct";
-      pct.textContent = sum.active > 0
-        ? (Math.max(0, Math.min(100, Math.round(sum.pct))) + "%")
-        : (sum.failed > 0 ? "확인" : "완료");
-      head.appendChild(pct);
-      tile.appendChild(head);
-
-      var bar = document.createElement("div");
-      bar.className = "tb-export-bar";
-      var fill = document.createElement("div");
-      fill.className = "tb-export-fill" + (sum.failed > 0 && sum.active === 0 ? " danger" : "");
-      fill.style.width = Math.max(4, Math.min(100, Math.round(sum.pct))) + "%";
-      bar.appendChild(fill);
-      tile.appendChild(bar);
-
-      function toggle(ev) {
-        ev.stopPropagation();
-        if (uploadPopupOpen) closeUploadPopup();
-        else openUploadPopup(tile);
-      }
-      tile.addEventListener("click", toggle);
-      tile.addEventListener("keydown", function (ev) {
-        if (ev.key === "Enter" || ev.key === " ") {
-          ev.preventDefault();
-          toggle(ev);
-        }
-      });
-      return tile;
     }
 
     function buildPreviewStage(snap) {
@@ -616,101 +217,6 @@
       return stage;
     }
 
-    function buildEditTile(snap) {
-      var tile = document.createElement("div");
-      tile.className = "tb-tile";
-      tile.setAttribute("data-min-media", snap.mediaId);
-      tile.setAttribute("data-restore-mode", snap.restoreMode || "full");
-      tile.setAttribute("role", "button");
-      tile.tabIndex = 0;
-
-      // Clean Stage Manager window header — NO decorative 3 dots!
-      var head = document.createElement("div");
-      head.className = "tb-tile-head";
-
-      var typeIcon = document.createElement("span");
-      typeIcon.className = "tb-type-ico";
-      typeIcon.innerHTML = snap.mediaKind === "photo"
-        ? '<svg><use href="#i-frame"/></svg>'
-        : '<svg><use href="#i-library"/></svg>';
-      head.appendChild(typeIcon);
-
-      var titleEl = document.createElement("span");
-      titleEl.className = "tb-tile-title";
-      titleEl.textContent = snap.title || "편집 중";
-      head.appendChild(titleEl);
-
-      var modeIco = document.createElement("span");
-      modeIco.className = "tb-mode-ico";
-      modeIco.title = snap.restoreMode === "mini" ? "미니창으로 복원" : "전체화면으로 복원";
-      modeIco.textContent = snap.restoreMode === "mini" ? "❐" : "⤢";
-      head.appendChild(modeIco);
-
-      var closeBtn = document.createElement("button");
-      closeBtn.type = "button";
-      closeBtn.className = "tb-tile-close";
-      closeBtn.title = "편집 닫기";
-      closeBtn.setAttribute("aria-label", "편집 닫기");
-      closeBtn.innerHTML = '<svg><use href="#i-x"/></svg>';
-      closeBtn.addEventListener("click", function (ev) {
-        ev.stopPropagation();
-        if (typeof opts.onRemove === "function") opts.onRemove(snap.mediaId);
-      });
-      head.appendChild(closeBtn);
-      tile.appendChild(head);
-
-      tile.appendChild(buildPreviewStage(snap));
-
-      tile.addEventListener("click", function () {
-        if (typeof opts.onRestore === "function") opts.onRestore(snap);
-      });
-      tile.addEventListener("keydown", function (ev) {
-        if (ev.key === "Enter" || ev.key === " ") {
-          ev.preventDefault();
-          if (typeof opts.onRestore === "function") opts.onRestore(snap);
-        }
-      });
-
-      return tile;
-    }
-
-    function buildExportTile(job) {
-      var tile = document.createElement("div");
-      tile.className = "tb-tile exporting";
-      tile.setAttribute("data-export-job", job.id);
-
-      var head = document.createElement("div");
-      head.className = "tb-tile-head";
-
-      var spin = document.createElement("span");
-      spin.className = "spinner tiny";
-      head.appendChild(spin);
-
-      var titleEl = document.createElement("span");
-      titleEl.className = "tb-tile-title";
-      titleEl.textContent = job.title || "내보내는 중";
-      head.appendChild(titleEl);
-
-      var pct = document.createElement("span");
-      pct.className = "tb-export-pct";
-      pct.textContent = Math.max(0, Math.min(100, Math.round(job.progress || 0))) + "%";
-      head.appendChild(pct);
-      tile.appendChild(head);
-
-      var bar = document.createElement("div");
-      bar.className = "tb-export-bar";
-      var fill = document.createElement("div");
-      fill.className = "tb-export-fill";
-      fill.style.width = Math.max(4, Math.min(100, Math.round(job.progress || 0))) + "%";
-      bar.appendChild(fill);
-      tile.appendChild(bar);
-
-      tile.addEventListener("click", function () {
-        if (typeof opts.onOpenJobs === "function") opts.onOpenJobs();
-      });
-      return tile;
-    }
-
     function renderJobsMinimized() {
       if (!jobsMinSection || !jobsMinList) return;
       if (!minimizedEdits.length) {
@@ -768,87 +274,480 @@
       });
     }
 
-    function render() {
-      var upSum = computeUploadSummary();
-      var dlSum = computeDownloadSummary();
-      var total = minimizedEdits.length + activeExportJobs.length + (upSum ? 1 : 0) + (dlSum ? 1 : 0) + (miniAudioOpen ? 1 : 0);
-      if (container) container.hidden = total === 0;
-      if (countEl) countEl.textContent = total > 0 ? String(total) : "";
 
+    // --- Top-bar activity center ---------------------------------------------
+    var activityButton = document.getElementById("activityBtn");
+    var activityPanel = document.getElementById("activityPopover");
+    var activityList = document.getElementById("activityList");
+    var activityOpen = false;
+    var activityTimer = 0;
+    var activityJobs = [];
+    var activityRows = new Map();
+    var activityRetryPending = {};
+    var activitySession = 0;
 
-      if (listEl) {
-        // F033: Reconcile tiles by stable data-tile-key so 700ms polling never destroys
-        // an existing tile or drops an in-flight click on its × close button.
-        var desired = [];
-        if (upSum) {
-          desired.push({
-            key: "upload",
-            sig: "up:" + upSum.active + ":" + upSum.done + ":" + upSum.failed + ":" + Math.round(upSum.pct || 0),
-            build: function () { return buildUploadBatchTile(upSum); },
-          });
+    function actEl(tag, cls, text) {
+      var node = document.createElement(tag);
+      if (cls) node.className = cls;
+      if (text !== undefined && text !== null) node.textContent = text;
+      return node;
+    }
+
+    function actIcon(name) {
+      var wrap = actEl("span", "uk-activity-type");
+      var svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      var use = document.createElementNS("http://www.w3.org/2000/svg", "use");
+      svg.setAttribute("viewBox", "0 0 24 24");
+      svg.setAttribute("aria-hidden", "true");
+      use.setAttribute("href", "#" + name);
+      svg.appendChild(use);
+      wrap.appendChild(svg);
+      return wrap;
+    }
+
+    function downloadGroup(status) {
+      if (["queued", "downloading", "ingesting", "sleeping", "paused", "expanding"].indexOf(status) !== -1) return "active";
+      if (status === "failed") return "failed";
+      if (status === "done" || status === "skipped") return "done";
+      return "";
+    }
+
+    function shortDownloadName(job) {
+      var title = String(job.title || "");
+      if (title && !/^https?:\/\//i.test(title)) return title;
+      try {
+        var url = new URL(job.url || title);
+        return url.hostname.replace(/^www\./, "") + " · " + (url.searchParams.get("v") || url.pathname.split("/").filter(Boolean).pop() || "영상");
+      } catch (_e) {
+        return title || "다운로드";
+      }
+    }
+
+    function collectActivity() {
+      var groups = { active: [], failed: [], done: [] };
+      function add(item) {
+        if (groups[item.group]) groups[item.group].push(item);
+      }
+
+      downloadJobs.forEach(function (job) {
+        var group = downloadGroup(job.status);
+        if (!group) return;
+        var detail;
+        if (group === "failed") {
+          detail = (job._retried ? "다시 실패 · " : "") + window.VP_DOWNLOADS.failureReason(job);
+        } else if (job.status === "sleeping") {
+          detail = window.VP_DOWNLOADS.statusLabel(job);
+        } else if (job.status === "downloading") {
+          detail = "받는 중 · " + Math.round(job.progress_pct || 0) + "%";
+        } else if (job.status === "ingesting") {
+          detail = "암호화 저장 중";
+        } else if (job.status === "paused") {
+          detail = "일시정지";
+        } else if (job.status === "queued") {
+          detail = "대기 중";
+        } else {
+          detail = job.status === "skipped" ? "이미 보관함에 있음" : "완료";
         }
-        if (dlSum) {
-          desired.push({
-            key: "download",
-            sig: "dl:" + dlSum.active + ":" + (dlSum.allPausedOnly ? 1 : 0) + ":" + dlSum.done + ":" + dlSum.failed + ":" + Math.round(dlSum.pct || 0),
-            build: function () { return buildDownloadBatchTile(dlSum); },
-          });
+        var item = {
+          key: "download:" + job.id,
+          group: group,
+          icon: (job.preset === "mp3" || job.preset === "audio_best") ? "i-music" : "i-download",
+          title: shortDownloadName(job),
+          detail: detail,
+          progress: group === "active" ? Number(job.progress_pct || 0) : null,
+          pending: !!job._retryPending,
+          sleep: job.status === "sleeping",
+          wake: job.wake_at || ""
+        };
+        if (group === "failed") {
+          item.action = "재시도";
+          item.actionId = "activity-retry";
+          item.run = function () { if (opts.onRetryDownload) opts.onRetryDownload(job.id); };
+        } else if (group === "active") {
+          item.action = "취소";
+          item.actionId = "activity-cancel";
+          item.run = function () { if (opts.onCancelDownload) opts.onCancelDownload(job.id); };
+        } else {
+          item.action = "보기";
+          item.actionId = "activity-view";
+          item.run = function () {
+            closeActivity(false);
+            var mid = job.media_ids && job.media_ids[0];
+            if (mid && opts.onViewMedia) opts.onViewMedia(mid);
+            else if (opts.onOpenDownloads) opts.onOpenDownloads();
+          };
         }
-        minimizedEdits.forEach(function (snap) {
-          desired.push({
-            key: "edit:" + snap.mediaId,
-            sig: "ed:" + snap.mediaId + ":" + (snap.title || "") + ":" + (snap.summary || ""),
-            build: function () { return buildEditTile(snap); },
-          });
-        });
-        activeExportJobs.forEach(function (job) {
-          desired.push({
-            key: "export:" + job.id,
-            sig: "ex:" + job.id + ":" + job.status + ":" + Math.round(job.progress || 0),
-            build: function () { return buildExportTile(job); },
-          });
-        });
+        add(item);
+      });
 
-        var existingByKey = {};
-        Array.prototype.slice.call(listEl.children).forEach(function (ch) {
-          var k = ch.getAttribute("data-tile-key");
-          if (k) existingByKey[k] = ch;
-        });
-        var wantedKeys = {};
-        desired.forEach(function (d) { wantedKeys[d.key] = true; });
-        Object.keys(existingByKey).forEach(function (k) {
-          if (!wantedKeys[k] && existingByKey[k].parentNode === listEl) {
-            listEl.removeChild(existingByKey[k]);
+      uploadItems.forEach(function (up) {
+        var group = up.status === "failed" ? "failed" :
+          (up.status === "done" || up.status === "duplicate") ? "done" : "active";
+        add({
+          key: "upload:" + up.id,
+          group: group,
+          icon: "i-upload",
+          title: up.name || "업로드",
+          detail: group === "failed" ? (window.VP_DOWNLOADS.failureReason(up.error || "")) :
+            group === "done" ? "업로드 완료" : "업로드 중 · " + Math.round(up.progress || 0) + "%",
+          progress: group === "active" ? Number(up.progress || 0) : null,
+          action: group === "failed" ? "다시 선택" : group === "done" ? "보기" : "",
+          actionId: group === "failed" ? "activity-upload-retry" : "activity-view",
+          run: function () {
+            closeActivity(false);
+            if (group === "failed" && opts.onChooseUpload) opts.onChooseUpload();
+            else if (opts.onOpenLibrary) opts.onOpenLibrary();
           }
         });
-        desired.forEach(function (d, idx) {
-          var cur = existingByKey[d.key];
-          if (cur && cur.getAttribute("data-tile-sig") === d.sig) {
-            // Keep exact DOM node intact (preserves hover & click targets)
-            return;
-          }
-          var nextEl = d.build();
-          nextEl.setAttribute("data-tile-key", d.key);
-          nextEl.setAttribute("data-tile-sig", d.sig);
-          if (cur && cur.parentNode === listEl) {
-            listEl.replaceChild(nextEl, cur);
-          } else if (listEl.children[idx]) {
-            listEl.insertBefore(nextEl, listEl.children[idx]);
+      });
+
+      activityJobs.forEach(function (job) {
+        var group = (job.status === "queued" || job.status === "running") ? "active" :
+          job.status === "failed" ? "failed" : job.status === "done" ? "done" : "";
+        if (!group) return;
+        var pendingKey = job.kind + ":" + job.id;
+        var item = {
+          key: pendingKey,
+          group: group,
+          icon: job.kind === "studio" ? "i-studio" : "i-edited",
+          title: job.title || "편집 작업",
+          detail: group === "failed" ? activityJobError(job.error) :
+            group === "done" ? "완료" :
+            job.status === "queued" ? "대기 중" : "편집 중 · " + Math.round(job.progress || 0) + "%",
+          progress: group === "active" ? Number(job.progress || 0) : null,
+          pending: !!activityRetryPending[pendingKey]
+        };
+        if (group === "failed" && job.kind === "edit") {
+          item.action = "재시도";
+          item.actionId = "activity-retry";
+          item.run = function () { retryActivityEdit(job); };
+        } else if (group === "active" || group === "failed") {
+          if (group === "active" && opts.onCancelActivityJob) {
+            item.action = "취소";
+            item.actionId = "activity-cancel";
+            item.run = function () { opts.onCancelActivityJob(job); };
           } else {
-            listEl.appendChild(nextEl);
+            item.action = "보기";
+            item.actionId = "activity-view";
+            item.run = function () { closeActivity(false); if (opts.onOpenJobs) opts.onOpenJobs(); };
           }
+        } else {
+          item.action = "보기";
+          item.actionId = "activity-view";
+          item.run = function () {
+            closeActivity(false);
+            if (job.mediaId && opts.onViewMedia) opts.onViewMedia(job.mediaId);
+            else if (opts.onOpenJobs) opts.onOpenJobs();
+          };
+        }
+        add(item);
+      });
+
+      minimizedEdits.forEach(function (snap) {
+        add({
+          key: "draft:" + snap.mediaId,
+          group: "active",
+          icon: snap.mediaKind === "photo" ? "i-frame" : "i-edited",
+          title: snap.title || "편집 중",
+          detail: "편집 중 · 최소화된 작업",
+          progress: null,
+          action: "보기",
+          actionId: "activity-restore",
+          minimized: true,
+          run: function () {
+            closeActivity(false);
+            if (opts.onRestore) opts.onRestore(snap);
+          },
+          remove: function () { if (opts.onRemove) opts.onRemove(snap.mediaId); }
         });
-      }
+      });
+      return groups;
+    }
 
-      if (uploadPopupOpen) {
-        if (!upSum) closeUploadPopup();
-        else renderUploadPopup();
-      }
-      if (dlPopupOpen) {
-        if (!dlSum) closeDownloadPopup();
-        else renderDownloadPopup();
-      }
+    function activityJobError(error) {
+      var s = String(error || "");
+      if (/[가-힣]/.test(s) && !/https?:\/\/|\/|ERROR:|Traceback/i.test(s)) return s;
+      if (!s) return "작업을 완료하지 못했어요";
+      var reason = window.VP_DOWNLOADS ? window.VP_DOWNLOADS.failureReason(s) : "";
+      return reason && reason.indexOf("다운로드하지 못했어요") !== 0 ? reason : "작업을 완료하지 못했어요";
+    }
 
+    function retryActivityEdit(job, silent) {
+      var key = job.kind + ":" + job.id;
+      if (activityRetryPending[key] || !opts.onRetryActivityJob) return Promise.resolve();
+      var session = activitySession;
+      activityRetryPending[key] = true;
+      renderActivity();
+      if (!silent && opts.showToast) opts.showToast("실패 1개를 다시 시도해요", false, "activity-edit-retry");
+      return Promise.resolve(opts.onRetryActivityJob(job)).then(function (ok) {
+        if (session !== activitySession) return;
+        delete activityRetryPending[key];
+        if (ok === false && opts.showToast) opts.showToast("다시 시도하지 못했어요 — 잠시 후 다시 눌러 주세요", true, "activity-edit-retry");
+        else if (!silent && opts.showToast) opts.showToast("편집 작업을 다시 대기열에 넣었어요", false, "activity-edit-retry");
+        renderActivity();
+      });
+    }
+
+    function buildActivityRow(item) {
+      var row = actEl("div", "uk-activity-row");
+      row.setAttribute("data-activity-key", item.key);
+      row.setAttribute("data-activity-group", item.group);
+      row.appendChild(actIcon(item.icon));
+      var body = actEl("div", "uk-activity-row-body");
+      var title = actEl("div", "uk-activity-row-title", item.title);
+      title.title = item.title;
+      body.appendChild(title);
+      var detail = actEl("div", "uk-activity-detail" + (item.group === "failed" ? " uk-dl-error" : ""), item.detail);
+      if (item.sleep && item.wake) detail.setAttribute("data-dl-countdown", String(Date.parse(item.wake)));
+      body.appendChild(detail);
+      if (item.progress !== null && item.progress !== undefined) {
+        var progress = actEl("progress", "uk-activity-progress");
+        progress.max = 100;
+        progress.value = Math.max(0, Math.min(100, item.progress));
+        progress.setAttribute("aria-label", item.title + " 진행률");
+        body.appendChild(progress);
+      }
+      row.appendChild(body);
+      if (item.action) {
+        var btn = actEl("button", "uk-btn uk-btn-ghost uk-btn-xs", item.pending ? "다시 시도 중…" : item.action);
+        btn.type = "button";
+        btn.setAttribute("data-testid", item.actionId);
+        btn.setAttribute("aria-label", item.title + " " + item.action);
+        btn.disabled = !!item.pending;
+        btn.setAttribute("aria-busy", item.pending ? "true" : "false");
+        btn.addEventListener("click", function () {
+          if (item.action === "재시도") {
+            btn.disabled = true;
+            btn.setAttribute("aria-busy", "true");
+            btn.textContent = "다시 시도 중…";
+          }
+          item.run();
+        });
+        row.appendChild(btn);
+      }
+      if (item.remove) {
+        var remove = actEl("button", "uk-btn uk-btn-ghost uk-btn-xs", "닫기");
+        remove.type = "button";
+        remove.setAttribute("data-testid", "activity-edit-close");
+        remove.setAttribute("aria-label", item.title + " 편집 닫기");
+        remove.addEventListener("click", item.remove);
+        row.appendChild(remove);
+      }
+      return row;
+    }
+
+    var activitySections = {};
+
+    function renderActivity() {
+      if (!activityButton || !activityPanel) return;
+      var groups = collectActivity();
+      var visibleDownloads = downloadJobs;
+      var shownDownloadActive = visibleDownloads.filter(function (j) { return downloadGroup(j.status) === "active"; }).length;
+      var shownDownloadFailed = visibleDownloads.filter(function (j) { return j.status === "failed"; }).length;
+      var extraActive = Math.max(0, (downloadCounts.active || 0) - shownDownloadActive);
+      var activeCount = groups.active.length + extraActive;
+      var failedCount = groups.failed.length;
+      var running = groups.active.some(function (j) { return !j.minimized && j.detail !== "일시정지"; }) || extraActive > 0;
+      var count = activeCount || failedCount;
+
+      var badge = document.getElementById("activityCount");
+      var dot = document.getElementById("activityFailureDot");
+      badge.hidden = count === 0;
+      badge.textContent = count > 99 ? "99+" : String(count);
+      dot.hidden = failedCount === 0;
+      activityButton.classList.toggle("is-running", running);
+      var label = "작업 활동";
+      if (activeCount) label += ", 진행 중 " + activeCount + "개";
+      if (failedCount) label += ", 실패 " + failedCount + "개";
+      activityButton.setAttribute("aria-label", label);
+      activityButton.title = label;
+
+      if (!activityOpen) return;
+
+      var retryAll = document.getElementById("activityRetryAllBtn");
+      var retryableDownloads = shownDownloadFailed;
+      var retryableEdits = groups.failed.filter(function (j) { return j.key.indexOf("edit:") === 0; });
+      var downloadRetrying = downloadJobs.some(function (j) { return j._retried && downloadGroup(j.status) === "active"; });
+      var editPending = Object.keys(activityRetryPending).length > 0;
+      retryAll.hidden = retryableDownloads + retryableEdits.length === 0 && !downloadRetrying && !editPending;
+      retryAll.disabled = (retryableDownloads + retryableEdits.length === 0) && (downloadRetrying || editPending);
+      retryAll.textContent = retryAll.disabled ? "다시 시도 중…" : "모두 재시도";
+      retryAll.setAttribute("aria-busy", downloadRetrying || editPending ? "true" : "false");
+
+      var summary = document.getElementById("activityRetrySummary");
+      var summaryText = typeof opts.getRetrySummary === "function" ? opts.getRetrySummary() : "";
+      summary.textContent = summaryText;
+      summary.hidden = !summaryText;
+
+      var wanted = new Set();
+      [["active", "진행 중"], ["failed", "실패"], ["done", "완료 (최근)"]].forEach(function (def) {
+        var group = def[0];
+        var section = activitySections[group];
+        if (!section) {
+          section = actEl("section", "uk-activity-group");
+          section.setAttribute("data-testid", "activity-group-" + group);
+          section.appendChild(actEl("h3", "uk-activity-group-title"));
+          section.appendChild(actEl("div", "uk-activity-group-list"));
+          activitySections[group] = section;
+          activityList.appendChild(section);
+        }
+        var items = groups[group];
+        var limit = group === "done" ? 5 : 50;
+        var heading = def[1] + " " + (items.length + (group === "active" ? extraActive : 0));
+        section.firstChild.textContent = heading;
+        section.hidden = items.length === 0;
+        var list = section.lastChild;
+        items.slice(0, limit).forEach(function (item, idx) {
+          wanted.add(item.key);
+          var sig = JSON.stringify([item.group, item.icon, item.title, item.sleep ? ["sleep", item.wake] : item.detail,
+            item.progress, item.pending, item.action]);
+          var existing = activityRows.get(item.key);
+          var node;
+          if (existing && existing.sig === sig) {
+            node = existing.node;
+            existing.current.item = item;
+          } else {
+            var wrapper = buildActivityRow(item);
+            var current = { item: item };
+            node = wrapper;
+            if (existing) existing.node.remove();
+            activityRows.set(item.key, { node: node, sig: sig, current: current });
+          }
+          if (list.children[idx] !== node) list.insertBefore(node, list.children[idx] || null);
+        });
+      });
+      activityRows.forEach(function (entry, key) {
+        if (!wanted.has(key)) {
+          entry.node.remove();
+          activityRows.delete(key);
+        }
+      });
+
+      var empty = document.getElementById("activityEmpty");
+      empty.hidden = !!(groups.active.length || groups.failed.length || groups.done.length);
+    }
+
+    function positionActivity() {
+      if (!activityOpen || !activityPanel || !activityButton) return;
+      var rect = activityButton.getBoundingClientRect();
+      var width = Math.min(360, window.innerWidth - 16);
+      activityPanel.style.width = width + "px";
+      activityPanel.style.top = Math.round(rect.bottom + 8) + "px";
+      activityPanel.style.left = Math.round(Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8))) + "px";
+      activityPanel.style.maxHeight = Math.round(Math.min(window.innerHeight * .6, window.innerHeight - rect.bottom - 16)) + "px";
+    }
+
+    function scheduleActivityRefresh() {
+      clearTimeout(activityTimer);
+      activityTimer = 0;
+      if (!activityOpen || document.hidden) return;
+      activityTimer = setTimeout(function () {
+        activityTimer = 0;
+        if (!activityOpen) return;
+        var session = activitySession;
+        Promise.resolve(opts.onActivityRefresh ? opts.onActivityRefresh() : null)
+          .catch(function () {})
+          .finally(function () {
+            if (session === activitySession && activityOpen) scheduleActivityRefresh();
+          });
+      }, 1500);
+    }
+
+    function openActivity() {
+      if (!activityPanel || !activityButton) return;
+      activityOpen = true;
+      activityPanel.hidden = false;
+      activityButton.setAttribute("aria-expanded", "true");
+      positionActivity();
+      renderActivity();
+      if (opts.onActivityOpen) opts.onActivityOpen(true);
+      if (opts.onActivityRefresh) Promise.resolve(opts.onActivityRefresh()).catch(function () {});
+      scheduleActivityRefresh();
+      activityPanel.focus({ preventScroll: true });
+    }
+
+    function closeActivity(restoreFocus) {
+      if (!activityOpen) return;
+      activityOpen = false;
+      activitySession++;
+      clearTimeout(activityTimer);
+      activityTimer = 0;
+      activityPanel.hidden = true;
+      activityButton.setAttribute("aria-expanded", "false");
+      if (opts.onActivityOpen) opts.onActivityOpen(false);
+      if (restoreFocus) activityButton.focus({ preventScroll: true });
+    }
+
+    if (activityButton && activityPanel) {
+      activityButton.addEventListener("click", function () {
+        if (activityOpen) closeActivity(false);
+        else openActivity();
+      });
+      document.addEventListener("pointerdown", function (ev) {
+        if (!activityOpen) return;
+        if (activityPanel.contains(ev.target) || activityButton.contains(ev.target)) return;
+        if (ev.target && ev.target.closest && ev.target.closest(".toast, .toast-stack")) return;
+        closeActivity(false);
+      }, true);
+      document.addEventListener("keydown", function (ev) {
+        if (activityOpen && ev.key === "Escape") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          closeActivity(true);
+        }
+      }, true);
+      window.addEventListener("resize", positionActivity);
+      document.addEventListener("visibilitychange", function () {
+        if (!activityOpen) return;
+        if (document.hidden) {
+          clearTimeout(activityTimer);
+          activityTimer = 0;
+        } else {
+          scheduleActivityRefresh();
+        }
+      });
+
+      document.getElementById("activityRetryAllBtn").addEventListener("click", function (ev) {
+        var btn = ev.currentTarget;
+        var failedDownloads = downloadJobs.some(function (j) { return j.status === "failed"; });
+        if (!failedDownloads && opts.hasFailedDownloads) failedDownloads = opts.hasFailedDownloads();
+        var edits = activityJobs.filter(function (j) { return j.kind === "edit" && j.status === "failed"; });
+        if (failedDownloads && opts.onRetryAllDownloads) {
+          btn.disabled = true;
+          btn.textContent = "다시 시도 중…";
+          btn.setAttribute("aria-busy", "true");
+          opts.onRetryAllDownloads(btn);
+        }
+        edits.forEach(function (job, idx) {
+          retryActivityEdit(job, failedDownloads || idx > 0);
+        });
+      });
+      document.getElementById("activityDownloadsBtn").addEventListener("click", function () {
+        closeActivity(false);
+        if (opts.onOpenDownloads) opts.onOpenDownloads();
+      });
+      document.getElementById("activityJobsBtn").addEventListener("click", function () {
+        closeActivity(false);
+        if (opts.onOpenJobs) opts.onOpenJobs();
+      });
+      document.getElementById("activityPauseBtn").addEventListener("click", function () {
+        if (opts.onTogglePauseAllDownloads) opts.onTogglePauseAllDownloads();
+      });
+      document.getElementById("activityClearBtn").addEventListener("click", function () {
+        if (opts.onClearDownloads) opts.onClearDownloads();
+      });
+    }
+
+    function render() {
+      var pause = document.getElementById("activityPauseBtn");
+      if (pause) {
+        pause.hidden = !(downloadCounts.active > 0 || downloadCounts.allPaused);
+        pause.textContent = downloadCounts.allPaused ? "전체 재개" : "전체 일시정지";
+        pause.setAttribute("aria-pressed", downloadCounts.allPaused ? "true" : "false");
+      }
+      var clear = document.getElementById("activityClearBtn");
+      if (clear) clear.hidden = !(downloadCounts.completed > 0);
+      renderActivity();
       if (mobileDock) {
         mobileDock.textContent = "";
         if (minimizedEdits.length > 0) {
@@ -862,7 +761,6 @@
           mobileDock.appendChild(btn);
         }
       }
-
       renderJobsMinimized();
     }
 
@@ -873,7 +771,7 @@
       if (sum && sum.active === 0 && sum.failed === 0 && sum.done > 0) {
         autoClearTimer = setTimeout(function () {
           var nowSum = computeUploadSummary();
-          if (nowSum && nowSum.active === 0 && nowSum.failed === 0 && !uploadPopupOpen) {
+          if (nowSum && nowSum.active === 0 && nowSum.failed === 0 && !activityOpen) {
             uploadItems = [];
             render();
           }
@@ -888,8 +786,8 @@
       },
       setActiveJobs: function (jobs) {
         var all = Array.isArray(jobs) ? jobs : [];
-        activeExportJobs = all.filter(function (j) {
-          return j && j.kind !== "upload" && (j.status === "queued" || j.status === "running");
+        activityJobs = all.filter(function (j) {
+          return j && j.kind !== "upload" && j.kind !== "draft";
         });
         render();
       },
@@ -904,20 +802,15 @@
         render();
         scheduleAutoClearIfAllSucceeded();
       },
-      openUploadPopup: function () {
-        var tile = listEl ? listEl.querySelector("[data-upload-batch]") : null;
-        openUploadPopup(tile);
-      },
-      closeUploadPopup: closeUploadPopup,
+      openUploadPopup: openActivity,
+      closeUploadPopup: function () { closeActivity(false); },
       // Drop only upload entries (logout / user switch) and close the queue popup.
       clearUploads: function () {
         clearTimeout(autoClearTimer);
         uploadItems = [];
-        closeUploadPopup();
         render();
       },
       setMiniAudioOpen: function (isOpen) {
-        miniAudioOpen = !!isOpen;
         render();
       },
       setDownloadJobs: function (jobs, counts) {
@@ -925,21 +818,17 @@
         downloadCounts = counts || { active: 0, completed: 0, failed: 0 };
         render();
       },
-      openDownloadPopup: function () {
-        var tile = listEl ? listEl.querySelector("[data-download-batch]") : null;
-        openDownloadPopup(tile);
-      },
-      closeDownloadPopup: closeDownloadPopup,
+      openDownloadPopup: openActivity,
+      closeDownloadPopup: function () { closeActivity(false); },
       clear: function () {
         clearTimeout(autoClearTimer);
         minimizedEdits = [];
-        activeExportJobs = [];
+        activityJobs = [];
+        activityRetryPending = {};
         uploadItems = [];
         downloadJobs = [];
         downloadCounts = { active: 0, completed: 0, failed: 0 };
-        miniAudioOpen = false;
-        closeUploadPopup();
-        closeDownloadPopup();
+        closeActivity(false);
         render();
       },
       render: render,

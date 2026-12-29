@@ -55,20 +55,60 @@
     return { count: 1, kind: "single", label: "", suggestedBatch: false };
   }
 
+  // Convert downloader errors into plain language. Raw messages may contain URLs or server details.
+  function failureReason(job) {
+    var raw = String((job && typeof job === "object" ? job.error_message : job) || "");
+    var s = raw.toLowerCase();
+    function has() {
+      for (var i = 0; i < arguments.length; i++) {
+        if (s.indexOf(arguments[i]) !== -1) return true;
+      }
+      return false;
+    }
+    if (has("429", "too many requests", "rate limit", "rate-limit", "요청 제한", "속도 제한")) {
+      return "YouTube 요청 제한 — 잠시 후 다시 시도해 주세요";
+    }
+    if (has("private video", "비공개")) return "비공개 영상";
+    if (has("requested format", "no video formats", "format is not available", "format unavailable", "형식 없음")) return "형식 없음";
+    if (has("too large", "max-filesize", "file size", "quota", "용량", "저장 공간", "no space left", "disk space")) return "용량 또는 저장 공간 제한";
+    if (has("members-only", "members only")) return "채널 멤버 전용 영상";
+    if (has("sign in", "login", "log in", "not a bot", "age-restricted", "로그인", "쿠키")) return "로그인이 필요하거나 접근이 제한된 영상";
+    if (has("403", "forbidden")) return "사이트에서 다운로드를 거절했어요";
+    if (has("unavailable", "has been removed", "deleted", "404", "삭제된")) return "영상을 찾을 수 없거나 삭제되었어요";
+    if (has("timed out", "timeout", "connection", "network", "name resolution", "네트워크", "연결")) return "네트워크 연결 문제";
+    if (has("unsupported url")) return "지원하지 않는 링크";
+    if (has("볼트가 잠겨")) return "보관함이 잠겨 있어요";
+    return "다운로드하지 못했어요 — 다시 시도해 주세요";
+  }
+
+  function countdownText(seconds) {
+    var sec = Math.max(0, Math.ceil(seconds));
+    if (sec >= 60) {
+      var min = Math.floor(sec / 60);
+      var rest = sec % 60;
+      return min + "분 " + rest + "초";
+    }
+    return sec + "초";
+  }
+
+  function sleepRemaining(job) {
+    var wake = job && job.wake_at ? Date.parse(job.wake_at) : NaN;
+    if (!isNaN(wake)) return Math.max(0, Math.ceil((wake - Date.now()) / 1000));
+    return 0;
+  }
+
+  function retryTerminal(status) {
+    return ["done", "failed", "canceled", "skipped", "removed"].indexOf(status) !== -1;
+  }
+
   function statusLabel(job) {
     if (job.status === "queued") return "대기 중";
     if (job.status === "paused") return "일시정지";
     if (job.status === "sleeping") {
-      var remSec = 0;
-      if (job.wake_at) {
-        var wk = Date.parse(job.wake_at);
-        if (!isNaN(wk)) remSec = Math.max(0, Math.ceil((wk - Date.now()) / 1000));
-      }
+      var remSec = sleepRemaining(job);
       if (!remSec && ytCooldownSec > 0) remSec = Math.ceil(ytCooldownSec);
-      var reason = job.pause_reason ? (" · " + job.pause_reason) : " · YouTube 요청 제한";
-      if (remSec >= 60) return "잠시 휴식 · 약 " + Math.ceil(remSec / 60) + "분 뒤 1개 먼저 시험" + reason;
-      if (remSec > 0) return "잠시 휴식 · 약 " + remSec + "초 뒤 1개 먼저 시험" + reason;
-      return "잠시 휴식 · 곧 1개 먼저 시험" + reason;
+      if (remSec > 0) return "YouTube 요청 제한 — " + countdownText(remSec) + " 후 자동으로 다시 시도";
+      return "YouTube 요청 제한 — 곧 자동으로 다시 시도";
     }
     if (job.status === "downloading") return "받는 중";
     if (job.status === "ingesting") return "암호화 저장 중";
@@ -632,9 +672,7 @@
     }
     if (retryFailedBtn) {
       retryFailedBtn.addEventListener("click", function () {
-        window.VP_API.bulkDownloadAction("retry-failed")
-          .then(function (d) { showToast("실패 항목 " + (d.count || 0) + "건을 재시도합니다."); refresh(); })
-          .catch(function (err) { showToast(err.message || "재시도 실패", true); });
+        retryAllFailed(retryFailedBtn, "history");
       });
     }
     var _pendingHiddenIds = new Set();
@@ -837,12 +875,6 @@
       });
     }
 
-    function retryJob(id) {
-      return window.VP_API.retryDownload(id)
-        .then(function () { showToast("다시 다운로드를 시작했어요."); refresh(); })
-        .catch(function (err) { showToast(err.message || "재시도 실패", true); });
-    }
-
     function deleteJob(id) {
       scheduleUndoableDownloadAction({
         ids: [id],
@@ -895,6 +927,728 @@
       if (resumeBannerBtn) resumeBannerBtn.addEventListener("click", function () { if (allPaused) togglePauseAll(); });
     }
 
+    // --- Retry feedback -------------------------------------------------------
+    // Global and per-job retries create new server jobs. Keep each original row
+    // connected to its latest attempt so the user sees progress in one place.
+    var retryIndex = {};
+    var retryRecords = [];
+    var retryGroup = [];
+    var retrySubmitting = false;
+    var retrySubmitKey = "";
+    var retrySession = 0;
+    var retryPollTimer = 0;
+    var retryPollBusy = false;
+    var countdownTimer = 0;
+    var retryAnchor = { kind: "history", batchId: "" };
+    var retryPanel = null;
+    var retryPanelClosed = false;
+    var retryNotice = "";
+    var listGeneration = 0;
+
+    // Shared aliases fix older batch actions that called undefined helpers.
+    function toast(message, isError) { showToast(message, !!isError); }
+    function refreshAll() { return refresh(); }
+
+    function knownDownloadJobs() {
+      var jobs = activeJobs.concat(historyJobs);
+      Object.keys(expandedBatches).forEach(function (bid) {
+        var st = expandedBatches[bid];
+        if (st && st.data && Array.isArray(st.data.items)) jobs = jobs.concat(st.data.items);
+      });
+      retryRecords.forEach(function (rec) { jobs.push(rec.current); });
+      return jobs;
+    }
+
+    function findDownloadJob(id) {
+      if (retryIndex[id]) return retryIndex[id].current;
+      var jobs = knownDownloadJobs();
+      for (var i = 0; i < jobs.length; i++) {
+        if (String(jobs[i].id) === String(id)) return jobs[i];
+      }
+      return null;
+    }
+
+    function displayRetryJob(job) {
+      var rec = job && retryIndex[job.id];
+      if (!rec) return job;
+      var cur = Object.assign({}, rec.current);
+      var title = String(cur.title || "");
+      if (!title || /^https?:\/\//i.test(title)) cur.title = rec.title || title;
+      cur._retried = true;
+      cur._retryPending = !!rec.pending;
+      return cur;
+    }
+
+    function statusTextForRetry(job) {
+      if (job._retried && job.status === "failed") return "다시 실패";
+      if (job.status === "skipped") return "이미 보관함에 있음";
+      if (job.status === "removed") return "목록에서 삭제됨";
+      var label = statusLabel(job);
+      if (job.status === "downloading") {
+        label += " · " + Math.max(0, Math.min(100, Math.round(job.progress_pct || 0))) + "%";
+      }
+      return label;
+    }
+
+    function anchorVisible(rec) {
+      var anchor = rec.anchor;
+      if (!anchor) return false;
+      for (var i = 0; i < historyJobs.length; i++) {
+        if (String(historyJobs[i].id) === anchor && !isPendingHidden(historyJobs[i])) return true;
+      }
+      var bids = Object.keys(expandedBatches);
+      for (var b = 0; b < bids.length; b++) {
+        var st = expandedBatches[bids[b]];
+        if (!st || !st.open || !st.data || !Array.isArray(st.data.items)) continue;
+        if (st.data.items.some(function (j) { return String(j.id) === anchor && !isPendingHidden(j); })) return true;
+      }
+      return false;
+    }
+
+    // Render only one representation of a retry chain in the main download lists.
+    function filterRetryDuplicates(jobs, location) {
+      if (!retryRecords.length) return jobs;
+      var seen = new Set();
+      return jobs.filter(function (job) {
+        var rec = retryIndex[job.id];
+        if (!rec) return true;
+        var anchored = anchorVisible(rec);
+        var keep;
+        if (anchored) keep = String(job.id) === rec.anchor;
+        else if (retryGroup.indexOf(rec) !== -1 && !retryPanelClosed) keep = false;
+        else keep = String(job.id) === String(rec.current.id);
+        if (!keep) return false;
+        if (location !== "batch") {
+          if (seen.has(rec)) return false;
+          seen.add(rec);
+        }
+        return true;
+      });
+    }
+
+    function retryCounts(group) {
+      var out = { active: 0, done: 0, failed: 0, canceled: 0, paused: 0 };
+      group.forEach(function (rec) {
+        var st = rec.current.status;
+        if (rec.pending) out.active++;
+        else if (st === "done" || st === "skipped") out.done++;
+        else if (st === "failed") out.failed++;
+        else if (st === "canceled" || st === "removed") out.canceled++;
+        else {
+          out.active++;
+          if (st === "paused") out.paused++;
+        }
+      });
+      return out;
+    }
+
+    function groupedFailureReasons(group) {
+      var reasons = {};
+      group.forEach(function (rec) {
+        if (rec.current.status !== "failed") return;
+        var reason = failureReason(rec.current);
+        reasons[reason] = (reasons[reason] || 0) + 1;
+      });
+      return Object.keys(reasons).map(function (reason) {
+        return reasons[reason] > 1 ? reason + " (" + reasons[reason] + "개)" : reason;
+      }).join(", ");
+    }
+
+    function retrySummaryText() {
+      var c = retryCounts(retryGroup);
+      var parts = [
+        "다시 시도 중 " + c.active,
+        "완료 " + c.done,
+        "실패 " + c.failed
+      ];
+      if (c.paused) parts.push("일시정지 " + c.paused);
+      if (c.canceled) parts.push("취소 " + c.canceled);
+      return parts.join(" · ");
+    }
+
+    function retryResultText(group) {
+      var c = retryCounts(group);
+      var text = c.done + "개 완료, " + c.failed + "개 다시 실패";
+      if (c.canceled) text += ", " + c.canceled + "개 취소";
+      if (c.failed) text += " — 이유: " + groupedFailureReasons(group);
+      return text;
+    }
+
+    function retryOperationActive() {
+      return retrySubmitting || (retryGroup.length > 0 && retryCounts(retryGroup).active > 0);
+    }
+
+    function retryKeyBusy(key) {
+      if (retrySubmitting && retrySubmitKey === key) return true;
+      if (key === "global") {
+        return retryGroup.some(function (r) { return r.pending || !retryTerminal(r.current.status); });
+      }
+      var rec = retryIndex[key];
+      return !!(rec && (rec.pending || !retryTerminal(rec.current.status)));
+    }
+
+    function markRetryButton(btn, key, idleText) {
+      btn.setAttribute("data-dl-retry-key", key);
+      var busy = retryKeyBusy(key);
+      btn.disabled = busy || retrySubmitting;
+      btn.setAttribute("aria-busy", busy ? "true" : "false");
+      btn.textContent = busy ? "다시 시도 중…" : idleText;
+      return btn;
+    }
+
+    function retryElement(tag, cls, text) {
+      var node = document.createElement(tag);
+      if (cls) node.className = cls;
+      if (text !== undefined) node.textContent = text;
+      return node;
+    }
+
+    function ensureRetryPanel() {
+      if (retryPanel) return retryPanel;
+      retryPanel = retryElement("section", "uk-retry-panel");
+      retryPanel.id = "dlRetryPanel";
+      retryPanel.setAttribute("data-testid", "dl-retry-panel");
+      retryPanel.setAttribute("aria-label", "다시 시도한 다운로드");
+      var head = retryElement("div", "uk-retry-head");
+      var summary = retryElement("div", "uk-retry-summary");
+      summary.setAttribute("data-testid", "dl-retry-summary");
+      summary.setAttribute("role", "status");
+      summary.setAttribute("aria-live", "polite");
+      head.appendChild(summary);
+      var close = retryElement("button", "uk-btn uk-btn-ghost uk-btn-xs", "닫기");
+      close.type = "button";
+      close.setAttribute("data-testid", "dl-retry-close");
+      close.hidden = true;
+      close.addEventListener("click", function () {
+        retryPanelClosed = true;
+        renderAll();
+      });
+      head.appendChild(close);
+      retryPanel.appendChild(head);
+      retryPanel.appendChild(retryElement("div", "uk-retry-detail"));
+      retryPanel.appendChild(retryElement("div", "dl-job-list uk-retry-extra"));
+      return retryPanel;
+    }
+
+    function renderRetryPanel() {
+      if (retryFailedBtn) {
+        markRetryButton(retryFailedBtn, "global", "실패 재시도");
+        if (retryKeyBusy("global")) retryFailedBtn.hidden = false;
+      }
+      if (!retryGroup.length || retryPanelClosed) {
+        if (retryPanel) retryPanel.hidden = true;
+        return;
+      }
+      var panel = ensureRetryPanel();
+      var parent = null;
+      var before = null;
+      if (retryAnchor.kind === "batch" && batchListEl) {
+        var cards = batchListEl.querySelectorAll("[data-batch-id]");
+        for (var i = 0; i < cards.length; i++) {
+          if (cards[i].getAttribute("data-batch-id") === String(retryAnchor.batchId)) {
+            parent = cards[i];
+            before = parent.querySelector(".dl-batch-progress");
+            break;
+          }
+        }
+      }
+      if (!parent && retryAnchor.kind === "activity") {
+        var globalControls = document.getElementById("dlGlobalControls");
+        if (globalControls) {
+          parent = globalControls.parentNode;
+          before = globalControls.nextSibling;
+          if (before === panel) before = panel.nextSibling;
+        }
+      }
+      if (!parent && doneSection) {
+        parent = doneSection;
+        doneSection.hidden = false;
+        before = doneListEl;
+      }
+      if (parent && (panel.parentNode !== parent || panel.nextSibling !== before)) {
+        parent.insertBefore(panel, before);
+      }
+      panel.hidden = false;
+      var active = retryOperationActive();
+      var summary = panel.querySelector(".uk-retry-summary");
+      var text = (active ? "" : "다시 시도 결과 · ") + retrySummaryText();
+      if (summary.textContent !== text) summary.textContent = text;
+      var detail = panel.querySelector(".uk-retry-detail");
+      var reasons = groupedFailureReasons(retryGroup);
+      var details = [reasons ? "이유: " + reasons : "", retryNotice].filter(Boolean).join(" · ");
+      if (detail.textContent !== details) detail.textContent = details;
+      detail.hidden = !details;
+      panel.querySelector('[data-testid="dl-retry-close"]').hidden = active;
+
+      var extra = panel.querySelector(".uk-retry-extra");
+      var extras = retryGroup.filter(function (rec) { return !anchorVisible(rec); });
+      var signature = extras.map(function (rec) { return retrySignature(rec.current) + rec.pending; }).join("|");
+      if (extra.getAttribute("data-signature") !== signature || extra.childNodes.length !== Math.min(extras.length, 50)) {
+        extra.textContent = "";
+        extras.slice(0, 50).forEach(function (rec) {
+          // Build from the current job; displayRetryJob resolves the same record.
+          extra.appendChild(buildJobRow(retryIndex[rec.anchor] ? lookupAnchorJob(rec) : rec.current));
+        });
+        extra.setAttribute("data-signature", signature);
+      }
+      extra.hidden = !extras.length;
+    }
+
+    function lookupAnchorJob(rec) {
+      return Object.assign({}, rec.current, { id: rec.anchor });
+    }
+
+    function retrySignature(job) {
+      if (!job) return "";
+      return [job.id, job.status, Math.round(job.progress_pct || 0), job.error_message || "",
+        job.title || "", job.wake_at || "", job.speed_text || ""].join(":");
+    }
+
+    function retryRenderSignature() {
+      if (!retryRecords.length) return "";
+      return retryRecords.map(function (rec) {
+        return rec.anchor + ">" + retrySignature(rec.current) + ":" + !!rec.pending;
+      }).join("|") + ":" + retrySubmitting + ":" + retryPanelClosed;
+    }
+
+    function optimisticRetryJob(original) {
+      return Object.assign({}, original, {
+        status: "queued",
+        progress_pct: 0,
+        error_message: "",
+        speed_text: "",
+        eta_text: "",
+        wake_at: null,
+        pause_reason: null
+      });
+    }
+
+    function retryAllFailed(button, source) {
+      var unique = {};
+      var candidates = [];
+      knownDownloadJobs().forEach(function (job) {
+        var current = retryIndex[job.id] ? retryIndex[job.id].current : job;
+        if (current.status !== "failed" || !current.id || unique[current.id]) return;
+        unique[current.id] = true;
+        candidates.push(current);
+      });
+      // The server retries the newest 20 failed records. Do not promise more.
+      candidates.sort(function (a, b) {
+        return String(b.created_at || "").localeCompare(String(a.created_at || ""));
+      });
+      candidates = candidates.slice(0, 20);
+      return beginRetry({
+        kind: "global",
+        key: "global",
+        button: button || retryFailedBtn,
+        candidates: candidates,
+        totalHint: candidates.length || Math.min(20, counts.failed || 0),
+        source: source || "history",
+        request: function () { return window.VP_API.bulkDownloadAction("retry-failed"); }
+      });
+    }
+
+    function retryDownloadBatch(batch, button) {
+      var st = expandedBatches[batch.id] || { open: false, status: "all", page: 1, data: null };
+      expandedBatches[batch.id] = st;
+      var candidates = st.data && Array.isArray(st.data.items)
+        ? st.data.items.filter(function (j) { return j.status === "failed" || j.status === "canceled"; })
+        : [];
+      st.status = "all";
+      return beginRetry({
+        kind: "batch",
+        key: "batch:" + batch.id,
+        batchId: batch.id,
+        button: button,
+        candidates: candidates,
+        totalHint: Number(batch.failed || 0) + Number(batch.canceled || 0),
+        source: "batch",
+        request: function () { return window.VP_API.retryFailedDownloadBatch(batch.id); }
+      });
+    }
+
+    function retryJob(id) {
+      var job = findDownloadJob(id);
+      if (!job) job = { id: id, status: "failed", title: "" };
+      var source = "history";
+      if (job.batch_id && expandedBatches[job.batch_id] && expandedBatches[job.batch_id].open) source = "batch";
+      var activity = document.getElementById("activityPopover");
+      if (activity && !activity.hidden) source = "activity";
+      return beginRetry({
+        kind: "job",
+        key: String(job.id),
+        batchId: job.batch_id,
+        candidates: [job],
+        totalHint: 1,
+        source: source,
+        request: function () { return window.VP_API.retryDownload(job.id); }
+      });
+    }
+
+    function beginRetry(action) {
+      if (retrySubmitting) return Promise.resolve();
+      if (action.kind === "job") {
+        var existing = retryIndex[action.key];
+        if (existing && !retryTerminal(existing.current.status)) return Promise.resolve();
+      }
+      var session = retrySession;
+      var previousGroup = retryGroup.slice();
+      var previousClosed = retryPanelClosed;
+      var previousAnchor = retryAnchor;
+      var previousNotice = retryNotice;
+      var snapshots = [];
+      var created = [];
+
+      retrySubmitting = true;
+      retryCompletionSent = false;
+      retrySubmitKey = action.key;
+      retryPanelClosed = false;
+      retryNotice = "";
+      retryAnchor = { kind: action.source, batchId: action.batchId };
+      listGeneration++;
+
+      if (action.button) {
+        action.button.disabled = true;
+        action.button.setAttribute("aria-busy", "true");
+        action.button.textContent = "다시 시도 중…";
+      }
+
+      var optimistic = [];
+      action.candidates.forEach(function (original) {
+        var rec = retryIndex[original.id];
+        if (rec) {
+          snapshots.push({ rec: rec, current: rec.current, pending: rec.pending });
+        } else {
+          rec = {
+            anchor: String(original.id),
+            title: original.title && !/^https?:/i.test(original.title) ? original.title : readableDownloadTitle(original),
+            current: original,
+            pending: true,
+            ids: [String(original.id)]
+          };
+          retryRecords.push(rec);
+          retryIndex[rec.anchor] = rec;
+          created.push(rec);
+        }
+        rec.current = optimisticRetryJob(original);
+        rec.pending = true;
+        rec.batchRetry = action.kind === "batch" ? String(action.batchId) : "";
+        rec.requestTarget = String(original.id);
+        optimistic.push(rec);
+      });
+
+      var retained = previousGroup.filter(function (rec) {
+        return optimistic.indexOf(rec) === -1 && (rec.pending || !retryTerminal(rec.current.status));
+      });
+      retryGroup = retained.concat(optimistic);
+
+      var n = action.totalHint || optimistic.length;
+      showToast(n > 0 ? "실패 " + n + "개를 다시 시도해요" : "실패한 다운로드를 다시 시도해요", false, "download-retry");
+      renderAll();
+
+      function removeRecord(rec) {
+        retryRecords = retryRecords.filter(function (r) { return r !== rec; });
+        retryGroup = retryGroup.filter(function (r) { return r !== rec; });
+        rec.ids.forEach(function (id) {
+          if (retryIndex[id] === rec) delete retryIndex[id];
+        });
+      }
+
+      function restoreRecord(rec) {
+        var snap = snapshots.filter(function (s) { return s.rec === rec; })[0];
+        if (snap) {
+          rec.current = snap.current;
+          rec.pending = snap.pending;
+        } else if (created.indexOf(rec) !== -1) {
+          removeRecord(rec);
+        }
+      }
+
+      var requestAccepted = false;
+      return Promise.resolve()
+        .then(action.request)
+        .then(function (response) {
+          requestAccepted = true;
+          return response;
+        })
+        .then(function (response) {
+          if (session !== retrySession) return;
+          response = response || {};
+          var jobs = Array.isArray(response.jobs) ? response.jobs : (response.job ? [response.job] : []);
+          var matched = [];
+          var accepted = [];
+          var byReturnedId = {};
+
+          jobs.forEach(function (job) {
+            var sourceId = String(action.kind === "batch" ? job.id : (job.retry_of || (action.kind === "job" ? action.key : "")));
+            var rec = retryIndex[sourceId];
+            var returnedId = String(job.id || "");
+            if (returnedId && byReturnedId[returnedId]) {
+              var same = byReturnedId[returnedId];
+              if (rec && rec !== same) {
+                // Two old failures can resolve to the same replacement through server deduplication.
+                rec.ids.forEach(function (id) {
+                  retryIndex[id] = same;
+                  if (same.ids.indexOf(id) === -1) same.ids.push(id);
+                });
+                retryRecords = retryRecords.filter(function (r) { return r !== rec; });
+                retryGroup = retryGroup.filter(function (r) { return r !== rec; });
+                matched.push(rec);
+              }
+              return;
+            }
+            if (!rec) {
+              rec = {
+                anchor: sourceId || returnedId,
+                title: job.title && !/^https?:/i.test(job.title) ? String(job.title) : readableDownloadTitle(job),
+                current: job,
+                pending: false,
+                ids: []
+              };
+              retryRecords.push(rec);
+              if (rec.anchor) {
+                rec.ids.push(rec.anchor);
+                retryIndex[rec.anchor] = rec;
+              }
+            }
+            rec.current = job;
+            rec.pending = false;
+            rec.batchRetry = action.kind === "batch" ? String(action.batchId) : "";
+            if (returnedId) {
+              if (rec.ids.indexOf(returnedId) === -1) rec.ids.push(returnedId);
+              retryIndex[returnedId] = rec;
+              byReturnedId[returnedId] = rec;
+            }
+            matched.push(rec);
+            accepted.push(rec);
+          });
+
+          optimistic.forEach(function (rec) {
+            if (matched.indexOf(rec) === -1) restoreRecord(rec);
+          });
+          retryGroup = retained.concat(accepted.filter(function (rec) { return retained.indexOf(rec) === -1; }));
+          retrySubmitting = false;
+          retrySubmitKey = "";
+
+          var errors = Array.isArray(response.errors) ? response.errors : [];
+          if (errors.length) {
+            retryNotice = "일부 항목은 다시 시작하지 못했어요 — " + retryRequestError({ message: errors[0] });
+          }
+          if (!jobs.length) {
+            if (!retained.length) retryPanelClosed = true;
+            showToast(retryNotice || "다시 시도할 항목이 없어요", !!errors.length, "download-retry");
+          } else if (accepted.length !== n) {
+            showToast("실패 " + accepted.length + "개를 다시 시도해요", false, "download-retry");
+          }
+
+          if (allPaused && jobs.length) {
+            retryNotice = [retryNotice, "전체 일시정지 중이에요. 전체 재개를 누르면 시작해요."].filter(Boolean).join(" · ");
+          }
+          if (action.kind === "batch") loadBatchPage(action.batchId);
+          listGeneration++;
+          renderAll();
+          syncBadgesAndTaskbar();
+          schedulePoll();
+          refresh();
+          startRetryPolling();
+        })
+        .catch(function (err) {
+          if (session !== retrySession) return;
+          if (requestAccepted) {
+            // A rendering error after acceptance must not pretend the server rejected the retry.
+            throw err;
+          }
+          optimistic.forEach(restoreRecord);
+          retryGroup = previousGroup;
+          retryPanelClosed = previousClosed;
+          retryAnchor = previousAnchor;
+          retryNotice = previousNotice;
+          retrySubmitting = false;
+          retrySubmitKey = "";
+          showToast("다시 시도하지 못했어요 — " + retryRequestError(err), true, "download-retry");
+          renderAll();
+          syncBadgesAndTaskbar();
+          refresh();
+          startRetryPolling();
+        });
+    }
+
+    function retryRequestError(err) {
+      var msg = err && typeof err.message === "string" ? err.message : "";
+      var reason = failureReason(msg);
+      if (/용량|저장 공간 제한/.test(reason) && msg) return reason;
+      if (/네트워크/.test(reason) || /failed to fetch|networkerror/i.test(msg)) return "네트워크 연결 문제";
+      if (err && err.status === 409) return "이미 진행 중인 다운로드예요";
+      if (err && err.status === 404) return "다운로드 항목을 찾을 수 없어요";
+      if (reason.indexOf("다운로드하지 못했어요") === 0) return "잠시 후 다시 눌러 주세요";
+      return reason;
+    }
+
+    function startRetryPolling() {
+      clearTimeout(retryPollTimer);
+      retryPollTimer = 0;
+      if (!retryGroup.length || retrySubmitting) return;
+      if (!retryOperationActive()) {
+        finishRetry();
+        return;
+      }
+      if (document.hidden) return;
+      retryPollTimer = window.setTimeout(pollRetries, 700);
+    }
+
+    function pollRetries() {
+      retryPollTimer = 0;
+      if (retryPollBusy) return Promise.resolve();
+      if (!retryGroup.length || retrySubmitting) return Promise.resolve();
+      var session = retrySession;
+      var tracked = retryGroup.filter(function (rec) { return rec.current.id && !retryTerminal(rec.current.status); });
+      var snapshot = tracked.map(function (rec) { return String(rec.current.id); });
+      if (!snapshot.length) {
+        finishRetry();
+        return Promise.resolve();
+      }
+      retryPollBusy = true;
+      return window.VP_API.downloadRetryStatus(snapshot)
+        .then(function (data) {
+          if (session !== retrySession) return;
+          var byId = {};
+          (data.jobs || []).forEach(function (job) { byId[String(job.id)] = job; });
+          var changedTerminal = false;
+          tracked.forEach(function (rec, i) {
+            var id = snapshot[i];
+            if (rec.pending || String(rec.current.id) !== id) return;
+            var next = byId[id] || Object.assign({}, rec.current, { status: "removed" });
+            if (next.status !== rec.current.status && retryTerminal(next.status)) changedTerminal = true;
+            rec.current = next;
+          });
+          retryPanelError = false;
+          retryConnectionError(false);
+          renderAll();
+          syncBadgesAndTaskbar();
+          if (changedTerminal) refresh();
+        })
+        .catch(function () {
+          if (session === retrySession) retryConnectionError(true);
+        })
+        .finally(function () {
+          retryPollBusy = false;
+          if (session !== retrySession) {
+            if (retryOperationActive()) startRetryPolling();
+            return;
+          }
+          if (retrySubmitting) return;
+          if (retryOperationActive()) {
+            clearTimeout(retryPollTimer);
+            if (!document.hidden) retryPollTimer = window.setTimeout(pollRetries, 1000);
+          } else {
+            finishRetry();
+          }
+        });
+    }
+
+    var retryPanelError = false;
+    var retryCompletionSent = true;
+
+    function retryConnectionError(failed) {
+      retryPanelError = failed;
+      var msg = "연결이 잠시 끊겼어요. 상태를 자동으로 다시 확인해요.";
+      if (failed && retryNotice.indexOf(msg) === -1) retryNotice = [retryNotice, msg].filter(Boolean).join(" · ");
+      if (!failed) retryNotice = retryNotice.split(" · ").filter(function (p) { return p && p !== msg; }).join(" · ");
+      renderRetryPanel();
+    }
+
+    function finishRetry() {
+      if (!retryGroup.length || retrySubmitting || retryCompletionSent || retryOperationActive()) return;
+      retryCompletionSent = true;
+      clearTimeout(retryPollTimer);
+      retryPollTimer = 0;
+      var c = retryCounts(retryGroup);
+      showToast(retryResultText(retryGroup), c.failed > 0 && c.done === 0, "download-retry");
+      renderAll();
+      Object.keys(expandedBatches).forEach(function (bid) {
+        if (expandedBatches[bid].open) loadBatchPage(bid);
+      });
+    }
+
+    function syncTrackedDownloads() {
+      if (!retryRecords.length) return;
+      var lists = [activeJobs, historyJobs];
+      lists.forEach(function (list) {
+        list.forEach(function (job) {
+          var rec = retryIndex[job.id];
+          if (!rec || rec.pending || String(rec.current.id) !== String(job.id)) return;
+          // The dedicated retry poll owns active retries; later list updates keep finished rows current.
+          if (retryGroup.indexOf(rec) === -1 || !retryOperationActive()) rec.current = job;
+        });
+      });
+    }
+
+    function forgetRetryJob(id) {
+      var rec = retryIndex[id];
+      if (!rec) return;
+      retryRecords = retryRecords.filter(function (r) { return r !== rec; });
+      retryGroup = retryGroup.filter(function (r) { return r !== rec; });
+      rec.ids.forEach(function (key) {
+        if (retryIndex[key] === rec) delete retryIndex[key];
+      });
+    }
+
+    function resetRetries() {
+      retrySession++;
+      clearTimeout(retryPollTimer);
+      clearInterval(countdownTimer);
+      retryPollTimer = 0;
+      countdownTimer = 0;
+      retryIndex = {};
+      retryRecords = [];
+      retryGroup = [];
+      retrySubmitting = false;
+      retrySubmitKey = "";
+      retryNotice = "";
+      retryCompletionSent = true;
+      listGeneration++;
+      if (retryPanel) retryPanel.hidden = true;
+    }
+
+    function tickCountdowns() {
+      var nodes = document.querySelectorAll("[data-dl-countdown]");
+      if (!nodes.length) {
+        clearInterval(countdownTimer);
+        countdownTimer = 0;
+        return;
+      }
+      Array.prototype.forEach.call(nodes, function (node) {
+        var wake = Number(node.getAttribute("data-dl-countdown"));
+        var remaining = Math.max(0, Math.ceil((wake - Date.now()) / 1000));
+        node.textContent = remaining > 0
+          ? "YouTube 요청 제한 — " + countdownText(remaining) + " 후 자동으로 다시 시도"
+          : "YouTube 요청 제한 — 곧 자동으로 다시 시도";
+      });
+    }
+
+    function makeCountdown(job) {
+      var node = document.createElement("div");
+      node.className = "uk-dl-waiting";
+      var wake = job.wake_at ? Date.parse(job.wake_at) : NaN;
+      if (isNaN(wake)) wake = Date.now() + Math.max(0, ytCooldownSec) * 1000;
+      node.setAttribute("data-dl-countdown", String(wake));
+      var rem = Math.max(0, Math.ceil((wake - Date.now()) / 1000));
+      node.textContent = rem > 0
+        ? "YouTube 요청 제한 — " + countdownText(rem) + " 후 자동으로 다시 시도"
+        : "YouTube 요청 제한 — 곧 자동으로 다시 시도";
+      if (!countdownTimer) countdownTimer = window.setInterval(tickCountdowns, 1000);
+      return node;
+    }
+
+    document.addEventListener("visibilitychange", function () {
+      if (!document.hidden && userKey !== "anon") {
+        if (retryOperationActive() && !retrySubmitting) pollRetries();
+        if (counts.active > 0 || activityOpen) refresh();
+        if (activityOpen) schedulePoll();
+      }
+    });
+    // --- End retry feedback ---------------------------------------------------
+
     // In-place update for active jobs (zero flicker, does not touch history DOM!)
     function prioritizeJob(id) {
       if (!window.VP_API.prioritizeDownload) return;
@@ -913,14 +1667,22 @@
       if (!st || !st.open) return;
       var limit = 50;
       var offset = Math.max(0, (st.page - 1) * limit);
+      var token = (st.requestToken || 0) + 1;
+      var session = retrySession;
+      st.requestToken = token;
+      st.loading = true;
       window.VP_API.listDownloadBatchJobs(batchId, {
         status: st.status || "all",
         limit: limit,
         offset: offset,
       }).then(function (data) {
+        if (session !== retrySession || st.requestToken !== token) return;
         st.data = data;
         renderBatches();
-      }).catch(function () {});
+      }).catch(function () {
+      }).finally(function () {
+        if (st.requestToken === token) st.loading = false;
+      });
     }
 
     function batchStatusLabel(b) {
@@ -1012,17 +1774,21 @@
           });
           acts.appendChild(rBtn);
         }
-        if (b.failed > 0) {
+        var batchRetryBusy = retrySubmitKey === "batch:" + b.id || retryGroup.some(function (r) {
+          return r.batchRetry === String(b.id) && (r.pending || !retryTerminal(r.current.status));
+        });
+        if (b.failed > 0 || batchRetryBusy) {
           var rfBtn = document.createElement("button");
           rfBtn.type = "button";
           rfBtn.className = "uk-btn uk-btn-secondary uk-btn-xs";
-          rfBtn.textContent = "실패만 재시도";
-          rfBtn.addEventListener("click", function () {
-            window.VP_API.retryFailedDownloadBatch(b.id).then(function () {
-              toast("실패 항목 재시도를 시작했습니다.", false);
-              refreshAll();
-            }).catch(function (e) { toast(e.message || "재시도 실패", true); });
-          });
+          rfBtn.setAttribute("data-testid", "dl-batch-retry");
+          markRetryButton(rfBtn, "batch:" + b.id, "실패만 재시도");
+          if (batchRetryBusy) {
+            rfBtn.disabled = true;
+            rfBtn.textContent = "다시 시도 중…";
+            rfBtn.setAttribute("aria-busy", "true");
+          }
+          rfBtn.addEventListener("click", function () { retryDownloadBatch(b, rfBtn); });
           acts.appendChild(rfBtn);
         }
         if (b.status === "expanding" || b.active > 0) {
@@ -1049,7 +1815,8 @@
         if (b.error_message) {
           var errEl = document.createElement("div");
           errEl.className = "dl-job-err";
-          errEl.textContent = b.error_message;
+          errEl.className = "dl-job-err uk-dl-error";
+          errEl.textContent = failureReason(b.error_message);
           card.appendChild(errEl);
         }
 
@@ -1094,7 +1861,7 @@
             em.textContent = "해당 상태의 항목이 없습니다.";
             listWrap.appendChild(em);
           } else {
-            items.forEach(function (job) {
+            filterRetryDuplicates(items, "batch").forEach(function (job) {
               listWrap.appendChild(buildJobRow(job));
             });
           }
@@ -1130,6 +1897,7 @@
 
         batchListEl.appendChild(card);
       });
+      renderRetryPanel();
     }
 
     function isPendingHidden(j) {
@@ -1165,7 +1933,7 @@
 
     function renderActiveJobs() {
       renderBatches();
-      var visibleActive = activeJobs.filter(function (j) { return !isPendingHidden(j); });
+      var visibleActive = filterRetryDuplicates(activeJobs, "active").filter(function (j) { return !isPendingHidden(j); });
       var runningJobs = visibleActive.filter(function (j) {
         return j.status === "downloading" || j.status === "ingesting";
       });
@@ -1245,8 +2013,11 @@
     }
 
     function buildJobRow(job) {
+      job = displayRetryJob(job);
       var row = document.createElement("div");
       row.className = "dl-job-row is-" + (job.status || "queued");
+      row.setAttribute("data-download-id", String(job.id || ""));
+      row.setAttribute("data-download-status", job.status || "");
 
       var icon = document.createElement("div");
       icon.className = "dl-job-ico" + (job.preset === "mp3" || job.preset === "audio_best" ? " is-audio" : "");
@@ -1276,6 +2047,15 @@
       ].filter(Boolean).join(" · ");
       body.appendChild(meta);
 
+      if (job._retried && job.status === "failed") {
+        meta.textContent = [job.format_label || job.preset, "다시 실패"].filter(Boolean).join(" · ");
+      } else if (job.status === "skipped") {
+        meta.textContent = "이미 보관함에 있음";
+      } else if (job.status === "sleeping") {
+        meta.textContent = [job.format_label || job.preset, "대기 중"].filter(Boolean).join(" · ");
+        body.appendChild(makeCountdown(job));
+      }
+
       if (isActive(job.status)) {
         var track = document.createElement("div");
         track.className = "dl-progress-track";
@@ -1287,7 +2067,8 @@
       } else if (job.error_message && (job.status === "failed" || job.status === "canceled")) {
         var err = document.createElement("div");
         err.className = "dl-job-err";
-        err.textContent = job.error_message;
+        err.className = "dl-job-err uk-dl-error";
+        err.textContent = job.status === "canceled" ? "취소됨" : failureReason(job);
         body.appendChild(err);
       }
       row.appendChild(body);
@@ -1340,7 +2121,8 @@
           var rBtn = document.createElement("button");
           rBtn.type = "button";
           rBtn.className = "uk-btn uk-btn-ghost uk-btn-xs";
-          rBtn.textContent = "재시도";
+          rBtn.setAttribute("data-testid", "dl-job-retry");
+          markRetryButton(rBtn, String(job.id), "재시도");
           rBtn.addEventListener("click", function () { retryJob(job.id); });
           acts.appendChild(rBtn);
         }
@@ -1353,11 +2135,15 @@
         dBtn.addEventListener("click", function () { deleteJob(job.id); });
         acts.appendChild(dBtn);
       }
+      if (job._retryPending || job.status === "skipped" || job.status === "removed") {
+        acts.textContent = "";
+      }
       row.appendChild(acts);
       return row;
     }
 
     function buildThumbCard(job) {
+      job = displayRetryJob(job);
       var card = document.createElement("article");
       card.className = "media-card dl-thumb-card is-" + (job.status || "done");
       card.setAttribute("data-ar", "1.7778");
@@ -1404,8 +2190,9 @@
 
       var sub = document.createElement("div");
       sub.className = "dl-thumb-sub";
-      sub.textContent = job.status === "done" ? "완료" : (job.error_message || statusLabel(job));
+      sub.textContent = job.status === "failed" ? statusTextForRetry(job) + " · " + failureReason(job) : statusTextForRetry(job);
       foot.appendChild(sub);
+      if (job.status === "sleeping") foot.appendChild(makeCountdown(job));
       card.appendChild(foot);
 
       if (mid && job.status === "done") {
@@ -1419,8 +2206,8 @@
 
     function renderHistory(force) {
       if (!doneSection || !doneListEl) return;
-      var visibleHistory = historyJobs.filter(function (j) { return !isPendingHidden(j); });
-      var sig = historyViewMode + ":" + currentPage + ":" + pageSize + ":" + counts.totalHistory + ":" +
+      var visibleHistory = filterRetryDuplicates(historyJobs, "history").filter(function (j) { return !isPendingHidden(j); });
+      var sig = retryRenderSignature() + ":" + historyViewMode + ":" + currentPage + ":" + pageSize + ":" + counts.totalHistory + ":" +
         visibleHistory.map(function (j) { return j.id + "@" + j.status; }).join(",");
       if (!force && sig === lastHistorySig) return;
       lastHistorySig = sig;
@@ -1440,9 +2227,10 @@
 
       syncViewToggleUi();
       doneListEl.textContent = "";
-      historyJobs.forEach(function (job) {
+      visibleHistory.forEach(function (job) {
         doneListEl.appendChild(historyViewMode === "thumb" ? buildThumbCard(job) : buildJobRow(job));
       });
+      renderRetryPanel();
       if (historyViewMode === "thumb" && window.VP_GALLERY_ZOOM && window.VP_GALLERY_ZOOM.scheduleLayoutAll) {
         window.VP_GALLERY_ZOOM.scheduleLayoutAll();
       }
@@ -1479,6 +2267,7 @@
     }
 
     function syncBadgesAndTaskbar() {
+      renderRetryPanel();
       if (navBadge) {
         navBadge.textContent = counts.active > 0 ? String(counts.active) : "";
         navBadge.hidden = counts.active === 0;
@@ -1486,7 +2275,26 @@
       if (emptyEl) {
         emptyEl.hidden = (activeJobs.length + batchGroups.length + counts.totalHistory) > 0;
       }
-      var combined = activeJobs.concat(historyJobs.slice(0, 8));
+      var combined = [];
+      var combinedSeen = new Set();
+      function addCombined(job) {
+        if (!job || !job.id) return;
+        var current = displayRetryJob(job);
+        if (retryIndex[job.id]) {
+          var rec = retryIndex[job.id];
+          var key = "retry:" + rec.anchor;
+          if (combinedSeen.has(key)) return;
+          combinedSeen.add(key);
+        }
+        if (combinedSeen.has(String(current.id))) return;
+        combinedSeen.add(String(current.id));
+        combined.push(current);
+      }
+      if (activityOpen) {
+        retryGroup.forEach(function (rec) { addCombined(Object.assign({}, rec.current, { id: rec.anchor })); });
+        activityJobs.forEach(addCombined);
+      }
+      activeJobs.concat(historyJobs.slice(0, 8)).forEach(addCombined);
       onTaskbarSync(combined, {
         active: counts.active,
         paused: counts.paused,
@@ -1496,17 +2304,28 @@
       });
     }
 
+    var activityOpen = false;
+    var activityJobs = [];
+
+    function setActivityOpen(open) {
+      activityOpen = !!open;
+      if (!open) activityJobs = [];
+      listGeneration++;
+      schedulePoll();
+      if (open) pollActiveOnly();
+    }
+
     function schedulePoll() {
       clearTimeout(pollTimer);
       pollTimer = 0;
       if (document.hidden) return;
       var hasExpanding = batchGroups.some(function (b) { return b.status === "expanding"; });
-      if (counts.active > 0 || hasExpanding) {
+      if (counts.active > 0 || hasExpanding || retryOperationActive() || activityOpen) {
         var hasRunningOrQueued = hasExpanding || activeJobs.some(function (j) {
           return j.status === "downloading" || j.status === "ingesting" || j.status === "queued";
         });
-        var intervalMs = hasRunningOrQueued ? 1000 : 8000;
-        if (!hasRunningOrQueued) {
+        var intervalMs = (hasRunningOrQueued || retryOperationActive() || activityOpen) ? 1000 : 8000;
+        if (!hasRunningOrQueued && !activityOpen && !retryOperationActive()) {
           var soonest = Infinity;
           activeJobs.forEach(function (j) {
             if (j.status === "sleeping" && j.wake_at) {
@@ -1524,9 +2343,29 @@
 
     function pollActiveOnly() {
       var prevActive = counts.active;
-      return window.VP_API.listDownloads({ status: "active", limit: 50, offset: 0, group_batches: true })
+      var generation = listGeneration;
+      var request = activityOpen
+        ? window.VP_API.listDownloads({ status: "all", limit: 100, offset: 0, group_batches: false }).then(function (data) {
+            data = Object.assign({}, data);
+            data.activitySnapshot = true;
+            return data;
+          })
+        : window.VP_API.listDownloads({ status: "active", limit: 50, offset: 0, group_batches: true });
+      return request
         .then(function (data) {
-          activeJobs = Array.isArray(data && data.items) ? data.items : [];
+          if (generation !== listGeneration) {
+            schedulePoll();
+            return;
+          }
+          var items = Array.isArray(data && data.items) ? data.items : [];
+          if (data && data.activitySnapshot) {
+            activityJobs = items;
+            activeJobs = items.filter(function (j) {
+              return !j.batch_id && ["queued", "paused", "sleeping", "downloading", "ingesting"].indexOf(j.status) !== -1;
+            });
+          } else {
+            activeJobs = items;
+          }
           if (Array.isArray(data && data.batches)) batchGroups = data.batches;
           var prevCompleted = counts.completed;
           ytCooldownSec = Number(data && (data.yt_cooldown_remaining_sec !== undefined ? data.yt_cooldown_remaining_sec : data.youtube_cooldown_sec)) || 0;
@@ -1541,10 +2380,12 @@
           syncBadgesAndTaskbar();
           if (popOpen) renderQuickRecent();
 
+          syncTrackedDownloads();
           if (counts.completed > prevCompleted || (prevActive > 0 && counts.active < prevActive)) {
             onMediaAdded();
             refreshHistory();
           }
+          refreshExpandedActiveBatches(prevActive > 0 && counts.active === 0);
           schedulePoll();
         })
         .catch(function () {
@@ -1552,10 +2393,22 @@
         });
     }
 
+    function refreshExpandedActiveBatches(force) {
+      batchGroups.forEach(function (b) {
+        var st = expandedBatches[b.id];
+        if (!st || !st.open || st.loading) return;
+        var sig = [b.status, b.active, b.done, b.failed, b.canceled].join(":");
+        if (force || b.active > 0 || (st.lastSummary && st.lastSummary !== sig)) loadBatchPage(b.id);
+        st.lastSummary = sig;
+      });
+    }
+
     function refreshHistory() {
       var offset = Math.max(0, (currentPage - 1) * pageSize);
+      var generation = listGeneration;
       return window.VP_API.listDownloads({ status: "history", limit: pageSize, offset: offset, group_batches: true })
         .then(function (data) {
+          if (generation !== listGeneration) return;
           historyJobs = Array.isArray(data && data.items) ? data.items : [];
           ytCooldownSec = Number(data && (data.yt_cooldown_remaining_sec !== undefined ? data.yt_cooldown_remaining_sec : data.youtube_cooldown_sec)) || 0;
           counts.active = Number(data && data.active_count) || 0;
@@ -1579,10 +2432,15 @@
     }
 
     function refresh() {
+      var generation = listGeneration;
       return Promise.all([
         window.VP_API.listDownloads({ status: "active", limit: 50, offset: 0, group_batches: true }),
         window.VP_API.listDownloads({ status: "history", limit: pageSize, offset: Math.max(0, (currentPage - 1) * pageSize), group_batches: true }),
       ]).then(function (res) {
+        if (generation !== listGeneration) {
+          schedulePoll();
+          return;
+        }
         var actData = res[0] || {};
         var hisData = res[1] || {};
         activeJobs = Array.isArray(actData.items) ? actData.items : [];
@@ -1600,6 +2458,7 @@
           if (j.status === "done") knownDoneIds[j.id] = true;
         });
 
+        syncTrackedDownloads();
         renderActiveJobs();
         renderHistory(false);
         syncBadgesAndTaskbar();
@@ -1634,7 +2493,9 @@
     }
 
     function setUser(user) {
-      userKey = (user && user.id) ? String(user.id) : "anon";
+      var nextUser = (user && user.id) ? String(user.id) : "anon";
+      if (nextUser !== userKey) resetRetries();
+      userKey = nextUser;
       currentPage = 1;
       knownDoneIds = {};
       lastHistorySig = "";
@@ -1643,6 +2504,11 @@
     }
 
     function clearSession() {
+      resetRetries();
+      activityOpen = false;
+      activityJobs = [];
+      batchGroups = [];
+      expandedBatches = {};
       clearTimeout(pollTimer);
       pollTimer = 0;
       activeJobs = [];
@@ -1669,6 +2535,16 @@
       syncQuotaText: syncQuotaText,
       cancelJob: cancelJob,
       retryJob: retryJob,
+      retryAllFailed: retryAllFailed,
+      setActivityOpen: setActivityOpen,
+      hasFailedDownloads: function () {
+        return counts.failed > 0 && knownDownloadJobs().some(function (j) {
+          return displayRetryJob(j).status === "failed";
+        });
+      },
+      getRetrySummary: function () {
+        return retryGroup.length ? retrySummaryText() : "";
+      },
       togglePauseAll: togglePauseAll,
       clearDone: function () {
         return window.VP_API.bulkDownloadAction("clear-done").then(function () { currentPage = 1; return refresh(); });
@@ -1683,6 +2559,8 @@
   window.VP_DOWNLOADS = {
     createDownloader: createDownloader,
     detectUrlClient: detectUrlClient,
+    failureReason: failureReason,
+    statusLabel: statusLabel,
   };
 })();
 
