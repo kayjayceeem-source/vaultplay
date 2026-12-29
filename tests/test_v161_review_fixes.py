@@ -482,11 +482,25 @@ def test_l4_copy_compression_respects_storage_quota(tmp_path: Path):
 
 
 # ---------------------------------------------------------------- I1
-def test_i1_patch_notes_v161_fit_four_lines():
+def test_i1_latest_patch_notes_fit_four_lines():
+    import re
     from app.routes_system import PATCH_NOTES
 
-    note = next(n for n in PATCH_NOTES if n["version"] == "1.6.1")
-    assert len(note["items"]) <= 4, len(note["items"])
+    root = Path(__file__).resolve().parents[1]
+    version = (root / "VERSION").read_text(encoding="utf-8").strip()
+    matches = [n for n in PATCH_NOTES if n["version"] == version]
+    assert len(matches) == 1, f"expected one patch note for current version {version}"
+    items = matches[0]["items"]
+    assert 1 <= len(items) <= 4, (version, len(items))
+    assert all(item.strip() and "\n" not in item for item in items), items
+
+    doc = root / "docs" / f"PATCH_NOTES_v{version}.md"
+    if doc.exists():
+        bullets = [
+            line for line in doc.read_text(encoding="utf-8").splitlines()
+            if re.match(r"\s*(?:[-*]|\d+[.)])\s+", line)
+        ]
+        assert 1 <= len(bullets) <= 4, (str(doc), len(bullets))
 
 
 # ---------------------------------------------------------------- I2
