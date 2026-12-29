@@ -142,4 +142,17 @@ def test_trashed_duplicate_reupload_restores_and_links(vp_env):
     assert deleted is None
     assert total_media == 1
 
+    # Same restore when the duplicate is dropped onto a folder name (kept from the v0.2.61 test).
+    assert client.delete(f"/api/media/{mid}", headers=h).status_code == 200
+    dup_folder = _upload(client, csrf, "t-again.png", data, folder_name="휴지통폴더")
+    assert dup_folder.status_code == 200, dup_folder.text
+    body = dup_folder.json()
+    assert body["restored"] is True
+    assert body["in_trash"] is False
+    assert "복원" in body["detail"]
+    cols = client.get("/api/collections").json()["items"]
+    folder = [c for c in cols if c["name"] == "휴지통폴더"]
+    assert len(folder) == 1
+    assert _links(db_path, folder[0]["id"], mid) == 1
+
 

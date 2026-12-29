@@ -150,6 +150,24 @@
       preloadNextTwo();
     }
 
+    // v1.6.2: tell the user there is no next Short instead of silently doing nothing.
+    var endHintEl = null;
+    var endHintTimer = 0;
+    function showEndHint() {
+      if (!stageEl) return;
+      if (!endHintEl) {
+        endHintEl = document.createElement("div");
+        endHintEl.className = "shorts-end-hint";
+        endHintEl.setAttribute("data-testid", "shorts-end-hint");
+        endHintEl.setAttribute("role", "status");
+        endHintEl.textContent = "마지막 쇼츠입니다";
+        stageEl.appendChild(endHintEl);
+      }
+      endHintEl.hidden = false;
+      clearTimeout(endHintTimer);
+      endHintTimer = setTimeout(function () { endHintEl.hidden = true; }, 1600);
+    }
+
     function step(dir) {
       if (!pool.length) return;
       if (dir < 0) {
@@ -168,7 +186,10 @@
       var nxt = nextFromDeck(curId);
       if (!nxt) return;
       // v1.6.2: with a single Short there is nowhere to go; keep playing instead of restarting.
-      if (pool.length === 1 && curId && nxt.id === curId) return;
+      if (pool.length === 1 && curId && nxt.id === curId) {
+        showEndHint();
+        return;
+      }
       history.push(nxt);
       histIdx = history.length - 1;
       showItem(nxt);

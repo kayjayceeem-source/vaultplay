@@ -315,6 +315,9 @@ def test_single_short_does_not_restart_on_wheel(tmp_path: Path):
         loads = page.evaluate("() => window.__loads")
         assert loads == 0, "single Short was reloaded by wheel"
         assert t_after >= t_before, f"single Short restarted: {t_before:.2f} -> {t_after:.2f}"
+        hint = page.locator('[data-testid="shorts-end-hint"]')
+        assert hint.is_visible(), "single Short wheel must show the end-of-list hint"
+        assert hint.inner_text().strip() == "마지막 쇼츠입니다"
         browser.close()
 
 
@@ -363,3 +366,32 @@ def test_live_check_samples_differ_between_runs(tmp_path: Path):
     assert len(set(hashes[0])) == 3
     for x, y in zip(hashes[0], hashes[1]):
         assert x != y, "live_check sample bytes repeat across runs"
+
+
+def test_first_mini_edit_click_opens_editor_before_module_loads(tmp_path: Path):
+    from playwright.sync_api import sync_playwright
+
+    a = tmp_path / "mini.mp4"
+    _make_normal_video(a, dur=3.0)
+    with _Server(tmp_path) as srv, sync_playwright() as p:
+        browser = _launch(p)
+        page = browser.new_page(viewport={"width": 1440, "height": 900})
+        _login_upload(page, srv.base, [(a, "video/mp4")])
+
+        def slow_editor(route):
+            time.sleep(2.0)  # first open on a cold cache waits for the editor module
+            route.continue_()
+
+        page.route("**/editor-video.js*", slow_editor)
+        page.route("**/editor.css*", slow_editor)
+        page.goto(srv.base, wait_until="networkidle")
+        page.locator('#mediaGrid [data-testid="media-card"]').first.click()
+        page.locator("#qlFloatBtn").click()
+        btn = page.locator("#qlFloatEditBtn")
+        btn.wait_for(state="visible", timeout=8000)
+        box = btn.bounding_box()
+        page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+        opened = page.evaluate("() => document.querySelector('.ql-overlay').classList.contains('editing-mode')")
+        dock_hidden = page.evaluate("() => document.getElementById('qlEditDock').hidden")
+        assert opened and not dock_hidden, "first mini-edit click did not open the editor while the module was still loading"
+        browser.close()
