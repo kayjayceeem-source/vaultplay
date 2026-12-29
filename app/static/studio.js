@@ -261,7 +261,16 @@
       tileWidth: tileWidth,
       tileHeight: tileHeight
     };
-    if (!layoutStudioScrubPreview()) {
+    var layoutUnchanged =
+      previous &&
+      previous.frame === frame &&
+      previous.el === el &&
+      previous.videoWidth === dims.width &&
+      previous.videoHeight === dims.height &&
+      previous.tileWidth === tileWidth &&
+      previous.tileHeight === tileHeight;
+    // ResizeObserver updates the layout if the stage changes size.
+    if ((!layoutUnchanged || typeof ResizeObserver !== "function") && !layoutStudioScrubPreview()) {
       hideStudioScrubPreview();
       return;
     }

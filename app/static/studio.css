@@ -1733,7 +1733,6 @@
   align-items: center;
   justify-content: center;
   overflow: hidden;
-  contain: paint;
 }
 
 .st-nle-stage .st-stage-frame.ratio-9-16 {

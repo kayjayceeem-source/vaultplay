@@ -100,11 +100,22 @@ def _outside_pixels(raw, frame, players):
     area = image[top:bottom, left:right]
     r, g, b = area[..., 0], area[..., 1], area[..., 2]
     colors = {
-        "portrait": (r > 120) & (b > 120) & (g < 100),
-        "landscape": (g > 120) & (b > 120) & (r < 100),
+        "portrait": (r > 60) & (b > 60) & (r > g + 35) & (b > g + 35),
+        "landscape": (g > 60) & (b > 60) & (g > r + 35) & (b > r + 35),
     }
     total = 0
     inside = 0
+    # Crossfades between the two clips blend magenta and cyan inside the player.
+    blended = (np.maximum(np.maximum(r, g), b) > 75) & (
+        (np.maximum(np.maximum(r, g), b) - np.minimum(np.minimum(r, g), b)) > 45
+    )
+    portrait = players["portrait"]
+    px0 = max(0, int(np.floor(portrait["x"])) - left)
+    px1 = min(area.shape[1], int(np.ceil(portrait["x"] + portrait["width"])) - left)
+    py0 = max(0, int(np.floor(portrait["y"])) - top)
+    py1 = min(area.shape[0], int(np.ceil(portrait["y"] + portrait["height"])) - top)
+    blended_inside = int(np.count_nonzero(blended[py0:py1, px0:px1]))
+
     for kind, pixels in colors.items():
         box = players[kind]
         # Allow three pixels for antialiasing at the video edges.
@@ -116,7 +127,7 @@ def _outside_pixels(raw, frame, players):
         inside += int(mask[y0:y1, x0:x1].sum())
         mask[y0:y1, x0:x1] = False
         total += int(mask.sum())
-    return total, inside
+    return total, max(inside, blended_inside)
 
 
 def _point(page, seconds):
@@ -177,6 +188,11 @@ class _ScrubBrowser:
     def drag(self, name, start, step_seconds, interval_ms, steps, frame, players, capture):
         page = self.page
         p = self.position(start)
+        # Wait for the existing clip crossfade before recording the next drag.
+        page.wait_for_function(
+            """() => [...document.querySelectorAll('.st-stage-frame video')]
+              .every(v => v.getAnimations().every(a => a.playState !== 'running'))"""
+        )
         page.evaluate(
             """capture => {
               window.simulateUnbuffered(capture);
@@ -359,28 +375,57 @@ def test_studio_playhead_drag_never_paints_outside_video(tmp_path: Path, scrub_m
 
                 (capture_dir / "report.json").write_text(json.dumps(reports, indent=2))
 
-            # Resizing during a drag must keep the preview aligned with the video.
-            p0 = browser_drag.position(offset + 20)
-            page.evaluate("() => window.simulateUnbuffered(true)")
+            # Resize while a landscape thumbnail preview remains visible.
+            landscape_start = 158 if offset == 0 else 2
+            p0 = browser_drag.position(landscape_start)
+            page.evaluate(
+                """() => {
+                  window.simulateUnbuffered(true);
+                  // Hold the preview open as if decoding were still pending.
+                  window.holdScrub = e => e.stopImmediatePropagation();
+                  window.addEventListener('seeked', window.holdScrub, true);
+                }"""
+            )
             page.mouse.move(p0["x"], p0["y"])
             page.mouse.down()
             try:
                 page.mouse.move(p0["x"] + p0["px"], p0["y"])
+                page.wait_for_selector(".st-scrub-preview:not([hidden])", state="visible")
                 page.set_viewport_size({"width": 1200, "height": 800})
-                page.evaluate(
-                    "() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))"
+                page.wait_for_function(
+                    """() => {
+                      const f = document.querySelector('.st-stage-frame').getBoundingClientRect();
+                      const p = document.querySelector('.st-scrub-preview');
+                      if (!p || p.hidden) return false;
+                      const r = p.getBoundingClientRect();
+                      const width = Math.min(f.width, f.height * 480 / 270);
+                      const height = width * 270 / 480;
+                      return Math.abs(r.width - width) < 2
+                        && Math.abs(r.height - height) < 2
+                        && Math.abs(r.x - (f.x + (f.width - width) / 2)) < 2
+                        && Math.abs(r.y - (f.y + (f.height - height) / 2)) < 2;
+                    }""",
+                    timeout=5000,
                 )
                 resized = page.locator(".st-stage-frame").bounding_box()
                 resized_players = {
                     "portrait": _contained(resized, 270 / 480),
                     "landscape": _contained(resized, 480 / 270),
                 }
-                outside, _ = _outside_pixels(page.screenshot(), resized, resized_players)
+                raw = page.screenshot()
+                if capture_dir:
+                    (capture_dir / "resized-preview.png").write_bytes(raw)
+                outside, _ = _outside_pixels(raw, resized, resized_players)
                 if outside > 100:
                     failures.append(f"resize: {outside} pixels painted outside the video")
             finally:
                 page.mouse.up()
-                page.evaluate("() => window.simulateUnbuffered(false)")
+                page.evaluate(
+                    """() => {
+                      window.removeEventListener('seeked', window.holdScrub, true);
+                      window.simulateUnbuffered(false);
+                    }"""
+                )
 
             assert errors == []
             assert not failures, "\n".join(failures)
