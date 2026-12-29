@@ -233,6 +233,11 @@
     function syncItem(next, hasPrevious, muted) {
       item = next;
       closeDialog(false);
+      var titleEl = $("shortsVideoTitle");
+      var title = String(next.title || "");
+      titleEl.querySelector(".uk-ellipsis").textContent = title;
+      if (title) setTip(titleEl, title);
+      else titleEl.removeAttribute("data-uk-tip");
       setText("shortsDate", dateText(item.taken_at || item.ingested_at || item.created_at));
       $("shortsPrevBtn").disabled = !hasPrevious;
       var ratio = Number(item.width) / Number(item.height);
@@ -249,6 +254,8 @@
       stopTimer();
       item = null;
       ["shortsDate", "shortsInfoList"].forEach(function (id) { $(id).textContent = ""; });
+      $("shortsVideoTitle").querySelector(".uk-ellipsis").textContent = "";
+      $("shortsVideoTitle").removeAttribute("data-uk-tip");
       $("shortsSeek").value = "0";
       $("shortsSeek").removeAttribute("aria-valuetext");
       $("shortsSeek").style.removeProperty("--uk-player-progress-value");

@@ -45,7 +45,8 @@ shows the end message, for 1.6 seconds.
 Playback starts through the same dual-video player and preload path as before.
 Control updates happen after calling `play()`. Progress uses media events, and
 the only visibility timer stops when the user leaves Shorts.
-The main player does not display titles or filenames.
+The top bar shows the current video title on one line, with the full title in a tooltip.
+The title and its tooltip are cleared with the other Shorts metadata when the session ends.
 Multiple Shorts continue in a shuffled loop.
 
 ## Pointer actions from the Shorts player

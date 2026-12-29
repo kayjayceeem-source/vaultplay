@@ -879,3 +879,30 @@ html.uk-reduced-glass .uk-player-glass.uk-player-glass {
   bottom: auto;
   transform: translateY(-50%);
 }
+
+/* Single-line player title. The outer element keeps the tooltip unclipped. */
+.uk-player-title {
+  display: block;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: min(42vw, 520px);
+  color: var(--uk-player-fg);
+  font-family: var(--uk-font);
+  font-size: 14px;
+  font-weight: 620;
+  line-height: 1.4;
+}
+.uk-player-title:has(> .uk-ellipsis:empty) { display: none; }
+.uk-ellipsis {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.uk-player-title::after {
+  max-width: min(70vw, 640px);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+}

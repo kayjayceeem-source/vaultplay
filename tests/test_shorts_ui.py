@@ -373,7 +373,7 @@ def verify_contrast(page):
         return .2126*f(c.r)+.7152*f(c.g)+.0722*f(c.b);
       };
       const out=[];
-      for (const el of document.querySelectorAll('#shortsView .uk-player-label, #shortsView .shorts-date, #shortsView .shorts-heading, #shortsView .shorts-time, #shortsView .shorts-hint h2, #shortsView .shorts-hint dt, #shortsView .shorts-hint dd, #shortsView .shorts-hint-note, #shortsView .shorts-info-list dt, #shortsView .shorts-info-list dd')) {
+      for (const el of document.querySelectorAll('#shortsView .uk-player-label, #shortsView .uk-player-title, #shortsView .shorts-date, #shortsView .shorts-heading, #shortsView .shorts-time, #shortsView .shorts-hint h2, #shortsView .shorts-hint dt, #shortsView .shorts-hint dd, #shortsView .shorts-hint-note, #shortsView .shorts-info-list dt, #shortsView .shorts-info-list dd')) {
         if (!el.getClientRects().length || el.closest(':disabled')) continue;
         let bgEl=el, bg;
         while(bgEl) {
@@ -804,3 +804,78 @@ def test_shorts_scroll_transition_preserves_preload(shorts):
     assert reduced["opacity"] == "1" and reduced["transform"] == "none"
     assert reduced["animations"] == 0
     page.emulate_media(reduced_motion="no-preference")
+
+
+def test_shorts_title_truncates_and_clears_on_session_end(shorts):
+    s, page = shorts, shorts.page
+    originals = {mid: s.item(mid)["title"] for mid in s.env["ids"]}
+    long_title = "아주 긴 쇼츠 영상 제목 <b>그대로 표시</b> " + "긴 제목 " * 12
+    title = s.loc("shorts-title")
+    assert title.inner_text() == originals[s.state()["id"]]
+    assert title.get_attribute("data-uk-tip") == originals[s.state()["id"]]
+    s.click("shorts-next")
+    settled(s)
+    page.wait_for_function("() => document.getElementById('shortsView').getAnimations({subtree:true})"
+                           ".every(a => a instanceof CSSTransition)")
+    assert title.inner_text() == originals[s.state()["id"]]
+
+    def rewrite(value):
+        if isinstance(value, list):
+            for child in value:
+                rewrite(child)
+        elif isinstance(value, dict):
+            if value.get("id") in originals and "title" in value:
+                value["title"] = long_title
+            for child in value.values():
+                rewrite(child)
+
+    def route_list(route):
+        if route.request.method != "GET":
+            return route.continue_()
+        response = route.fetch()
+        content_type = response.headers.get("content-type", "")
+        if "application/json" not in content_type:
+            return route.fulfill(response=response)
+        data = response.json()
+        rewrite(data)
+        route.fulfill(response=response, json=data)
+
+    page.route("**/api/media**", route_list)
+    try:
+        page.reload(wait_until="networkidle")
+        s.open()
+        text = title.locator(".uk-ellipsis")
+        assert text.text_content() == long_title
+        assert title.locator("b").count() == 0
+        dims = text.evaluate("""el => ({
+          scroll:el.scrollWidth, width:el.clientWidth,
+          whiteSpace:getComputedStyle(el).whiteSpace,
+          overflow:getComputedStyle(el).textOverflow,
+          height:el.getBoundingClientRect().height
+        })""")
+        assert dims["scroll"] > dims["width"] > 0, dims
+        assert dims["whiteSpace"] == "nowrap" and dims["overflow"] == "ellipsis", dims
+        assert dims["height"] < 30, dims
+        s.wake()
+        title.hover()
+        tip = title.evaluate("el => getComputedStyle(el, '::after').content")
+        assert long_title in tip
+
+        before = title.bounding_box()
+        page.evaluate("() => document.activeElement && document.activeElement.blur()")
+        page.keyboard.press("ArrowDown")
+        page.wait_for_function("() => document.getElementById('shortsView').getAnimations({subtree:true})"
+                               ".every(a => a instanceof CSSTransition)")
+        assert title.bounding_box() == before
+
+        page.evaluate("""() => {
+          const c = new BroadcastChannel('kp-session');
+          c.postMessage({kind:'logout', userId:null});
+          c.close();
+        }""")
+        page.locator('[data-testid="login-submit"]').wait_for(state="visible")
+        assert title.text_content() == ""
+        assert title.get_attribute("data-uk-tip") is None
+        assert title.get_attribute("title") is None
+    finally:
+        page.unroute("**/api/media**", route_list)
