@@ -313,7 +313,8 @@ def test_shorts_dialogs_idle_and_theme_contrast(shorts, theme):
     info.wait_for(state="visible")
     assert "360×640" in info.inner_text()
     assert "0:20" in info.inner_text()
-    assert item["title"] not in page.locator("#shortsView").inner_text()
+    assert s.loc("shorts-title").inner_text() == item["title"]
+    assert item["title"] not in info.inner_text()
     verify_contrast(page)
     s.click("shorts-info-close")
     assert page.locator("#shortsInfoLayer").is_hidden()
@@ -364,9 +365,12 @@ def verify_contrast(page):
     page.wait_for_function("""() => document.getAnimations().every(a =>
         !(a instanceof CSSTransition) || a.playState !== 'running')""")
     results = page.evaluate(r"""() => {
+      const canvas=document.createElement('canvas'); canvas.width=canvas.height=1;
+      const ctx=canvas.getContext('2d',{willReadFrequently:true});
       const parse = c => {
-        const n = (c.match(/[\d.]+/g) || []).map(Number);
-        return {r:n[0]||0,g:n[1]||0,b:n[2]||0,a:n.length>3?n[3]:1};
+        ctx.clearRect(0,0,1,1); ctx.fillStyle=c; ctx.fillRect(0,0,1,1);
+        const n=ctx.getImageData(0,0,1,1).data;
+        return {r:n[0],g:n[1],b:n[2],a:n[3]/255};
       };
       const lum = c => {
         const f = x => { x/=255; return x<=0.04045 ? x/12.92 : Math.pow((x+0.055)/1.055,2.4); };
@@ -375,11 +379,15 @@ def verify_contrast(page):
       const out=[];
       for (const el of document.querySelectorAll('#shortsView .uk-player-label, #shortsView .uk-player-title, #shortsView .shorts-date, #shortsView .shorts-heading, #shortsView .shorts-time, #shortsView .shorts-hint h2, #shortsView .shorts-hint dt, #shortsView .shorts-hint dd, #shortsView .shorts-hint-note, #shortsView .shorts-info-list dt, #shortsView .shorts-info-list dd')) {
         if (!el.getClientRects().length || el.closest(':disabled')) continue;
-        let bgEl=el, bg;
-        while(bgEl) {
-          bg=parse(getComputedStyle(bgEl).backgroundColor);
-          if(bg.a===1) break;
-          bgEl=bgEl.parentElement;
+        const layers=[];
+        for(let bgEl=el;bgEl;bgEl=bgEl.parentElement) {
+          const c=parse(getComputedStyle(bgEl).backgroundColor);
+          layers.push(c);
+          if(c.a===1) break;
+        }
+        let bg=layers.length && layers[layers.length-1].a===1 ? layers.pop() : {r:255,g:255,b:255,a:1};
+        for(const c of layers.reverse()) {
+          bg={r:c.r*c.a+bg.r*(1-c.a),g:c.g*c.a+bg.g*(1-c.a),b:c.b*c.a+bg.b*(1-c.a),a:1};
         }
         const fg=parse(getComputedStyle(el).color);
         const a=lum(fg), b=lum(bg);
@@ -693,7 +701,9 @@ def assert_scroll(result, first, direction):
     # Only the video moves or fades; every control keeps its position and opacity.
     for x in samples:
         for control, initial in zip(x["controls"], samples[0]["controls"], strict=True):
-            assert control["opacity"] == 1, x
+            # Glass controls may be translucent at rest, but transitions must not fade them.
+            assert control["opacity"] >= 0.8, x
+            assert abs(control["opacity"] - initial["opacity"]) < 0.01, x
             assert control["visibility"] == "visible", x
             assert abs(control["x"]) < 0.1 and abs(control["y"]) < 0.1, x
             assert all(abs(a - b) <= 0.5 for a, b in zip(control["rect"], initial["rect"], strict=True)), x
@@ -717,7 +727,8 @@ def assert_scroll(result, first, direction):
         assert x["frame"] == samples[0]["frame"], x
     last = samples[-1]
     assert last["opacity"] == 1 and abs(last["y"]) < 0.1, last
-    assert all(c["opacity"] == 1 and abs(c["y"]) < 0.1 for c in last["controls"]), last
+    assert all(abs(c["opacity"] - initial["opacity"]) < 0.01 and abs(c["y"]) < 0.1
+               for c, initial in zip(last["controls"], samples[0]["controls"], strict=True)), last
 
 
 def test_shorts_scroll_transition_preserves_preload(shorts):
@@ -809,7 +820,7 @@ def test_shorts_scroll_transition_preserves_preload(shorts):
 def test_shorts_title_truncates_and_clears_on_session_end(shorts):
     s, page = shorts, shorts.page
     originals = {mid: s.item(mid)["title"] for mid in s.env["ids"]}
-    long_title = "아주 긴 쇼츠 영상 제목 <b>그대로 표시</b> " + "긴 제목 " * 12
+    long_title = "아주 긴 쇼츠 영상 제목 & 그대로 표시 " + ("긴 제목 " * 12).strip()
     title = s.loc("shorts-title")
     assert title.inner_text() == originals[s.state()["id"]]
     assert title.get_attribute("data-uk-tip") == originals[s.state()["id"]]
@@ -819,28 +830,16 @@ def test_shorts_title_truncates_and_clears_on_session_end(shorts):
                            ".every(a => a instanceof CSSTransition)")
     assert title.inner_text() == originals[s.state()["id"]]
 
-    def rewrite(value):
-        if isinstance(value, list):
-            for child in value:
-                rewrite(child)
-        elif isinstance(value, dict):
-            if value.get("id") in originals and "title" in value:
-                value["title"] = long_title
-            for child in value.values():
-                rewrite(child)
+    def rename(values):
+        for mid, value in values.items():
+            response = page.request.patch(
+                f"{s.env['srv'].base}/api/media/{mid}",
+                headers={"X-CSRF-Token": s.env["csrf"]},
+                data={"title": value},
+            )
+            assert response.ok, response.text()
 
-    def route_list(route):
-        if route.request.method != "GET":
-            return route.continue_()
-        response = route.fetch()
-        content_type = response.headers.get("content-type", "")
-        if "application/json" not in content_type:
-            return route.fulfill(response=response)
-        data = response.json()
-        rewrite(data)
-        route.fulfill(response=response, json=data)
-
-    page.route("**/api/media**", route_list)
+    rename({mid: long_title for mid in originals})
     try:
         page.reload(wait_until="networkidle")
         s.open()
@@ -878,4 +877,4 @@ def test_shorts_title_truncates_and_clears_on_session_end(shorts):
         assert title.get_attribute("data-uk-tip") is None
         assert title.get_attribute("title") is None
     finally:
-        page.unroute("**/api/media**", route_list)
+        rename(originals)

@@ -61,8 +61,13 @@ def test_quick_edit_shares_player_controls_and_filmstrip(shorts, viewer):
     s, page = shorts, shorts.page
     held = []
 
+    released = False
+
     def hold(route):
-        held.append(route)
+        if released:
+            route.continue_()
+        else:
+            held.append(route)
 
     page.route("**/api/media/*/filmstrip*", hold)
     try:
@@ -86,8 +91,10 @@ def test_quick_edit_shares_player_controls_and_filmstrip(shorts, viewer):
         assert strip.locator(".uk-clip-frame").count() == 0
         assert strip.evaluate("el => getComputedStyle(el).backgroundColor") != "rgba(0, 0, 0, 0)"
 
-        page.unroute("**/api/media/*/filmstrip*", hold)
-        for route in held:
+        # Release current requests and let subsequent requests through.
+        released = True
+        while held:
+            route = held.pop(0)
             route.continue_()
 
         page.wait_for_function("() => document.getElementById('edTrimFilmstrip').dataset.state === 'ready'")
