@@ -14,6 +14,7 @@ Designed for drop-in reuse across **KeepPlay**, **log-freely**, and future self-
   - Unified Floating Glass Popover / Confirm Dialog (`.uk-modal-layer`, `.uk-popover-dialog`)
   - Floating Glass Bulk Bar (`.uk-bulk-bar`) & Toast Stack (`.uk-toast-stack`, `.uk-toast`)
   - QuickView in-place `opacity`-only control bar (`.uk-ql-controls`)
+  - Shared player glass (.uk-player-glass), player titles (.uk-player-title), editing dock (.uk-edit-dock) and clip timeline (.uk-clip-filmstrip, .uk-clip-frame, .uk-clip-ruler-tick, .uk-trim-edge)
 - `ui-kit.js` — Runtime helpers (`window.UIKit`):
   - `UIKit.detectReducedGlass()` — Auto-detects SwiftShader / llvmpipe / `prefers-reduced-transparency` and toggles `html.uk-reduced-glass`.
   - `UIKit.hydrateIconTooltips(root)` — Converts `title` on `.uk-icon-btn` into `data-uk-tip`.

@@ -1572,3 +1572,9 @@ html #quickLookOverlay.editing-mode #edTrimPlayhead #edPlayheadTime[data-edge="e
   padding-left: 10px;
   border-left: 1px solid var(--uk-player-border);
 }
+
+/* Hovering an active editing tool must preserve its selected appearance. */
+html #quickLookOverlay.editing-mode :is(#edDockShell, .uk-edit-header) button:not(:disabled):is(.active, [aria-pressed="true"]):hover {
+  background: var(--uk-player-progress);
+  color: var(--uk-player-surface);
+}

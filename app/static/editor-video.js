@@ -323,7 +323,7 @@
       if (el.edToolFlipH) el.edToolFlipH.classList.toggle("active", !!st.flipH);
       if (el.edToolFlipV) el.edToolFlipV.classList.toggle("active", !!st.flipV);
       if (el.edToolMute) el.edToolMute.classList.toggle("active", !!st.mute);
-      if (el.edToolCrop) el.edToolCrop.classList.toggle("active", ctx.isCropActive() || !!st.crop);
+      if (el.edToolCrop) el.edToolCrop.classList.toggle("active", ctx.isCropActive());
       if (el.edQualityBtn) {
         el.edQualityBtn.textContent = st.quality === "high" ? "고화질" : (st.quality === "balanced" ? "균형" : "원본");
       }

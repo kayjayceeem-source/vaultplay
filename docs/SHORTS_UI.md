@@ -83,3 +83,10 @@ The separate full-player Shorts navigation remains unchanged.
 The Short pauses while editing. Saving creates a copy through the existing editor.
 Closing or saving restores the same Short and playback position without reloading.
 Previously paused Shorts remain paused. "편집실에서 열기" explicitly opens the separate Studio.
+
+Shorts and QuickView use the same editor markup. In edit mode, the existing
+player control bar moves into one glass dock below the video, and its seek control
+contains a single clip timeline. The timeline reuses Studio's cached filmstrip,
+shared ruler and trim handles from timeline-ruler.js. The playhead moves from
+left to right, as it does in the existing player. Returning to playback restores
+the original control bar.
