@@ -1831,7 +1831,7 @@ html #quickLookOverlay.editing-mode :is(#edDockShell, .uk-edit-header) button:no
 /* Advanced video edits remain available through "편집실에서 열기". */
 html #quickLookOverlay.uk-quick-video-edit :is(
   #edToolColor, #edToolCapture, #edToolExtractAudio, #edColorPopup,
-  #edAudioExtractPanel, #edSegmentsBar, #edSaveOverwriteBtn, #edAutoCropBtn
+  #edAudioExtractPanel, #edSegmentsBar, #edSaveOverwriteBtn
 ) {
   display: none !important;
 }

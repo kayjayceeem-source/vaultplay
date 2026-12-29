@@ -74,7 +74,6 @@ ALLOWLIST: dict[str, str] = {
     "btn-edtoolcolor": "Moved out of video Quick Edit; advanced editing uses Studio (test_frame_timeline)",
     "btn-edtoolcapture": "Moved out of video Quick Edit; advanced editing uses Studio (test_frame_timeline)",
     "btn-edtoolextractaudio": "Moved out of video Quick Edit; advanced editing uses Studio (test_frame_timeline)",
-    "video-tool-auto-crop": "Moved out of video Quick Edit; advanced editing uses Studio (test_frame_timeline)",
     "btn-edkeyframesnap": "Moved out of video Quick Edit; advanced editing uses Studio (test_frame_timeline)",
     "btn-edlosslessmode": "Moved out of video Quick Edit; advanced editing uses Studio (test_frame_timeline)",
     "btn-edaddsegment": "Moved out of video Quick Edit; advanced editing uses Studio (test_frame_timeline)",

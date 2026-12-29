@@ -140,20 +140,17 @@ def test_a1_a2_video_rotate_crop_preview_matches_export_and_compare_original(tmp
             assert geom["box"]["right"] <= geom["vid"]["right"] + 2, f"crop box protrudes right of rotated video: {geom}"
 
             # 2) A2: Hold-to-compare '원본 보기' temporarily clears transform/clip-path and restores on release.
-            cmp_btn = page.locator('[data-testid="video-edit-compare-original"]')
-            assert cmp_btn.is_visible()
+            # v1.6.4: hold-to-compare moved into the … menu as a toggle.
+            assert page.locator('[data-testid="video-edit-compare-original"]').is_hidden()
             tf_before = page.evaluate("() => document.getElementById('qlVideoEl').style.transform")
             assert "rotate(90deg)" in tf_before
-            box_btn = cmp_btn.bounding_box()
-            assert box_btn
-            page.mouse.move(box_btn["x"] + box_btn["width"] / 2, box_btn["y"] + box_btn["height"] / 2)
-            page.mouse.down()
+            page.locator("#edMoreBtn").click()
+            page.locator("#qlOverflowMenu button", has_text="원본 보기").first.click()
             page.wait_for_timeout(120)
             tf_during = page.evaluate("() => document.getElementById('qlVideoEl').style.transform")
-            muted_during = page.evaluate("() => document.getElementById('qlVideoEl').muted")
             assert "rotate(90deg)" not in tf_during, f"transform not cleared during compare: {tf_during}"
-            assert muted_during is False
-            page.mouse.up()
+            page.locator("#edMoreBtn").click()
+            page.locator("#qlOverflowMenu button", has_text="원본 보기").first.click()
             page.wait_for_timeout(120)
             tf_after = page.evaluate("() => document.getElementById('qlVideoEl').style.transform")
             muted_after = page.evaluate("() => document.getElementById('qlVideoEl').muted")

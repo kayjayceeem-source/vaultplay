@@ -281,7 +281,7 @@ def test_d3_d4_timeline_zoom_pan_and_shared_ruler_playwright(tmp_path: Path):
             assert coord_ok is True
 
             # Verify ruler has major ticks rendered
-            ticks_1x = page.locator("#edTimelineRuler .vp-ruler-tick.major").count()
+            ticks_1x = page.locator("#edTimelineRuler .st-ruler-tick.major").count()
             assert ticks_1x >= 2
 
             # D3: Zoom in via '+' button and benchmark zoom frame time
