@@ -146,6 +146,32 @@
   }
 
   function createQuickLook(hooks) {
+    // Changes only when the signed-in session ends, unlike qlOpenGen, which also
+    // changes when the same user opens another video.
+    var qlSessionGen = 0;
+    var pendingSessionListeners = new Set();
+
+    function captureQlSession() {
+      var session = qlSessionGen;
+      return function () { return session === qlSessionGen; };
+    }
+
+    // Track one-time media listeners: they retain the previous media through their
+    // closures, so ending the session removes them immediately.
+    function listenOnceForSession(el, type, handler) {
+      var session = captureQlSession();
+      function remove() {
+        el.removeEventListener(type, wrapped);
+        pendingSessionListeners.delete(remove);
+      }
+      function wrapped(ev) {
+        remove();
+        if (session()) handler(ev);
+      }
+      pendingSessionListeners.add(remove);
+      el.addEventListener(type, wrapped, { once: true });
+      return remove;
+    }
     var overlay = document.getElementById("quickLookOverlay");
     var sheet = document.getElementById("quickLookSheet");
 
@@ -531,7 +557,9 @@
         var nm = inp.value.trim();
         if (!nm) return;
         saveBtn.disabled = true;
+        var session = captureQlSession();
         window.VP_API.patchFace(f.id, { new_person_name: nm }).then(function () {
+          if (!session()) return;
           closeFacePopover();
           if (opts.onToast) opts.onToast("인물 이름을 지정했습니다.", false);
           refreshInfoDrawerData(mediaObj);
@@ -551,7 +579,9 @@
       var existWrap = document.createElement("div");
       existWrap.className = "ql-face-pop-existing";
       pop.appendChild(existWrap);
+      var peopleSession = captureQlSession();
       window.VP_API.listPeople({ include_hidden: false }).then(function (pdata) {
+        if (!peopleSession()) return;
         var people = ((pdata && pdata.named) || []).concat((pdata && pdata.unnamed) || []).filter(function (p) {
           return p.id !== f.person_id;
         }).slice(0, 5);
@@ -622,7 +652,9 @@
     }
     function refreshInfoDrawerData(mediaObj) {
       if (!mediaObj || !mediaObj.id) return;
+      var session = captureQlSession();
       window.VP_API.getMediaInfo(mediaObj.id).then(function (d) {
+        if (!session()) return;
         if (!infoDrawer.hidden) renderInfoDrawer(d);
       }).catch(function () {});
     }
@@ -978,7 +1010,27 @@
     }
 
     // Called on logout / 401 / login screen: drop this tab's minimized edits and close viewers.
+    function clearSessionMetadata() {
+      [
+        photoTitle, photoMeta, photoCounter, videoTitle, videoMeta,
+        qlAudioTitle, qlAudioCodec, floatTitle, timeCur, timeDur,
+        infoBody, notesList, notesCount, noteAtBadge, framesList,
+        faceBoxOverlay, overflowMenu,
+        document.getElementById("miniAudioTitle"),
+        document.getElementById("miniAudioSub"),
+        document.getElementById("miniAudioTime"),
+      ].forEach(function (el) {
+        if (el) el.textContent = "";
+      });
+      if (qlAudioArt) qlAudioArt.innerHTML = '<svg><use href="#i-music"/></svg>';
+      if (noteInput) noteInput.value = "";
+    }
+
     function clearDockSession() {
+      qlSessionGen += 1;
+      pendingSessionListeners.forEach(function (remove) { remove(); });
+      pendingSessionListeners.clear();
+      photoImg.onload = null;
       removeAllMinimizedKeys();
       dockUserId = null;
       minimizedEdits = [];
@@ -992,8 +1044,17 @@
       shortsPrefetch = null;
       shortsSeq += 1;
       qlOpenGen += 1;
+      shortsBusy = false;
       preloadCache.clear();
       qlFilmstripDims = {};
+      photoItems = [];
+      photoIdx = 0;
+      currentNotes = [];
+      currentFrames = [];
+      infoReqSeq += 1;
+      clearSessionMetadata();
+      // currentSrc is read-only: the browser may keep its last URL after src is
+      // removed and load() resets the reused player. Do not use it as media state.
     }
 
     function closePopovers() {
@@ -2093,7 +2154,9 @@
     function restoreMinimizedEdit(snap) {
       removeMinimizedEdit(snap.mediaId);
       if (typeof hooks.onClearDraft === "function") hooks.onClearDraft(snap.mediaId);
+      var session = captureQlSession();
       window.VP_API.getMedia(snap.mediaId).then(function (m) {
+        if (!session()) return;
         if (!m || m.deleted_at) {
           if (typeof hooks.onToast === "function") hooks.onToast("삭제된 항목이어서 작업표시줄에서 정리했습니다", true);
           return;
@@ -2108,6 +2171,7 @@
           }
         }
       }).catch(function () {
+        if (!session()) return;
         if (typeof hooks.onToast === "function") hooks.onToast("삭제된 항목이어서 작업표시줄에서 정리했습니다", true);
       });
     }
@@ -2507,10 +2571,13 @@
         infoBody.appendChild(loading);
       }
       var seq = ++infoReqSeq;
+      var session = captureQlSession();
       window.VP_API.getMediaInfo(target.id).then(function (res) {
+        if (!session()) return;
         if (seq !== infoReqSeq || infoDrawer.hidden) return;
         renderInfoDrawer(res);
       }).catch(function () {
+        if (!session()) return;
         if (seq !== infoReqSeq || infoDrawer.hidden) return;
         renderInfoDrawer({ media: target, exif: {}, related: [], faces: [] });
       });
@@ -2526,7 +2593,9 @@
       notesDrawer.hidden = false;
       notesBtn.classList.add("active");
       noteAtBadge.textContent = "@ " + fmtSec(videoEl.currentTime || 0);
+      var session = captureQlSession();
       window.VP_API.listComments(currentMedia.id).then(function (res) {
+        if (!session()) return;
         currentNotes = res.items || [];
         renderNotes();
       }).catch(function () {});
@@ -2564,7 +2633,9 @@
           var prev = currentNotes.slice();
           currentNotes = currentNotes.filter(function (x) { return x.id !== n.id; });
           renderNotes();
+          var session = captureQlSession();
           window.VP_API.deleteComment(currentMedia.id, n.id).catch(function (err) {
+            if (!session()) return;
             currentNotes = prev;
             renderNotes();
             if (typeof hooks.onToast === "function") hooks.onToast(err.message || "메모 삭제 실패", true);
@@ -2592,10 +2663,13 @@
         currentNotes.unshift({ id: tempId, body: text, at_sec: atSec });
         noteInput.value = "";
         renderNotes();
+        var session = captureQlSession();
         window.VP_API.createComment(currentMedia.id, text, atSec).then(function (saved) {
+          if (!session()) return;
           currentNotes = currentNotes.map(function (x) { return x.id === tempId ? saved : x; });
           renderNotes();
         }).catch(function (err) {
+          if (!session()) return;
           currentNotes = prev;
           noteInput.value = text;
           renderNotes();
@@ -2613,7 +2687,9 @@
       drawerBackdrop.hidden = false;
       framesDrawer.hidden = false;
       framesBtn.classList.add("active");
+      var session = captureQlSession();
       window.VP_API.listFrames(currentMedia.id).then(function (res) {
+        if (!session()) return;
         currentFrames = res.items || [];
         renderFramesDrawer();
       }).catch(function () {});
@@ -2645,7 +2721,9 @@
           var prev = currentFrames.slice();
           currentFrames = currentFrames.filter(function (x) { return x.id !== fr.id; });
           renderFramesDrawer();
+          var session = captureQlSession();
           window.VP_API.deleteFrame(currentMedia.id, fr.id).catch(function (err) {
+            if (!session()) return;
             currentFrames = prev;
             renderFramesDrawer();
             if (typeof hooks.onToast === "function") hooks.onToast(err.message || "프레임 삭제 실패", true);
@@ -2655,13 +2733,16 @@
         card.addEventListener("click", function () {
           // v1.2.1.3: open frames as Library photos (promoting legacy frames) so Edit is available.
           var framesSnapshot = currentFrames.slice();
+          var session = captureQlSession();
           var openLegacy = function () {
+            if (!session()) return;
             openPhoto(framesSnapshot.map(function (f) {
               return { url: f.url || f.image_url, title: currentMedia.title, at_sec: f.at_sec, id: f.id, media_id: currentMedia.id };
             }), idx);
           };
           var openLinked = function (libId) {
             window.VP_API.getMedia(libId).then(function (m) {
+              if (!session()) return;
               if (m && !m.deleted_at) openVaultPhoto(m);
               else openLegacy();
             }).catch(openLegacy);
@@ -2670,6 +2751,7 @@
             openLinked(fr.library_media_id);
           } else if (fr.id && window.VP_API.promoteFrame) {
             window.VP_API.promoteFrame(fr.id).then(function (res) {
+              if (!session()) return;
               if (res && res.library_media_id) {
                 fr.library_media_id = res.library_media_id;
                 openLinked(res.library_media_id);
@@ -2689,7 +2771,9 @@
       if (!currentMedia) return;
       var atSec = Number((videoEl.currentTime || 0).toFixed(2));
       if (window.VP_SHUTTER) window.VP_SHUTTER.trigger(videoViewport);
+      var session = captureQlSession();
       window.VP_API.extractFrame(currentMedia.id, atSec).then(function (frame) {
+        if (!session()) return;
         currentFrames.unshift(frame);
         if (!framesDrawer.hidden) renderFramesDrawer();
         if (typeof hooks.onCaptureToast === "function") {
@@ -2700,6 +2784,7 @@
           hooks.onLibraryPhotoAdded(frame.media_item || null);
         }
       }).catch(function (err) {
+        if (!session()) return;
         if (typeof hooks.onToast === "function") hooks.onToast(err.message || "프레임 캡처 실패", true);
       });
     }
@@ -2820,11 +2905,14 @@
     if (drawerSheetBtn) {
       drawerSheetBtn.addEventListener("click", function () {
         if (!currentMedia) return;
+        var session = captureQlSession();
         window.VP_API.createContactSheet(currentMedia.id, 12).then(function (fr) {
+          if (!session()) return;
           currentFrames.unshift(fr);
           renderFramesDrawer();
           if (typeof hooks.onToast === "function") hooks.onToast("12컷 연락시트가 생성되었습니다");
         }).catch(function (err) {
+          if (!session()) return;
           if (typeof hooks.onToast === "function") hooks.onToast(err.message || "연락시트 생성 실패", true);
         });
       });
@@ -3236,7 +3324,9 @@
             label: "프레임 삭제",
             danger: true,
             action: function () {
+              var session = captureQlSession();
               window.VP_API.deleteFrame(item.media_id, item.id).then(function () {
+                if (!session()) return;
                 photoItems.splice(photoIdx, 1);
                 if (!photoItems.length) closeCompletely();
                 else { photoIdx = Math.min(photoIdx, photoItems.length - 1); renderPhoto(); }
@@ -3502,11 +3592,18 @@
       var cid = typeof hooks.getActiveCollectionId === "function" ? hooks.getActiveCollectionId() : null;
       params.set("media_id", currentMedia.id);
       var url = "/api/v1/media/random-similar?" + params.toString();
+      var session = captureQlSession();
       function get(u) {
         return fetch(u, { credentials: "same-origin" }).then(function (r) {
-          if (r.status === 404) return { item: null };
+          if (!session() || r.status === 404) return { item: null };
           if (!r.ok) throw new Error("random similar failed");
           return r.json();
+        }).then(function (res) {
+          if (!session()) return { item: null };
+          return res;
+        }).catch(function (err) {
+          if (!session()) return { item: null };
+          throw err;
         });
       }
       if (!cid) return get(url);
@@ -3561,11 +3658,13 @@
         return;
       }
       var seq = ++shortsSeq;
+      var session = captureQlSession();
       var anchorId = currentMedia.id;
       var exclude = [anchorId];
       shortsHistory.forEach(function (m) { if (exclude.indexOf(m.id) === -1) exclude.push(m.id); });
       shortsBusy = true;
       fetchRandomSimilar(exclude).then(function (res) {
+        if (!session()) return;
         shortsBusy = false;
         if (seq !== shortsSeq || !shortsAvailable() || !currentMedia || currentMedia.id !== anchorId) return;
         var media = res && res.item;
@@ -3582,7 +3681,9 @@
         }
         shortsPlay(media, dir);
         shortsSchedulePrefetch();
-      }).catch(function () { shortsBusy = false; });
+      }).catch(function () {
+        if (session()) shortsBusy = false;
+      });
     }
 
     if (shortsPrev) shortsPrev.addEventListener("click", function (e) { e.stopPropagation(); shortsStep(-1); });
