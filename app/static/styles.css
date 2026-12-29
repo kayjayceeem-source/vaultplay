@@ -5315,11 +5315,12 @@ html[data-theme="dark"] .dl-fmt-badge.is-audio { color: #fbbf24; }
   color: rgba(255, 255, 255, 0.9);
 }
 
-/* v1.3.0: Full QuickView fills ~80% of the desktop viewport; photos scale up to fit the stage. */
+/* v1.3.0: Full QuickView on desktop; photos scale up to fit the stage.
+   F059: the viewer uses 88% of the viewport (audit target 85-90%). */
 @media (min-width: 861px) {
   .ql-overlay:not(.floating-mode):not(.editing-mode):not(:has(#qlPhotoEditDock:not([hidden]))) .ql-sheet {
-    width: 80vw;
-    height: 80vh;
+    width: 88vw;
+    height: 88vh;
     border-radius: 20px;
     box-shadow:
       0 30px 90px rgba(0, 0, 0, 0.55),
