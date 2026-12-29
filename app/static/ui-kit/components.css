@@ -731,7 +731,7 @@ html[data-theme="dark"] .uk-btn.active,
 .uk-player-slider::-webkit-slider-runnable-track {
   height: 5px;
   border-radius: 999px;
-  background: linear-gradient(to right, var(--uk-player-progress) var(--uk-player-progress, 0%), var(--uk-player-track) var(--uk-player-progress, 0%));
+  background: linear-gradient(to right, var(--uk-player-progress) var(--uk-player-progress-value, 0%), var(--uk-player-track) var(--uk-player-progress-value, 0%));
 }
 .uk-player-slider::-webkit-slider-thumb {
   -webkit-appearance: none;

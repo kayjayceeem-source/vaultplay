@@ -190,7 +190,7 @@
       var ratio = dur > 0 ? Math.max(0, Math.min(1, t / dur)) : 0;
       var seek = $("shortsSeek");
       if (!dragging || reset) seek.value = String(Math.round(ratio * 1000));
-      seek.style.setProperty("--uk-player-progress", (ratio * 100).toFixed(2) + "%");
+      seek.style.setProperty("--uk-player-progress-value", (ratio * 100).toFixed(2) + "%");
       seek.setAttribute("aria-valuetext", timeText(t) + " / " + timeText(dur));
       setText("shortsElapsed", timeText(t));
       setText("shortsDuration", timeText(dur));
@@ -207,7 +207,7 @@
       }
       var t = v.currentTime;
       setText("shortsElapsed", timeText(t));
-      $("shortsSeek").style.setProperty("--uk-player-progress", (Math.max(0, Math.min(1, t / dur)) * 100).toFixed(2) + "%");
+      $("shortsSeek").style.setProperty("--uk-player-progress-value", (Math.max(0, Math.min(1, t / dur)) * 100).toFixed(2) + "%");
       $("shortsSeek").setAttribute("aria-valuetext", timeText(t) + " / " + timeText(dur));
     }
 
@@ -252,7 +252,7 @@
       ["shortsDate", "shortsPosition", "shortsInfoList"].forEach(function (id) { $(id).textContent = ""; });
       $("shortsSeek").value = "0";
       $("shortsSeek").removeAttribute("aria-valuetext");
-      $("shortsSeek").style.removeProperty("--uk-player-progress");
+      $("shortsSeek").style.removeProperty("--uk-player-progress-value");
       setText("shortsElapsed", "0:00");
       setText("shortsDuration", "0:00");
       $("shortsPausedBtn").hidden = true;

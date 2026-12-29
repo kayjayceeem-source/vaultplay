@@ -219,6 +219,13 @@ def test_shorts_navigation_playback_seek_favorite_and_mute(shorts):
     s.click(other_ids[0])
     s.wait_video("v.paused")
 
+    seek_style = s.loc("shorts-seek").evaluate("""el => ({
+        track: getComputedStyle(el, '::-webkit-slider-runnable-track').backgroundImage,
+        thumb: getComputedStyle(el, '::-webkit-slider-thumb').backgroundColor
+    })""")
+    assert seek_style["track"].startswith("linear-gradient("), seek_style
+    assert seek_style["thumb"] not in ("", "rgba(0, 0, 0, 0)"), seek_style
+
     # Click the middle of the seek bar while paused and verify the actual media time.
     s.wake()
     box = s.loc("shorts-seek").bounding_box()
