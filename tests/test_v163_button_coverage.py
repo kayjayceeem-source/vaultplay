@@ -529,10 +529,7 @@ def test_all_ui_entrypoints_real_click_and_coverage_gate(tmp_path: Path) -> None
                 page.mouse.move(320, 825)
             assert try_click(tid, wait_ms=100), f"Shorts control could not be clicked: {tid}"
 
-        shorts_click("shorts-hint-dismiss")
-        shorts_click("shorts-help")
-        shorts_click("shorts-hint-dismiss")
-        for tid in ("shorts-mute", "shorts-fav"):
+        for tid in ("shorts-overlay-play", "shorts-mute", "shorts-notes", "shorts-fav"):
             shorts_click(tid)
         shorts_click("shorts-play")
         shorts_click("shorts-resume")
@@ -548,8 +545,6 @@ def test_all_ui_entrypoints_real_click_and_coverage_gate(tmp_path: Path) -> None
         shorts_click("shorts-info-close")
         shorts_click("shorts-more")
         check_no_unstamped_visible()
-        shorts_click("shorts-more-help")
-        shorts_click("shorts-hint-dismiss")
         shorts_click("shorts-more")
         shorts_click("shorts-more-close")
         shorts_click("shorts-more")

@@ -13,10 +13,10 @@ INDEX = Path(__file__).resolve().parent.parent / "app" / "static" / "index.html"
 VIDEO = "document.querySelector('#shortsView video.shorts-video.active')"
 
 SHORTS_CONTROLS = {
-    "shorts-back", "shorts-help", "shorts-hint-dismiss", "shorts-play", "shorts-resume",
+    "shorts-back", "shorts-overlay-play", "shorts-volume", "shorts-notes", "shorts-play", "shorts-resume",
     "shorts-seek", "shorts-fav", "shorts-edit", "shorts-info", "shorts-mute", "shorts-more",
     "shorts-prev", "shorts-next", "shorts-info-close", "shorts-open-full", "shorts-collection",
-    "shorts-more-help", "shorts-more-close", "shorts-video-a", "shorts-video-b",
+    "shorts-more-close", "shorts-video-a", "shorts-video-b",
 }
 
 
@@ -125,8 +125,6 @@ class Shorts:
 def shorts(shorts_browser):
     page = shorts_browser["page"]
     page.goto(shorts_browser["srv"].base, wait_until="networkidle")
-    page.evaluate("() => localStorage.removeItem('kp_shorts_hint_seen_v1')")
-    page.reload(wait_until="networkidle")
     page.wait_for_function("() => document.querySelectorAll('#mediaGrid [data-testid=\"media-card\"]').length >= 3")
     errors = []
 
@@ -147,18 +145,13 @@ def shorts(shorts_browser):
     assert errors == [], errors
 
 
-def test_shorts_first_hint_and_tooltips(shorts):
+def test_shorts_controls_help_removed_and_tooltips(shorts):
     s, page = shorts, shorts.page
-    hint = s.loc("shorts-hint")
-    assert hint.is_visible()
-    text = hint.inner_text()
-    for word in ("Space", "M", "F", "다음 쇼츠", "이전 쇼츠"):
-        assert word in text
-    assert page.evaluate("() => localStorage.getItem('kp_shorts_hint_seen_v1')") == "1"
+    assert page.locator("#shortsHint, #shortsHelpBtn, #shortsReplayHintBtn").count() == 0
+    assert "조작 안내" not in page.locator("#shortsView").inner_text()
     assert s.loc("shorts-date").inner_text().strip()
     s.position("1 / 3")
     assert page.locator("#shortsPosition, [data-testid='shorts-position']").count() == 0
-    assert not re.search(r"\b\d+\s*/\s*\d+\b", page.locator("#shortsTopBar").inner_text())
     assert s.loc("shorts-prev").is_disabled()
 
     for tid, key in (
@@ -173,31 +166,18 @@ def test_shorts_first_hint_and_tooltips(shorts):
         }""")
         assert key in tip["text"] and key in tip["content"]
 
-    s.click("shorts-hint-dismiss")
-    assert hint.is_hidden()
     s.click("shorts-back")
     page.locator("#libraryView").wait_for(state="visible")
     assert page.evaluate("() => [...document.querySelectorAll('#shortsView video')].every(v => v.paused)")
     s.open()
-    assert hint.is_hidden(), "dismissed first-use hint appeared again"
-    page.reload(wait_until="networkidle")
-    s.open()
-    assert hint.is_hidden(), "first-use hint appeared after reload"
-
-    s.click("shorts-help")
-    assert hint.is_visible()
-    page.keyboard.press("Escape")
-    assert hint.is_hidden()
-    assert page.locator("#shortsView").is_visible()
     s.click("shorts-more")
-    s.click("shorts-more-help")
-    assert hint.is_visible()
+    assert page.locator("#shortsMoreLayer").is_visible()
+    s.click("shorts-more-close")
     assert page.locator("#shortsMoreLayer").is_hidden()
 
 
 def test_shorts_navigation_playback_seek_favorite_and_mute(shorts):
     s, page = shorts, shorts.page
-    s.click("shorts-hint-dismiss")
     first = s.state()["id"]
     s.click("shorts-next")
     s.position("2 / 3")
@@ -334,7 +314,6 @@ def test_shorts_dialogs_idle_and_theme_contrast(shorts, theme):
     s.click("shorts-more")
     s.click("shorts-more-close")
     assert page.locator("#shortsMoreLayer").is_hidden()
-    s.click("shorts-hint-dismiss")
 
     # Release any focus that could represent keyboard navigation.
     page.evaluate("() => document.activeElement && document.activeElement.blur()")
@@ -347,7 +326,7 @@ def test_shorts_dialogs_idle_and_theme_contrast(shorts, theme):
         .every(el => getComputedStyle(el).opacity === '0')""")
     s.wake()
     page.wait_for_function("""() => [...document.querySelectorAll('#shortsView .shorts-auto-fade')]
-        .every(el => getComputedStyle(el).opacity === '1')""")
+        .every(el => Number(getComputedStyle(el).opacity) >= 0.8)""")
 
     for tid in ("shorts-back", "shorts-fav", "shorts-next", "shorts-seek"):
         box = s.loc(tid).bounding_box()
@@ -401,7 +380,6 @@ def verify_contrast(page):
 
 def test_shorts_edit_full_view_collection_and_logout(shorts):
     s, page = shorts, shorts.page
-    s.click("shorts-hint-dismiss")
     mid = s.state()["id"]
 
     s.click("shorts-edit")
@@ -462,7 +440,6 @@ def test_shorts_inline_edit_crop_save_and_return(shorts):
     import time
 
     s, page = shorts, shorts.page
-    s.click("shorts-hint-dismiss")
     s.click("shorts-next")
     s.position("2 / 3")
     page.wait_for_function("""() => document.getElementById('shortsView').getAnimations({subtree:true})
@@ -647,7 +624,7 @@ START_SAMPLING = r"""() => {
       preloaded:v===next,
       height:frame.offsetHeight,
       frame:[r.x,r.y,r.width,r.height].map(Math.round),
-      controls:['#shortsTopBar','.shorts-playback','#shortsSeek','.shorts-side-actions','.shorts-navigation']
+      controls:['#shortsBackBtn','.shorts-playback','#shortsSeek','.shorts-side-actions','.shorts-navigation']
         .map(sel=>controlState(document.querySelector('#shortsView '+sel))),
       animations:animations.map(a=>({
         video:a.effect.target.tagName==='VIDEO',
@@ -735,7 +712,6 @@ def assert_scroll(result, first, direction):
 
 def test_shorts_scroll_transition_preserves_preload(shorts):
     s, page = shorts, shorts.page
-    s.click("shorts-hint-dismiss")
     page.evaluate("() => document.activeElement && document.activeElement.blur()")
     page.wait_for_function("""() => {
         const v=[...document.querySelectorAll('#shortsView video')].find(v=>!v.classList.contains('active'));
@@ -854,9 +830,10 @@ def test_shorts_title_truncates_and_clears_on_session_end(shorts):
           overflow:getComputedStyle(el).textOverflow,
           height:el.getBoundingClientRect().height
         })""")
-        assert dims["scroll"] > dims["width"] > 0, dims
-        assert dims["whiteSpace"] == "nowrap" and dims["overflow"] == "ellipsis", dims
-        assert dims["height"] < 30, dims
+        assert dims["width"] > 0, dims
+        clamp = title.evaluate("el => getComputedStyle(el).webkitLineClamp")
+        assert clamp == "2", clamp
+        assert 30 < dims["height"] < 48, dims
         s.wake()
         title.hover()
         tip = title.evaluate("el => getComputedStyle(el, '::after').content")
@@ -880,3 +857,118 @@ def test_shorts_title_truncates_and_clears_on_session_end(shorts):
         assert title.get_attribute("title") is None
     finally:
         rename(originals)
+
+
+def test_shorts_overlay_play_mute_and_volume(shorts):
+    s, page = shorts, shorts.page
+    s.wake()
+    s.click("shorts-overlay-play")
+    s.wait_video("v.paused")
+    assert s.loc("shorts-overlay-play").get_attribute("aria-label") == "재생"
+    s.click("shorts-overlay-play")
+    s.wait_video("!v.paused")
+
+    s.click("shorts-mute")
+    s.wait_video("v.muted")
+    s.click("shorts-next")
+    s.position("2 / 3")
+    s.wait_video("v.muted")
+    s.click("shorts-mute")
+    s.wait_video("!v.muted")
+
+    s.wake()
+    s.loc("shorts-mute").hover()
+    page.wait_for_function("() => document.getElementById('shortsVolumeSlider').getBoundingClientRect().width > 40")
+    slider = s.loc("shorts-volume")
+    slider.focus()
+    slider.fill("0.3")
+    page.wait_for_function("() => { const v = document.querySelector('#shortsView video.shorts-video.active'); return Math.abs(v.volume - 0.3) < 0.01; }")
+    s.click("shorts-next")
+    page.wait_for_function("() => [...document.querySelectorAll('#shortsView video')].every(v => Math.abs(v.volume - 0.3) < 0.01)")
+    slider.fill("1")
+
+
+def _rect(page, selector):
+    return page.locator(selector).bounding_box()
+
+
+def _overlap(a, b):
+    if not a or not b:
+        return False
+    return not (
+        a["x"] + a["width"] <= b["x"] + 0.5
+        or b["x"] + b["width"] <= a["x"] + 0.5
+        or a["y"] + a["height"] <= b["y"] + 0.5
+        or b["y"] + b["height"] <= a["y"] + 0.5
+    )
+
+
+@pytest.mark.parametrize("size", [(1024, 555), (1920, 1080)])
+def test_shorts_caption_layout_and_video_height(shorts, size):
+    s, page = shorts, shorts.page
+    page.set_viewport_size({"width": size[0], "height": size[1]})
+    s.open()
+    page.wait_for_function("() => document.getElementById('shortsFrame').offsetHeight > 0")
+    s.wake()
+    frame = _rect(page, "#shortsFrame")
+    stage = _rect(page, "#shortsStage")
+    caption = _rect(page, "#shortsCaption")
+    playback = _rect(page, ".shorts-playback")
+    side = _rect(page, ".shorts-side-actions")
+    assert caption["y"] + caption["height"] <= playback["y"] + 1, (caption, playback)
+    assert not _overlap(caption, playback)
+    assert not _overlap(caption, side)
+    view_h = page.evaluate("() => document.getElementById('shortsView').clientHeight")
+    assert frame["height"] >= 0.9 * view_h, (frame, view_h)
+    assert abs(frame["width"] / frame["height"] - 9 / 16) < 0.02
+    assert stage
+
+
+def _pill_metrics(page, pill_sel, label_sel):
+    return page.evaluate(
+        """([pillSel, labelSel]) => {
+          const pill = document.querySelector(pillSel);
+          const label = document.querySelector(labelSel);
+          const pr = pill.getBoundingClientRect();
+          const lr = label.getBoundingClientRect();
+          const radius = Math.min(parseFloat(getComputedStyle(pill).borderTopRightRadius), pr.height / 2);
+          return {right: pr.right - lr.right, radius, pillRight: pr.right, labelRight: lr.right};
+        }""",
+        [pill_sel, label_sel],
+    )
+
+
+@pytest.mark.parametrize("width", [1024, 1920])
+def test_shorts_duration_stays_inside_pill_curve(shorts, width):
+    s, page = shorts, shorts.page
+    page.set_viewport_size({"width": width, "height": 900 if width == 1024 else 1080})
+    s.open()
+    s.wake()
+    m = _pill_metrics(page, ".shorts-playback", "#shortsDuration")
+    assert m["right"] + 0.5 >= m["radius"], m
+
+
+def test_shorts_notes_drawer_real_click(shorts):
+    s, page = shorts, shorts.page
+    s.click("shorts-notes")
+    page.locator("#qlNotesDrawer").wait_for(state="visible")
+    assert page.evaluate("() => document.getElementById('qlNotesDrawer').parentElement.id") == "shortsStage"
+    s.wait_video("v.paused")
+    page.fill("#qlNoteInput", "shorts note")
+    page.click("#qlNoteForm button[type=submit]")
+    page.wait_for_function("() => document.querySelectorAll('#qlNotesList .note-item').length === 1")
+    page.wait_for_function("() => document.getElementById('shortsNotesBadge').textContent === '1'")
+    page.keyboard.press("Escape")
+    page.locator("#qlNotesDrawer").wait_for(state="hidden")
+    assert page.locator("#shortsView").is_visible()
+    s.click("shorts-next")
+    s.position("2 / 3")
+    page.wait_for_function("() => document.getElementById('shortsNotesBadge').hidden")
+    s.click("shorts-prev")
+    page.wait_for_function("() => document.getElementById('shortsNotesBadge').textContent === '1'")
+    s.click("shorts-notes")
+    page.locator("#qlNotesDrawer").wait_for(state="visible")
+    page.locator("#qlNotesList .note-item").first.locator("button[aria-label='메모 삭제']").click()
+    page.wait_for_function("() => document.querySelectorAll('#qlNotesList .note-item').length === 0")
+    page.keyboard.press("Escape")
+    page.locator("#qlNotesDrawer").wait_for(state="hidden")

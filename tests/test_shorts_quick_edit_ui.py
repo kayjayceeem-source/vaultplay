@@ -74,9 +74,6 @@ def test_quick_edit_shares_player_controls_and_filmstrip(shorts, viewer):
         page.reload(wait_until="networkidle")
         if viewer == "shorts":
             s.open()
-            hint = s.loc("shorts-hint-dismiss")
-            if hint.is_visible():
-                hint.click()
             s.click("shorts-edit")
         else:
             page.locator('[data-testid="nav-library"]').click()

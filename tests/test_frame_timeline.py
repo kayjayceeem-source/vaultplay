@@ -14,9 +14,6 @@ def seconds(text):
 
 def open_editor(s, viewer):
     page = s.page
-    hint = s.loc("shorts-hint-dismiss")
-    if hint.is_visible():
-        hint.click()
     if viewer == "shorts":
         s.click("shorts-edit")
     else:
