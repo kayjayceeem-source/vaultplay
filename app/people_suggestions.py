@@ -831,11 +831,16 @@ def get_stored_merge_suggestions(
     with db_write_conn(db_path) as con:
         delta = None
         if stale and not distance_changed:
-            delta = incremental_update(con, oid, max_distance, cached)
-            version = int(con.execute(
-                "SELECT data_version FROM people_suggestion_state WHERE owner_id = ?", (oid,)
-            ).fetchone()["data_version"])
-            schedule_pair_persist(db_path, oid, version, delta[0], delta[1])
+            affected_n = len(_affected_people(con, oid))
+            # Bulk changes (every person dirty) must not rebuild pairs on the request.
+            if affected_n > 64:
+                schedule_full_build(db_path, oid, max_distance)
+            else:
+                delta = incremental_update(con, oid, max_distance, cached)
+                version = int(con.execute(
+                    "SELECT data_version FROM people_suggestion_state WHERE owner_id = ?", (oid,)
+                ).fetchone()["data_version"])
+                schedule_pair_persist(db_path, oid, version, delta[0], delta[1])
         seq = int(con.execute(
             "SELECT build_seq FROM people_suggestion_state WHERE owner_id = ?", (oid,)
         ).fetchone()["build_seq"])
@@ -848,6 +853,29 @@ def get_stored_merge_suggestions(
             ]:
                 del pairs[k]
             pos = {pid: i for i, pid in enumerate(order)}
+            for row in rows:
+                left, right = row[0], row[1]
+                if left not in pos or right not in pos:
+                    continue
+                if pos[left] > pos[right]:
+                    row = (right, left, row[2], row[4], row[3], row[6], row[5])
+                pairs[(row[0], row[1])] = tuple(row)
+        elif delta is not None and not distance_changed:
+            affected, rows, order, info = delta
+            pairs = {}
+            pos = {pid: i for i, pid in enumerate(order)}
+            for row in _load_pair_tuples(con, oid):
+                left, right = row[0], row[1]
+                if left not in pos or right not in pos:
+                    continue
+                if pos[left] > pos[right]:
+                    row = (right, left, row[2], row[4], row[3], row[6], row[5])
+                pairs[(row[0], row[1])] = tuple(row)
+            for k in [
+                k for k in pairs
+                if k[0] in affected or k[1] in affected or k[0] not in info or k[1] not in info
+            ]:
+                del pairs[k]
             for row in rows:
                 left, right = row[0], row[1]
                 if left not in pos or right not in pos:

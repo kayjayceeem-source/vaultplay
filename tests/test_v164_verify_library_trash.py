@@ -265,6 +265,8 @@ def test_f108_context_menus_trash_collections_people(tmp_path: Path) -> None:
         mid = up_photo(api, tmp_path, uid("cm"))
         keep = up_photo(api, tmp_path, uid("ck"))
         pid, _ = _seed_person(srv, owner, keep, uid("cp"))
+        from test_v164_verify_people_search import ensure_visible
+        ensure_visible(srv, owner, keep, pid)
         col = api.post("/api/collections", {"name": uid("col")})
         col_id = col["id"] if isinstance(col, dict) and "id" in col else col["collection"]["id"]
         trash(api, mid)

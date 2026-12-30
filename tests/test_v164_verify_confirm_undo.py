@@ -259,6 +259,9 @@ def test_person_merge_asks_confirmation(tmp_path: Path) -> None:
         a_name, b_name = uid("Alice"), uid("Bob")
         pa, _ = _seed_person(srv, owner, m1, a_name)
         pb, _ = _seed_person(srv, owner, m2, b_name)
+        from test_v164_verify_people_search import ensure_visible
+        ensure_visible(srv, owner, m1, pa)
+        ensure_visible(srv, owner, m2, pb)
 
         def people_ids():
             return {r["id"] for r in db_rows(srv, "SELECT id FROM people WHERE owner_id = ?", (owner,))}

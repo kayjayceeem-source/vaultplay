@@ -88,6 +88,8 @@ def test_f016_back_from_person_detail_returns_to_people(tmp_path: Path) -> None:
         api = login_ui(page, srv.base)
         mid = upload_photo(api, tmp_path, uid("f016"))
         pid, _ = _seed_person(srv, owner_id(srv), mid, uid("Person"))
+        from test_v164_verify_people_search import ensure_visible
+        ensure_visible(srv, owner_id(srv), mid, pid)
         nav(page, "nav-people")
         card = page.locator(f'.kp-person-card[data-person-id="{pid}"]')
         card.wait_for(state="visible", timeout=8000)
