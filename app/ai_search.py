@@ -234,7 +234,7 @@ class OcrDisabledError(RuntimeError):
 
 # M2: plaintext video face-scan temps. Prefix starts with "vp-" so startup cleanup removes leftovers.
 # Longest side limit for sampled video frames used for face detection.
-VFACE_FRAME_MAX_WIDTH = 960
+VFACE_FRAME_MAX_WIDTH = 1280  # YuNet itself caps detection at 1280; 960 missed a 140px face in a 1920 frame.
 VFACE_TEMP_PREFIX = "vp-vface-"
 VFACE_DISK_MAX_BYTES = 4 * 1024 ** 3
 VFACE_DISK_MIN_FREE_BYTES = 5 * 1024 ** 3
