@@ -64,6 +64,7 @@ from .media_timeline_cache import invalidate_media_timeline_cache
 from .proxy import notify_proxy_workers, proxy_asset_id
 from .quotas import serialized_quota_write
 from .smart_ocr import purge_media_ocr
+from .smart_cut import smart_cut_eligible, try_smart_cut
 from .staging import (
     choose_staging_base,
     encrypted_plain_bytes,
@@ -652,6 +653,19 @@ class EditWorker:
                             multi_seg_done = True
 
                     stream_copy_attempted = False
+                    if (
+                        not multi_seg_done
+                        and smart_cut_eligible(params, src_probe.codec)
+                        and try_smart_cut(
+                            plain_in,
+                            plain_out,
+                            params,
+                            ffmpeg_threads=self.settings.ffmpeg_threads,
+                            timeout=max(1, self.settings.ffmpeg_timeout_sec),
+                        )
+                    ):
+                        # Accurate trim, but only the boundary GOPs were re-encoded.
+                        multi_seg_done = True
                     if not multi_seg_done:
                         cmd, used_nvenc = _build_ffmpeg_command(
                             plain_in,
