@@ -42,7 +42,7 @@ IMMICH_JOB_DEFAULTS: dict[str, tuple[int, str]] = {
     "waveform": (2, "cpu"),
     "keyframe": (2, "cpu"),
     "embedding": (2, "gpu"),     # smart search
-    "download": (2, "net"),
+    "download": (4, "net"),
     "studio": (1, "cpu"),
 }
 BASELINE_VRAM_GB = 8.0

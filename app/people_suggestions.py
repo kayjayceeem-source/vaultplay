@@ -714,11 +714,11 @@ def _select_map(
         items = [p for p in items if p[5] >= min_visible and p[6] >= min_visible]
     if not items:
         return []
+    pos = {pid: i for i, pid in enumerate(order)}
+    items.sort(key=lambda p: (pos.get(p[0], 1 << 30), pos.get(p[1], 1 << 30)))
     distances = np.fromiter((p[2] for p in items), dtype=np.float64, count=len(items))
     idxs = list(_closest_merge_candidates(distances, limit))
-    pos = {pid: i for i, pid in enumerate(order)}
     picked = [items[h] for h in idxs]
-    picked.sort(key=lambda p: (pos.get(p[0], 1 << 30), pos.get(p[1], 1 << 30)))
     out = []
     for left, right, dist, lc, rc, lv, rv in picked:
         na = info[left]["name"] if left in info else ""

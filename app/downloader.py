@@ -2193,7 +2193,12 @@ self, owner_id: int, job_id: str) -> bool:
         url_info: dict[str, Any],
         slot_acquired: bool = False,
     ) -> None:
-        from .adaptive_controller import slot as _kp_slot
+        from .adaptive_controller import CONTROLLER as _KP_CTRL, slot as _kp_slot
+        # Ensure adaptive download gate never undercuts DownloadManager's configured concurrency.
+        _dl_want = max(1, int(self.get_concurrency()[0])) if hasattr(self, "get_concurrency") else 4
+        _dl_gate = _KP_CTRL.gates["download"]
+        if _dl_gate.limit < _dl_want:
+            _dl_gate.set_limit(_dl_want)
         with _kp_slot("download", interactive=False):
             job_tmpdir: Path | None = None
             cookies_path: Path | None = None

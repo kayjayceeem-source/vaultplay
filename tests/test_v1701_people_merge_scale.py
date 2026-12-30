@@ -68,11 +68,12 @@ def test_merge_suggestions_keeps_closest_and_stable_ties_for_one_owner(vp_env, l
                     "INSERT INTO people (id, owner_id, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
                     (pid, user, "", now, now),
                 )
-                con.execute(
-                    "INSERT INTO media_faces (id, media_id, owner_id, person_id, bbox_x, bbox_y, bbox_w, bbox_h, embedding, created_at, updated_at) "
-                    "VALUES (?, ?, ?, ?, 0, 0, 1, 1, ?, ?, ?)",
-                    (uuid.uuid4().hex, media, user, pid, face_engine.pack_embedding(vec), now, now),
-                )
+                for _ in range(3):
+                    con.execute(
+                        "INSERT INTO media_faces (id, media_id, owner_id, person_id, bbox_x, bbox_y, bbox_w, bbox_h, embedding, created_at, updated_at) "
+                        "VALUES (?, ?, ?, ?, 0, 0, 1, 1, ?, ?, ?)",
+                        (uuid.uuid4().hex, media, user, pid, face_engine.pack_embedding(vec), now, now),
+                    )
 
         vectors = [[math.cos(0.04 * i), math.sin(0.04 * i), 0.0, 0.0] for i in range(70)]
         vectors += [[0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 1.0, 0.0]]
@@ -80,6 +81,8 @@ def test_merge_suggestions_keeps_closest_and_stable_ties_for_one_owner(vp_env, l
         add_group(owner, "own", vectors)
         add_group(other, "other", vectors[:3])
 
+    from app import people_suggestions
+    people_suggestions.full_build(db_path, owner, 0.5)
     actual = face_engine.find_merge_suggestions(db_path, owner, max_distance=0.5, limit=limit)
     everyone = face_engine.find_merge_suggestions(db_path, owner, max_distance=0.5, limit=100000)
     assert len(everyone) > 1024
@@ -110,14 +113,15 @@ def test_merge_suggestions_identical_people_keep_listing_order(vp_env):
                 "INSERT INTO people (id, owner_id, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
                 (pid, owner, "Named" if i == 2 else "", now, now),
             )
-            con.execute(
-                "INSERT INTO media_faces (id, media_id, owner_id, person_id, bbox_x, bbox_y, bbox_w, bbox_h, embedding, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, 0, 0, 1, 1, ?, ?, ?)",
-                (uuid.uuid4().hex, media, owner, pid, emb, now, now),
-            )
+            for _ in range(3):
+                con.execute(
+                    "INSERT INTO media_faces (id, media_id, owner_id, person_id, bbox_x, bbox_y, bbox_w, bbox_h, embedding, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, 0, 0, 1, 1, ?, ?, ?)",
+                    (uuid.uuid4().hex, media, owner, pid, emb, now, now),
+                )
         order = [
             r["id"] for r in con.execute(
-                "SELECT p.id FROM people p "
+                "SELECT DISTINCT p.id FROM people p "
                 "JOIN media_faces f ON f.person_id = p.id AND f.owner_id = p.owner_id "
                 "JOIN media_items m ON m.id = f.media_id AND m.owner_id = p.owner_id AND m.deleted_at IS NULL "
                 "WHERE p.owner_id = ? AND p.is_hidden = 0 AND f.embedding IS NOT NULL",
@@ -130,6 +134,8 @@ def test_merge_suggestions_identical_people_keep_listing_order(vp_env):
         for j in range(i + 1, len(order)):
             a, b = order[i], order[j]
             expected.append({a, b})
+    from app import people_suggestions
+    people_suggestions.full_build(db_path, owner, 0.5)
     actual = face_engine.find_merge_suggestions(db_path, owner, limit=6)
     assert [{item["target_id"], item["source_id"]} for item in actual] == expected[:6]
     assert face_engine.find_merge_suggestions(db_path, 999999) == []
