@@ -102,6 +102,9 @@ def create_app(
         purge_legacy_plaintext_filmstrips(cfg.vault_dir)
         from .adaptive_controller import CONTROLLER
 
+        from .adaptive_controller import load_ceiling_overrides
+
+        CONTROLLER.apply_ceilings(*load_ceiling_overrides(cfg.db_path))
         CONTROLLER.start()
         edit_worker.start()
         studio_warmup.start()

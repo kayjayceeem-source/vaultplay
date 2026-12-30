@@ -15,7 +15,7 @@ from verify119_helpers import (
 )
 from test_v164_verify_filters import reload_app, up_photo, up_video
 from test_v164_verify_confirm_undo import _seed_person
-from test_v164_verify_people_search import add_face
+from test_v164_verify_people_search import add_face, ensure_visible
 
 pytestmark = pytest.mark.ui_v164
 
@@ -50,6 +50,7 @@ def test_f109_person_detail_photo_opens_viewer(tmp_path: Path) -> None:
         api = login_ui(page, srv.base)
         m = up_photo(api, tmp_path, uid("pd"))
         pid, _ = _seed_person(srv, owner_id(srv), m, uid("pdp"))
+        ensure_visible(srv, owner_id(srv), m, pid)
         reload_app(page)
         open_person(page, pid)
         wait_until(page, lambda: detail_ids(page) == [m], what="person detail shows its photo")
@@ -96,6 +97,7 @@ def test_f112_all_hidden_people_message(tmp_path: Path) -> None:
         owner = owner_id(srv)
         m = up_photo(api, tmp_path, uid("hd"))
         pid, _ = _seed_person(srv, owner, m, uid("hdp"))
+        ensure_visible(srv, owner, m, pid)
         db_exec(srv, "UPDATE people SET is_hidden = 1 WHERE id = ?", (pid,))
         reload_app(page)
         nav(page, "nav-people")
@@ -139,6 +141,8 @@ def test_f113_detach_and_reassign_face(tmp_path: Path) -> None:
         pa, fa = _seed_person(srv, owner, m1, f"Ann{tag}")
         pb, _ = _seed_person(srv, owner, m3, f"Ben{tag}")
         f2 = add_face(srv, owner, m2, pa)  # wrongly grouped into Ann
+        ensure_visible(srv, owner, m1, pa, extra=3)
+        ensure_visible(srv, owner, m3, pb, extra=3)
         reload_app(page)
 
         open_face_popover(page, m2, f2)

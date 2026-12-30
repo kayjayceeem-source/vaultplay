@@ -20,6 +20,8 @@ CPU_PRESSURE_PERCENT = 80.0
 RAM_MIN_AVAILABLE_RATIO = 0.10
 VRAM_MIN_FREE_RATIO = 0.15
 UI_P95_BUDGET_MS = 300.0
+IO_PRESSURE_PERCENT = 30.0
+RESUME_CLEAR_STEPS = 2
 FLOOR_SLOTS = 1
 # Baseline: Immich defaults ran on the home server (Ryzen 5 3400GE, 8 threads).
 BASELINE_THREADS = 8
@@ -44,6 +46,8 @@ class Signals:
     cpu_percent: float | None
     ram_available_ratio: float | None
     vram_free_ratio: float | None  # None when no GPU is visible
+    io_pressure: float | None = None  # /proc/pressure/io "some avg10" percent
+    cpu_throttled: bool = False  # thermal/frequency throttle detected
 
 
 @dataclass(frozen=True)
@@ -82,7 +86,48 @@ def pressure_reason(s: Signals, limits: Limits) -> str | None:
         return "ram"
     if s.vram_free_ratio is not None and s.vram_free_ratio < VRAM_MIN_FREE_RATIO:
         return "vram"
+    if s.io_pressure is not None and s.io_pressure >= IO_PRESSURE_PERCENT:
+        return "io"
+    if s.cpu_throttled:
+        return "thermal"
     return None
+
+
+# Severe pressure pauses background jobs at their next slot boundary.
+SEVERE_VRAM_FREE_RATIO = 0.07
+SEVERE_IO_PRESSURE_PERCENT = 60.0
+SEVERE_UI_BUDGET_FACTOR = 2.0
+
+
+def severe_reason(s: Signals, limits: Limits) -> str | None:
+    if s.ui_p95_ms is not None and s.ui_p95_ms > limits.ui_budget_ms * SEVERE_UI_BUDGET_FACTOR:
+        return "ui_latency"
+    if s.vram_free_ratio is not None and s.vram_free_ratio < SEVERE_VRAM_FREE_RATIO:
+        return "vram"
+    if s.io_pressure is not None and s.io_pressure >= SEVERE_IO_PRESSURE_PERCENT:
+        return "io"
+    if s.cpu_throttled:
+        return "thermal"
+    return None
+
+
+def next_pause(paused: bool, s: Signals, limits: Limits, clear_steps: int) -> tuple[bool, int]:
+    """Pure pause/resume step.
+
+    Pause as soon as pressure is severe. Resume only after RESUME_CLEAR_STEPS
+    consecutive samples with no pressure at all, so jobs do not flap.
+    Returns (paused, clear_steps).
+    """
+    if severe_reason(s, limits) is not None:
+        return True, 0
+    if not paused:
+        return False, 0
+    if pressure_reason(s, limits) is None:
+        clear_steps += 1
+        if clear_steps >= RESUME_CLEAR_STEPS:
+            return False, 0
+        return True, clear_steps
+    return True, 0
 
 
 def next_slots(current: int, s: Signals, limits: Limits, floor: int = FLOOR_SLOTS) -> int:
@@ -97,12 +142,276 @@ def next_slots(current: int, s: Signals, limits: Limits, floor: int = FLOOR_SLOT
     return min(max(FLOOR_SLOTS, limits.ceiling), grown)
 
 
+# Resource declared by each job type. Types sharing a resource share its budget.
+JOB_RESOURCE: dict[str, str] = {
+    "ingest": "io",
+    "filmstrip": "io",
+    "face": "gpu",
+    "ocr": "gpu",
+    "video": "cpu",
+    "edit": "cpu",
+}
+
+
+PLATEAU_GAIN = 0.02  # throughput gain below 2% after adding slots = plateau
+
+
+def hill_climb_next(
+    current: int,
+    direction: int,
+    last_throughput: float | None,
+    throughput: float,
+    ceiling: int | None = None,
+    floor: int = FLOOR_SLOTS,
+    plateaued: bool = False,
+) -> tuple[int, int, bool]:
+    """One .NET-ThreadPool-style hill-climbing step on throughput (items/sec).
+
+    Keep moving in the same direction while throughput rises; reverse when it
+    falls. Steps are multiplicative (about 25% of current, at least 1).
+    If the last move added slots and throughput did not rise by PLATEAU_GAIN,
+    hold: more workers would be pointless. ceiling is only an optional user cap.
+    Returns (next_slots, next_direction, plateaued).
+    """
+    direction = 1 if direction >= 0 else -1
+    if last_throughput is not None and last_throughput > 0:
+        change = (throughput - last_throughput) / last_throughput
+        if direction > 0 and change < PLATEAU_GAIN:
+            if change < -PLATEAU_GAIN:
+                # Adding slots hurt: step back down.
+                step = max(1, current // 4)
+                return max(floor, current - step), -1, False
+            return current, 1, True
+        if direction < 0 and change < -PLATEAU_GAIN:
+            direction = 1
+        plateaued = False
+    elif plateaued and direction > 0:
+        return current, 1, True
+    step = max(1, current // 4)
+    nxt = current + direction * step
+    if ceiling is not None and nxt > ceiling:
+        nxt, direction = ceiling, -1
+    if nxt < floor:
+        nxt, direction = floor, 1
+    return max(FLOOR_SLOTS, nxt), direction, False
+
+
+def gradient2(long_rtt_ms: float | None, short_rtt_ms: float | None) -> float:
+    """Netflix Gradient2 gradient: clamp(longRTT / shortRTT, 0.5, 1.0).
+
+    longRTT is the recent minimum (no-load) UI latency; shortRTT is the current
+    UI latency. 1.0 means no queueing; lower means UI requests are waiting.
+    """
+    if not long_rtt_ms or not short_rtt_ms or short_rtt_ms <= 0:
+        return 1.0
+    return max(0.5, min(1.0, float(long_rtt_ms) / float(short_rtt_ms)))
+
+
+def gradient_limit(current_total: int, gradient: float, allowance: float = 1.0) -> int:
+    """Gradient2 limit update: new = current * gradient + allowance."""
+    return max(FLOOR_SLOTS, int(current_total * gradient + allowance))
+
+
+def split_by_queue_depth(budget: int, depths: dict[str, int]) -> dict[str, int]:
+    """Split a shared resource budget across job types by backlog.
+
+    Every non-empty queue gets at least 1 slot; the rest is proportional to depth.
+    Empty queues get 0.
+    """
+    active = {k: int(v) for k, v in depths.items() if v > 0}
+    if not active:
+        return {k: 0 for k in depths}
+    out = {k: 0 for k in depths}
+    budget = max(len(active), int(budget))
+    for k in active:
+        out[k] = 1
+    remaining = budget - len(active)
+    total = sum(active.values())
+    if remaining > 0 and total > 0:
+        shares = {k: remaining * v / total for k, v in active.items()}
+        for k, v in shares.items():
+            out[k] += int(v)
+        left = budget - sum(out.values())
+        for k in sorted(shares, key=lambda k: shares[k] - int(shares[k]), reverse=True):
+            if left <= 0:
+                break
+            out[k] += 1
+            left -= 1
+    return out
+
+
+
+# Admission checks are physical safety bounds, not concurrency numbers.
+RAM_MARGIN_RATIO = 0.10
+VRAM_MARGIN_RATIO = 0.08
+FD_MARGIN = 32
+# Conservative starting estimates (bytes) until a job type has been measured.
+DEFAULT_RAM_NEED = {
+    "ingest": 64 * 1024 * 1024,
+    "filmstrip": 128 * 1024 * 1024,
+    "face": 512 * 1024 * 1024,
+    "ocr": 512 * 1024 * 1024,
+    "video": 256 * 1024 * 1024,
+    "edit": 256 * 1024 * 1024,
+}
+DEFAULT_VRAM_NEED = {
+    "face": 1024 * 1024 * 1024,
+    "ocr": 1024 * 1024 * 1024,
+}
+DEFAULT_FD_NEED = {
+    "ingest": 8,
+    "filmstrip": 12,
+    "face": 8,
+    "ocr": 8,
+    "video": 16,
+    "edit": 16,
+}
+
+
+@dataclass(frozen=True)
+class AdmissionSample:
+    ram_available: int | None
+    ram_total: int | None
+    vram_free: int | None
+    fd_open: int | None
+    fd_limit: int | None
+    ffmpeg_count: int | None = None
+    nproc_limit: int | None = None
+
+
+def admission_reason(
+    job: str,
+    sample: AdmissionSample,
+    ram_need: int,
+    vram_need: int,
+    fd_need: int,
+    running_same_job: int = 0,
+) -> str | None:
+    """Return why this job must not start, or None if it may start.
+
+    Never start a job if free RAM/VRAM after its measured need would fall below
+    the margin, or if open descriptors / ffmpeg processes would exceed ulimit.
+    If nothing of this type is running, allow one job so a large estimate cannot
+    stall the queue forever when the machine is otherwise idle.
+    """
+    del running_same_job
+    if sample.ram_available is not None and sample.ram_total:
+        margin = int(sample.ram_total * RAM_MARGIN_RATIO)
+        if sample.ram_available - ram_need < margin:
+            return "ram"
+    if JOB_RESOURCE.get(job) == "gpu" and sample.vram_free is not None and vram_need > 0:
+        margin = int(vram_need * VRAM_MARGIN_RATIO)
+        if sample.vram_free - vram_need < margin:
+            return "vram"
+    if sample.fd_open is not None and sample.fd_limit:
+        if sample.fd_open + fd_need > sample.fd_limit - FD_MARGIN:
+            return "fd"
+    if sample.ffmpeg_count is not None and sample.nproc_limit:
+        if sample.ffmpeg_count + 1 > sample.nproc_limit - 8:
+            return "ffmpeg"
+    return None
+
+
+def read_rss_bytes() -> int | None:
+    try:
+        with open("/proc/self/status", encoding="ascii") as fh:
+            for line in fh:
+                if line.startswith("VmRSS:"):
+                    return int(line.split()[1]) * 1024
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+def read_mem_bytes() -> tuple[int | None, int | None]:
+    try:
+        info = {}
+        with open("/proc/meminfo", encoding="ascii") as fh:
+            for line in fh:
+                k, v = line.split(":", 1)
+                info[k] = int(v.split()[0]) * 1024
+        return info.get("MemAvailable"), info.get("MemTotal")
+    except (OSError, ValueError):
+        return None, None
+
+
+def read_fd_usage() -> tuple[int | None, int | None]:
+    import resource
+
+    try:
+        opened = len(os.listdir("/proc/self/fd"))
+    except OSError:
+        opened = None
+    try:
+        soft, _hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        limit = None if soft == resource.RLIM_INFINITY else int(soft)
+    except (ValueError, OSError):
+        limit = None
+    return opened, limit
+
+
+def read_ffmpeg_count() -> int:
+    count = 0
+    try:
+        for name in os.listdir("/proc"):
+            if not name.isdigit():
+                continue
+            try:
+                comm = open(f"/proc/{name}/comm", encoding="ascii").read().strip()
+            except OSError:
+                continue
+            if comm == "ffmpeg":
+                count += 1
+    except OSError:
+        return 0
+    return count
+
+
+def read_nproc_limit() -> int | None:
+    import resource
+
+    try:
+        soft, _hard = resource.getrlimit(resource.RLIMIT_NPROC)
+    except (ValueError, OSError):
+        return None
+    if soft == resource.RLIM_INFINITY:
+        return None
+    return int(soft)
+
+
+def read_vram_free_bytes() -> int | None:
+    import shutil
+    import subprocess
+
+    if shutil.which("nvidia-smi") is None:
+        return None
+    try:
+        out = subprocess.run(
+            ["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=3, check=False,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    frees = []
+    for line in out.strip().splitlines():
+        try:
+            frees.append(int(float(line) * 1024 * 1024))
+        except ValueError:
+            continue
+    return min(frees) if frees else None
+
+
 class AdjustableSlots:
     """Counting gate whose limit can change while slots are held."""
 
     def __init__(self, limit: int) -> None:
         self._limit = max(FLOOR_SLOTS, int(limit))
         self._in_use = 0
+        self._paused = False
+        self._waiting = 0
+        self.completed = 0
+        self.job = ""
+        self._rss_at_start: int | None = None
         self._cond = threading.Condition()
 
     @property
@@ -115,15 +424,36 @@ class AdjustableSlots:
             self._cond.notify_all()
 
     def acquire(self) -> None:
+        """Wait for a free slot. While paused, new jobs wait here (job boundary)."""
         with self._cond:
-            while self._in_use >= self._limit:
-                self._cond.wait()
+            self._waiting += 1
+            try:
+                while True:
+                    blocked = self._paused or self._in_use >= self._limit
+                    if not blocked and self.job:
+                        reason = CONTROLLER.admit(self.job)
+                        blocked = reason is not None
+                    if not blocked:
+                        break
+                    # Recheck admission periodically; releases also notify.
+                    self._cond.wait(timeout=0.5)
+            finally:
+                self._waiting -= 1
             self._in_use += 1
+            self._rss_at_start = read_rss_bytes()
+
+    def set_paused(self, paused: bool) -> None:
+        with self._cond:
+            self._paused = bool(paused)
+            self._cond.notify_all()
 
     def release(self) -> None:
+        if self.job:
+            CONTROLLER.note_usage(self.job, self._rss_at_start)
         with self._cond:
             self._in_use = max(0, self._in_use - 1)
-            self._cond.notify()
+            self.completed += 1
+            self._cond.notify_all()
 
     def __enter__(self) -> "AdjustableSlots":
         CONTROLLER.notify_work()
@@ -133,6 +463,11 @@ class AdjustableSlots:
     @property
     def in_use(self) -> int:
         return self._in_use
+
+    @property
+    def depth(self) -> int:
+        """Backlog: running plus waiting jobs."""
+        return self._in_use + self._waiting
 
     def __exit__(self, *exc: object) -> None:
         self.release()
@@ -160,6 +495,16 @@ class UiLatencyWindow:
 
 
 UI_LATENCY = UiLatencyWindow()
+
+
+def ui_rtts() -> tuple[float | None, float | None]:
+    """(long RTT = minimum UI latency over 60 s, short RTT = p95 over 10 s)."""
+    cutoff = time.monotonic() - 60.0
+    with UI_LATENCY._lock:
+        vals = [ms for ts, ms in UI_LATENCY._samples if ts >= cutoff]
+    if not vals:
+        return None, None
+    return min(vals), UI_LATENCY.p95()
 
 
 def read_cpu_percent(prev: list[tuple[int, int]]) -> float | None:
@@ -219,6 +564,39 @@ def read_vram_free_ratio() -> float | None:
     return min(ratios) if ratios else None
 
 
+def read_io_pressure() -> float | None:
+    """Share of time tasks were stalled on I/O over the last 10 s (percent)."""
+    try:
+        with open("/proc/pressure/io", encoding="ascii") as fh:
+            for line in fh:
+                if line.startswith("some"):
+                    for part in line.split():
+                        if part.startswith("avg10="):
+                            return float(part.split("=", 1)[1])
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+def read_cpu_throttled() -> bool:
+    """True when a CPU thermal zone is at or above 95 C.
+
+    Frequency alone is not used: idle cores lower their frequency normally.
+    """
+    import glob
+
+    for t in glob.glob("/sys/class/thermal/thermal_zone*/temp"):
+        try:
+            kind = open(t.replace("/temp", "/type")).read().strip().lower()
+            if not any(k in kind for k in ("cpu", "k10", "core", "x86", "pkg", "tctl")):
+                continue
+            if int(open(t).read()) >= 95000:
+                return True
+        except (OSError, ValueError):
+            continue
+    return False
+
+
 def machine_ram_gb() -> float:
     try:
         return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / (1024 ** 3)
@@ -255,7 +633,14 @@ class AdaptiveController:
         self.threads = os.cpu_count() or 4
         self.vram_total_gb = read_vram_total_gb()
         env = os.environ.get("KEEPPLAY_BG_CONCURRENCY_CAP", "").strip()
-        self.cap = int(env) if env.isdigit() and int(env) > 0 else overall_cap(self.threads)
+        # Optional user cap only. Empty means unlimited; hill climbing decides.
+        self.cap: int | None = int(env) if env.isdigit() and int(env) > 0 else None
+        self.user_caps: dict[str, int] = {}
+        self._plateau: dict[str, bool] = {}
+        self.job_ram_peak: dict[str, int] = {}
+        self.job_vram_peak: dict[str, int] = {}
+        self.job_fd_peak: dict[str, int] = {}
+        self.admission_block: str | None = None
         self.interval = interval
         self.gates: dict[str, AdjustableSlots] = {}
         self.ceilings: dict[str, int] = {}
@@ -265,11 +650,20 @@ class AdaptiveController:
             self.ceilings[job] = job_ceiling(job, self.threads, self.vram_total_gb)
             # Start at the hardware ceiling; back off only on real pressure.
             self.gates[job] = AdjustableSlots(self.ceilings[job])
+            self.gates[job].job = job
         self.last_reason: str | None = None
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._cpu_prev: list[tuple[int, int]] = []
+        self.paused = False
+        self.pause_reason: str | None = None
+        self._clear_steps = 0
+        self._last_step_ts = time.monotonic()
+        self._last_done: dict[str, int] = {}
+        self._last_tp: dict[str, float] = {}
+        self._direction: dict[str, int] = {}
+        self.last_gradient = 1.0
 
     # Backwards-compatible accessors for the wired call sites.
     @property
@@ -283,6 +677,50 @@ class AdaptiveController:
     @property
     def ingest(self) -> AdjustableSlots:
         return self.gates["ingest"]
+
+    def apply_ceilings(self, overall: int | None, jobs: dict[str, int]) -> None:
+        """Apply optional admin caps live. None/empty means unlimited."""
+        self.cap = overall if overall else None
+        self.user_caps = {job: n for job, n in jobs.items() if n}
+        for job, gate in self.gates.items():
+            cap = self.user_caps.get(job)
+            if cap is not None and gate.limit > cap:
+                gate.set_limit(cap)
+            if self.cap is not None and gate.limit > self.cap:
+                gate.set_limit(self.cap)
+        self.notify_work()
+
+    def admit(self, job: str) -> str | None:
+        """Admission check before a background job starts. None means allowed."""
+        avail, total = read_mem_bytes()
+        opened, fd_limit = read_fd_usage()
+        sample = AdmissionSample(
+            ram_available=avail,
+            ram_total=total,
+            vram_free=read_vram_free_bytes() if JOB_RESOURCE.get(job) == "gpu" else None,
+            fd_open=opened,
+            fd_limit=fd_limit,
+            ffmpeg_count=read_ffmpeg_count(),
+            nproc_limit=read_nproc_limit(),
+        )
+        reason = admission_reason(
+            job,
+            sample,
+            self.job_ram_peak.get(job, DEFAULT_RAM_NEED.get(job, 64 * 1024 * 1024)),
+            self.job_vram_peak.get(job, DEFAULT_VRAM_NEED.get(job, 0)),
+            self.job_fd_peak.get(job, DEFAULT_FD_NEED.get(job, 8)),
+        )
+        self.admission_block = reason
+        return reason
+
+    def note_usage(self, job: str, rss_at_start: int | None) -> None:
+        """Update measured peak RSS for this job type from the process RSS delta."""
+        now = read_rss_bytes()
+        if rss_at_start is None or now is None:
+            return
+        delta = max(0, now - rss_at_start)
+        if delta > self.job_ram_peak.get(job, 0):
+            self.job_ram_peak[job] = delta
 
     def notify_work(self) -> None:
         """Called when background work starts; wakes the sleeping controller."""
@@ -300,7 +738,8 @@ class AdaptiveController:
         self._wake.set()
 
     def busy(self) -> bool:
-        return any(g.in_use > 0 for g in self.gates.values())
+        # While paused, keep checking so jobs resume when pressure clears.
+        return self.paused or any(g.depth > 0 for g in self.gates.values())
 
     def sample(self, busy: bool) -> Signals:
         return Signals(
@@ -309,21 +748,83 @@ class AdaptiveController:
             cpu_percent=read_cpu_percent(self._cpu_prev),
             ram_available_ratio=read_ram_available_ratio(),
             vram_free_ratio=read_vram_free_ratio(),
+            io_pressure=read_io_pressure(),
+            cpu_throttled=read_cpu_throttled(),
         )
 
     def step(self, signals: Signals) -> dict[str, int]:
-        """Adjust only job types that currently have work."""
-        self.last_reason = pressure_reason(signals, Limits(ceiling=self.cap)) if signals.busy else None
+        """Pause/resume, then hill-climb each job, apply the UI gradient, split by queue depth."""
+        limits = Limits(ceiling=self.cap)
+        paused, self._clear_steps = next_pause(self.paused, signals, limits, self._clear_steps)
+        if paused != self.paused:
+            self.paused = paused
+            for gate in self.gates.values():
+                gate.set_paused(paused)
+        self.pause_reason = severe_reason(signals, limits) if paused else None
+        if paused:
+            self.last_reason = self.pause_reason
+            return {job: g.limit for job, g in self.gates.items()}
+
+        pressure = pressure_reason(signals, limits) if signals.busy else None
+        self.last_reason = pressure
+        now = time.monotonic()
+        dt = max(1e-3, now - self._last_step_ts)
+        self._last_step_ts = now
+
+        # 1. Per job type: hill-climb on its own throughput.
+        targets: dict[str, int] = {}
         for job, gate in self.gates.items():
-            if gate.in_use <= 0:
+            if gate.depth <= 0:
+                targets[job] = gate.limit
                 continue
-            current = gate.limit
-            new = next_slots(current, signals, Limits(ceiling=self.ceilings[job]), floor=self.starts[job])
-            if new > current:
-                others = sum(g.limit for j, g in self.gates.items() if j != job)
-                new = max(current, min(new, self.cap - others))
-            if new != current:
-                gate.set_limit(new)
+            done = gate.completed
+            tp = (done - self._last_done.get(job, done)) / dt
+            self._last_done[job] = done
+            if pressure is not None:
+                targets[job] = next_slots(gate.limit, signals, Limits(ceiling=self.user_caps.get(job) or max(gate.limit, 1)), floor=self.starts[job])
+                continue
+            # No waiter beyond the current slots: adding workers cannot help.
+            if gate.depth <= gate.limit:
+                targets[job] = gate.limit
+                continue
+            nxt, direction, plateaued = hill_climb_next(
+                gate.limit, self._direction.get(job, 1), self._last_tp.get(job), tp,
+                self.user_caps.get(job), FLOOR_SLOTS, self._plateau.get(job, False),
+            )
+            self._direction[job] = direction
+            self._plateau[job] = plateaued
+            self._last_tp[job] = tp
+            targets[job] = nxt
+
+        # 2. UI latency guard (Gradient2) on the background total.
+        long_rtt, short_rtt = ui_rtts()
+        gradient = gradient2(long_rtt, short_rtt)
+        total = sum(targets[j] for j, g in self.gates.items() if g.depth > 0)
+        budget_total = gradient_limit(total, gradient) if total else 0
+        if self.cap is not None and budget_total:
+            budget_total = min(self.cap, budget_total)
+
+        # 3. Shared budget per resource, split by queue depth.
+        active_resources = {JOB_RESOURCE[j] for j, g in self.gates.items() if g.depth > 0}
+        per_resource = budget_total / max(1, len(active_resources))
+        for res in active_resources:
+            members = {j: self.gates[j].depth for j in self.gates if JOB_RESOURCE[j] == res}
+            res_budget = min(sum(targets[j] for j in members if members[j] > 0), int(round(per_resource)) or 1)
+            split = split_by_queue_depth(max(1, res_budget), members)
+            for j, n in split.items():
+                if members[j] > 0:
+                    targets[j] = max(1, min(targets[j], n)) if n else 1
+
+        for job, gate in self.gates.items():
+            n = max(FLOOR_SLOTS, targets[job])
+            cap = self.user_caps.get(job)
+            if cap is not None:
+                n = min(n, cap)
+            if self.cap is not None:
+                n = min(n, self.cap)
+            if n != gate.limit:
+                gate.set_limit(n)
+        self.last_gradient = gradient
         return {job: g.limit for job, g in self.gates.items()}
 
     def _run(self) -> None:
@@ -343,12 +844,17 @@ class AdaptiveController:
     def status(self) -> dict[str, object]:
         return {
             "overall_cap": self.cap,
+            "admission_block": self.admission_block,
             "last_pressure": self.last_reason,
+            "paused": self.paused,
+            "ui_gradient": round(self.last_gradient, 3),
+            "pause_reason": self.pause_reason,
             "jobs": {
                 job: {
                     "slots": g.limit,
                     "floor": self.starts[job],
-                    "ceiling": self.ceilings[job],
+                    "ceiling": self.user_caps.get(job),
+                    "plateau": self._plateau.get(job, False),
                     "in_use": g.in_use,
                 }
                 for job, g in self.gates.items()
@@ -357,3 +863,43 @@ class AdaptiveController:
 
 
 CONTROLLER = AdaptiveController()
+
+# No numeric maximum: the admin cap is optional, and empty means unlimited.
+SETTING_OVERALL = "adaptive_overall_ceiling"
+SETTING_JOB_PREFIX = "adaptive_ceiling_"
+
+
+def validate_ceiling(value: object) -> int | None:
+    """None/0/empty means unlimited. Otherwise a positive integer user cap."""
+    if value is None or value == "" or value == 0:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError("ceiling must be an integer")
+    if value < 1:
+        raise ValueError("ceiling must be at least 1")
+    return value
+
+
+def load_ceiling_overrides(db_path) -> tuple[int | None, dict[str, int]]:
+    from .db import db_conn
+
+    overall = None
+    jobs: dict[str, int] = {}
+    with db_conn(db_path) as con:
+        rows = con.execute(
+            "SELECT key, value FROM app_settings WHERE key = ? OR key LIKE ?",
+            (SETTING_OVERALL, SETTING_JOB_PREFIX + "%"),
+        ).fetchall()
+    for r in rows:
+        key, raw = str(r["key"]), str(r["value"])
+        try:
+            val = validate_ceiling(int(raw) if raw else None)
+        except ValueError:
+            continue
+        if key == SETTING_OVERALL:
+            overall = val
+        else:
+            job = key[len(SETTING_JOB_PREFIX):]
+            if job in IMMICH_JOB_DEFAULTS and val is not None:
+                jobs[job] = val
+    return overall, jobs

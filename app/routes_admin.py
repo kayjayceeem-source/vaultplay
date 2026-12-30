@@ -13,7 +13,7 @@ from typing import Any, Literal, Optional, Union
 
 import anyio
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .auth import (
     AuthenticatedUser,
@@ -434,3 +434,62 @@ def admin_download_scheduler_status(
     worker = request.app.state.download_worker
     response.headers.update({"Cache-Control": "no-store"})
     return worker.scheduler_status()
+
+
+class AdaptiveCeilingPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    overall: int | None = Field(default=None)
+    jobs: dict[str, int | None] = Field(default_factory=dict)
+
+
+def _adaptive_payload() -> dict[str, Any]:
+    from .adaptive_controller import CONTROLLER
+
+    st = CONTROLLER.status()
+    st["max_user_ceiling"] = None  # empty cap = unlimited
+    return st
+
+
+@router.get("/settings/adaptive-concurrency")
+def admin_get_adaptive_concurrency(
+    _admin: AuthenticatedUser = Depends(require_admin),
+) -> dict[str, Any]:
+    return _adaptive_payload()
+
+
+@router.put("/settings/adaptive-concurrency")
+def admin_put_adaptive_concurrency(
+    payload: AdaptiveCeilingPayload,
+    request: Request,
+    _admin: AuthenticatedUser = Depends(require_admin),
+) -> dict[str, Any]:
+    """Set optional overall and per-job caps. null or empty means unlimited. Applied live."""
+    from .adaptive_controller import (
+        CONTROLLER,
+        IMMICH_JOB_DEFAULTS,
+        SETTING_JOB_PREFIX,
+        SETTING_OVERALL,
+        load_ceiling_overrides,
+        validate_ceiling,
+    )
+    from .quotas import set_app_setting
+
+    try:
+        overall = validate_ceiling(payload.overall)
+        jobs_in = {}
+        for job, val in payload.jobs.items():
+            if job not in IMMICH_JOB_DEFAULTS:
+                raise ValueError(f"unknown job: {job}")
+            jobs_in[job] = validate_ceiling(val)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    db_path = request.app.state.settings.db_path
+    with db_conn(db_path) as con:
+        set_app_setting(con, SETTING_OVERALL, "" if overall is None else str(overall))
+        for job, val in jobs_in.items():
+            set_app_setting(con, SETTING_JOB_PREFIX + job, "" if val is None else str(val))
+    overall_saved, jobs_saved = load_ceiling_overrides(db_path)
+    CONTROLLER.apply_ceilings(overall_saved, jobs_saved)
+    return _adaptive_payload()

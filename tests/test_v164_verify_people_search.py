@@ -42,6 +42,12 @@ def add_face(srv, owner, media_id, pid):
     return fid
 
 
+def ensure_visible(srv, owner, media_id, pid, extra=2):
+    """v1.7.1 hides people with fewer than 3 faces; give seeded people enough faces."""
+    for _ in range(extra):
+        add_face(srv, owner, media_id, pid)
+
+
 # ── F074: a selected person combines with the other library filters ─────────
 
 def test_f074_person_filter_combines_with_kind_filter(tmp_path: Path) -> None:
@@ -55,6 +61,7 @@ def test_f074_person_filter_combines_with_kind_filter(tmp_path: Path) -> None:
         other = up_photo(api, tmp_path, uid("po"))
         pid, _ = _seed_person(srv, owner, photo, uid("alice"))
         add_face(srv, owner, video, pid)
+        ensure_visible(srv, owner, photo, pid, extra=1)
         reload_app(page)
         page.locator("#searchInput").click()
         chip = page.locator(f'#searchPeoplePopover .kp-search-person-chip[data-person-id="{pid}"]')
@@ -126,6 +133,8 @@ def test_f092_people_search_filters_people_list(tmp_path: Path) -> None:
         m2 = up_photo(api, tmp_path, uid("f2"))
         a, _ = _seed_person(srv, owner, m1, f"Alice{tag}")
         b, _ = _seed_person(srv, owner, m2, f"Bob{tag}")
+        ensure_visible(srv, owner, m1, a)
+        ensure_visible(srv, owner, m2, b)
         reload_app(page)
         nav(page, "nav-people")
         wait_until(page, lambda: set(person_cards(page)) == {a, b}, what="both people listed")
@@ -172,7 +181,9 @@ def test_f091_person_suggestions_readable_and_arrow_selectable(tmp_path: Path) -
         ids = []
         for nm in ("Anna", "Anne", "Carl"):
             m = up_photo(api, tmp_path, uid("sg"))
-            ids.append(_seed_person(srv, owner, m, nm + tag)[0])
+            pid = _seed_person(srv, owner, m, nm + tag)[0]
+            ensure_visible(srv, owner, m, pid)
+            ids.append(pid)
         reload_app(page)
         page.locator("#searchInput").click()
         page.locator("#searchPeoplePopover .kp-search-person-chip").first.wait_for(state="visible", timeout=5000)
@@ -211,6 +222,7 @@ def test_f093_rename_updates_quick_person_filter(tmp_path: Path) -> None:
         tag = uid("r")[-6:]
         m = up_photo(api, tmp_path, uid("rn"))
         pid, _ = _seed_person(srv, owner, m, f"Old{tag}")
+        ensure_visible(srv, owner, m, pid)
         reload_app(page)
         nav(page, "nav-people")
         card = page.locator(f'#peopleNamedGrid .kp-person-card[data-person-id="{pid}"]')
