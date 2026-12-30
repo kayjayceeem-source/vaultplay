@@ -106,17 +106,14 @@ def test_background_scan_preserves_faces_saved_by_another_scan(face_env, monkeyp
 
         monkeypatch.setattr(engine, "run_faces_for_media", run_after_other_scan)
     else:
-        original_preview = engine._decrypt_media_preview
+        # Intervene while the first detection is in flight, before it saves anything.
+        original_detect = env["backend"].detect_and_embed
 
-        def preview_after_other_scan(owner_id, row):
-            import sys
-            data = original_preview(owner_id, row)
-            # OCR uses the same preview reader; only interrupt the face scan.
-            if sys._getframe(1).f_code.co_name == "run_faces_for_media":
-                intervene()
-            return data
+        def detect_after_other_scan(image, **kwargs):
+            intervene()
+            return original_detect(image, **kwargs)
 
-        monkeypatch.setattr(engine, "_decrypt_media_preview", preview_after_other_scan)
+        monkeypatch.setattr(env["backend"], "detect_and_embed", detect_after_other_scan)
 
     engine.scan_missing_for_owner(uid)
     assert len(saved["faces"]) == 2
