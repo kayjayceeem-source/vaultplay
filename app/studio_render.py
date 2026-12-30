@@ -298,6 +298,33 @@ def render_studio_project(
         if fast_ver is not None:
             return fast_ver
 
+    # v1.7.1 Smart Rendering (Premiere Pro / DaVinci Resolve / LosslessCut):
+    # default path for frame-accurate trims/cuts and partial-effects timelines;
+    # stream-copies untouched complete GOPs and re-encodes only cut boundaries / effect spans.
+    from .studio_smart_render import try_studio_smart_render
+
+    smart_ver = try_studio_smart_render(
+        clips=clips,
+        probes=probes,
+        audio_clips=audio_clips,
+        overlays=overlays,
+        aspect_ratio=aspect_ratio,
+        bgm_ducking=bgm_ducking,
+        original_volume=original_volume,
+        quality=quality,
+        resolution=resolution,
+        fps=fps,
+        codec=codec,
+        work_dir=work_dir,
+        out_path=out_path,
+        threads=threads,
+        on_progress=on_progress,
+        should_cancel=should_cancel,
+        on_process=on_process,
+    )
+    if smart_ver is not None:
+        return smart_ver
+
     W, H = resolve_canvas(aspect_ratio, quality, probes[0].width, probes[0].height, resolution=resolution)
     eff_fps = resolve_export_fps(fps, probes)
     fps = eff_fps
