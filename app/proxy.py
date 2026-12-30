@@ -323,7 +323,9 @@ def _encode_and_store_proxy(
         proc.returncode != 0 or not plain_out.exists() or plain_out.stat().st_size == 0
     ):
         plain_out.unlink(missing_ok=True)
-        cmd = build_proxy_command(plain_in, plain_out, probe.codec, threads, "libx264")
+        cmd = build_proxy_command(
+            plain_in, plain_out, probe.codec, threads, "libx264", copy_audio=copy_audio,
+        )
         proc = subprocess.run(
             [*prefix, *cmd], capture_output=True, text=True, timeout=timeout,
         )

@@ -111,6 +111,7 @@ class MediaProbe:
     codec: str
     rotation: int = 0
     has_audio: bool = False
+    audio_codec: str = ""
 
 
 # One path segment never crosses a separator a human would write around a path:
@@ -239,7 +240,9 @@ def _probe_video_fd(fd: int, src_path: Path) -> MediaProbe:
     v_stream = next((s for s in streams if s.get("codec_type") == "video"), None)
     if v_stream is None:
         raise RuntimeError("No video stream found in file")
-    has_audio = any(s.get("codec_type") == "audio" for s in streams)
+    audio_stream = next((s for s in streams if s.get("codec_type") == "audio"), None)
+    has_audio = audio_stream is not None
+    audio_codec = str((audio_stream or {}).get("codec_name") or "").strip().lower()
 
     fmt = payload.get("format") or {}
     dur_raw = v_stream.get("duration") or fmt.get("duration") or "0"
@@ -265,6 +268,7 @@ def _probe_video_fd(fd: int, src_path: Path) -> MediaProbe:
         codec=codec,
         rotation=rotation,
         has_audio=has_audio,
+        audio_codec=audio_codec,
     )
 
 
