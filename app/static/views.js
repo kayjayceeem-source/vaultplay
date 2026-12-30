@@ -225,7 +225,23 @@
           img.loading = "lazy";
         }
         img.alt = item.title || "";
-        img.src = (item.thumb_url || "") + (item.thumb_rev ? ("?v=" + encodeURIComponent(item.thumb_rev)) : "");
+        var thumbSrc = (item.thumb_url || "") + (item.thumb_rev ? ("?v=" + encodeURIComponent(item.thumb_rev)) : "");
+        img.src = thumbSrc;
+        if (thumbSrc) {
+          var thumbRetry = 0;
+          var thumbDelays = [400, 1200, 3000];
+          img.addEventListener("error", function () {
+            if (thumbRetry >= thumbDelays.length) return;
+            var expected = img.getAttribute("src");
+            var delay = thumbDelays[thumbRetry];
+            thumbRetry += 1;
+            setTimeout(function () {
+              if (!img.isConnected || img.getAttribute("src") !== expected) return;
+              img.loading = "eager";
+              img.src = thumbSrc + (thumbSrc.indexOf("?") === -1 ? "?" : "&") + "retry=" + thumbRetry;
+            }, delay);
+          });
+        }
         wrap.appendChild(img);
       }
 
