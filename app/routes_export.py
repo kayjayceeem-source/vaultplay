@@ -16,6 +16,7 @@ from python_multipart import MultipartParser
 from python_multipart.multipart import parse_options_header
 
 from .auth import AuthenticatedUser, require_user
+from .upload_priority import prioritize_upload
 from .config import make_private_tempdir
 from .crypto import decrypt_range, read_header
 from .db import db_conn
@@ -491,6 +492,7 @@ async def upload_media(
 
         filed: dict[str, Any] = {}
 
+        @prioritize_upload
         def _process_upload() -> dict[str, Any]:
             media_id = encrypt_and_register_video(
                 settings=settings,

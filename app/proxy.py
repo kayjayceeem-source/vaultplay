@@ -656,6 +656,10 @@ class ProxyWorker:
                 continue
             try:
                 from .adaptive_controller import slot as _kp_slot
+                from .upload_priority import wait_for_uploads
+
+                if not wait_for_uploads(self._stop):
+                    continue
                 with _kp_slot("proxy"):
                     result = generate_proxy_for_media(self.settings, self.master_key, mid)
             finally:
