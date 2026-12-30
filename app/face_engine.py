@@ -787,7 +787,7 @@ def _closest_merge_candidates(distances: np.ndarray, limit: int) -> list[int] | 
     return candidates[keep].tolist()
 
 
-def find_merge_suggestions(
+def compute_merge_suggestions_uncached(
     db_path: Path,
     owner_id: int,
     *,
@@ -881,6 +881,30 @@ def find_merge_suggestions(
         })
     suggestions.sort(key=lambda s: s["distance"])
     return suggestions[:limit]
+
+
+def find_merge_suggestions(
+    db_path: Path,
+    owner_id: int,
+    *,
+    max_distance: float = 0.5,
+    limit: int = 10,
+    min_visible_faces: int = 0,
+) -> list[dict[str, Any]]:
+    """Merge suggestions from stored centroids/suggestions; rebuilt only after a change.
+
+    min_visible_faces > 1 hides pairs where either person has fewer visible faces
+    (Immich hides people below Minimum recognized faces).
+    """
+    from .people_suggestions import get_stored_merge_suggestions
+
+    return get_stored_merge_suggestions(
+        db_path,
+        owner_id,
+        max_distance=max_distance,
+        limit=limit,
+        min_visible_faces=min_visible_faces,
+    )
 
 
 class PeopleMergeError(Exception):

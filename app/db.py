@@ -443,6 +443,8 @@ def open_connection(db_path: Path) -> sqlite3.Connection:
         con.execute("PRAGMA journal_mode=WAL")
     con.execute("PRAGMA synchronous=NORMAL")
     con.execute("PRAGMA foreign_keys=ON")
+    # v1.7.1: FK cascades must fire the People cache triggers (media/person deletes).
+    con.execute("PRAGMA recursive_triggers=ON")
     con.execute("PRAGMA busy_timeout=30000")
     con.execute("PRAGMA temp_store=MEMORY")
     con.execute("PRAGMA cache_size=-32000")
@@ -960,6 +962,9 @@ def init_db(db_path: Path) -> None:
         _ensure_download_dedup_key(con)
         _ensure_source_sha256_unique_index(con)
         _ensure_ai_schema(con)
+        from .people_cache_schema import ensure_people_cache_schema
+
+        ensure_people_cache_schema(con)
         # v1.2.1: composite performance indexes for fast 3k+ library listing & counts
         con.execute(
             "CREATE INDEX IF NOT EXISTS idx_media_owner_del_ingested "

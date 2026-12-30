@@ -101,8 +101,9 @@ def list_people(
         # Hide empty clusters (e.g. all media currently in trash)
         if mc == 0:
             continue
-        # Noise filter: unnamed clusters below min_faces hidden unless include_all
-        if not name and not include_all and fc < min_faces:
+        # Immich: people with fewer faces than Minimum recognized faces are hidden,
+        # named or not. Nothing is deleted; include_all=true still shows them.
+        if not include_all and fc < min_faces:
             continue
         item = {
             "id": str(r["id"]),
@@ -131,6 +132,7 @@ def list_people(
         user.id,
         max_distance=float(ai_cfg["face_max_distance"]),
         limit=6,
+        min_visible_faces=1 if include_all else min_faces,
     )
 
     response.headers.update(NO_STORE_HEADERS)
