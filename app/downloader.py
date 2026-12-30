@@ -2193,252 +2193,254 @@ self, owner_id: int, job_id: str) -> bool:
         url_info: dict[str, Any],
         slot_acquired: bool = False,
     ) -> None:
-        job_tmpdir: Path | None = None
-        cookies_path: Path | None = None
-        # The dispatcher reserves the slot before submitting, so protect it from here on.
-        acquired_slot = bool(slot_acquired)
-        acquired_yt_sem = False
-        try:
-            job_tmpdir = make_download_staging_dir(self.settings, prefix="vp-dl-")
-            out_dir = job_tmpdir / "out"
-            out_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-            if not slot_acquired:
-                if not self._acquire_run_slot(owner_id, job_id):
-                    return
-            acquired_slot = True
-            if self._is_canceled(job_id) or self._is_paused(job_id):
-                return
-
-            if self.master_key is None:
-                raise RuntimeError("볼트가 잠겨 있어 다운로드를 암호화할 수 없습니다.")
-
-            # Smart YouTube 429 cooldown check
-            if url_info.get("is_youtube") and options.get("smart_pacing", True):
-                rem = self.get_youtube_cooldown_remaining()
-                with self._lock:
-                    is_canary = self._canary_job_id == job_id
-                # The canary is the probe itself, so it must run even while the cooldown is active.
-                if rem > 0 and not is_canary:
-                    self._auto_pause_for_rate_limit(owner_id, job_id)
-                    return
-
-            use_yt_batch = self._should_use_youtube_batch_pacing(url_info, options)
-            if use_yt_batch:
-                self._yt_batch_sem.acquire()
-                acquired_yt_sem = True
+        from .adaptive_controller import slot as _kp_slot
+        with _kp_slot("download", interactive=False):
+            job_tmpdir: Path | None = None
+            cookies_path: Path | None = None
+            # The dispatcher reserves the slot before submitting, so protect it from here on.
+            acquired_slot = bool(slot_acquired)
+            acquired_yt_sem = False
+            try:
+                job_tmpdir = make_download_staging_dir(self.settings, prefix="vp-dl-")
+                out_dir = job_tmpdir / "out"
+                out_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+                if not slot_acquired:
+                    if not self._acquire_run_slot(owner_id, job_id):
+                        return
+                acquired_slot = True
                 if self._is_canceled(job_id) or self._is_paused(job_id):
                     return
 
-            if use_yt_batch:
-                # Small randomized jitter between consecutive bulk dispatches from the same user.
-                with self._lock:
-                    last = self._last_dispatch_by_user.get(owner_id)
-                    self._last_dispatch_by_user[owner_id] = time.monotonic()
-                if last is not None:
-                    gap = random.uniform(*BULK_DISPATCH_JITTER_SEC)
-                    self._stop_event.wait(gap)
+                if self.master_key is None:
+                    raise RuntimeError("볼트가 잠겨 있어 다운로드를 암호화할 수 없습니다.")
+
+                # Smart YouTube 429 cooldown check
+                if url_info.get("is_youtube") and options.get("smart_pacing", True):
+                    rem = self.get_youtube_cooldown_remaining()
+                    with self._lock:
+                        is_canary = self._canary_job_id == job_id
+                    # The canary is the probe itself, so it must run even while the cooldown is active.
+                    if rem > 0 and not is_canary:
+                        self._auto_pause_for_rate_limit(owner_id, job_id)
+                        return
+
+                use_yt_batch = self._should_use_youtube_batch_pacing(url_info, options)
+                if use_yt_batch:
+                    self._yt_batch_sem.acquire()
+                    acquired_yt_sem = True
                     if self._is_canceled(job_id) or self._is_paused(job_id):
                         return
 
-            if disk_space_low(self.settings.vault_dir):
-                raise RuntimeError(DISK_LOW_MESSAGE)
-
-            if self._is_paused(job_id) or self._is_canceled(job_id):
-                return
-            with db_write_conn(self.settings.db_path) as con:
-                cur = con.execute(
-                    "UPDATE download_jobs SET status = 'downloading', progress_pct = 1.0, updated_at = ? "
-                    "WHERE id = ? AND status NOT IN ('paused', 'canceled')",
-                    (utc_now_iso(), job_id),
-                )
-            if cur.rowcount == 0 or self._is_paused(job_id) or self._is_canceled(job_id):
-                return
-
-            if options.get("use_cookies"):
-                cookies_path = materialize_user_cookies(
-                    self.settings, self.master_key, owner_id, job_tmpdir
-                )
-                if cookies_path is not None:
+                if use_yt_batch:
+                    # Small randomized jitter between consecutive bulk dispatches from the same user.
                     with self._lock:
-                        self._cookie_paths[job_id] = cookies_path
+                        last = self._last_dispatch_by_user.get(owner_id)
+                        self._last_dispatch_by_user[owner_id] = time.monotonic()
+                    if last is not None:
+                        gap = random.uniform(*BULK_DISPATCH_JITTER_SEC)
+                        self._stop_event.wait(gap)
+                        if self._is_canceled(job_id) or self._is_paused(job_id):
+                            return
 
-            try:
-                if self._custom_runner is not None:
-                    def _report_progress(pct: float, *, title: str | None = None, speed: str = "", eta: str = "") -> None:
-                        upd: dict[str, Any] = {"progress_pct": min(99.0, max(0.0, float(pct)))}
-                        if title:
-                            upd["title"] = str(title)[:120]
-                        if speed:
-                            upd["speed_text"] = str(speed)[:40]
-                        if eta:
-                            upd["eta_text"] = str(eta)[:40]
-                        self._update_job(job_id, **upd)
-                        self._canary_progress(job_id, float(pct))
+                if disk_space_low(self.settings.vault_dir):
+                    raise RuntimeError(DISK_LOW_MESSAGE)
 
-                    self._custom_runner(
-                        job_id=job_id,
-                        url=url,
-                        preset=preset,
-                        options=options,
-                        out_dir=out_dir,
-                        is_canceled=lambda: self._is_canceled(job_id),
-                        report_progress=_report_progress,
+                if self._is_paused(job_id) or self._is_canceled(job_id):
+                    return
+                with db_write_conn(self.settings.db_path) as con:
+                    cur = con.execute(
+                        "UPDATE download_jobs SET status = 'downloading', progress_pct = 1.0, updated_at = ? "
+                        "WHERE id = ? AND status NOT IN ('paused', 'canceled')",
+                        (utc_now_iso(), job_id),
                     )
-                else:
-                    with db_conn(self.settings.db_path) as con:
-                        remaining_quota = get_remaining_quota_bytes(con, owner_id)
-                        if remaining_quota is not None and remaining_quota <= 0:
-                            enforce_user_quota(con, owner_id, incoming_bytes=1)
-                    self._run_subprocess_download(
-                        job_id,
-                        url,
-                        preset,
-                        options,
-                        out_dir,
-                        cookies_path=cookies_path,
-                        smart_pacing_sleep=use_yt_batch,
-                        max_filesize_bytes=remaining_quota,
+                if cur.rowcount == 0 or self._is_paused(job_id) or self._is_canceled(job_id):
+                    return
+
+                if options.get("use_cookies"):
+                    cookies_path = materialize_user_cookies(
+                        self.settings, self.master_key, owner_id, job_tmpdir
                     )
-            finally:
-                # ALWAYS delete decrypted cookies immediately after yt-dlp finishes.
-                self._unlink_job_cookies(job_id)
-                if cookies_path is not None:
-                    cookies_path.unlink(missing_ok=True)
-                    cookies_path = None
+                    if cookies_path is not None:
+                        with self._lock:
+                            self._cookie_paths[job_id] = cookies_path
 
-            if self._is_canceled(job_id) or self._is_paused(job_id):
-                return
+                try:
+                    if self._custom_runner is not None:
+                        def _report_progress(pct: float, *, title: str | None = None, speed: str = "", eta: str = "") -> None:
+                            upd: dict[str, Any] = {"progress_pct": min(99.0, max(0.0, float(pct)))}
+                            if title:
+                                upd["title"] = str(title)[:120]
+                            if speed:
+                                upd["speed_text"] = str(speed)[:40]
+                            if eta:
+                                upd["eta_text"] = str(eta)[:40]
+                            self._update_job(job_id, **upd)
+                            self._canary_progress(job_id, float(pct))
 
-            if url_info.get("is_youtube"):
-                self._clear_youtube_rate_limit()
+                        self._custom_runner(
+                            job_id=job_id,
+                            url=url,
+                            preset=preset,
+                            options=options,
+                            out_dir=out_dir,
+                            is_canceled=lambda: self._is_canceled(job_id),
+                            report_progress=_report_progress,
+                        )
+                    else:
+                        with db_conn(self.settings.db_path) as con:
+                            remaining_quota = get_remaining_quota_bytes(con, owner_id)
+                            if remaining_quota is not None and remaining_quota <= 0:
+                                enforce_user_quota(con, owner_id, incoming_bytes=1)
+                        self._run_subprocess_download(
+                            job_id,
+                            url,
+                            preset,
+                            options,
+                            out_dir,
+                            cookies_path=cookies_path,
+                            smart_pacing_sleep=use_yt_batch,
+                            max_filesize_bytes=remaining_quota,
+                        )
+                finally:
+                    # ALWAYS delete decrypted cookies immediately after yt-dlp finishes.
+                    self._unlink_job_cookies(job_id)
+                    if cookies_path is not None:
+                        cookies_path.unlink(missing_ok=True)
+                        cookies_path = None
 
-            if disk_space_low(self.settings.vault_dir):
-                raise RuntimeError(DISK_LOW_MESSAGE)
-
-            files = _collect_downloaded_files(out_dir)
-            if not files:
-                raise RuntimeError("다운로드된 미디어 파일이 없습니다.")
-
-            self._update_job(job_id, status="ingesting", progress_pct=96.0, speed_text="", eta_text="")
-            self._canary_progress(job_id, 96.0)
-            media_ids: list[str] = []
-            first_title = ""
-
-            for fpath in files:
                 if self._is_canceled(job_id) or self._is_paused(job_id):
                     return
-                fsize = fpath.stat().st_size
-                # Opt 2: compute SHA-256 inline during LFME2 encryption (single disk read),
-                # then check duplicate & enforce quota atomically inside serialized_quota_write.
-                clean_name = _sanitize_source_name(fpath.name)
-                mid = encrypt_and_register_video(
-                    settings=self.settings,
-                    master_key=self.master_key,
-                    owner_id=owner_id,
-                    src_path=fpath,
-                    source_name=clean_name,
-                    file_size=fsize,
-                    sha256_hex=None,
-                    default_channel="다운로드",
-                )
-                if not first_title:
-                    first_title = Path(clean_name).stem[:120]
-                media_ids.append(mid)
-                if self._on_media_ingested is not None:
-                    try:
-                        self._on_media_ingested(mid, owner_id)
-                    except Exception:
-                        pass
 
-                with db_write_conn(self.settings.db_path) as con:
-                    trashed = con.execute(
-                        "SELECT 1 FROM media_items WHERE id = ? AND owner_id = ? AND deleted_at IS NOT NULL",
-                        (mid, owner_id),
-                    ).fetchone()
-                    if trashed is None:
-                        dl_col = ensure_named_collection(con, owner_id, DOWNLOAD_COLLECTION_NAME)
-                        link_media_to_collection(con, dl_col.id, mid)
-                        if collection_id:
-                            target = find_owned_collection(con, owner_id, collection_id)
-                            if target is not None and target.id != dl_col.id:
-                                link_media_to_collection(con, target.id, mid)
+                if url_info.get("is_youtube"):
+                    self._clear_youtube_rate_limit()
 
-            if not media_ids:
-                raise RuntimeError("저장할 수 있는 미디어 파일이 없습니다.")
+                if disk_space_low(self.settings.vault_dir):
+                    raise RuntimeError(DISK_LOW_MESSAGE)
 
-            self._canary_finished(job_id, True)
-            upd_fields: dict[str, Any] = {
-                "status": "done",
-                "progress_pct": 100.0,
-                "speed_text": "",
-                "eta_text": "",
-                "media_ids_json": json.dumps(media_ids),
-                "error_message": "",
-            }
-            if first_title:
-                upd_fields["title"] = first_title
-            self._update_job(job_id, **upd_fields)
-        except HTTPException as exc:
-            if not self._is_canceled(job_id) and not self._is_paused(job_id):
-                logger.warning("download failed job=%s reason=%s", job_id, classify_download_error(str(exc.detail)))
-                self._update_job(
-                    job_id,
-                    status="failed",
-                    speed_text="",
-                    eta_text="",
-                    error_message=str(exc.detail)[:240],
-                )
-        except Exception as exc:
-            if not self._is_canceled(job_id) and not self._is_paused(job_id):
-                raw_msg = str(exc)
-                if url_info.get("is_youtube") and _is_rate_limit_error(raw_msg):
-                    logger.warning("download sleeping job=%s reason=rate_limit", job_id)
-                    self._record_youtube_rate_limit()
-                    self._sleep_for_rate_limit(owner_id, job_id, _parse_retry_after(raw_msg))
-                    return
-                else:
-                    msg = sanitize_ingest_error(raw_msg)[:240]
-                logger.warning("download failed job=%s reason=%s", job_id, classify_download_error(raw_msg))
-                self._update_job(
-                    job_id,
-                    status="failed",
-                    speed_text="",
-                    eta_text="",
-                    error_message=msg,
-                )
-        finally:
-            self._canary_check_end(owner_id, job_id)
-            if cookies_path is not None:
-                cookies_path.unlink(missing_ok=True)
-            if job_tmpdir is not None:
-                shutil.rmtree(job_tmpdir, ignore_errors=True)
-            if acquired_yt_sem:
-                self._yt_batch_sem.release()
-            if acquired_slot:
-                self._release_run_slot(owner_id, job_id)
-            with self._lock:
-                self._canceled.discard(job_id)
-                self._queued_by_user.get(owner_id, set()).discard(job_id)
-                self._active_yt_jobs.discard(job_id)
-            # v1.6.1 R1: if resumed while previous run was still exiting, re-schedule immediately.
-            try:
-                is_queued = False
-                with db_conn(self.settings.db_path) as conn:
-                    row = conn.execute(
-                        "SELECT status FROM download_jobs WHERE id = ?",
-                        (job_id,),
-                    ).fetchone()
-                    if row is not None and str(row["status"]) == "queued":
-                        is_queued = True
-                if is_queued:
-                    with self._slot_cond:
-                        user_paused = owner_id in self._paused_users or job_id in self._paused_jobs
+                files = _collect_downloaded_files(out_dir)
+                if not files:
+                    raise RuntimeError("다운로드된 미디어 파일이 없습니다.")
+
+                self._update_job(job_id, status="ingesting", progress_pct=96.0, speed_text="", eta_text="")
+                self._canary_progress(job_id, 96.0)
+                media_ids: list[str] = []
+                first_title = ""
+
+                for fpath in files:
+                    if self._is_canceled(job_id) or self._is_paused(job_id):
+                        return
+                    fsize = fpath.stat().st_size
+                    # Opt 2: compute SHA-256 inline during LFME2 encryption (single disk read),
+                    # then check duplicate & enforce quota atomically inside serialized_quota_write.
+                    clean_name = _sanitize_source_name(fpath.name)
+                    mid = encrypt_and_register_video(
+                        settings=self.settings,
+                        master_key=self.master_key,
+                        owner_id=owner_id,
+                        src_path=fpath,
+                        source_name=clean_name,
+                        file_size=fsize,
+                        sha256_hex=None,
+                        default_channel="다운로드",
+                    )
+                    if not first_title:
+                        first_title = Path(clean_name).stem[:120]
+                    media_ids.append(mid)
+                    if self._on_media_ingested is not None:
+                        try:
+                            self._on_media_ingested(mid, owner_id)
+                        except Exception:
+                            pass
+
+                    with db_write_conn(self.settings.db_path) as con:
+                        trashed = con.execute(
+                            "SELECT 1 FROM media_items WHERE id = ? AND owner_id = ? AND deleted_at IS NOT NULL",
+                            (mid, owner_id),
+                        ).fetchone()
+                        if trashed is None:
+                            dl_col = ensure_named_collection(con, owner_id, DOWNLOAD_COLLECTION_NAME)
+                            link_media_to_collection(con, dl_col.id, mid)
+                            if collection_id:
+                                target = find_owned_collection(con, owner_id, collection_id)
+                                if target is not None and target.id != dl_col.id:
+                                    link_media_to_collection(con, target.id, mid)
+
+                if not media_ids:
+                    raise RuntimeError("저장할 수 있는 미디어 파일이 없습니다.")
+
+                self._canary_finished(job_id, True)
+                upd_fields: dict[str, Any] = {
+                    "status": "done",
+                    "progress_pct": 100.0,
+                    "speed_text": "",
+                    "eta_text": "",
+                    "media_ids_json": json.dumps(media_ids),
+                    "error_message": "",
+                }
+                if first_title:
+                    upd_fields["title"] = first_title
+                self._update_job(job_id, **upd_fields)
+            except HTTPException as exc:
+                if not self._is_canceled(job_id) and not self._is_paused(job_id):
+                    logger.warning("download failed job=%s reason=%s", job_id, classify_download_error(str(exc.detail)))
+                    self._update_job(
+                        job_id,
+                        status="failed",
+                        speed_text="",
+                        eta_text="",
+                        error_message=str(exc.detail)[:240],
+                    )
+            except Exception as exc:
+                if not self._is_canceled(job_id) and not self._is_paused(job_id):
+                    raw_msg = str(exc)
+                    if url_info.get("is_youtube") and _is_rate_limit_error(raw_msg):
+                        logger.warning("download sleeping job=%s reason=rate_limit", job_id)
+                        self._record_youtube_rate_limit()
+                        self._sleep_for_rate_limit(owner_id, job_id, _parse_retry_after(raw_msg))
+                        return
+                    else:
+                        msg = sanitize_ingest_error(raw_msg)[:240]
+                    logger.warning("download failed job=%s reason=%s", job_id, classify_download_error(raw_msg))
+                    self._update_job(
+                        job_id,
+                        status="failed",
+                        speed_text="",
+                        eta_text="",
+                        error_message=msg,
+                    )
+            finally:
+                self._canary_check_end(owner_id, job_id)
+                if cookies_path is not None:
+                    cookies_path.unlink(missing_ok=True)
+                if job_tmpdir is not None:
+                    shutil.rmtree(job_tmpdir, ignore_errors=True)
+                if acquired_yt_sem:
+                    self._yt_batch_sem.release()
+                if acquired_slot:
+                    self._release_run_slot(owner_id, job_id)
+                with self._lock:
+                    self._canceled.discard(job_id)
+                    self._queued_by_user.get(owner_id, set()).discard(job_id)
+                    self._active_yt_jobs.discard(job_id)
+                # v1.6.1 R1: if resumed while previous run was still exiting, re-schedule immediately.
+                try:
+                    is_queued = False
+                    with db_conn(self.settings.db_path) as conn:
+                        row = conn.execute(
+                            "SELECT status FROM download_jobs WHERE id = ?",
+                            (job_id,),
+                        ).fetchone()
+                        if row is not None and str(row["status"]) == "queued":
+                            is_queued = True
+                    if is_queued:
+                        with self._slot_cond:
+                            user_paused = owner_id in self._paused_users or job_id in self._paused_jobs
+                            if not user_paused:
+                                self._queued_by_user.setdefault(owner_id, set()).add(job_id)
+                                if url_info.get("is_youtube"):
+                                    self._active_yt_jobs.add(job_id)
                         if not user_paused:
-                            self._queued_by_user.setdefault(owner_id, set()).add(job_id)
-                            if url_info.get("is_youtube"):
-                                self._active_yt_jobs.add(job_id)
-                    if not user_paused:
-                        self._schedule_job(job_id, owner_id, url, preset, options, collection_id, url_info)
-            except Exception:
-                logger.exception("R1 reschedule check failed for job %s", job_id)
+                            self._schedule_job(job_id, owner_id, url, preset, options, collection_id, url_info)
+                except Exception:
+                    logger.exception("R1 reschedule check failed for job %s", job_id)
 

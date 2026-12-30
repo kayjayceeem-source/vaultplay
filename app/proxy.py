@@ -572,7 +572,9 @@ class ProxyWorker:
                 self._wake.clear()
                 continue
             try:
-                result = generate_proxy_for_media(self.settings, self.master_key, mid)
+                from .adaptive_controller import slot as _kp_slot
+                with _kp_slot("proxy"):
+                    result = generate_proxy_for_media(self.settings, self.master_key, mid)
             finally:
                 with self._lock:
                     self._in_flight.discard(mid)

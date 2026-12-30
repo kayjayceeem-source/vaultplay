@@ -488,59 +488,61 @@ class SemanticSearchService:
 
     def index_media_item(self, media_id: str) -> bool:
         """Index one media item using its encrypted moving preview / thumb + metadata."""
-        if not self.enabled or self.master_key is None:
-            return False
-        with db_conn(self.settings.db_path) as con:
-            row = con.execute(
-                "SELECT id, owner_id, title, channel, description, mime_type, "
-                "preview_asset_id, thumb_asset_id "
-                "FROM media_items WHERE id = ? AND deleted_at IS NULL",
-                (media_id,),
-            ).fetchone()
-        if row is None:
-            return False
+        from .adaptive_controller import slot as _kp_slot
+        with _kp_slot("embedding", interactive=False):
+            if not self.enabled or self.master_key is None:
+                return False
+            with db_conn(self.settings.db_path) as con:
+                row = con.execute(
+                    "SELECT id, owner_id, title, channel, description, mime_type, "
+                    "preview_asset_id, thumb_asset_id "
+                    "FROM media_items WHERE id = ? AND deleted_at IS NULL",
+                    (media_id,),
+                ).fetchone()
+            if row is None:
+                return False
 
-        owner_id = int(row["owner_id"])
-        mime = str(row["mime_type"] or "")
-        text_parts = [str(row["title"] or ""), str(row["channel"] or ""), str(row["description"] or "")]
-        text_summary = " ".join(p.strip() for p in text_parts if p and p.strip())[:1000]
+            owner_id = int(row["owner_id"])
+            mime = str(row["mime_type"] or "")
+            text_parts = [str(row["title"] or ""), str(row["channel"] or ""), str(row["description"] or "")]
+            text_summary = " ".join(p.strip() for p in text_parts if p and p.strip())[:1000]
 
-        payload: dict[str, Any] = {
-            "kind": "audio" if mime.startswith("audio/") else ("image" if mime.startswith("image/") else "video"),
-            "text": text_summary,
-        }
+            payload: dict[str, Any] = {
+                "kind": "audio" if mime.startswith("audio/") else ("image" if mime.startswith("image/") else "video"),
+                "text": text_summary,
+            }
 
-        preview_aid = str(row["preview_asset_id"] or "")
-        thumb_aid = str(row["thumb_asset_id"] or "")
-        chosen_aid = preview_aid or thumb_aid
-        if chosen_aid and not mime.startswith("audio/"):
-            enc_path = asset_path(self.settings.vault_dir, chosen_aid)
-            if enc_path.exists():
-                try:
-                    raw_bytes = decrypt_all(enc_path, self.master_key, owner_id, chosen_aid)
-                    if raw_bytes and len(raw_bytes) <= 4 * 1024 * 1024:
-                        payload["media_b64"] = base64.b64encode(raw_bytes).decode("ascii")
-                        payload["media_kind"] = "preview" if chosen_aid == preview_aid else "thumb"
-                except VaultCryptoError:
-                    pass
+            preview_aid = str(row["preview_asset_id"] or "")
+            thumb_aid = str(row["thumb_asset_id"] or "")
+            chosen_aid = preview_aid or thumb_aid
+            if chosen_aid and not mime.startswith("audio/"):
+                enc_path = asset_path(self.settings.vault_dir, chosen_aid)
+                if enc_path.exists():
+                    try:
+                        raw_bytes = decrypt_all(enc_path, self.master_key, owner_id, chosen_aid)
+                        if raw_bytes and len(raw_bytes) <= 4 * 1024 * 1024:
+                            payload["media_b64"] = base64.b64encode(raw_bytes).decode("ascii")
+                            payload["media_kind"] = "preview" if chosen_aid == preview_aid else "thumb"
+                    except VaultCryptoError:
+                        pass
 
-        res = self._call_embed(payload, timeout=10.0)
-        if res is None:
-            return False
-        vec, model = res
-        blob = _pack_vector(vec)
-        now = utc_now_iso()
-        with db_conn(self.settings.db_path) as con:
-            con.execute(
-                "INSERT INTO media_embeddings (media_id, owner_user_id, model, dim, vector, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?) "
-                "ON CONFLICT(media_id) DO UPDATE SET "
-                "owner_user_id = excluded.owner_user_id, model = excluded.model, "
-                "dim = excluded.dim, vector = excluded.vector, updated_at = excluded.updated_at",
-                (media_id, owner_id, model, len(vec), blob, now),
-            )
-        self.vector_index.upsert(owner_id, media_id, vec)
-        return True
+            res = self._call_embed(payload, timeout=10.0)
+            if res is None:
+                return False
+            vec, model = res
+            blob = _pack_vector(vec)
+            now = utc_now_iso()
+            with db_conn(self.settings.db_path) as con:
+                con.execute(
+                    "INSERT INTO media_embeddings (media_id, owner_user_id, model, dim, vector, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?) "
+                    "ON CONFLICT(media_id) DO UPDATE SET "
+                    "owner_user_id = excluded.owner_user_id, model = excluded.model, "
+                    "dim = excluded.dim, vector = excluded.vector, updated_at = excluded.updated_at",
+                    (media_id, owner_id, model, len(vec), blob, now),
+                )
+            self.vector_index.upsert(owner_id, media_id, vec)
+            return True
 
     def index_pending_once(self, batch_size: int = 20) -> int:
         """Index up to batch_size unindexed items; returns number indexed."""

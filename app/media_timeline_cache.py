@@ -523,94 +523,96 @@ def get_or_build_waveform(
     db_path: Path | None = None,
 ) -> dict[str, Any]:
     """Return downsampled peak-amplitude waveform JSON for an audio or video item."""
-    clean_id = validate_media_id_strict(media_id)
-    n_buckets = max(32, min(400, int(buckets)))
-    root = timeline_cache_root(vault_dir)
-    mdir = _media_cache_dir(root, owner_id, clean_id)
-    wf_path = mdir / "waveform.json"
+    from .adaptive_controller import slot as _kp_slot
+    with _kp_slot("waveform", interactive=True):
+        clean_id = validate_media_id_strict(media_id)
+        n_buckets = max(32, min(400, int(buckets)))
+        root = timeline_cache_root(vault_dir)
+        mdir = _media_cache_dir(root, owner_id, clean_id)
+        wf_path = mdir / "waveform.json"
 
-    with _item_lock(owner_id, clean_id, "waveform"):
-        if wf_path.is_file():
-            try:
-                cached = json.loads(wf_path.read_text(encoding="utf-8"))
-                if isinstance(cached, dict) and isinstance(cached.get("peaks"), list):
-                    peaks_c = cached["peaks"]
-                    if len(peaks_c) == n_buckets:
-                        return cached
-                    if len(peaks_c) > n_buckets and n_buckets > 0:
-                        step_c = len(peaks_c) / float(n_buckets)
-                        resampled = [
-                            max(peaks_c[int(i * step_c) : max(int(i * step_c) + 1, int((i + 1) * step_c))])
-                            for i in range(n_buckets)
-                        ]
-                        return {**cached, "peaks": resampled}
-            except Exception:
-                pass
+        with _item_lock(owner_id, clean_id, "waveform"):
+            if wf_path.is_file():
+                try:
+                    cached = json.loads(wf_path.read_text(encoding="utf-8"))
+                    if isinstance(cached, dict) and isinstance(cached.get("peaks"), list):
+                        peaks_c = cached["peaks"]
+                        if len(peaks_c) == n_buckets:
+                            return cached
+                        if len(peaks_c) > n_buckets and n_buckets > 0:
+                            step_c = len(peaks_c) / float(n_buckets)
+                            resampled = [
+                                max(peaks_c[int(i * step_c) : max(int(i * step_c) + 1, int((i + 1) * step_c))])
+                                for i in range(n_buckets)
+                            ]
+                            return {**cached, "peaks": resampled}
+                except Exception:
+                    pass
 
-        with _resolve_staged_source(
-            staged_src=staged_src,
-            enc_path=enc_path,
-            asset_id=asset_id,
-            master_key=master_key,
-            owner_id=owner_id,
-            tmp_base=tmp_base,
-            suffix=".bin",
-        ) as src:
-            dur = float(duration_sec or 0.0)
-            if dur <= 0.05:
-                dur = _probe_duration_sec(src)
+            with _resolve_staged_source(
+                staged_src=staged_src,
+                enc_path=enc_path,
+                asset_id=asset_id,
+                master_key=master_key,
+                owner_id=owner_id,
+                tmp_base=tmp_base,
+                suffix=".bin",
+            ) as src:
+                dur = float(duration_sec or 0.0)
+                if dur <= 0.05:
+                    dur = _probe_duration_sec(src)
 
-            cmd = [
-                "ffmpeg", "-hide_banner", "-v", "error",
-                "-i", str(src),
-                "-vn", "-ac", "1", "-ar", "4000",
-                "-f", "s16le",
-                "-t", "3600",
-                "pipe:1",
-            ]
-            proc = subprocess.run(cmd, capture_output=True, timeout=30, check=False)
-            raw = proc.stdout or b""
-            if proc.returncode != 0 or len(raw) < 4:
-                result = {
-                    "media_id": clean_id,
-                    "duration_sec": round(dur, 3),
-                    "has_audio": False,
-                    "peaks": [0.0] * n_buckets,
-                }
-            else:
-                usable = len(raw) - (len(raw) % 2)
-                samples = array.array("h")
-                samples.frombytes(raw[:usable])
-                total = len(samples)
-                peaks: list[float] = []
-                if total <= 0:
-                    peaks = [0.0] * n_buckets
+                cmd = [
+                    "ffmpeg", "-hide_banner", "-v", "error",
+                    "-i", str(src),
+                    "-vn", "-ac", "1", "-ar", "4000",
+                    "-f", "s16le",
+                    "-t", "3600",
+                    "pipe:1",
+                ]
+                proc = subprocess.run(cmd, capture_output=True, timeout=30, check=False)
+                raw = proc.stdout or b""
+                if proc.returncode != 0 or len(raw) < 4:
+                    result = {
+                        "media_id": clean_id,
+                        "duration_sec": round(dur, 3),
+                        "has_audio": False,
+                        "peaks": [0.0] * n_buckets,
+                    }
                 else:
-                    step = total / float(n_buckets)
-                    max_peak = 1.0
-                    raw_peaks: list[float] = []
-                    for i in range(n_buckets):
-                        s_idx = int(i * step)
-                        e_idx = min(total, max(s_idx + 1, int((i + 1) * step)))
-                        pk = 0
-                        for j in range(s_idx, e_idx):
-                            v = abs(samples[j])
-                            if v > pk:
-                                pk = v
-                        raw_peaks.append(float(pk))
-                        if pk > max_peak:
-                            max_peak = float(pk)
-                    peaks = [round(p / max_peak, 4) for p in raw_peaks]
-                result = {
-                    "media_id": clean_id,
-                    "duration_sec": round(dur, 3),
-                    "has_audio": any(p > 0.001 for p in peaks),
-                    "peaks": peaks,
-                }
+                    usable = len(raw) - (len(raw) % 2)
+                    samples = array.array("h")
+                    samples.frombytes(raw[:usable])
+                    total = len(samples)
+                    peaks: list[float] = []
+                    if total <= 0:
+                        peaks = [0.0] * n_buckets
+                    else:
+                        step = total / float(n_buckets)
+                        max_peak = 1.0
+                        raw_peaks: list[float] = []
+                        for i in range(n_buckets):
+                            s_idx = int(i * step)
+                            e_idx = min(total, max(s_idx + 1, int((i + 1) * step)))
+                            pk = 0
+                            for j in range(s_idx, e_idx):
+                                v = abs(samples[j])
+                                if v > pk:
+                                    pk = v
+                            raw_peaks.append(float(pk))
+                            if pk > max_peak:
+                                max_peak = float(pk)
+                        peaks = [round(p / max_peak, 4) for p in raw_peaks]
+                    result = {
+                        "media_id": clean_id,
+                        "duration_sec": round(dur, 3),
+                        "has_audio": any(p > 0.001 for p in peaks),
+                        "peaks": peaks,
+                    }
 
-            if _staged_source_still_current(vault_dir, owner_id, clean_id, asset_id, db_path):
-                _atomic_write_bytes(wf_path, json.dumps(result).encode("utf-8"), root)
-            return result
+                if _staged_source_still_current(vault_dir, owner_id, clean_id, asset_id, db_path):
+                    _atomic_write_bytes(wf_path, json.dumps(result).encode("utf-8"), root)
+                return result
 
 
 def get_or_build_keyframes(
@@ -627,70 +629,72 @@ def get_or_build_keyframes(
     db_path: Path | None = None,
 ) -> dict[str, Any]:
     """Return sorted keyframe timestamps (seconds) for lossless keyframe snapping."""
-    clean_id = validate_media_id_strict(media_id)
-    root = timeline_cache_root(vault_dir)
-    mdir = _media_cache_dir(root, owner_id, clean_id)
-    kf_path = mdir / "keyframes.json"
+    from .adaptive_controller import slot as _kp_slot
+    with _kp_slot("keyframe", interactive=True):
+        clean_id = validate_media_id_strict(media_id)
+        root = timeline_cache_root(vault_dir)
+        mdir = _media_cache_dir(root, owner_id, clean_id)
+        kf_path = mdir / "keyframes.json"
 
-    with _item_lock(owner_id, clean_id, "keyframes"):
-        if kf_path.is_file():
-            try:
-                cached = json.loads(kf_path.read_text(encoding="utf-8"))
-                if isinstance(cached, dict) and isinstance(cached.get("keyframes"), list):
-                    return cached
-            except Exception:
-                pass
+        with _item_lock(owner_id, clean_id, "keyframes"):
+            if kf_path.is_file():
+                try:
+                    cached = json.loads(kf_path.read_text(encoding="utf-8"))
+                    if isinstance(cached, dict) and isinstance(cached.get("keyframes"), list):
+                        return cached
+                except Exception:
+                    pass
 
-        with _resolve_staged_source(
-            staged_src=staged_src,
-            enc_path=enc_path,
-            asset_id=asset_id,
-            master_key=master_key,
-            owner_id=owner_id,
-            tmp_base=tmp_base,
-            suffix=".mp4",
-        ) as src:
-            dur = float(duration_sec or 0.0)
-            if dur <= 0.05:
-                dur = _probe_duration_sec(src)
+            with _resolve_staged_source(
+                staged_src=staged_src,
+                enc_path=enc_path,
+                asset_id=asset_id,
+                master_key=master_key,
+                owner_id=owner_id,
+                tmp_base=tmp_base,
+                suffix=".mp4",
+            ) as src:
+                dur = float(duration_sec or 0.0)
+                if dur <= 0.05:
+                    dur = _probe_duration_sec(src)
 
-            cmd = [
-                "ffprobe",
-                "-v", "error",
-                "-select_streams", "v:0",
-                "-skip_frame", "nokey",
-                "-show_entries", "frame=best_effort_timestamp_time,pkt_pts_time",
-                "-of", "csv=p=0",
-                str(src),
-            ]
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30, check=False)
-            seen: set[float] = set()
-            if proc.returncode == 0:
-                for line in (proc.stdout or "").splitlines():
-                    for tok in line.strip().split(","):
-                        tok = tok.strip()
-                        if not tok:
-                            continue
-                        try:
-                            val = float(tok)
-                        except ValueError:
-                            continue
-                        if math.isfinite(val) and val >= 0.0:
-                            seen.add(round(val, 3))
+                cmd = [
+                    "ffprobe",
+                    "-v", "error",
+                    "-select_streams", "v:0",
+                    "-skip_frame", "nokey",
+                    "-show_entries", "frame=best_effort_timestamp_time,pkt_pts_time",
+                    "-of", "csv=p=0",
+                    str(src),
+                ]
+                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30, check=False)
+                seen: set[float] = set()
+                if proc.returncode == 0:
+                    for line in (proc.stdout or "").splitlines():
+                        for tok in line.strip().split(","):
+                            tok = tok.strip()
+                            if not tok:
+                                continue
+                            try:
+                                val = float(tok)
+                            except ValueError:
+                                continue
+                            if math.isfinite(val) and val >= 0.0:
+                                seen.add(round(val, 3))
+                                break
+                        if len(seen) >= MAX_KEYFRAMES:
                             break
-                    if len(seen) >= MAX_KEYFRAMES:
-                        break
-            kfs = sorted(seen)
-            if not kfs:
-                kfs = [0.0]
-            result = {
-                "media_id": clean_id,
-                "duration_sec": round(dur, 3),
-                "keyframes": kfs,
-            }
-            if _staged_source_still_current(vault_dir, owner_id, clean_id, asset_id, db_path):
-                _atomic_write_bytes(kf_path, json.dumps(result).encode("utf-8"), root)
-            return result
+                kfs = sorted(seen)
+                if not kfs:
+                    kfs = [0.0]
+                result = {
+                    "media_id": clean_id,
+                    "duration_sec": round(dur, 3),
+                    "keyframes": kfs,
+                }
+                if _staged_source_still_current(vault_dir, owner_id, clean_id, asset_id, db_path):
+                    _atomic_write_bytes(kf_path, json.dumps(result).encode("utf-8"), root)
+                return result
 
 
 def _adaptive_filmstrip_slots():

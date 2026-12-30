@@ -322,154 +322,156 @@ def extract_audio_save(
     title: Optional[str] = None,
 ) -> dict[str, Any]:
     """Extract audio (full or trimmed) and save as a new encrypted audio item in the library."""
-    _acquire_user_slot(owner_id)
-    written: list[Path] = []
-    try:
-        with db_conn(settings.db_path) as con:
-            src = con.execute(
-                "SELECT * FROM media_items WHERE id = ? AND owner_id = ? AND deleted_at IS NULL",
-                (media_id, owner_id),
-            ).fetchone()
-        if src is None:
-            raise LookupError("미디어를 찾을 수 없습니다.")
-        if str(src["mime_type"]).startswith("image/"):
-            raise ValueError("이미지 파일에서는 오디오를 추출할 수 없습니다.")
+    from .adaptive_controller import slot as _kp_slot
+    with _kp_slot("waveform", interactive=True):
+        _acquire_user_slot(owner_id)
+        written: list[Path] = []
+        try:
+            with db_conn(settings.db_path) as con:
+                src = con.execute(
+                    "SELECT * FROM media_items WHERE id = ? AND owner_id = ? AND deleted_at IS NULL",
+                    (media_id, owner_id),
+                ).fetchone()
+            if src is None:
+                raise LookupError("미디어를 찾을 수 없습니다.")
+            if str(src["mime_type"]).startswith("image/"):
+                raise ValueError("이미지 파일에서는 오디오를 추출할 수 없습니다.")
 
-        src_duration = float(src["duration_sec"] or 0.0)
-        start, end, is_trimmed = _validate_range(start_sec, end_sec, src_duration)
-        new_title = _build_title(str(src["title"]), title, start, end, is_trimmed)
-
-        ext = ".mp3" if fmt == "mp3" else ".m4a"
-        mime_type = "audio/mpeg" if fmt == "mp3" else "audio/mp4"
-        out_codec = "mp3" if fmt == "mp3" else "aac"
-
-        settings.tmp_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-        new_id = uuid.uuid4().hex
-        new_audio_aid = uuid.uuid4().hex
-        new_audio_dst = asset_path(settings.vault_dir, new_audio_aid)
-        new_thumb_aid = ""
-        thumb_size = 0
-
-        with _acquire_global_extract_slot(), tempfile.TemporaryDirectory(
-            dir=settings.tmp_dir, prefix="vp-aext-"
-        ) as td:
-            td_path = Path(td)
-            src_plain = td_path / "source.media"
-            out_plain = td_path / f"extracted{ext}"
-            try:
-                _stream_decrypt_to_file(
-                    asset_path(settings.vault_dir, str(src["video_asset_id"])),
-                    src_plain,
-                    master_key,
-                    owner_id,
-                    str(src["video_asset_id"]),
-                )
-            except VaultCryptoError as exc:
-                raise LookupError("원본 미디어를 복호화할 수 없습니다.") from exc
-
-            has_audio, src_audio_codec, probed_dur = _probe_audio_stream(src_plain)
-            if not has_audio:
-                raise NoAudioTrackError("이 영상에는 오디오 트랙이 없습니다.")
-
-            eff_dur = probed_dur if probed_dur > 0 else src_duration
-            start, end, is_trimmed = _validate_range(start_sec, end_sec, eff_dur)
+            src_duration = float(src["duration_sec"] or 0.0)
+            start, end, is_trimmed = _validate_range(start_sec, end_sec, src_duration)
             new_title = _build_title(str(src["title"]), title, start, end, is_trimmed)
 
-            _run_ffmpeg_extract(
-                src_plain,
-                out_plain,
-                fmt=fmt,
-                src_audio_codec=src_audio_codec,
-                start_sec=start,
-                end_sec=end,
-                is_trimmed=is_trimmed,
-            )
+            ext = ".mp3" if fmt == "mp3" else ".m4a"
+            mime_type = "audio/mpeg" if fmt == "mp3" else "audio/mp4"
+            out_codec = "mp3" if fmt == "mp3" else "aac"
 
-            out_size = out_plain.stat().st_size
-            expected_dur = (end - start) if end is not None else max(0.0, eff_dur - start)
-            out_duration = _probe_duration(out_plain, expected_dur)
+            settings.tmp_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+            new_id = uuid.uuid4().hex
+            new_audio_aid = uuid.uuid4().hex
+            new_audio_dst = asset_path(settings.vault_dir, new_audio_aid)
+            new_thumb_aid = ""
+            thumb_size = 0
 
-            settings.vault_dir.mkdir(parents=True, exist_ok=True)
-            encrypt_file(out_plain, new_audio_dst, master_key, owner_id, new_audio_aid)
-            written.append(new_audio_dst)
-
-            src_thumb_aid = str(src["thumb_asset_id"] or "")
-            if src_thumb_aid:
+            with _acquire_global_extract_slot(), tempfile.TemporaryDirectory(
+                dir=settings.tmp_dir, prefix="vp-aext-"
+            ) as td:
+                td_path = Path(td)
+                src_plain = td_path / "source.media"
+                out_plain = td_path / f"extracted{ext}"
                 try:
-                    thumb_bytes = decrypt_all(
-                        asset_path(settings.vault_dir, src_thumb_aid),
+                    _stream_decrypt_to_file(
+                        asset_path(settings.vault_dir, str(src["video_asset_id"])),
+                        src_plain,
                         master_key,
                         owner_id,
-                        src_thumb_aid,
+                        str(src["video_asset_id"]),
                     )
-                    if thumb_bytes:
-                        thumb_plain = td_path / "cover.jpg"
-                        thumb_plain.write_bytes(thumb_bytes)
-                        new_thumb_aid = uuid.uuid4().hex
-                        new_thumb_dst = asset_path(settings.vault_dir, new_thumb_aid)
-                        encrypt_file(thumb_plain, new_thumb_dst, master_key, owner_id, new_thumb_aid)
-                        written.append(new_thumb_dst)
-                        thumb_size = len(thumb_bytes)
-                except (VaultCryptoError, OSError):
-                    new_thumb_aid = ""
-                    thumb_size = 0
+                except VaultCryptoError as exc:
+                    raise LookupError("원본 미디어를 복호화할 수 없습니다.") from exc
 
-        now = utc_now_iso()
-        src_name = sanitize_export_filename(new_title, ext)
-        with serialized_quota_write(settings.db_path, owner_id, out_size + thumb_size) as con:
-            con.execute(
-                "INSERT INTO media_items "
-                "(id, owner_id, title, channel, description, duration_sec, width, height, "
-                " fps, codec, mime_type, plain_size, video_asset_id, thumb_asset_id, "
-                " preview_asset_id, source_name, source_sha256, parent_media_id, edited_at, "
-                " deleted_at, favorite, created_at, ingested_at, preview_summary) "
-                "VALUES (?, ?, ?, ?, ?, ?, 0, 0, 0.0, ?, ?, ?, ?, ?, '', ?, NULL, ?, ?, NULL, 0, ?, ?, 0)",
-                (
-                    new_id,
-                    owner_id,
-                    new_title,
-                    str(src["channel"]),
-                    str(src["description"]),
-                    out_duration,
-                    out_codec,
-                    mime_type,
-                    out_size,
-                    new_audio_aid,
-                    new_thumb_aid,
-                    src_name,
-                    media_id,
-                    now,
-                    now,
-                    now,
-                ),
-            )
-            con.execute(
-                "INSERT OR IGNORE INTO media_tags (media_id, tag_id) "
-                "SELECT ?, tag_id FROM media_tags WHERE media_id = ?",
-                (new_id, media_id),
-            )
-            row = con.execute(
-                "SELECT m.*, mp.title AS parent_title, wp.position_sec, wp.updated_at AS progress_updated_at "
-                "FROM media_items m "
-                "LEFT JOIN watch_progress wp ON wp.media_id = m.id AND wp.user_id = ? "
-                "LEFT JOIN media_items mp ON mp.id = m.parent_media_id "
-                "WHERE m.id = ? AND m.owner_id = ?",
-                (owner_id, new_id, owner_id),
-            ).fetchone()
-            tags = _load_tags_map(con, [new_id]).get(new_id, [])
-            cols = _load_collections_map(con, [new_id]).get(new_id, [])
-        from .ai_search import notify_ai_media_changed  # lazy: ai_search imports ingest
-        notify_ai_media_changed(owner_id)
-        return _serialize_media(row, tags, cols)
-    except Exception:
-        for p in written:
-            try:
-                p.unlink(missing_ok=True)
-            except OSError:
-                pass
-        raise
-    finally:
-        _release_user_slot(owner_id)
+                has_audio, src_audio_codec, probed_dur = _probe_audio_stream(src_plain)
+                if not has_audio:
+                    raise NoAudioTrackError("이 영상에는 오디오 트랙이 없습니다.")
+
+                eff_dur = probed_dur if probed_dur > 0 else src_duration
+                start, end, is_trimmed = _validate_range(start_sec, end_sec, eff_dur)
+                new_title = _build_title(str(src["title"]), title, start, end, is_trimmed)
+
+                _run_ffmpeg_extract(
+                    src_plain,
+                    out_plain,
+                    fmt=fmt,
+                    src_audio_codec=src_audio_codec,
+                    start_sec=start,
+                    end_sec=end,
+                    is_trimmed=is_trimmed,
+                )
+
+                out_size = out_plain.stat().st_size
+                expected_dur = (end - start) if end is not None else max(0.0, eff_dur - start)
+                out_duration = _probe_duration(out_plain, expected_dur)
+
+                settings.vault_dir.mkdir(parents=True, exist_ok=True)
+                encrypt_file(out_plain, new_audio_dst, master_key, owner_id, new_audio_aid)
+                written.append(new_audio_dst)
+
+                src_thumb_aid = str(src["thumb_asset_id"] or "")
+                if src_thumb_aid:
+                    try:
+                        thumb_bytes = decrypt_all(
+                            asset_path(settings.vault_dir, src_thumb_aid),
+                            master_key,
+                            owner_id,
+                            src_thumb_aid,
+                        )
+                        if thumb_bytes:
+                            thumb_plain = td_path / "cover.jpg"
+                            thumb_plain.write_bytes(thumb_bytes)
+                            new_thumb_aid = uuid.uuid4().hex
+                            new_thumb_dst = asset_path(settings.vault_dir, new_thumb_aid)
+                            encrypt_file(thumb_plain, new_thumb_dst, master_key, owner_id, new_thumb_aid)
+                            written.append(new_thumb_dst)
+                            thumb_size = len(thumb_bytes)
+                    except (VaultCryptoError, OSError):
+                        new_thumb_aid = ""
+                        thumb_size = 0
+
+            now = utc_now_iso()
+            src_name = sanitize_export_filename(new_title, ext)
+            with serialized_quota_write(settings.db_path, owner_id, out_size + thumb_size) as con:
+                con.execute(
+                    "INSERT INTO media_items "
+                    "(id, owner_id, title, channel, description, duration_sec, width, height, "
+                    " fps, codec, mime_type, plain_size, video_asset_id, thumb_asset_id, "
+                    " preview_asset_id, source_name, source_sha256, parent_media_id, edited_at, "
+                    " deleted_at, favorite, created_at, ingested_at, preview_summary) "
+                    "VALUES (?, ?, ?, ?, ?, ?, 0, 0, 0.0, ?, ?, ?, ?, ?, '', ?, NULL, ?, ?, NULL, 0, ?, ?, 0)",
+                    (
+                        new_id,
+                        owner_id,
+                        new_title,
+                        str(src["channel"]),
+                        str(src["description"]),
+                        out_duration,
+                        out_codec,
+                        mime_type,
+                        out_size,
+                        new_audio_aid,
+                        new_thumb_aid,
+                        src_name,
+                        media_id,
+                        now,
+                        now,
+                        now,
+                    ),
+                )
+                con.execute(
+                    "INSERT OR IGNORE INTO media_tags (media_id, tag_id) "
+                    "SELECT ?, tag_id FROM media_tags WHERE media_id = ?",
+                    (new_id, media_id),
+                )
+                row = con.execute(
+                    "SELECT m.*, mp.title AS parent_title, wp.position_sec, wp.updated_at AS progress_updated_at "
+                    "FROM media_items m "
+                    "LEFT JOIN watch_progress wp ON wp.media_id = m.id AND wp.user_id = ? "
+                    "LEFT JOIN media_items mp ON mp.id = m.parent_media_id "
+                    "WHERE m.id = ? AND m.owner_id = ?",
+                    (owner_id, new_id, owner_id),
+                ).fetchone()
+                tags = _load_tags_map(con, [new_id]).get(new_id, [])
+                cols = _load_collections_map(con, [new_id]).get(new_id, [])
+            from .ai_search import notify_ai_media_changed  # lazy: ai_search imports ingest
+            notify_ai_media_changed(owner_id)
+            return _serialize_media(row, tags, cols)
+        except Exception:
+            for p in written:
+                try:
+                    p.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            raise
+        finally:
+            _release_user_slot(owner_id)
 
 
 def extract_audio_download(

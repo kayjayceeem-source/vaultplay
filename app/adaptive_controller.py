@@ -35,6 +35,15 @@ IMMICH_JOB_DEFAULTS: dict[str, tuple[int, str]] = {
     "ocr": (1, "gpu"),           # ocr
     "video": (1, "cpu"),         # videoConversion (proxy/preview)
     "edit": (2, "cpu"),          # editor
+    "thumbnail": (3, "cpu"),
+    "preview": (1, "cpu"),       # moving thumbnails sm/hd
+    "proxy": (1, "cpu"),
+    "preview_hd": (1, "cpu"),
+    "waveform": (2, "cpu"),
+    "keyframe": (2, "cpu"),
+    "embedding": (2, "gpu"),     # smart search
+    "download": (2, "net"),
+    "studio": (1, "cpu"),
 }
 BASELINE_VRAM_GB = 8.0
 
@@ -150,6 +159,15 @@ JOB_RESOURCE: dict[str, str] = {
     "ocr": "gpu",
     "video": "cpu",
     "edit": "cpu",
+    "thumbnail": "cpu",
+    "preview": "cpu",
+    "proxy": "io",
+    "preview_hd": "cpu",
+    "waveform": "cpu",
+    "keyframe": "cpu",
+    "embedding": "gpu",
+    "download": "net",
+    "studio": "cpu",
 }
 
 
@@ -253,6 +271,15 @@ DEFAULT_RAM_NEED = {
     "ocr": 512 * 1024 * 1024,
     "video": 256 * 1024 * 1024,
     "edit": 256 * 1024 * 1024,
+    "thumbnail": 64 * 1024 * 1024,
+    "preview": 128 * 1024 * 1024,
+    "proxy": 256 * 1024 * 1024,
+    "preview_hd": 128 * 1024 * 1024,
+    "waveform": 64 * 1024 * 1024,
+    "keyframe": 64 * 1024 * 1024,
+    "embedding": 256 * 1024 * 1024,
+    "download": 64 * 1024 * 1024,
+    "studio": 512 * 1024 * 1024,
 }
 DEFAULT_VRAM_NEED = {
     "face": 1024 * 1024 * 1024,
@@ -409,6 +436,7 @@ class AdjustableSlots:
         self._in_use = 0
         self._paused = False
         self._waiting = 0
+        self._interactive_waiting = 0
         self.completed = 0
         self.job = ""
         self.owner = None
@@ -424,13 +452,26 @@ class AdjustableSlots:
             self._limit = max(FLOOR_SLOTS, int(limit))
             self._cond.notify_all()
 
-    def acquire(self) -> None:
-        """Wait for a free slot. While paused, new jobs wait here (job boundary)."""
+    def acquire(self, interactive: bool = False) -> None:
+        """Wait for a free slot. While paused, new background jobs wait here (job boundary).
+
+        Interactive work (the user is waiting on it) goes before background waiters and
+        is not held by a background pause. Admission checks still apply.
+        """
         with self._cond:
             self._waiting += 1
+            if interactive:
+                self._interactive_waiting += 1
             try:
                 while True:
-                    blocked = self._paused or self._in_use >= self._limit
+                    if interactive:
+                        blocked = self._in_use >= self._limit
+                    else:
+                        blocked = (
+                            self._paused
+                            or self._in_use >= self._limit
+                            or self._interactive_waiting > 0
+                        )
                     if not blocked and self.job:
                         reason = (self.owner or CONTROLLER).admit(self.job)
                         blocked = reason is not None
@@ -440,6 +481,9 @@ class AdjustableSlots:
                     self._cond.wait(timeout=0.5)
             finally:
                 self._waiting -= 1
+                if interactive:
+                    self._interactive_waiting -= 1
+                    self._cond.notify_all()
             self._in_use += 1
             self._rss_at_start = read_rss_bytes()
 
@@ -862,6 +906,26 @@ class AdaptiveController:
                 for job, g in self.gates.items()
             },
         }
+
+
+
+class _SlotUse:
+    def __init__(self, gate: AdjustableSlots, interactive: bool) -> None:
+        self.gate = gate
+        self.interactive = interactive
+
+    def __enter__(self) -> AdjustableSlots:
+        (self.gate.owner or CONTROLLER).notify_work()
+        self.gate.acquire(interactive=self.interactive)
+        return self.gate
+
+    def __exit__(self, *exc: object) -> None:
+        self.gate.release()
+
+
+def slot(job: str, interactive: bool = False) -> _SlotUse:
+    """Controller slot for a registered background job type."""
+    return _SlotUse(CONTROLLER.gates[job], interactive)
 
 
 CONTROLLER = AdaptiveController()

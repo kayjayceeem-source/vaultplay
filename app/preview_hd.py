@@ -188,7 +188,9 @@ def _worker_loop() -> None:
     while True:
         job = _jobs.get()
         try:
-            _generate(*job)
+            from .adaptive_controller import slot as _kp_slot
+            with _kp_slot("preview_hd"):
+                _generate(*job)
         except Exception as exc:  # _generate already guards; belt and braces
             logger.warning("preview worker error: %s", type(exc).__name__)
         finally:

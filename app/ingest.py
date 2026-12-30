@@ -296,44 +296,47 @@ def generate_thumb(
     threads: int = 2,
     codec: str = "",
 ) -> None:
-    """Extract a JPEG poster frame at at_sec (or 25% into the clip)."""
-    source = input_arg or str(src_path)
-    dec_args = av1_input_decoder_args(codec)
-    if at_sec is not None:
-        seek = max(0.0, min(at_sec, max(0.0, duration_sec - 0.05))) if duration_sec > 0.1 else 0.0
-    else:
-        seek = min(max(duration_sec * 0.25, 0.0), 3.0) if duration_sec > 0.5 else 0.0
-    cmd = [
-        "ffmpeg",
-        "-y",
-        "-v", "error",
-        "-threads", str(max(1, threads)),
-        "-ss", f"{seek:.3f}",
-        *dec_args,
-        "-i", source,
-        "-frames:v", "1",
-        "-vf", "scale='min(640,iw)':-2",
-        "-q:v", "5",
-        str(out_jpg),
-    ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60, pass_fds=pass_fds)
-    if proc.returncode != 0 or not out_jpg.exists() or out_jpg.stat().st_size == 0:
-        fallback = [
-            "ffmpeg", "-y", "-v", "error",
-            "-threads", str(max(1, threads)),
-            *dec_args,
-            "-i", source,
-            "-frames:v", "1",
-            "-vf", "scale='min(640,iw)':-2",
-            "-q:v", "5",
-            str(out_jpg),
-        ]
-        proc2 = subprocess.run(
-            fallback, capture_output=True, text=True, timeout=60, pass_fds=pass_fds
-        )
-        if proc2.returncode != 0 or not out_jpg.exists() or out_jpg.stat().st_size == 0:
-            err = (proc2.stderr or proc.stderr or "").strip()[:240]
-            raise RuntimeError(f"thumbnail generation failed: {err}")
+
+        from .adaptive_controller import slot as _kp_slot
+        with _kp_slot("thumbnail", interactive=False):
+            """Extract a JPEG poster frame at at_sec (or 25% into the clip)."""
+            source = input_arg or str(src_path)
+            dec_args = av1_input_decoder_args(codec)
+            if at_sec is not None:
+                seek = max(0.0, min(at_sec, max(0.0, duration_sec - 0.05))) if duration_sec > 0.1 else 0.0
+            else:
+                seek = min(max(duration_sec * 0.25, 0.0), 3.0) if duration_sec > 0.5 else 0.0
+            cmd = [
+                "ffmpeg",
+                "-y",
+                "-v", "error",
+                "-threads", str(max(1, threads)),
+                "-ss", f"{seek:.3f}",
+                *dec_args,
+                "-i", source,
+                "-frames:v", "1",
+                "-vf", "scale='min(640,iw)':-2",
+                "-q:v", "5",
+                str(out_jpg),
+            ]
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60, pass_fds=pass_fds)
+            if proc.returncode != 0 or not out_jpg.exists() or out_jpg.stat().st_size == 0:
+                fallback = [
+                    "ffmpeg", "-y", "-v", "error",
+                    "-threads", str(max(1, threads)),
+                    *dec_args,
+                    "-i", source,
+                    "-frames:v", "1",
+                    "-vf", "scale='min(640,iw)':-2",
+                    "-q:v", "5",
+                    str(out_jpg),
+                ]
+                proc2 = subprocess.run(
+                    fallback, capture_output=True, text=True, timeout=60, pass_fds=pass_fds
+                )
+                if proc2.returncode != 0 or not out_jpg.exists() or out_jpg.stat().st_size == 0:
+                    err = (proc2.stderr or proc.stderr or "").strip()[:240]
+                    raise RuntimeError(f"thumbnail generation failed: {err}")
 
 
 # Keep private alias for internal callers/tests.
@@ -377,85 +380,88 @@ def generate_thumb_and_preview(
     threads: int = 2,
     codec: str = "",
 ) -> tuple[bool, bool]:
-    """Generate poster JPEG and muted sm summary preview in ONE ffmpeg invocation (Opt 3).
 
-    Automatically falls back to separate generate_thumb / generate_preview calls if the
-    combined command fails or leaves either output missing, so thumbnail/preview errors
-    never block encryption.
-    """
-    from .preview_clip import PREVIEW_FPS, compute_preview_segments, short_edge_scale
+        from .adaptive_controller import slot as _kp_slot
+        with _kp_slot("preview", interactive=False):
+            """Generate poster JPEG and muted sm summary preview in ONE ffmpeg invocation (Opt 3).
 
-    source = input_arg or str(src_path)
-    dec_args = av1_input_decoder_args(codec)
-    thumb_seek = min(max(duration_sec * 0.25, 0.0), 3.0) if duration_sec > 0.5 else 0.0
-    segments = compute_preview_segments(duration_sec)
+            Automatically falls back to separate generate_thumb / generate_preview calls if the
+            combined command fails or leaves either output missing, so thumbnail/preview errors
+            never block encryption.
+            """
+            from .preview_clip import PREVIEW_FPS, compute_preview_segments, short_edge_scale
 
-    cmd = ["ffmpeg", "-y", "-v", "error", "-threads", str(max(1, threads))]
-    for start, length in segments:
-        cmd += ["-ss", f"{start:.3f}", "-t", f"{length:.3f}", *dec_args, "-i", source]
-    thumb_idx = len(segments)
-    cmd += ["-ss", f"{thumb_seek:.3f}", *dec_args, "-i", source]
+            source = input_arg or str(src_path)
+            dec_args = av1_input_decoder_args(codec)
+            thumb_seek = min(max(duration_sec * 0.25, 0.0), 3.0) if duration_sec > 0.5 else 0.0
+            segments = compute_preview_segments(duration_sec)
 
-    # Output 1: poster JPEG thumbnail
-    cmd += [
-        "-map", f"{thumb_idx}:v:0",
-        "-frames:v", "1",
-        "-vf", "scale='min(640,iw)':-2",
-        "-q:v", "5",
-        str(out_jpg),
-    ]
+            cmd = ["ffmpeg", "-y", "-v", "error", "-threads", str(max(1, threads))]
+            for start, length in segments:
+                cmd += ["-ss", f"{start:.3f}", "-t", f"{length:.3f}", *dec_args, "-i", source]
+            thumb_idx = len(segments)
+            cmd += ["-ss", f"{thumb_seek:.3f}", *dec_args, "-i", source]
 
-    # Output 2: muted faststart summary preview MP4
-    chain = f"{short_edge_scale('sm')},fps={PREVIEW_FPS},setsar=1,format=yuv420p"
-    if len(segments) == 1:
-        cmd += ["-map", "0:v:0", "-vf", chain]
-    else:
-        parts = [f"[{i}:v:0]{chain}[v{i}]" for i in range(len(segments))]
-        joined = "".join(f"[v{i}]" for i in range(len(segments)))
-        graph = ";".join(parts) + f";{joined}concat=n={len(segments)}:v=1:a=0[v]"
-        cmd += ["-filter_complex", graph, "-map", "[v]"]
-    cmd += [
-        "-an",
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "28",
-        "-pix_fmt", "yuv420p", "-movflags", "+faststart",
-        str(out_mp4),
-    ]
+            # Output 1: poster JPEG thumbnail
+            cmd += [
+                "-map", f"{thumb_idx}:v:0",
+                "-frames:v", "1",
+                "-vf", "scale='min(640,iw)':-2",
+                "-q:v", "5",
+                str(out_jpg),
+            ]
 
-    try:
-        subprocess.run(cmd, capture_output=True, text=True, timeout=180, pass_fds=pass_fds)
-    except Exception:
-        pass
+            # Output 2: muted faststart summary preview MP4
+            chain = f"{short_edge_scale('sm')},fps={PREVIEW_FPS},setsar=1,format=yuv420p"
+            if len(segments) == 1:
+                cmd += ["-map", "0:v:0", "-vf", chain]
+            else:
+                parts = [f"[{i}:v:0]{chain}[v{i}]" for i in range(len(segments))]
+                joined = "".join(f"[v{i}]" for i in range(len(segments)))
+                graph = ";".join(parts) + f";{joined}concat=n={len(segments)}:v=1:a=0[v]"
+                cmd += ["-filter_complex", graph, "-map", "[v]"]
+            cmd += [
+                "-an",
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "28",
+                "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+                str(out_mp4),
+            ]
 
-    has_thumb = out_jpg.exists() and out_jpg.stat().st_size > 0
-    has_preview = out_mp4.exists() and out_mp4.stat().st_size > 0
+            try:
+                subprocess.run(cmd, capture_output=True, text=True, timeout=180, pass_fds=pass_fds)
+            except Exception:
+                pass
 
-    if not has_thumb:
-        try:
-            generate_thumb(
-                src_path, out_jpg, duration_sec,
-                input_arg=input_arg, pass_fds=pass_fds,
-                threads=threads, codec=codec,
-            )
             has_thumb = out_jpg.exists() and out_jpg.stat().st_size > 0
-        except Exception as thumb_exc:
-            logger.warning(
-                "Thumbnail generation skipped for %s (continuing ingest): %s",
-                src_path.name, sanitize_ingest_error(str(thumb_exc)),
-            )
-    if not has_preview:
-        try:
-            generate_preview(
-                src_path, out_mp4, duration_sec,
-                input_arg=input_arg, pass_fds=pass_fds,
-                threads=threads, codec=codec,
-            )
             has_preview = out_mp4.exists() and out_mp4.stat().st_size > 0
-        except Exception as prev_exc:
-            logger.warning(
-                "Preview generation skipped for %s (continuing ingest): %s",
-                src_path.name, sanitize_ingest_error(str(prev_exc)),
-            )
-    return has_thumb, has_preview
+
+            if not has_thumb:
+                try:
+                    generate_thumb(
+                        src_path, out_jpg, duration_sec,
+                        input_arg=input_arg, pass_fds=pass_fds,
+                        threads=threads, codec=codec,
+                    )
+                    has_thumb = out_jpg.exists() and out_jpg.stat().st_size > 0
+                except Exception as thumb_exc:
+                    logger.warning(
+                        "Thumbnail generation skipped for %s (continuing ingest): %s",
+                        src_path.name, sanitize_ingest_error(str(thumb_exc)),
+                    )
+            if not has_preview:
+                try:
+                    generate_preview(
+                        src_path, out_mp4, duration_sec,
+                        input_arg=input_arg, pass_fds=pass_fds,
+                        threads=threads, codec=codec,
+                    )
+                    has_preview = out_mp4.exists() and out_mp4.stat().st_size > 0
+                except Exception as prev_exc:
+                    logger.warning(
+                        "Preview generation skipped for %s (continuing ingest): %s",
+                        src_path.name, sanitize_ingest_error(str(prev_exc)),
+                    )
+            return has_thumb, has_preview
 
 
 

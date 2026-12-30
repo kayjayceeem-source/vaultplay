@@ -769,304 +769,307 @@ class StudioWorker:
         req: StudioRenderRequest,
         media_map: dict[str, dict[str, Any]],
     ) -> None:
-        if self._is_cancel_requested(job_id):
-            self._finish_canceled(job_id)
-            return
-        self._set_job(job_id, status="running", progress=5)
-        if self.warmup_cache is not None and hasattr(self.warmup_cache, "begin_priority_render"):
-            self.warmup_cache.begin_priority_render()
-        work_dir = make_studio_export_staging_dir(self.settings, prefix="vp-studio-")
-        keep_work_dir = False
-        written_assets: list[Path] = []
-        try:
-            # Reuse warm-up cache when available; decrypt only misses into work_dir
-            decrypted: dict[str, Path] = {}
-            cached_probes: dict[str, Any] = {}
-            for mid, meta in media_map.items():
-                if self.warmup_cache is not None:
-                    warm_entry = self.warmup_cache.get(owner_id, mid, expected_version=media_version_token(meta))
-                    if warm_entry is not None and warm_entry.path.exists():
-                        decrypted[mid] = warm_entry.path
-                        cached_probes[mid] = warm_entry.probe
+
+        from .adaptive_controller import slot as _kp_slot
+        with _kp_slot("studio", interactive=True):
+                if self._is_cancel_requested(job_id):
+                    self._finish_canceled(job_id)
+                    return
+                self._set_job(job_id, status="running", progress=5)
+                if self.warmup_cache is not None and hasattr(self.warmup_cache, "begin_priority_render"):
+                    self.warmup_cache.begin_priority_render()
+                work_dir = make_studio_export_staging_dir(self.settings, prefix="vp-studio-")
+                keep_work_dir = False
+                written_assets: list[Path] = []
+                try:
+                    # Reuse warm-up cache when available; decrypt only misses into work_dir
+                    decrypted: dict[str, Path] = {}
+                    cached_probes: dict[str, Any] = {}
+                    for mid, meta in media_map.items():
+                        if self.warmup_cache is not None:
+                            warm_entry = self.warmup_cache.get(owner_id, mid, expected_version=media_version_token(meta))
+                            if warm_entry is not None and warm_entry.path.exists():
+                                decrypted[mid] = warm_entry.path
+                                cached_probes[mid] = warm_entry.probe
+                                self._raise_if_canceled(job_id)
+                                continue
+                        ext = Path(str(meta.get("source_name") or "")).suffix.lower()
+                        if not ext:
+                            mime = str(meta.get("mime_type") or "")
+                            if mime.startswith("image/"):
+                                ext = ".jpg" if "jpeg" in mime else ".png"
+                            elif mime.startswith("audio/"):
+                                ext = ".mp3" if "mpeg" in mime else ".m4a"
+                            else:
+                                ext = ".mp4"
+                        dst = work_dir / f"src_{mid}{ext}"
+                        aid = str(meta["video_asset_id"])
+                        try:
+                            _stream_decrypt_to_file(
+                                asset_path(self.settings.vault_dir, aid),
+                                dst,
+                                self.master_key,
+                                owner_id,
+                                aid,
+                            )
+                        except VaultCryptoError as exc:
+                            raise StudioRenderError("원본 미디어를 복호화할 수 없습니다.") from exc
+                        decrypted[mid] = dst
                         self._raise_if_canceled(job_id)
-                        continue
-                ext = Path(str(meta.get("source_name") or "")).suffix.lower()
-                if not ext:
-                    mime = str(meta.get("mime_type") or "")
-                    if mime.startswith("image/"):
-                        ext = ".jpg" if "jpeg" in mime else ".png"
-                    elif mime.startswith("audio/"):
-                        ext = ".mp3" if "mpeg" in mime else ".m4a"
-                    else:
-                        ext = ".mp4"
-                dst = work_dir / f"src_{mid}{ext}"
-                aid = str(meta["video_asset_id"])
-                try:
-                    _stream_decrypt_to_file(
-                        asset_path(self.settings.vault_dir, aid),
-                        dst,
-                        self.master_key,
-                        owner_id,
-                        aid,
-                    )
-                except VaultCryptoError as exc:
-                    raise StudioRenderError("원본 미디어를 복호화할 수 없습니다.") from exc
-                decrypted[mid] = dst
-                self._raise_if_canceled(job_id)
 
-            clip_specs: list[dict[str, Any]] = []
-            for c in req.clips:
-                meta = media_map[c.media_id]
-                mime = str(meta.get("mime_type") or "")
-                seg_spec = {
-                    "in_sec": c.in_sec,
-                    "out_sec": c.out_sec,
-                    "speed": c.speed,
-                    "volume": c.volume,
-                    "muted": c.muted,
-                    "subtitle": c.subtitle.model_dump() if c.subtitle else None,
-                    "cut_ranges": [{"start": r.start, "end": r.end} for r in c.cut_ranges],
-                    "aspect_ratio": req.aspect_ratio,
-                    "fill_mode": req.fill_mode,
-                    "quality": req.quality,
-                    "resolution": req.resolution,
-                    "rotate": c.rotate,
-                    "flip_h": c.flip_h,
-                    "flip_v": c.flip_v,
-                    "crop": c.crop.model_dump() if c.crop else None,
-                }
-                pre_path = None
-                if self.warmup_cache is not None:
-                    pre_p = self.warmup_cache.get_segment(owner_id, compute_segment_key(owner_id, c.media_id, seg_spec), expected_version=media_version_token(meta))
-                    if pre_p is not None and pre_p.exists():
-                        pre_path = str(pre_p)
-                clip_specs.append({
-                    "path": str(decrypted[c.media_id]),
-                    "cached_probe": cached_probes.get(c.media_id),
-                    "prerendered_path": pre_path,
-                    "is_image": mime.startswith("image/"),
-                    "in_sec": c.in_sec,
-                    "out_sec": c.out_sec,
-                    "speed": c.speed,
-                    "volume": c.volume,
-                    "muted": c.muted,
-                    "photo_duration": c.photo_duration,
-                    "gentle_zoom": c.gentle_zoom,
-                    "transition": c.transition,
-                    "transition_duration": c.transition_duration,
-                    "subtitle": c.subtitle.model_dump() if c.subtitle else None,
-                    "cut_ranges": [{"start": r.start, "end": r.end} for r in c.cut_ranges],
-                    "rotate": c.rotate,
-                    "flip_h": c.flip_h,
-                    "flip_v": c.flip_v,
-                    "crop": c.crop.model_dump() if c.crop else None,
-                    "color": c.color.model_dump() if c.color else None,
-                    "timed_blurs": [tb.model_dump() for tb in c.timed_blurs],
-                })
+                    clip_specs: list[dict[str, Any]] = []
+                    for c in req.clips:
+                        meta = media_map[c.media_id]
+                        mime = str(meta.get("mime_type") or "")
+                        seg_spec = {
+                            "in_sec": c.in_sec,
+                            "out_sec": c.out_sec,
+                            "speed": c.speed,
+                            "volume": c.volume,
+                            "muted": c.muted,
+                            "subtitle": c.subtitle.model_dump() if c.subtitle else None,
+                            "cut_ranges": [{"start": r.start, "end": r.end} for r in c.cut_ranges],
+                            "aspect_ratio": req.aspect_ratio,
+                            "fill_mode": req.fill_mode,
+                            "quality": req.quality,
+                            "resolution": req.resolution,
+                            "rotate": c.rotate,
+                            "flip_h": c.flip_h,
+                            "flip_v": c.flip_v,
+                            "crop": c.crop.model_dump() if c.crop else None,
+                        }
+                        pre_path = None
+                        if self.warmup_cache is not None:
+                            pre_p = self.warmup_cache.get_segment(owner_id, compute_segment_key(owner_id, c.media_id, seg_spec), expected_version=media_version_token(meta))
+                            if pre_p is not None and pre_p.exists():
+                                pre_path = str(pre_p)
+                        clip_specs.append({
+                            "path": str(decrypted[c.media_id]),
+                            "cached_probe": cached_probes.get(c.media_id),
+                            "prerendered_path": pre_path,
+                            "is_image": mime.startswith("image/"),
+                            "in_sec": c.in_sec,
+                            "out_sec": c.out_sec,
+                            "speed": c.speed,
+                            "volume": c.volume,
+                            "muted": c.muted,
+                            "photo_duration": c.photo_duration,
+                            "gentle_zoom": c.gentle_zoom,
+                            "transition": c.transition,
+                            "transition_duration": c.transition_duration,
+                            "subtitle": c.subtitle.model_dump() if c.subtitle else None,
+                            "cut_ranges": [{"start": r.start, "end": r.end} for r in c.cut_ranges],
+                            "rotate": c.rotate,
+                            "flip_h": c.flip_h,
+                            "flip_v": c.flip_v,
+                            "crop": c.crop.model_dump() if c.crop else None,
+                            "color": c.color.model_dump() if c.color else None,
+                            "timed_blurs": [tb.model_dump() for tb in c.timed_blurs],
+                        })
 
-            audio_specs: list[dict[str, Any]] = []
-            for a in req.audio_clips:
-                audio_specs.append({
-                    "path": str(decrypted[a.media_id]),
-                    "in_sec": a.in_sec,
-                    "out_sec": a.out_sec,
-                    "volume": a.volume,
-                    "muted": a.muted,
-                    "fade_in": a.fade_in,
-                    "fade_out": a.fade_out,
-                    "transition": a.transition,
-                    "transition_duration": a.transition_duration,
-                    "cut_ranges": [{"start": r.start, "end": r.end} for r in a.cut_ranges],
-                })
+                    audio_specs: list[dict[str, Any]] = []
+                    for a in req.audio_clips:
+                        audio_specs.append({
+                            "path": str(decrypted[a.media_id]),
+                            "in_sec": a.in_sec,
+                            "out_sec": a.out_sec,
+                            "volume": a.volume,
+                            "muted": a.muted,
+                            "fade_in": a.fade_in,
+                            "fade_out": a.fade_out,
+                            "transition": a.transition,
+                            "transition_duration": a.transition_duration,
+                            "cut_ranges": [{"start": r.start, "end": r.end} for r in a.cut_ranges],
+                        })
 
-            out_mp4 = work_dir / "studio_export.mp4"
-            with self._lock:
-                active_renders = sum(1 for j in self._jobs.values() if j.status == 'running')
-            overlay_specs: list[dict[str, Any]] = []
-            for ov in req.overlays:
-                item: dict[str, Any] = {
-                    "kind": ov.kind,
-                    "text": ov.text,
-                    "start_sec": ov.start_sec,
-                    "end_sec": ov.end_sec,
-                    "x": ov.x,
-                    "y": ov.y,
-                    "scale": ov.scale,
-                    "color": ov.color,
-                    "opacity": ov.opacity,
-                }
-                if ov.kind == "image" and ov.media_id and ov.media_id in decrypted:
-                    item["path"] = str(decrypted[ov.media_id])
-                overlay_specs.append(item)
+                    out_mp4 = work_dir / "studio_export.mp4"
+                    with self._lock:
+                        active_renders = sum(1 for j in self._jobs.values() if j.status == 'running')
+                    overlay_specs: list[dict[str, Any]] = []
+                    for ov in req.overlays:
+                        item: dict[str, Any] = {
+                            "kind": ov.kind,
+                            "text": ov.text,
+                            "start_sec": ov.start_sec,
+                            "end_sec": ov.end_sec,
+                            "x": ov.x,
+                            "y": ov.y,
+                            "scale": ov.scale,
+                            "color": ov.color,
+                            "opacity": ov.opacity,
+                        }
+                        if ov.kind == "image" and ov.media_id and ov.media_id in decrypted:
+                            item["path"] = str(decrypted[ov.media_id])
+                        overlay_specs.append(item)
 
-            ver = render_studio_project(
-                clips=clip_specs,
-                audio_clips=audio_specs,
-                overlays=overlay_specs,
-                aspect_ratio=req.aspect_ratio,
-                fill_mode=req.fill_mode,
-                bgm_ducking=req.bgm_ducking,
-                original_volume=req.original_volume,
-                bgm_volume=req.bgm_volume,
-                quality=req.quality,
-                resolution=req.resolution,
-                fps=req.fps,
-                codec=req.codec,
-                work_dir=work_dir,
-                out_path=out_mp4,
-                threads=self.settings.ffmpeg_threads,
-                on_progress=lambda pct: self._set_job(job_id, progress=pct),
-                should_cancel=lambda: self._is_cancel_requested(job_id),
-                on_process=lambda proc: self._set_process(job_id, proc),
-            )
-            # Never save/encrypt output of a job that was canceled meanwhile.
-            self._raise_if_canceled(job_id)
-
-            if req.mode == "save":
-                new_id = uuid.uuid4().hex
-                new_vid_aid = uuid.uuid4().hex
-                new_vid_dst = asset_path(self.settings.vault_dir, new_vid_aid)
-                encrypt_file(out_mp4, new_vid_dst, self.master_key, owner_id, new_vid_aid)
-                written_assets.append(new_vid_dst)
-
-                thumb_jpg = work_dir / "thumb.jpg"
-                new_thumb_aid = ""
-                thumb_size = 0
-                try:
-                    generate_thumb(
-                        out_mp4,
-                        thumb_jpg,
-                        ver.duration_sec,
-                        at_sec=min(1.0, max(0.0, ver.duration_sec * 0.2)),
+                    ver = render_studio_project(
+                        clips=clip_specs,
+                        audio_clips=audio_specs,
+                        overlays=overlay_specs,
+                        aspect_ratio=req.aspect_ratio,
+                        fill_mode=req.fill_mode,
+                        bgm_ducking=req.bgm_ducking,
+                        original_volume=req.original_volume,
+                        bgm_volume=req.bgm_volume,
+                        quality=req.quality,
+                        resolution=req.resolution,
+                        fps=req.fps,
+                        codec=req.codec,
+                        work_dir=work_dir,
+                        out_path=out_mp4,
                         threads=self.settings.ffmpeg_threads,
+                        on_progress=lambda pct: self._set_job(job_id, progress=pct),
+                        should_cancel=lambda: self._is_cancel_requested(job_id),
+                        on_process=lambda proc: self._set_process(job_id, proc),
                     )
-                    if thumb_jpg.is_file() and thumb_jpg.stat().st_size > 0:
-                        new_thumb_aid = f"thb_{uuid.uuid4().hex}"
-                        thumb_dst = asset_path(self.settings.vault_dir, new_thumb_aid)
-                        encrypt_file(thumb_jpg, thumb_dst, self.master_key, owner_id, new_thumb_aid)
-                        written_assets.append(thumb_dst)
-                        thumb_size = thumb_jpg.stat().st_size
-                except Exception:
-                    new_thumb_aid = ""
-                    thumb_size = 0
+                    # Never save/encrypt output of a job that was canceled meanwhile.
+                    self._raise_if_canceled(job_id)
 
-                sha_hex = _sha256_file(out_mp4)
-                now = utc_now_iso()
-                clean_title = self._job_title(job_id) or derive_export_title(req)
-                src_name = sanitize_export_filename(clean_title, ".mp4")
-                with serialized_quota_write(self.settings.db_path, owner_id, ver.size_bytes + thumb_size) as con:
-                    con.execute(
-                        "INSERT INTO media_items "
-                        "(id, owner_id, title, channel, description, duration_sec, width, height, "
-                        " fps, codec, mime_type, plain_size, video_asset_id, thumb_asset_id, "
-                        " preview_asset_id, source_name, source_sha256, parent_media_id, edited_at, "
-                        " deleted_at, favorite, created_at, ingested_at) "
-                        "VALUES (?, ?, ?, '편집실', '', ?, ?, ?, ?, ?, 'video/mp4', ?, ?, ?, '', ?, ?, NULL, ?, NULL, 0, ?, ?)",
-                        (
-                            new_id,
-                            owner_id,
-                            clean_title,
-                            ver.duration_sec,
-                            ver.width,
-                            ver.height,
-                            ver.fps,
-                            ver.video_codec,
-                            ver.size_bytes,
-                            new_vid_aid,
-                            new_thumb_aid,
-                            src_name,
-                            sha_hex,
-                            now,
-                            now,
-                            now,
-                        ),
-                    )
-                    row = con.execute(
-                        "SELECT m.*, mp.title AS parent_title, wp.position_sec, wp.updated_at AS progress_updated_at "
-                        "FROM media_items m "
-                        "LEFT JOIN watch_progress wp ON wp.media_id = m.id AND wp.user_id = ? "
-                        "LEFT JOIN media_items mp ON mp.id = m.parent_media_id "
-                        "WHERE m.id = ? AND m.owner_id = ?",
-                        (owner_id, new_id, owner_id),
-                    ).fetchone()
-                    tags = _load_tags_map(con, [new_id]).get(new_id, [])
-                    cols = _load_collections_map(con, [new_id]).get(new_id, [])
-                written_assets.clear()
-                self._set_job(
-                    job_id,
-                    status="done",
-                    progress=100,
-                    result_media=_serialize_media(row, tags, cols),
-                )
-            else:
-                # mode == "download" or "preview": keep the MP4 in a minimal temp dir (bounded per user).
-                dl_dir = Path(tempfile.mkdtemp(dir=self.settings.tmp_dir, prefix="vp-stdl-"))
-                dl_name = sanitize_export_filename(self._job_title(job_id) or derive_export_title(req), ".mp4")
-                dl_file = dl_dir / "export.mp4"
-                shutil.move(str(out_mp4), str(dl_file))
-                self._set_job(
-                    job_id,
-                    status="done",
-                    progress=100,
-                    download_dir=dl_dir,
-                    download_file=dl_file,
-                    download_name=dl_name,
-                    preview_meta={
-                        "duration_sec": ver.duration_sec,
-                        "width": ver.width,
-                        "height": ver.height,
-                        "fps": ver.fps,
-                        "codec": ver.video_codec,
-                    },
-                )
-                with self._lock:
-                    evicted_dirs = self._enforce_download_retention_locked(owner_id)
-                for old_dir in evicted_dirs:
-                    shutil.rmtree(old_dir, ignore_errors=True)
-        except StudioRenderCanceled:
-            for p in written_assets:
-                try:
-                    p.unlink(missing_ok=True)
-                except OSError:
-                    pass
-            self._finish_canceled(job_id)
-        except Exception as exc:
-            if self._is_cancel_requested(job_id):
-                for p in written_assets:
-                    try:
-                        p.unlink(missing_ok=True)
-                    except OSError:
-                        pass
-                self._finish_canceled(job_id)
-                return
-            for p in written_assets:
-                try:
-                    p.unlink(missing_ok=True)
-                except OSError:
-                    pass
-            logger.exception("Studio render job %s failed", job_id)
-            # Only our own user-facing errors are shown; anything else (OSError etc.)
-            # may embed server paths, so return a generic message.
-            if isinstance(exc, (StudioRenderError, ValueError)) and str(exc):
-                client_error = str(exc)
-            else:
-                client_error = "편집실 내보내기에 실패했습니다."
-            self._set_job(job_id, status="failed", error=client_error)
-        finally:
-            if self.warmup_cache is not None and hasattr(self.warmup_cache, "end_priority_render"):
-                self.warmup_cache.end_priority_render()
-            if not keep_work_dir:
-                shutil.rmtree(work_dir, ignore_errors=True)
-            # If a cancel landed right as the output was being kept, drop the kept file too.
-            if self._is_cancel_requested(job_id):
-                with self._lock:
-                    job = self._jobs.get(job_id)
-                    stale_dir = job.download_dir if job is not None else None
-                    if job is not None:
-                        job.download_dir = None
-                        job.download_file = None
-                if stale_dir is not None:
-                    shutil.rmtree(stale_dir, ignore_errors=True)
+                    if req.mode == "save":
+                        new_id = uuid.uuid4().hex
+                        new_vid_aid = uuid.uuid4().hex
+                        new_vid_dst = asset_path(self.settings.vault_dir, new_vid_aid)
+                        encrypt_file(out_mp4, new_vid_dst, self.master_key, owner_id, new_vid_aid)
+                        written_assets.append(new_vid_dst)
+
+                        thumb_jpg = work_dir / "thumb.jpg"
+                        new_thumb_aid = ""
+                        thumb_size = 0
+                        try:
+                            generate_thumb(
+                                out_mp4,
+                                thumb_jpg,
+                                ver.duration_sec,
+                                at_sec=min(1.0, max(0.0, ver.duration_sec * 0.2)),
+                                threads=self.settings.ffmpeg_threads,
+                            )
+                            if thumb_jpg.is_file() and thumb_jpg.stat().st_size > 0:
+                                new_thumb_aid = f"thb_{uuid.uuid4().hex}"
+                                thumb_dst = asset_path(self.settings.vault_dir, new_thumb_aid)
+                                encrypt_file(thumb_jpg, thumb_dst, self.master_key, owner_id, new_thumb_aid)
+                                written_assets.append(thumb_dst)
+                                thumb_size = thumb_jpg.stat().st_size
+                        except Exception:
+                            new_thumb_aid = ""
+                            thumb_size = 0
+
+                        sha_hex = _sha256_file(out_mp4)
+                        now = utc_now_iso()
+                        clean_title = self._job_title(job_id) or derive_export_title(req)
+                        src_name = sanitize_export_filename(clean_title, ".mp4")
+                        with serialized_quota_write(self.settings.db_path, owner_id, ver.size_bytes + thumb_size) as con:
+                            con.execute(
+                                "INSERT INTO media_items "
+                                "(id, owner_id, title, channel, description, duration_sec, width, height, "
+                                " fps, codec, mime_type, plain_size, video_asset_id, thumb_asset_id, "
+                                " preview_asset_id, source_name, source_sha256, parent_media_id, edited_at, "
+                                " deleted_at, favorite, created_at, ingested_at) "
+                                "VALUES (?, ?, ?, '편집실', '', ?, ?, ?, ?, ?, 'video/mp4', ?, ?, ?, '', ?, ?, NULL, ?, NULL, 0, ?, ?)",
+                                (
+                                    new_id,
+                                    owner_id,
+                                    clean_title,
+                                    ver.duration_sec,
+                                    ver.width,
+                                    ver.height,
+                                    ver.fps,
+                                    ver.video_codec,
+                                    ver.size_bytes,
+                                    new_vid_aid,
+                                    new_thumb_aid,
+                                    src_name,
+                                    sha_hex,
+                                    now,
+                                    now,
+                                    now,
+                                ),
+                            )
+                            row = con.execute(
+                                "SELECT m.*, mp.title AS parent_title, wp.position_sec, wp.updated_at AS progress_updated_at "
+                                "FROM media_items m "
+                                "LEFT JOIN watch_progress wp ON wp.media_id = m.id AND wp.user_id = ? "
+                                "LEFT JOIN media_items mp ON mp.id = m.parent_media_id "
+                                "WHERE m.id = ? AND m.owner_id = ?",
+                                (owner_id, new_id, owner_id),
+                            ).fetchone()
+                            tags = _load_tags_map(con, [new_id]).get(new_id, [])
+                            cols = _load_collections_map(con, [new_id]).get(new_id, [])
+                        written_assets.clear()
+                        self._set_job(
+                            job_id,
+                            status="done",
+                            progress=100,
+                            result_media=_serialize_media(row, tags, cols),
+                        )
+                    else:
+                        # mode == "download" or "preview": keep the MP4 in a minimal temp dir (bounded per user).
+                        dl_dir = Path(tempfile.mkdtemp(dir=self.settings.tmp_dir, prefix="vp-stdl-"))
+                        dl_name = sanitize_export_filename(self._job_title(job_id) or derive_export_title(req), ".mp4")
+                        dl_file = dl_dir / "export.mp4"
+                        shutil.move(str(out_mp4), str(dl_file))
+                        self._set_job(
+                            job_id,
+                            status="done",
+                            progress=100,
+                            download_dir=dl_dir,
+                            download_file=dl_file,
+                            download_name=dl_name,
+                            preview_meta={
+                                "duration_sec": ver.duration_sec,
+                                "width": ver.width,
+                                "height": ver.height,
+                                "fps": ver.fps,
+                                "codec": ver.video_codec,
+                            },
+                        )
+                        with self._lock:
+                            evicted_dirs = self._enforce_download_retention_locked(owner_id)
+                        for old_dir in evicted_dirs:
+                            shutil.rmtree(old_dir, ignore_errors=True)
+                except StudioRenderCanceled:
+                    for p in written_assets:
+                        try:
+                            p.unlink(missing_ok=True)
+                        except OSError:
+                            pass
+                    self._finish_canceled(job_id)
+                except Exception as exc:
+                    if self._is_cancel_requested(job_id):
+                        for p in written_assets:
+                            try:
+                                p.unlink(missing_ok=True)
+                            except OSError:
+                                pass
+                        self._finish_canceled(job_id)
+                        return
+                    for p in written_assets:
+                        try:
+                            p.unlink(missing_ok=True)
+                        except OSError:
+                            pass
+                    logger.exception("Studio render job %s failed", job_id)
+                    # Only our own user-facing errors are shown; anything else (OSError etc.)
+                    # may embed server paths, so return a generic message.
+                    if isinstance(exc, (StudioRenderError, ValueError)) and str(exc):
+                        client_error = str(exc)
+                    else:
+                        client_error = "편집실 내보내기에 실패했습니다."
+                    self._set_job(job_id, status="failed", error=client_error)
+                finally:
+                    if self.warmup_cache is not None and hasattr(self.warmup_cache, "end_priority_render"):
+                        self.warmup_cache.end_priority_render()
+                    if not keep_work_dir:
+                        shutil.rmtree(work_dir, ignore_errors=True)
+                    # If a cancel landed right as the output was being kept, drop the kept file too.
+                    if self._is_cancel_requested(job_id):
+                        with self._lock:
+                            job = self._jobs.get(job_id)
+                            stale_dir = job.download_dir if job is not None else None
+                            if job is not None:
+                                job.download_dir = None
+                                job.download_file = None
+                        if stale_dir is not None:
+                            shutil.rmtree(stale_dir, ignore_errors=True)
 
 
 def get_user_draft(db_path: Path, owner_id: int) -> Optional[dict[str, Any]]:
