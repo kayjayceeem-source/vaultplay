@@ -62,7 +62,8 @@ CREATE TABLE IF NOT EXISTS people_suggestion_state (
     built_max_distance REAL,
     built_format INTEGER NOT NULL DEFAULT 0,
     payload TEXT NOT NULL DEFAULT '[]',
-    built_at TEXT
+    built_at TEXT,
+    build_seq INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TRIGGER IF NOT EXISTS trg_pc_faces_insert AFTER INSERT ON media_faces
@@ -116,6 +117,13 @@ END;
 def ensure_people_cache_schema(con: sqlite3.Connection) -> None:
     """Create cache tables and triggers; mark the video-candidate column on media_faces."""
     cols = {str(r["name"]) for r in con.execute("PRAGMA table_info(media_faces)").fetchall()}
+    media_cols = {str(r["name"]) for r in con.execute("PRAGMA table_info(media_items)").fetchall()}
+    if media_cols and "video_face_rule" not in media_cols:
+        # 0 = scanned with the old multi-frame rule; backfill rescans videos.
+        con.execute("ALTER TABLE media_items ADD COLUMN video_face_rule INTEGER NOT NULL DEFAULT 0")
     if cols and "video_core" not in cols:
         con.execute("ALTER TABLE media_faces ADD COLUMN video_core INTEGER NOT NULL DEFAULT 0")
     con.executescript(PEOPLE_CACHE_SQL)
+    state_cols = {str(r["name"]) for r in con.execute("PRAGMA table_info(people_suggestion_state)").fetchall()}
+    if state_cols and "build_seq" not in state_cols:
+        con.execute("ALTER TABLE people_suggestion_state ADD COLUMN build_seq INTEGER NOT NULL DEFAULT 0")

@@ -17,6 +17,9 @@ from .auth import utc_now_iso
 from .db import db_conn, db_write_conn
 from .people_cache_schema import CACHE_FORMAT
 
+# Parsed payloads kept in memory per DB file, keyed by the stored built_at stamp.
+_PARSED: dict[tuple[str, int], tuple[str, list[dict[str, Any]]]] = {}
+
 # Rows per block when comparing centroids; bounds the temporary similarity block.
 _BLOCK = 512
 
@@ -286,7 +289,7 @@ def get_stored_merge_suggestions(
     oid = int(owner_id)
     with db_conn(db_path) as con:
         state = con.execute(
-            "SELECT data_version, built_version, built_max_distance, built_format, payload "
+            "SELECT data_version, built_version, built_max_distance, built_format, payload, build_seq "
             "FROM people_suggestion_state WHERE owner_id = ?",
             (oid,),
         ).fetchone()
@@ -302,7 +305,14 @@ def get_stored_merge_suggestions(
             and float(state["built_max_distance"]) == float(max_distance)
         )
         if clean:
-            payload = json.loads(state["payload"])
+            key = (str(db_path), oid)
+            stamp = str(state["build_seq"])
+            hit = _PARSED.get(key)
+            if hit is not None and hit[0] == stamp:
+                payload = hit[1]
+            else:
+                payload = json.loads(state["payload"])
+                _PARSED[key] = (stamp, payload)
             return _select(payload, limit, min_visible_faces)
 
     with db_write_conn(db_path) as con:
@@ -319,7 +329,7 @@ def get_stored_merge_suggestions(
         payload = build_suggestions(con, oid, max_distance)
         con.execute(
             "UPDATE people_suggestion_state SET built_version = ?, built_max_distance = ?, "
-            "built_format = ?, payload = ?, built_at = ? WHERE owner_id = ?",
+            "built_format = ?, payload = ?, built_at = ?, build_seq = build_seq + 1 WHERE owner_id = ?",
             (version, float(max_distance), CACHE_FORMAT, json.dumps(payload), utc_now_iso(), oid),
         )
     return _select(payload, limit, min_visible_faces)

@@ -84,6 +84,9 @@ DEFAULT_AI_SETTINGS: dict[str, Any] = {
 # Global GPU inference semaphore (max 1 concurrent GPU inference across workers)
 # v1.7.1: shared adaptive slots replace the single global GPU semaphore.
 from .adaptive_controller import CONTROLLER as _ADAPTIVE
+
+# Bump when the video protagonist rule changes; older videos are rescanned.
+VIDEO_FACE_RULE_VERSION = 1
 _GPU_SEMAPHORE = _ADAPTIVE.gpu
 
 
@@ -449,6 +452,15 @@ class AISearchEngine:
                 # selectable remains, so the drain always terminates.
                 if int(res.get("attempted", 0)) > 0:
                     continue_later.append(oid)
+            # Backfill runs right away while there is work, not only at idle.
+            for oid in owners:
+                if self._stop_event.is_set() or self.master_key is None:
+                    break
+                try:
+                    if self.backfill_video_faces(oid, max_items=DRAIN_BATCH_SIZE) >= DRAIN_BATCH_SIZE and oid not in continue_later:
+                        continue_later.append(oid)
+                except Exception:
+                    continue
             if continue_later and self.master_key is not None:
                 # Gentle, interruptible pause between batches.
                 if self._stop_event.wait(DRAIN_PAUSE_SEC):
@@ -547,7 +559,7 @@ class AISearchEngine:
         if not img_bytes:
             return {"media_id": media_id, "status": "error", "text": "", "box_count": 0, "recognition_skipped": True}
 
-        with _GPU_SEMAPHORE:
+        with _ADAPTIVE.gates["ocr"]:
             self.touch_model_activity()
             res = run_smart_ocr_on_image_bytes(
                 img_bytes,
@@ -714,6 +726,12 @@ class AISearchEngine:
                 video_retry_frame=retry_missing_frame,
             )
 
+        if is_video:
+            with db_conn(self.settings.db_path) as con:
+                con.execute(
+                    "UPDATE media_items SET video_face_rule = ? WHERE id = ? AND owner_id = ?",
+                    (VIDEO_FACE_RULE_VERSION, media_id, int(owner_id)),
+                )
         if auto_cluster and faces:
             cluster_owner_faces(
                 self.settings.db_path,
@@ -723,6 +741,82 @@ class AISearchEngine:
                 min_faces=int(ai_cfg["face_min_faces"]),
             )
         return faces
+
+    def backfill_video_faces(self, owner_id: int, *, max_items: int = 25) -> int:
+        """Rescan videos still on the old face rule. Manual faces and named people are kept.
+
+        Pauses briefly while UI p95 latency is over budget so UI requests keep priority.
+        Returns the number of videos rescanned.
+        """
+        from .adaptive_controller import UI_LATENCY, UI_P95_BUDGET_MS
+
+        oid = int(owner_id)
+        with db_conn(self.settings.db_path) as con:
+            rows = con.execute(
+                "SELECT id FROM media_items WHERE owner_id = ? AND deleted_at IS NULL "
+                "AND mime_type LIKE 'video/%' AND COALESCE(video_face_rule, 0) < ? "
+                "ORDER BY ingested_at DESC LIMIT ?",
+                (oid, VIDEO_FACE_RULE_VERSION, int(max_items)),
+            ).fetchall()
+        done = 0
+        for r in rows:
+            if self._stop_event.is_set() or self.master_key is None:
+                break
+            p95 = UI_LATENCY.p95()
+            while p95 is not None and p95 > UI_P95_BUDGET_MS:
+                if self._stop_event.wait(0.5):
+                    return done
+                p95 = UI_LATENCY.p95()
+            mid = str(r["id"])
+            try:
+                self._rescan_video_preserving_manual(oid, mid)
+                done += 1
+            except Exception:
+                with db_conn(self.settings.db_path) as con:
+                    con.execute(
+                        "UPDATE media_items SET video_face_rule = ? WHERE id = ? AND owner_id = ?",
+                        (VIDEO_FACE_RULE_VERSION, mid, oid),
+                    )
+        if done:
+            ai_cfg = get_ai_settings(self.settings.db_path, oid)
+            cluster_owner_faces(
+                self.settings.db_path, oid,
+                min_score=float(ai_cfg["face_min_score"]),
+                max_distance=float(ai_cfg["face_max_distance"]),
+                min_faces=int(ai_cfg["face_min_faces"]),
+            )
+        return done
+
+    def _rescan_video_preserving_manual(self, owner_id: int, media_id: str) -> None:
+        """Rescan one video; restore manual or named-person faces that the rescan replaced."""
+        with db_conn(self.settings.db_path) as con:
+            keep = con.execute(
+                "SELECT f.* FROM media_faces f LEFT JOIN people p ON p.id = f.person_id "
+                "WHERE f.media_id = ? AND f.owner_id = ? "
+                "AND (f.is_manual = 1 OR (p.name IS NOT NULL AND p.name != ''))",
+                (media_id, int(owner_id)),
+            ).fetchall()
+            saved = [dict(r) for r in keep]
+        self.run_faces_for_media(owner_id, media_id, auto_cluster=False)
+        if not saved:
+            return
+        with db_conn(self.settings.db_path) as con:
+            con.execute("BEGIN IMMEDIATE")
+            # Drop automatic faces of the same identity is not needed; restore kept rows if removed.
+            for row in saved:
+                exists = con.execute("SELECT 1 FROM media_faces WHERE id = ?", (row["id"],)).fetchone()
+                if exists is None:
+                    cols = [c for c in row.keys()]
+                    con.execute(
+                        f"INSERT INTO media_faces ({', '.join(cols)}) VALUES ({', '.join('?' for _ in cols)})",
+                        [row[c] for c in cols],
+                    )
+            # If protected faces exist, drop new automatic faces so the video keeps the user's assignment.
+            con.execute(
+                "DELETE FROM media_faces WHERE media_id = ? AND owner_id = ? AND is_manual = 0 "
+                "AND id NOT IN (" + ",".join("?" for _ in saved) + ")",
+                [media_id, int(owner_id), *[r["id"] for r in saved]],
+            )
 
     def retry_unassigned_faces(self, owner_id: int) -> dict[str, int]:
         """Idle retry (Immich deferred pass): attach unassigned faces to existing people,

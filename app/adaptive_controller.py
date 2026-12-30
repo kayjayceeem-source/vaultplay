@@ -85,14 +85,16 @@ def pressure_reason(s: Signals, limits: Limits) -> str | None:
     return None
 
 
-def next_slots(current: int, s: Signals, limits: Limits) -> int:
-    """Pure AIMD step."""
+def next_slots(current: int, s: Signals, limits: Limits, floor: int = FLOOR_SLOTS) -> int:
+    """Pure step: halve on pressure (never below the Immich reference floor),
+    otherwise grow multiplicatively (at least +1) up to the ceiling."""
     current = max(FLOOR_SLOTS, int(current))
     if not s.busy:
         return current
     if pressure_reason(s, limits) is not None:
-        return max(FLOOR_SLOTS, current // 2)
-    return min(max(FLOOR_SLOTS, limits.ceiling), current + 1)
+        return max(FLOOR_SLOTS, min(current, max(int(floor), current // 2)))
+    grown = max(current + 1, int(current * 1.5))
+    return min(max(FLOOR_SLOTS, limits.ceiling), grown)
 
 
 class AdjustableSlots:
@@ -261,7 +263,8 @@ class AdaptiveController:
         for job in IMMICH_JOB_DEFAULTS:
             self.starts[job] = job_start(job)
             self.ceilings[job] = job_ceiling(job, self.threads, self.vram_total_gb)
-            self.gates[job] = AdjustableSlots(self.starts[job])
+            # Start at the hardware ceiling; back off only on real pressure.
+            self.gates[job] = AdjustableSlots(self.ceilings[job])
         self.last_reason: str | None = None
         self._wake = threading.Event()
         self._stop = threading.Event()
@@ -315,7 +318,7 @@ class AdaptiveController:
             if gate.in_use <= 0:
                 continue
             current = gate.limit
-            new = next_slots(current, signals, Limits(ceiling=self.ceilings[job]))
+            new = next_slots(current, signals, Limits(ceiling=self.ceilings[job]), floor=self.starts[job])
             if new > current:
                 others = sum(g.limit for j, g in self.gates.items() if j != job)
                 new = max(current, min(new, self.cap - others))
@@ -344,7 +347,7 @@ class AdaptiveController:
             "jobs": {
                 job: {
                     "slots": g.limit,
-                    "start": self.starts[job],
+                    "floor": self.starts[job],
                     "ceiling": self.ceilings[job],
                     "in_use": g.in_use,
                 }
