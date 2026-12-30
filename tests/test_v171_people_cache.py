@@ -65,6 +65,21 @@ class World:
                 self.faces[pid] = [_add_face(con, owner, self.media[i % 3], pid, vec) for _ in range(3)]
 
     def stored(self, **kw):
+        import time
+        from app.people_suggestions import CACHE_FORMAT  # noqa: F401
+        md = float(kw.get("max_distance", 0.5))
+        out = face_engine.find_merge_suggestions(self.db, self.owner, max_distance=0.5, limit=50, **kw)
+        # The first full build runs in the background; wait until it is stored.
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            with db_conn(self.db) as con:
+                row = con.execute(
+                    "SELECT built_format, built_max_distance FROM people_suggestion_state WHERE owner_id = ?",
+                    (self.owner,),
+                ).fetchone()
+            if row is not None and int(row["built_format"]) == 2 and row["built_max_distance"] is not None and float(row["built_max_distance"]) == md:
+                break
+            time.sleep(0.02)
         return face_engine.find_merge_suggestions(self.db, self.owner, max_distance=0.5, limit=50, **kw)
 
     def reference(self):

@@ -12,7 +12,7 @@ from __future__ import annotations
 import sqlite3
 
 # Bump when the stored format or the suggestion algorithm changes; forces one rebuild.
-CACHE_FORMAT = 1
+CACHE_FORMAT = 2  # 2: suggestion pairs stored as rows
 
 _BUMP = (
     "INSERT INTO people_suggestion_state(owner_id, data_version) VALUES ({owner}, 1) "
@@ -110,6 +110,41 @@ END;
 CREATE TRIGGER IF NOT EXISTS trg_pc_media_delete BEFORE DELETE ON media_items
 BEGIN
     {_media_people_change("OLD.id", "OLD.owner_id")}
+END;
+
+CREATE TABLE IF NOT EXISTS people_suggestion_pairs (
+    owner_id INTEGER NOT NULL,
+    left_id TEXT NOT NULL,
+    right_id TEXT NOT NULL,
+    distance REAL NOT NULL,
+    left_count INTEGER NOT NULL,
+    right_count INTEGER NOT NULL,
+    left_visible INTEGER NOT NULL,
+    right_visible INTEGER NOT NULL,
+    PRIMARY KEY (owner_id, left_id, right_id)
+);
+CREATE INDEX IF NOT EXISTS idx_psp_left ON people_suggestion_pairs(owner_id, left_id);
+CREATE INDEX IF NOT EXISTS idx_psp_right ON people_suggestion_pairs(owner_id, right_id);
+CREATE INDEX IF NOT EXISTS idx_psp_distance ON people_suggestion_pairs(owner_id, distance);
+
+-- People whose name/hidden/owner changed or that were deleted: their pairs need a refresh.
+CREATE TABLE IF NOT EXISTS people_suggestion_changed (
+    owner_id INTEGER NOT NULL,
+    person_id TEXT NOT NULL,
+    PRIMARY KEY (owner_id, person_id)
+);
+
+CREATE TRIGGER IF NOT EXISTS trg_pc_people_changed
+AFTER UPDATE OF name, is_hidden, owner_id ON people
+BEGIN
+    INSERT OR IGNORE INTO people_suggestion_changed(owner_id, person_id) VALUES (OLD.owner_id, OLD.id);
+    INSERT OR IGNORE INTO people_suggestion_changed(owner_id, person_id) VALUES (NEW.owner_id, NEW.id);
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_pc_people_removed
+AFTER DELETE ON people
+BEGIN
+    INSERT OR IGNORE INTO people_suggestion_changed(owner_id, person_id) VALUES (OLD.owner_id, OLD.id);
 END;
 """
 

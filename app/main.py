@@ -106,6 +106,13 @@ def create_app(
 
         CONTROLLER.apply_ceilings(*load_ceiling_overrides(cfg.db_path))
         CONTROLLER.start()
+        # v1.7.1: first full build of stored People suggestions runs in the background,
+        # never on the People request path.
+        try:
+            from .people_suggestions import build_all_owners_in_background
+            build_all_owners_in_background(cfg.db_path)
+        except Exception:
+            pass
         edit_worker.start()
         studio_warmup.start()
         studio_worker.start()
