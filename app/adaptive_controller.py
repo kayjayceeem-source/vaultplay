@@ -411,6 +411,7 @@ class AdjustableSlots:
         self._waiting = 0
         self.completed = 0
         self.job = ""
+        self.owner = None
         self._rss_at_start: int | None = None
         self._cond = threading.Condition()
 
@@ -431,7 +432,7 @@ class AdjustableSlots:
                 while True:
                     blocked = self._paused or self._in_use >= self._limit
                     if not blocked and self.job:
-                        reason = CONTROLLER.admit(self.job)
+                        reason = (self.owner or CONTROLLER).admit(self.job)
                         blocked = reason is not None
                     if not blocked:
                         break
@@ -449,14 +450,14 @@ class AdjustableSlots:
 
     def release(self) -> None:
         if self.job:
-            CONTROLLER.note_usage(self.job, self._rss_at_start)
+            (self.owner or CONTROLLER).note_usage(self.job, self._rss_at_start)
         with self._cond:
             self._in_use = max(0, self._in_use - 1)
             self.completed += 1
             self._cond.notify_all()
 
     def __enter__(self) -> "AdjustableSlots":
-        CONTROLLER.notify_work()
+        (self.owner or CONTROLLER).notify_work()
         self.acquire()
         return self
 
@@ -651,6 +652,7 @@ class AdaptiveController:
             # Start at the hardware ceiling; back off only on real pressure.
             self.gates[job] = AdjustableSlots(self.ceilings[job])
             self.gates[job].job = job
+            self.gates[job].owner = self
         self.last_reason: str | None = None
         self._wake = threading.Event()
         self._stop = threading.Event()
