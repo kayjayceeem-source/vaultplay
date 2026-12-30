@@ -788,35 +788,24 @@ class AISearchEngine:
         return done
 
     def _rescan_video_preserving_manual(self, owner_id: int, media_id: str) -> None:
-        """Rescan one video; restore manual or named-person faces that the rescan replaced."""
-        with db_conn(self.settings.db_path) as con:
-            keep = con.execute(
-                "SELECT f.* FROM media_faces f LEFT JOIN people p ON p.id = f.person_id "
-                "WHERE f.media_id = ? AND f.owner_id = ? "
-                "AND (f.is_manual = 1 OR (p.name IS NOT NULL AND p.name != ''))",
-                (media_id, int(owner_id)),
-            ).fetchall()
-            saved = [dict(r) for r in keep]
-        self.run_faces_for_media(owner_id, media_id, auto_cluster=False)
-        if not saved:
-            return
-        with db_conn(self.settings.db_path) as con:
-            con.execute("BEGIN IMMEDIATE")
-            # Drop automatic faces of the same identity is not needed; restore kept rows if removed.
-            for row in saved:
-                exists = con.execute("SELECT 1 FROM media_faces WHERE id = ?", (row["id"],)).fetchone()
-                if exists is None:
-                    cols = [c for c in row.keys()]
-                    con.execute(
-                        f"INSERT INTO media_faces ({', '.join(cols)}) VALUES ({', '.join('?' for _ in cols)})",
-                        [row[c] for c in cols],
-                    )
-            # If protected faces exist, drop new automatic faces so the video keeps the user's assignment.
-            con.execute(
-                "DELETE FROM media_faces WHERE media_id = ? AND owner_id = ? AND is_manual = 0 "
-                "AND id NOT IN (" + ",".join("?" for _ in saved) + ")",
-                [media_id, int(owner_id), *[r["id"] for r in saved]],
-            )
+        """Rescan one video after backing up its faces; keep named-person links.
+
+        Old faces stay visible until the new detection commits. Named people are
+        reattached to the matching new face by embedding. On failure the backup is restored.
+        """
+        from .video_face_backup import backup_video_faces, reattach_named_faces, restore_video_faces
+
+        oid = int(owner_id)
+        backup_video_faces(self.settings.db_path, oid, media_id)
+        try:
+            self.run_faces_for_media(oid, media_id, auto_cluster=False)
+        except Exception:
+            restore_video_faces(self.settings.db_path, oid, media_id)
+            raise
+        ai_cfg = get_ai_settings(self.settings.db_path, oid)
+        reattach_named_faces(
+            self.settings.db_path, oid, media_id, float(ai_cfg["face_max_distance"])
+        )
 
     def retry_unassigned_faces(self, owner_id: int) -> dict[str, int]:
         """Idle retry (Immich deferred pass): attach unassigned faces to existing people,
