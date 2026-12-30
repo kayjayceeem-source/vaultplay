@@ -138,3 +138,90 @@ def test_upload_thumbnail_precedes_background_backlog(vp_env, tmp_path, monkeypa
         finally:
             release_thumbnail.set()
             worker.stop()
+
+
+def test_queued_proxy_conversions_start_with_longest_video(vp_env, tmp_path, monkeypatch):
+    from app.upload_priority import upload_processing
+
+    client = vp_env["client"]
+    headers = {"X-CSRF-Token": login_client(client)}
+    video = make_synthetic_video(tmp_path / "short.mp4", duration_sec=1)
+    ids = []
+    for i in range(3):
+        response = client.post(
+            "/api/v1/media/upload",
+            files={"file": (f"clip-{i}.mp4", video.read_bytes() + bytes([i]), "video/mp4")},
+            headers=headers,
+        )
+        assert response.status_code == 201, response.text
+        body = response.json()
+        ids.append((body.get("item") or body.get("media") or body)["id"])
+
+    with db_conn(vp_env["settings"].db_path) as con:
+        for mid, duration in zip(ids, (10, 60, 180)):
+            con.execute(
+                "UPDATE media_items SET duration_sec = ?, height = 1080 WHERE id = ?",
+                (duration, mid),
+            )
+
+    worker = proxy.ProxyWorker(vp_env["settings"], vp_env["master_key"])
+    worker.workers = 1
+    order = []
+    finished = threading.Event()
+    claimed = threading.Event()
+    original_claim = worker._claim_next
+
+    def track_claim():
+        mid = original_claim()
+        if mid is not None:
+            claimed.set()
+        return mid
+
+    def complete(settings, key, mid):
+        with db_conn(settings.db_path) as con:
+            con.execute("UPDATE media_items SET proxy_relpath = 'test-done' WHERE id = ?", (mid,))
+        order.append(mid)
+        if len(order) == 3:
+            finished.set()
+        return "done"
+
+    monkeypatch.setattr(worker, "_claim_next", track_claim)
+    monkeypatch.setattr(proxy, "generate_proxy_for_media", complete)
+    for mid in ids:
+        worker.notify(mid)
+    try:
+        with upload_processing():
+            worker.start()
+            assert claimed.wait(10)
+        assert finished.wait(10)
+    finally:
+        worker.stop()
+    assert order == [ids[2], ids[1], ids[0]]
+
+
+def test_proxy_worker_can_stop_while_waiting_for_upload(vp_env, tmp_path, monkeypatch):
+    from app.upload_priority import upload_processing
+
+    worker = proxy.ProxyWorker(vp_env["settings"], vp_env["master_key"])
+    worker.workers = 1
+    claimed = threading.Event()
+    called = threading.Event()
+
+    def claim():
+        if claimed.is_set():
+            return None
+        mid = "synthetic-pending"
+        with worker._lock:
+            worker._in_flight.add(mid)
+        claimed.set()
+        return mid
+
+    monkeypatch.setattr(worker, "_claim_next", claim)
+    monkeypatch.setattr(proxy, "generate_proxy_for_media", lambda *args: called.set())
+    with upload_processing():
+        worker.start()
+        assert claimed.wait(10)
+        threads = list(worker._threads)
+        worker.stop()
+        assert not any(t.is_alive() for t in threads)
+    assert not called.is_set()
