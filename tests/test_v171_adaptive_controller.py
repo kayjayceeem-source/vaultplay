@@ -27,8 +27,13 @@ def test_multiplicative_increase_when_healthy():
 
 
 def test_immich_value_is_floor_under_pressure():
-    assert next_slots(8, sig(cpu_percent=95.0), L, floor=5) == 5
-    assert next_slots(5, sig(cpu_percent=95.0), L, floor=5) == 5
+    assert next_slots(8, sig(ram_available_ratio=0.05), L, floor=5) == 5
+    assert next_slots(5, sig(ram_available_ratio=0.05), L, floor=5) == 5
+
+
+def test_full_cpu_utilization_is_not_pressure():
+    assert pressure_reason(sig(cpu_percent=100.0), L) is None
+    assert next_slots(4, sig(cpu_percent=100.0), L) == 6
 
 
 def test_ceiling_is_respected():
@@ -37,7 +42,7 @@ def test_ceiling_is_respected():
 
 def test_halve_on_each_pressure_signal_floor_one():
     assert next_slots(8, sig(ui_p95_ms=900.0), L) == 4
-    assert next_slots(8, sig(cpu_percent=95.0), L) == 4
+    assert next_slots(8, sig(io_pressure=45.0), L) == 4
     assert next_slots(8, sig(ram_available_ratio=0.05), L) == 4
     assert next_slots(8, sig(vram_free_ratio=0.05), L) == 4
     assert next_slots(1, sig(vram_free_ratio=0.05), L) == 1
@@ -64,7 +69,7 @@ def test_pause_on_severe_pressure_and_resume_after_clear_steps():
     paused, clear = next_pause(False, sig(vram_free_ratio=0.03), L, 0)
     assert paused and clear == 0
     # Still some pressure: stay paused.
-    paused, clear = next_pause(True, sig(cpu_percent=90.0), L, clear)
+    paused, clear = next_pause(True, sig(io_pressure=45.0), L, clear)
     assert paused
     paused, clear = next_pause(True, sig(), L, clear)
     assert paused and clear == 1
@@ -211,3 +216,46 @@ def test_admission_blocks_when_ram_or_vram_would_be_exceeded():
     assert admission_reason("face", low_vram, 64 * 1024 * 1024, 1024 * 1024 * 1024, 8) == "vram"
     low_fd = AdmissionSample(ram_available=8 * gb, ram_total=32 * gb, vram_free=8 * gb, fd_open=1000, fd_limit=1024)
     assert admission_reason("filmstrip", low_fd, 64 * 1024 * 1024, 0, 12) == "fd"
+
+
+def test_admission_reuses_expensive_samples_and_accounts_for_new_jobs(monkeypatch):
+    from app import adaptive_controller as ac
+
+    ctl = ac.AdaptiveController()
+    calls = {"ffmpeg": 0, "vram": 0}
+
+    def ffmpeg():
+        calls["ffmpeg"] += 1
+        return 3
+
+    def vram():
+        calls["vram"] += 1
+        return 2300 * 1024 * 1024
+
+    monkeypatch.setattr(ac, "read_ffmpeg_count", ffmpeg)
+    monkeypatch.setattr(ac, "read_vram_free_bytes", vram)
+    assert ctl.admit("face") is None
+    assert ctl.admit("face") is None
+    # Only 2.3 GB were measured; a third 1 GB face job would exceed it.
+    assert ctl.admit("face") == "vram"
+    assert calls == {"ffmpeg": 1, "vram": 1}
+    for _ in range(5):
+        assert ctl.admit("proxy") is None
+    assert calls["ffmpeg"] == 1
+
+
+def test_controller_recovers_hardware_slots_after_real_pressure():
+    from app.adaptive_controller import AdaptiveController
+
+    ctl = AdaptiveController()
+    gate = ctl.gates["proxy"]
+    start = gate.limit
+    gate._in_use = 1
+    try:
+        ctl.step(sig(ram_available_ratio=0.05))
+        assert gate.limit < start
+        for _ in range(10):
+            ctl.step(sig(cpu_percent=100.0))
+        assert gate.limit == start
+    finally:
+        gate._in_use = 0

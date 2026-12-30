@@ -16,7 +16,10 @@ from dataclasses import dataclass
 from typing import Callable
 
 ADJUST_INTERVAL_SEC = 3.0
-CPU_PRESSURE_PERCENT = 80.0
+# CPU utilization alone is not pressure: full use is the goal of background work
+# (Linux PSI documentation distinguishes utilization from stalling).
+# UI latency, RAM, VRAM, I/O stalls and thermal throttling detect real pressure.
+ADMISSION_SAMPLE_TTL_SEC = 0.5
 RAM_MIN_AVAILABLE_RATIO = 0.10
 VRAM_MIN_FREE_RATIO = 0.15
 UI_P95_BUDGET_MS = 300.0
@@ -88,8 +91,6 @@ def pressure_reason(s: Signals, limits: Limits) -> str | None:
     """Return why the system is under pressure, or None."""
     if s.ui_p95_ms is not None and s.ui_p95_ms > limits.ui_budget_ms:
         return "ui_latency"
-    if s.cpu_percent is not None and s.cpu_percent >= CPU_PRESSURE_PERCENT:
-        return "cpu"
     if s.ram_available_ratio is not None and s.ram_available_ratio < RAM_MIN_AVAILABLE_RATIO:
         return "ram"
     if s.vram_free_ratio is not None and s.vram_free_ratio < VRAM_MIN_FREE_RATIO:
@@ -670,6 +671,38 @@ def read_vram_total_gb() -> float | None:
     return total or None
 
 
+class _SampleCache:
+    """Reuse expensive OS/GPU readings briefly while admitting a burst of jobs.
+
+    Like the periodic resource monitor in Kubernetes, sampling is independent of
+    the number of jobs. Reservations account for jobs admitted since the reading.
+    There is no background timer: the next admission refreshes an expired value.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._values: dict[str, tuple[float, int | None]] = {}
+        self._reserved: dict[str, int] = {}
+
+    def get(self, name: str, reader: Callable[[], int | None]) -> int | None:
+        with self._lock:
+            now = time.monotonic()
+            hit = self._values.get(name)
+            if hit is None or now - hit[0] >= ADMISSION_SAMPLE_TTL_SEC:
+                hit = (time.monotonic(), reader())
+                self._values[name] = hit
+                self._reserved[name] = 0
+            return hit[1]
+
+    def reserved(self, name: str) -> int:
+        with self._lock:
+            return self._reserved.get(name, 0)
+
+    def reserve(self, name: str, amount: int) -> None:
+        with self._lock:
+            self._reserved[name] = self._reserved.get(name, 0) + amount
+
+
 class AdaptiveController:
     """One AIMD slot gate per job type, with an overall cap across job types."""
 
@@ -681,10 +714,12 @@ class AdaptiveController:
         self.cap: int | None = int(env) if env.isdigit() and int(env) > 0 else None
         self.user_caps: dict[str, int] = {}
         self._plateau: dict[str, bool] = {}
+        self._backed_off: set[str] = set()
         self.job_ram_peak: dict[str, int] = {}
         self.job_vram_peak: dict[str, int] = {}
         self.job_fd_peak: dict[str, int] = {}
         self.admission_block: str | None = None
+        self._admission_samples = _SampleCache()
         self.interval = interval
         self.gates: dict[str, AdjustableSlots] = {}
         self.ceilings: dict[str, int] = {}
@@ -739,13 +774,22 @@ class AdaptiveController:
         """Admission check before a background job starts. None means allowed."""
         avail, total = read_mem_bytes()
         opened, fd_limit = read_fd_usage()
+        cache = self._admission_samples
+        vram_free = None
+        if JOB_RESOURCE.get(job) == "gpu":
+            vram_free = cache.get("vram", read_vram_free_bytes)
+            if vram_free is not None:
+                vram_free = max(0, vram_free - cache.reserved("vram"))
+        ffmpeg_count = cache.get("ffmpeg", read_ffmpeg_count)
+        if ffmpeg_count is not None:
+            ffmpeg_count += cache.reserved("ffmpeg")
         sample = AdmissionSample(
             ram_available=avail,
             ram_total=total,
-            vram_free=read_vram_free_bytes() if JOB_RESOURCE.get(job) == "gpu" else None,
+            vram_free=vram_free,
             fd_open=opened,
             fd_limit=fd_limit,
-            ffmpeg_count=read_ffmpeg_count(),
+            ffmpeg_count=ffmpeg_count,
             nproc_limit=read_nproc_limit(),
         )
         reason = admission_reason(
@@ -755,6 +799,11 @@ class AdaptiveController:
             self.job_vram_peak.get(job, DEFAULT_VRAM_NEED.get(job, 0)),
             self.job_fd_peak.get(job, DEFAULT_FD_NEED.get(job, 8)),
         )
+        if reason is None:
+            # The next admitted job runs roughly one ffmpeg or one inference.
+            cache.reserve("ffmpeg", 1)
+            if vram_free is not None:
+                cache.reserve("vram", self.job_vram_peak.get(job, DEFAULT_VRAM_NEED.get(job, 0)))
         self.admission_block = reason
         return reason
 
@@ -827,6 +876,19 @@ class AdaptiveController:
             self._last_done[job] = done
             if pressure is not None:
                 targets[job] = next_slots(gate.limit, signals, Limits(ceiling=self.user_caps.get(job) or max(gate.limit, 1)), floor=self.starts[job])
+                self._backed_off.add(job)
+                continue
+            # Pressure cleared: recover toward the hardware starting point, even if
+            # the reduced limit happens to equal the number currently running.
+            if job in self._backed_off:
+                target = min(self.ceilings[job], max(gate.limit + 1, int(gate.limit * 1.5)))
+                if self.user_caps.get(job):
+                    target = min(target, self.user_caps[job])
+                if self.cap is not None:
+                    target = min(target, self.cap)
+                targets[job] = max(gate.limit, target)
+                if targets[job] >= self.ceilings[job] or targets[job] == gate.limit:
+                    self._backed_off.discard(job)
                 continue
             # No waiter beyond the current slots: adding workers cannot help.
             if gate.depth <= gate.limit:
@@ -844,6 +906,10 @@ class AdaptiveController:
         # 2. UI latency guard (Gradient2) on the background total.
         long_rtt, short_rtt = ui_rtts()
         gradient = gradient2(long_rtt, short_rtt)
+        # A change of a few milliseconds is not a slow UI. Apply the latency
+        # gradient only after UI requests use at least half of their time budget.
+        if short_rtt is None or short_rtt < UI_P95_BUDGET_MS / 2:
+            gradient = 1.0
         total = sum(targets[j] for j, g in self.gates.items() if g.depth > 0)
         budget_total = gradient_limit(total, gradient) if total else 0
         if self.cap is not None and budget_total:

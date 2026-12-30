@@ -92,9 +92,10 @@ VIDEO_FACE_RULE_VERSION = 1
 _GPU_SEMAPHORE = _ADAPTIVE.gpu
 
 
-# Background drain tuning: small batches with a gentle pause keep live requests snappy.
+# Background drain tuning. Like Immich/BullMQ, keep processing while work exists;
+# the adaptive controller slows or pauses jobs only when there is real pressure.
 DRAIN_BATCH_SIZE = 10
-DRAIN_PAUSE_SEC = 1.5
+DRAIN_PAUSE_SEC = 0.0
 
 # Live AI engines, so ingest/edit code can wake the drain without importing app wiring.
 _AI_ENGINES: "weakref.WeakSet[AISearchEngine]" = weakref.WeakSet()
@@ -332,6 +333,9 @@ class AISearchEngine:
         # the same unprocessable items forever. Cleared by a fresh external event.
         self._attempted_ocr: dict[int, set[str]] = {}
         self._attempted_faces: dict[int, set[str]] = {}
+        # Lets a running face batch notice uploads that arrived after its snapshot.
+        self._changes = threading.Condition(self._lock)
+        self._change_seq: dict[int, int] = {}
         with _AI_ENGINES_LOCK:
             _AI_ENGINES.add(self)
 
@@ -416,6 +420,8 @@ class AISearchEngine:
                 self._attempted_ocr.pop(oid, None)
                 self._attempted_faces.pop(oid, None)
             self._pending_owners.add(oid)
+            self._change_seq[oid] = self._change_seq.get(oid, 0) + 1
+            self._changes.notify_all()
         self._wake_event.set()
 
     def notify_all_owners(self) -> None:
@@ -454,7 +460,8 @@ class AISearchEngine:
                 if self._stop_event.is_set() or self.master_key is None:
                     break
                 try:
-                    res = self.scan_missing_for_owner(oid, max_items=DRAIN_BATCH_SIZE)
+                    batch = max(DRAIN_BATCH_SIZE, _ADAPTIVE.gates["face"].limit)
+                    res = self.scan_missing_for_owner(oid, max_items=batch, follow_new=True)
                 except Exception:
                     continue
                 # attempted counts newly tried items; it drops to 0 once nothing
@@ -471,8 +478,8 @@ class AISearchEngine:
                 except Exception:
                     continue
             if continue_later and self.master_key is not None:
-                # Gentle, interruptible pause between batches.
-                if self._stop_event.wait(DRAIN_PAUSE_SEC):
+                # Continue immediately unless a test or caller sets a pause.
+                if DRAIN_PAUSE_SEC > 0 and self._stop_event.wait(DRAIN_PAUSE_SEC):
                     break
                 self._requeue_for_next_batch(continue_later)
             elif owners:
@@ -826,6 +833,8 @@ class AISearchEngine:
             rows = con.execute(
                 "SELECT id FROM media_items WHERE owner_id = ? AND deleted_at IS NULL "
                 "AND mime_type LIKE 'video/%' AND COALESCE(video_face_rule, 0) < ? "
+                # Never-scanned uploads belong to the parallel first-scan queue.
+                "AND face_scanned_at IS NOT NULL "
                 "ORDER BY ingested_at DESC LIMIT ?",
                 (oid, VIDEO_FACE_RULE_VERSION, int(max_items)),
             ).fetchall()
@@ -893,7 +902,9 @@ class AISearchEngine:
             deferred=True,
         )
 
-    def scan_missing_for_owner(self, owner_id: int, *, max_items: int = 25) -> dict[str, int]:
+    def scan_missing_for_owner(
+        self, owner_id: int, *, max_items: int = 25, follow_new: bool = False
+    ) -> dict[str, int]:
         """Process unindexed items in small batches, yielding locks between items."""
         empty = {
             "ocr_processed": 0, "ocr_skipped": 0, "faces_detected": 0,
@@ -948,8 +959,9 @@ class AISearchEngine:
             # Yield briefly between items so live search is never starved
             time.sleep(0.005)
 
-        missing_faces: list[Any] = []
-        if do_faces:
+        def _claim_missing_faces() -> list[str]:
+            with self._lock:
+                tried = set(self._attempted_faces.get(oid, set()))
             with db_conn(self.settings.db_path) as con:
                 rows = con.execute(
                     "SELECT m.id FROM media_items m "
@@ -957,18 +969,19 @@ class AISearchEngine:
                     "  AND (m.mime_type LIKE 'image/%' OR m.mime_type LIKE 'video/%') "
                     "  AND m.face_scanned_at IS NULL "
                     "ORDER BY m.ingested_at DESC LIMIT ?",
-                    (oid, _missing_scan_limit(max_items, tried_faces)),
+                    (oid, _missing_scan_limit(max_items, tried)),
                 ).fetchall()
             # Photos with no detectable face never get a media_faces row, so exclude
             # items already tried in this drain.
-            missing_faces = [r for r in rows if str(r["id"]) not in tried_faces][: int(max_items)]
-
-        face_ids: list[str] = []
-        for r in missing_faces:
-            mid = str(r["id"])
+            claimed = [str(r["id"]) for r in rows if str(r["id"]) not in tried][: int(max_items)]
             with self._lock:
-                self._attempted_faces.setdefault(oid, set()).add(mid)
-            face_ids.append(mid)
+                self._attempted_faces.setdefault(oid, set()).update(claimed)
+            return claimed
+
+        with self._lock:
+            seen_seq = self._change_seq.get(oid, 0)
+        face_ids = _claim_missing_faces() if do_faces else []
+        claimed_all = set(face_ids)
         faces_attempted += len(face_ids)
 
         def _scan_one(mid: str) -> int:
@@ -981,9 +994,57 @@ class AISearchEngine:
             except Exception:
                 return 0
 
+        # Background drain: when more media arrives, start it on free workers
+        # instead of waiting for the whole current batch (rolling worker queue,
+        # as in Immich/BullMQ). Manual scans keep their fixed snapshot.
+        if follow_new and face_ids:
+            from collections import deque
+
+            queue = deque(face_ids)
+            workers = max(1, _ADAPTIVE.gates["face"].limit)
+            running: set[Any] = set()
+
+            def wake_dispatcher(_future: Any) -> None:
+                # Called after the future is marked done, so the dispatcher sees it.
+                with self._changes:
+                    self._changes.notify_all()
+
+            with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="vp-face-scan") as pool:
+                with self._changes:
+                    while True:
+                        finished = {f for f in running if f.done()}
+                        for f in finished:
+                            faces_detected += f.result()
+                        running.difference_update(finished)
+
+                        stopping = self._stop_event.is_set() or self.master_key is None
+                        seq = self._change_seq.get(oid, 0)
+                        if not stopping and seq != seen_seq:
+                            seen_seq = seq
+                            # Repeat claims so a burst larger than one batch is included.
+                            while not stopping:
+                                # Notify resets attempted items on external events.
+                                # Never scan the same item twice within this batch.
+                                extra = [m for m in _claim_missing_faces() if m not in claimed_all]
+                                claimed_all.update(extra)
+                                faces_attempted += len(extra)
+                                queue.extend(extra)
+                                if len(extra) < int(max_items):
+                                    break
+
+                        if stopping:
+                            queue.clear()
+                        while queue and len(running) < workers:
+                            future = pool.submit(_scan_one, queue.popleft())
+                            future.add_done_callback(wake_dispatcher)
+                            running.add(future)
+                        if not running:
+                            break
+                        self._changes.wait(timeout=0.5)
+
         # Items are independent; run them together and let the adaptive face gate
         # decide how many run at once (it starts at the hardware ceiling).
-        if len(face_ids) <= 1:
+        elif len(face_ids) <= 1:
             faces_detected += sum(_scan_one(m) for m in face_ids)
         else:
             workers = max(1, min(len(face_ids), _ADAPTIVE.gates["face"].limit))
