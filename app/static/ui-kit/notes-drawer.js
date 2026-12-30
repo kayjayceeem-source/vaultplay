@@ -89,6 +89,9 @@
     notes = [];
     drawer.hidden = true;
     backdrop.hidden = true;
+    document.getElementById("qlNotesList").textContent = "";
+    document.getElementById("qlNotesCount").textContent = "";
+    document.getElementById("qlNoteInput").value = "";
     drawer.classList.remove("shorts-notes-drawer");
     if (home) {
       if (backdrop.parentNode !== home) home.insertBefore(backdrop, homeNext);
