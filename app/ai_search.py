@@ -593,7 +593,8 @@ class AISearchEngine:
         }
 
     def _extract_video_face_frames(
-        self, owner_id: int, row: Any, ratios: tuple[float, ...] | None = None
+        self, owner_id: int, row: Any, ratios: tuple[float, ...] | None = None,
+        staged_path: Path | None = None,
     ) -> list[bytes]:
         """Decrypt original video to a private temp and extract the 4 protagonist sample frames via ffmpeg pipe.
 
@@ -626,6 +627,9 @@ class AISearchEngine:
 
         from .staging import prepare_staging_workdir, release_staging_workdir
 
+        if staged_path is not None:
+            # Retry pass: reuse the plaintext staged by the first pass.
+            return self._grab_frames(staged_path, dur, ratios)
         try:
             work_dir, token = prepare_staging_workdir(
                 ensure_tmp_dir(self.settings), plain_size, VFACE_TEMP_PREFIX
@@ -647,27 +651,23 @@ class AISearchEngine:
                         if not in_ram and written > VFACE_DISK_MAX_BYTES:
                             return []
                         out_fh.write(chunk)
-            # Keep one slot per sample point; b"" marks a failed extraction.
-            # Kdenlive/MLT parallel frame decode: 6 parallel CPU seeks (-threads 2 each)
-            # cut 180s 1080p N=12 extraction from 1.65s -> 0.42s (3.9x faster on accel-agi).
-            if len(ratios) <= 1:
-                for r in ratios:
-                    frame = _ffmpeg_single_frame(tmp_path, max(0.0, dur * r))
-                    frames.append(frame or b"")
-            else:
-                from concurrent.futures import ThreadPoolExecutor
-
-                def _grab(r: float) -> bytes:
-                    return _ffmpeg_single_frame(tmp_path, max(0.0, dur * r)) or b""
-
-                with ThreadPoolExecutor(max_workers=min(6, len(ratios))) as pool:
-                    frames = list(pool.map(_grab, ratios))
+            frames = self._grab_frames(tmp_path, dur, ratios)
         except (VaultCryptoError, OSError):
             return []
         finally:
             shutil.rmtree(work_dir, ignore_errors=True)
             release_staging_workdir(token)
         return frames
+
+    @staticmethod
+    def _grab_frames(tmp_path: Path, dur: float, ratios: tuple[float, ...]) -> list[bytes]:
+        """Extract one frame per ratio. Keeps one slot per sample point; b"" marks a failure."""
+        # Kdenlive/MLT parallel frame decode: parallel CPU seeks cut extraction time.
+        if len(ratios) <= 1:
+            return [(_ffmpeg_single_frame(tmp_path, max(0.0, dur * r)) or b"") for r in ratios]
+        workers = max(1, min(len(ratios), os.cpu_count() or 1))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            return list(pool.map(lambda r: _ffmpeg_single_frame(tmp_path, max(0.0, dur * r)) or b"", ratios))
 
     def run_faces_for_media(
         self, owner_id: int, media_id: str, *, auto_cluster: bool = True, only_if_unscanned: bool = False,
@@ -691,10 +691,47 @@ class AISearchEngine:
         expected_asset_id = str(row["video_asset_id"] or "")
         media_type = self._mime_to_kind(row["mime_type"])
 
-        frames: list[bytes] = []
         is_video = media_type == "video"
+        staged_cm = None
+        staged_path: Path | None = None
+        if is_video and key is not None and expected_asset_id:
+            # Stage (decrypt) the video ONCE for the sample pass and every retry
+            # pass. The shared stager also reuses a plaintext that the proxy
+            # worker is still holding for the same asset.
+            from .staging import get_media_stager
+
+            enc_src = asset_path(self.settings.vault_dir, expected_asset_id)
+            if enc_src.is_file():
+                try:
+                    staged_cm = get_media_stager().stage_asset(
+                        enc_path=enc_src,
+                        master_key=key,
+                        owner_id=int(owner_id),
+                        asset_id=expected_asset_id,
+                        tmp_fallback=ensure_tmp_dir(self.settings),
+                        suffix=".mp4",
+                    )
+                    staged_path = staged_cm.__enter__()
+                except Exception:
+                    staged_cm = None
+                    staged_path = None
+        try:
+            faces = self._detect_faces_with_frames(
+                owner_id, media_id, row, ai_cfg, key, expected_asset_id, captured_reset_gen,
+                is_video, staged_path, auto_cluster, only_if_unscanned,
+            )
+        finally:
+            if staged_cm is not None:
+                staged_cm.__exit__(None, None, None)
+        return faces
+
+    def _detect_faces_with_frames(
+        self, owner_id, media_id, row, ai_cfg, key, expected_asset_id, captured_reset_gen,
+        is_video, staged_path, auto_cluster, only_if_unscanned,
+    ):
+        frames: list[bytes] = []
         if is_video:
-            frames = self._extract_video_face_frames(owner_id, row)
+            frames = self._extract_video_face_frames(owner_id, row, staged_path=staged_path)
         # A video never falls back to its preview image: the protagonist rule needs the 4 samples.
         if not frames and not is_video:
             img_bytes = self._decrypt_media_preview(owner_id, row)
@@ -717,7 +754,9 @@ class AISearchEngine:
             def retry_missing_frame(slot: int) -> bytes:
                 if slot >= len(ratios):
                     return b""
-                got = self._extract_video_face_frames(owner_id, row, ratios=(retry_ratio(ratios[slot]),))
+                got = self._extract_video_face_frames(
+                    owner_id, row, ratios=(retry_ratio(ratios[slot]),), staged_path=staged_path,
+                )
                 return got[0] if got else b""
         with _GPU_SEMAPHORE:
             self.touch_model_activity()
