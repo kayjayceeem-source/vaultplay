@@ -227,9 +227,15 @@ def count_video_frames(path: Path, codec: str = "") -> int:
 
 
 def _low_priority_prefix() -> list[str]:
-    """Cross-platform low-priority wrapper (uses nice on POSIX, no-op on Windows)."""
+    """Run proxy ffmpeg at background priority 10 without adding increments twice."""
     if os.name != "nt" and shutil.which("nice"):
-        return ["nice", "-n", "10"]
+        try:
+            current = os.getpriority(os.PRIO_PROCESS, threading.get_native_id())
+        except (AttributeError, OSError):
+            current = 0
+        # nice -n is relative: the proxy worker thread is already at 10.
+        increment = 10 - current
+        return ["nice", "-n", str(increment)] if increment > 0 else []
     return []
 
 
