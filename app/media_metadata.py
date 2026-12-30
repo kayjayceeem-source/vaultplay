@@ -7,6 +7,7 @@ Security notes:
 """
 
 from __future__ import annotations
+from .ffmpeg_bin import ffprobe_bin
 
 import json
 import math
@@ -196,7 +197,7 @@ def extract_video_metadata(src_path: Path) -> dict[str, Any]:
     try:
         proc = subprocess.run(
             [
-                "ffprobe",
+                ffprobe_bin(),
                 "-v", "error",
                 "-print_format", "json",
                 "-show_format",

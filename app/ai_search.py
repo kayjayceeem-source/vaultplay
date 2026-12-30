@@ -16,6 +16,7 @@ Security & Resource Guardrails (해커-도로 P0):
 """
 
 from __future__ import annotations
+from .ffmpeg_bin import ffmpeg_bin
 
 import gc
 import hashlib
@@ -254,7 +255,7 @@ def _disk_fallback_allowed(work_dir: Path, plain_size: int) -> bool:
 def _ffmpeg_single_frame(src: Path, ts: float) -> bytes | None:
     """Decode one frame at ts as JPEG bytes through a pipe (no output file)."""
     cmd = [
-        "ffmpeg",
+        ffmpeg_bin(),
         "-nostdin",
         "-loglevel",
         "error",

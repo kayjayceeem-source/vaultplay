@@ -1,6 +1,7 @@
 """Extract full or trimmed audio (MP3 / M4A) from an encrypted video or audio item."""
 
 from __future__ import annotations
+from .ffmpeg_bin import ffmpeg_bin, ffprobe_bin
 
 from contextlib import contextmanager
 import math
@@ -102,7 +103,7 @@ def _probe_audio_stream(src_path: Path) -> tuple[bool, str, float]:
     """Return (has_audio, audio_codec, duration_sec) via ffprobe."""
     proc = subprocess.run(
         [
-            "ffprobe",
+            ffprobe_bin(),
             "-v", "error",
             "-select_streams", "a:0",
             "-show_entries", "stream=codec_name:format=duration",
@@ -132,7 +133,7 @@ def _probe_audio_stream(src_path: Path) -> tuple[bool, str, float]:
 def _probe_duration(path: Path, fallback: float) -> float:
     proc = subprocess.run(
         [
-            "ffprobe",
+            ffprobe_bin(),
             "-v", "error",
             "-show_entries", "format=duration",
             "-of", "default=nw=1:nk=1",
@@ -193,7 +194,8 @@ def resolve_mp3_ffmpeg() -> str:
         if _MP3_FFMPEG_BIN is not None:
             return _MP3_FFMPEG_BIN
         candidates: list[str] = []
-        primary = shutil.which("ffmpeg")
+        cfg_ff = ffmpeg_bin()
+        primary = cfg_ff if cfg_ff != "ffmpeg" else shutil.which("ffmpeg")
         if primary:
             candidates.append(primary)
         import os as _os
@@ -218,7 +220,7 @@ def resolve_mp3_ffmpeg() -> str:
                     return cand
             except Exception:
                 continue
-        _MP3_FFMPEG_BIN = primary or "ffmpeg"
+        _MP3_FFMPEG_BIN = primary or ffmpeg_bin()
         return _MP3_FFMPEG_BIN
 
 
@@ -261,7 +263,7 @@ def _run_ffmpeg_extract(
 
     if not is_trimmed and src_audio_codec == "aac":
         copy_cmd = [
-            "ffmpeg", "-y", "-v", "error",
+            ffmpeg_bin(), "-y", "-v", "error",
             "-threads", "2",
             "-i", str(src_path),
             "-vn", "-map", "0:a:0",
@@ -276,7 +278,7 @@ def _run_ffmpeg_extract(
         out_path.unlink(missing_ok=True)
 
     aac_cmd = [
-        "ffmpeg", "-y", "-v", "error",
+        ffmpeg_bin(), "-y", "-v", "error",
         "-threads", "2",
         *seek_args,
         "-i", str(src_path),

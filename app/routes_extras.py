@@ -8,6 +8,7 @@
 """
 
 from __future__ import annotations
+from .ffmpeg_bin import ffmpeg_bin
 
 import json
 import math
@@ -395,7 +396,7 @@ def extract_single_frame(
         _decrypt_video_to_temp(enc_video, plain_src, master_key, user.id, video_aid)
 
         cmd = [
-            "ffmpeg", "-y", "-v", "error",
+            ffmpeg_bin(), "-y", "-v", "error",
             "-threads", str(max(1, settings.ffmpeg_threads)),
             "-ss", f"{seek:.3f}",
             *av1_input_decoder_args(str(media["codec"] or "")),
@@ -406,7 +407,7 @@ def extract_single_frame(
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
         if proc.returncode != 0 or not out_png.exists() or out_png.stat().st_size == 0:
             fallback = [
-                "ffmpeg", "-y", "-v", "error",
+                ffmpeg_bin(), "-y", "-v", "error",
                 "-i", str(plain_src),
                 "-frames:v", "1",
                 str(out_png),
@@ -532,7 +533,7 @@ def create_contact_sheet(
         fps_rate = max(0.05, count / duration)
         vf = f"fps={fps_rate:.6f},scale=320:-2,tile={cols}x{rows_n}:padding=4:margin=4:color=0x11151c"
         cmd = [
-            "ffmpeg", "-y", "-v", "error",
+            ffmpeg_bin(), "-y", "-v", "error",
             "-threads", str(max(1, settings.ffmpeg_threads)),
             *av1_input_decoder_args(str(media["codec"] or "")),
             "-i", str(plain_src),

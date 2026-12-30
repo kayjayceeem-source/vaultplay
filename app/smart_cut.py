@@ -9,6 +9,7 @@ H.264 the demuxer left a timestamp hole at the first join (measured on accel-agi
 """
 
 from __future__ import annotations
+from .ffmpeg_bin import ffmpeg_bin, ffprobe_bin
 
 import subprocess
 from pathlib import Path
@@ -55,7 +56,7 @@ def _run(cmd: list[str], timeout: int) -> None:
 def _keyframes(src: Path) -> list[tuple[float, float]]:
     proc = subprocess.run(
         [
-            "ffprobe", "-v", "error", "-select_streams", "v:0",
+            ffprobe_bin(), "-v", "error", "-select_streams", "v:0",
             "-show_entries", "packet=pts_time,dts_time,flags",
             "-of", "csv=p=0", str(src),
         ],
@@ -102,7 +103,7 @@ def _encode_boundary(
 ) -> None:
     _run(
         [
-            "ffmpeg", "-nostdin", "-y", "-loglevel", "error",
+            ffmpeg_bin(), "-nostdin", "-y", "-loglevel", "error",
             "-ss", f"{start:.6f}", "-to", f"{end:.6f}", "-i", str(src),
             "-map", "0:v:0", "-an",
             "-c:v", "libx264", "-preset", "veryfast", "-crf", str(crf),
@@ -158,7 +159,7 @@ def try_smart_cut(
         mid = work / "mid.ts"
         _run(
             [
-                "ffmpeg", "-nostdin", "-y", "-loglevel", "error",
+                ffmpeg_bin(), "-nostdin", "-y", "-loglevel", "error",
                 "-ss", f"{middle_start:.6f}", "-to", f"{middle_end:.6f}", "-i", str(src),
                 "-map", "0:v:0", "-an", "-c:v", "copy", "-f", "mpegts", str(mid),
             ],
@@ -176,7 +177,7 @@ def try_smart_cut(
         video = work / "video.mp4"
         concat_arg = "concat:" + "|".join(str(p) for p in parts)
         _run(
-            ["ffmpeg", "-nostdin", "-y", "-loglevel", "error", "-i", concat_arg, "-c", "copy", "-an", str(video)],
+            [ffmpeg_bin(), "-nostdin", "-y", "-loglevel", "error", "-i", concat_arg, "-c", "copy", "-an", str(video)],
             timeout,
         )
 
@@ -186,7 +187,7 @@ def try_smart_cut(
 
         audio = work / "audio.m4a"
         audio_cmd = [
-            "ffmpeg", "-nostdin", "-y", "-loglevel", "error",
+            ffmpeg_bin(), "-nostdin", "-y", "-loglevel", "error",
             "-ss", f"{start:.6f}", "-to", f"{end:.6f}", "-i", str(src),
             "-vn", "-c:a", "copy", str(audio),
         ]
@@ -196,7 +197,7 @@ def try_smart_cut(
             return dest.is_file() and dest.stat().st_size > 0
         _run(
             [
-                "ffmpeg", "-nostdin", "-y", "-loglevel", "error",
+                ffmpeg_bin(), "-nostdin", "-y", "-loglevel", "error",
                 "-i", str(video), "-i", str(audio),
                 "-map", "0:v:0", "-map", "1:a:0", "-c", "copy",
                 "-movflags", "+faststart", str(dest),

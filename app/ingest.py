@@ -6,6 +6,7 @@ database commit succeed (or after confirming an exact source_sha256 duplicate).
 """
 
 from __future__ import annotations
+from .ffmpeg_bin import ffmpeg_bin, ffprobe_bin
 
 import concurrent.futures
 import hashlib
@@ -74,7 +75,7 @@ def detect_av1_decoder() -> str:
             return _AV1_DECODER_NAME
         try:
             proc = subprocess.run(
-                ["ffmpeg", "-hide_banner", "-decoders"],
+                [ffmpeg_bin(), "-hide_banner", "-decoders"],
                 capture_output=True,
                 text=True,
                 timeout=10,
@@ -216,7 +217,7 @@ def probe_video(src_path: Path) -> MediaProbe:
 
 def _probe_video_fd(fd: int, src_path: Path) -> MediaProbe:
     cmd = [
-        "ffprobe",
+        ffprobe_bin(),
         "-v", "error",
         "-print_format", "json",
         "-show_format",
@@ -307,7 +308,7 @@ def generate_thumb(
             else:
                 seek = min(max(duration_sec * 0.25, 0.0), 3.0) if duration_sec > 0.5 else 0.0
             cmd = [
-                "ffmpeg",
+                ffmpeg_bin(),
                 "-y",
                 "-v", "error",
                 "-threads", str(max(1, threads)),
@@ -322,7 +323,7 @@ def generate_thumb(
             proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60, pass_fds=pass_fds)
             if proc.returncode != 0 or not out_jpg.exists() or out_jpg.stat().st_size == 0:
                 fallback = [
-                    "ffmpeg", "-y", "-v", "error",
+                    ffmpeg_bin(), "-y", "-v", "error",
                     "-threads", str(max(1, threads)),
                     *dec_args,
                     "-i", source,
@@ -396,7 +397,7 @@ def generate_thumb_and_preview(
             thumb_seek = min(max(duration_sec * 0.25, 0.0), 3.0) if duration_sec > 0.5 else 0.0
             segments = compute_preview_segments(duration_sec)
 
-            cmd = ["ffmpeg", "-y", "-v", "error", "-threads", str(max(1, threads))]
+            cmd = [ffmpeg_bin(), "-y", "-v", "error", "-threads", str(max(1, threads))]
             for start, length in segments:
                 cmd += ["-ss", f"{start:.3f}", "-t", f"{length:.3f}", *dec_args, "-i", source]
             thumb_idx = len(segments)
@@ -852,7 +853,7 @@ def probe_audio(src_path: Path) -> MediaProbe:
     """Probe an audio file with ffprobe; require a valid audio stream."""
     proc = subprocess.run(
         [
-            "ffprobe",
+            ffprobe_bin(),
             "-v",
             "error",
             "-print_format",
@@ -895,7 +896,7 @@ def _extract_audio_cover(src_path: Path, dst_jpg: Path) -> bool:
     try:
         proc = subprocess.run(
             [
-                "ffmpeg",
+                ffmpeg_bin(),
                 "-hide_banner",
                 "-loglevel",
                 "error",

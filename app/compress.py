@@ -1,5 +1,6 @@
 """v1.6.1 D1 & D2: Same-resolution video compression and bloated edit copy auto-detection."""
 from __future__ import annotations
+from .ffmpeg_bin import ffmpeg_bin, ffprobe_bin, nvenc_gpu_args
 
 import logging
 import math
@@ -20,7 +21,7 @@ def _probe_video_dims(path: Path) -> tuple[int, int, float]:
     import json as _json
     res = subprocess.run(
         [
-            "ffprobe", "-v", "error", "-select_streams", "v:0",
+            ffprobe_bin(), "-v", "error", "-select_streams", "v:0",
             "-show_entries", "stream=width,height:stream_side_data=rotation:stream_tags=rotate:format=duration",
             "-of", "json", str(path),
         ],
@@ -71,7 +72,7 @@ def _has_encoder(name: str) -> bool:
         return _NVENC_CACHE[name]
     try:
         res = subprocess.run(
-            ["ffmpeg", "-hide_banner", "-encoders"],
+            [ffmpeg_bin(), "-hide_banner", "-encoders"],
             capture_output=True, text=True, timeout=8, check=False,
         )
         ok = name in (res.stdout or "")
@@ -268,10 +269,10 @@ def _reencode_same_resolution(
     candidates: list[list[str]] = []
     if _has_encoder(nvenc_name):
         candidates.append([
-            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+            ffmpeg_bin(), "-y", "-hide_banner", "-loglevel", "error",
             *pre_in, "-i", str(src_file), *post_in,
             "-map", "0:v:0", "-map", "0:a?",
-            "-c:v", nvenc_name, "-rc", "vbr", "-cq", "24" if codec_norm == "h264" else "27",
+            "-c:v", nvenc_name, *nvenc_gpu_args(), "-rc", "vbr", "-cq", "24" if codec_norm == "h264" else "27",
             "-b:v", f"{maxrate_k}k", "-maxrate", f"{int(maxrate_k * 1.25)}k", "-bufsize", f"{bufsize_k}k",
             "-pix_fmt", "yuv420p",
             "-c:a", "aac", "-b:a", "128k",
@@ -280,7 +281,7 @@ def _reencode_same_resolution(
         ])
     sw_crf = "28" if codec_norm == "hevc" else "23"
     candidates.append([
-        "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+        ffmpeg_bin(), "-y", "-hide_banner", "-loglevel", "error",
         *pre_in, "-i", str(src_file), *post_in,
         "-map", "0:v:0", "-map", "0:a?",
         "-c:v", sw_name, "-preset", "medium" if codec_norm == "h264" else "fast",

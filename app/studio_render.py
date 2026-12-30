@@ -6,6 +6,7 @@ Helper modules:
 """
 
 from __future__ import annotations
+from .ffmpeg_bin import ffmpeg_bin, nvenc_gpu_args
 
 import json
 import logging
@@ -155,7 +156,7 @@ def _try_fast_cut_render(
         if len(segments) == 1:
             src_p, s0, e0 = segments[0]
             cmd = [
-                "ffmpeg", "-y", "-v", "error",
+                ffmpeg_bin(), "-y", "-v", "error",
                 "-ss", f"{s0:.3f}", "-to", f"{e0:.3f}",
                 "-i", str(src_p),
                 "-c", "copy",
@@ -174,7 +175,7 @@ def _try_fast_cut_render(
                     raise StudioRenderCanceled("사용자가 렌더링을 취소했습니다.")
                 seg_out = fast_dir / f"seg_{idx:03d}.mp4"
                 cmd = [
-                    "ffmpeg", "-y", "-v", "error",
+                    ffmpeg_bin(), "-y", "-v", "error",
                     "-ss", f"{s0:.3f}", "-to", f"{e0:.3f}",
                     "-i", str(src_p),
                     "-c", "copy",
@@ -192,7 +193,7 @@ def _try_fast_cut_render(
             )
             first_p = probe_media(seg_files[0])
             cmd = [
-                "ffmpeg", "-y", "-v", "error",
+                ffmpeg_bin(), "-y", "-v", "error",
                 "-f", "concat", "-safe", "0",
                 "-i", str(list_file),
                 "-c:v", "copy",
@@ -674,7 +675,7 @@ def render_studio_project(
 
     for enc in encoders_to_try:
         cmd = [
-            "ffmpeg",
+            ffmpeg_bin(),
             "-hide_banner",
             "-v", "error",
             "-y",
@@ -694,13 +695,13 @@ def render_studio_project(
         _buf_bps = _cap_bps * 2
         if enc == "h264_nvenc":
             cq = {"high": "20", "standard": "22", "compact": "27"}.get(q_mode, "22")
-            cmd.extend(["-preset", "p4", "-rc", "vbr", "-cq", cq, "-b:v", "0", "-maxrate", str(_cap_bps), "-bufsize", str(_buf_bps)])
+            cmd.extend([*nvenc_gpu_args(), "-preset", "p4", "-rc", "vbr", "-cq", cq, "-b:v", "0", "-maxrate", str(_cap_bps), "-bufsize", str(_buf_bps)])
         elif enc == "libx264":
             crf = {"high": "20", "standard": "21", "compact": "26"}.get(q_mode, "21")
             cmd.extend(["-preset", "veryfast", "-crf", crf, "-maxrate", str(_cap_bps), "-bufsize", str(_buf_bps), "-threads", str(max(1, threads))])
         elif enc == "hevc_nvenc":
             cq = {"high": "24", "standard": "26", "compact": "31"}.get(q_mode, "26")
-            cmd.extend(["-preset", "p4", "-rc", "vbr", "-cq", cq, "-b:v", "0", "-maxrate", str(_cap_bps), "-bufsize", str(_buf_bps), "-tag:v", "hvc1"])
+            cmd.extend([*nvenc_gpu_args(), "-preset", "p4", "-rc", "vbr", "-cq", cq, "-b:v", "0", "-maxrate", str(_cap_bps), "-bufsize", str(_buf_bps), "-tag:v", "hvc1"])
         else:  # libx265
             crf = {"high": "23", "standard": "25", "compact": "30"}.get(q_mode, "25")
             cmd.extend(["-preset", "veryfast", "-crf", crf, "-maxrate", str(_cap_bps), "-bufsize", str(_buf_bps), "-tag:v", "hvc1", "-x265-params", "log-level=error"])

@@ -1,6 +1,7 @@
 """Studio render FFmpeg canvas, transform, fit, audio tempo, prerender concat, and ffprobe verification helpers."""
 
 from __future__ import annotations
+from .ffmpeg_bin import ffmpeg_bin, ffprobe_bin, nvenc_gpu_args
 
 import json
 import logging
@@ -157,7 +158,7 @@ def _is_keyframe_aligned(src_path: Path, in_sec: float, tol: float = 0.15) -> bo
         return True
     win_start = max(0.0, in_sec - 1.0)
     cmd = [
-        "ffprobe",
+        ffprobe_bin(),
         "-v", "error",
         "-select_streams", "v:0",
         "-skip_frame", "nokey",
@@ -230,7 +231,7 @@ def verify_export_ffprobe(out_path: Path, planned_duration: float, fps: int = ST
 
     proc = subprocess.run(
         [
-            "ffprobe",
+            ffprobe_bin(),
             "-v", "error",
             "-show_streams",
             "-show_format",
@@ -329,7 +330,7 @@ def _try_prerender_concat(
                 encoding="utf-8",
             )
             cmd = [
-                "ffmpeg", "-y", "-v", "error",
+                ffmpeg_bin(), "-y", "-v", "error",
                 "-f", "concat", "-safe", "0",
                 "-i", str(list_file),
                 "-c", "copy",
@@ -373,9 +374,9 @@ def detect_hevc_nvenc_available() -> bool:
         try:
             proc = subprocess.run(
                 [
-                    "ffmpeg", "-hide_banner", "-v", "error",
+                    ffmpeg_bin(), "-hide_banner", "-v", "error",
                     "-f", "lavfi", "-i", "color=c=black:s=256x256:d=0.1",
-                    "-c:v", "hevc_nvenc", "-f", "null", "-",
+                    "-c:v", "hevc_nvenc", *nvenc_gpu_args(), "-f", "null", "-",
                 ],
                 capture_output=True,
                 text=True,

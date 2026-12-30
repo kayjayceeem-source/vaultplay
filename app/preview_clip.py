@@ -15,6 +15,7 @@ nothing is ever upscaled:
 """
 
 from __future__ import annotations
+from .ffmpeg_bin import ffmpeg_bin, nvenc_gpu_args
 
 from pathlib import Path
 
@@ -67,7 +68,7 @@ def build_summary_preview_command(
     """Build the ffmpeg command for a muted, faststart summary preview."""
     segments = compute_preview_segments(duration_sec)
     dec_args = av1_input_decoder_args(codec)
-    cmd = ["ffmpeg", "-y", "-v", "error", "-threads", str(max(1, threads))]
+    cmd = [ffmpeg_bin(), "-y", "-v", "error", "-threads", str(max(1, threads))]
     for start, length in segments:
         # Fast input seeking: -ss before each -i jumps straight to the segment.
         cmd += ["-ss", f"{start:.3f}", "-t", f"{length:.3f}", *dec_args, "-i", source]
@@ -83,7 +84,7 @@ def build_summary_preview_command(
 
     cmd += ["-an"]
     if encoder == "h264_nvenc":
-        cmd += ["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "26"]
+        cmd += ["-c:v", "h264_nvenc", *nvenc_gpu_args(), "-preset", "p4", "-cq", "26"]
     else:
         crf = "28" if quality == "sm" else "26"
         cmd += ["-c:v", "libx264", "-preset", "veryfast", "-crf", crf]

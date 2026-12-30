@@ -6,6 +6,7 @@ clean job cancellation, atomic Vault replacement, and zero temp file leaks.
 """
 
 from __future__ import annotations
+from .ffmpeg_bin import ffmpeg_bin
 
 import asyncio
 import concurrent.futures
@@ -83,7 +84,7 @@ def _shift_video_start_to_zero(path: Path) -> Path:
         return path
     fixed = path.with_name(path.stem + ".pts0.mp4")
     cmd = [
-        "ffmpeg", "-y", "-v", "error", "-i", str(path),
+        ffmpeg_bin(), "-y", "-v", "error", "-i", str(path),
         "-map", "0", "-c", "copy",
         "-bsf:v", "setts=pts=PTS-STARTPTS:dts=DTS-STARTPTS",
         "-movflags", "+faststart", str(fixed),
@@ -549,7 +550,7 @@ class EditWorker:
                                 if not seg_path.is_relative_to(seg_dir):
                                     raise RuntimeError("안전하지 않은 임시 세그먼트 경로입니다.")
                                 seg_cmd = [
-                                    "ffmpeg", "-y", "-v", "error",
+                                    ffmpeg_bin(), "-y", "-v", "error",
                                     "-ss", f"{ss:.3f}", "-to", f"{ee:.3f}",
                                     "-i", str(plain_in),
                                     "-map", "0:v:0",
@@ -576,7 +577,7 @@ class EditWorker:
                                     encoding="utf-8",
                                 )
                                 cat_cmd = [
-                                    "ffmpeg", "-y", "-v", "error",
+                                    ffmpeg_bin(), "-y", "-v", "error",
                                     "-f", "concat", "-safe", "0",
                                     "-i", str(list_file),
                                     "-c", "copy",
@@ -640,7 +641,7 @@ class EditWorker:
                                     encoding="utf-8",
                                 )
                                 cat_cmd = [
-                                    "ffmpeg", "-y", "-v", "error",
+                                    ffmpeg_bin(), "-y", "-v", "error",
                                     "-f", "concat", "-safe", "0",
                                     "-i", str(list_file),
                                     "-c", "copy",

@@ -1,6 +1,7 @@
 """Studio render process management, Korean-safe PIL subtitle/text overlays, media probing, and audio cutouts."""
 
 from __future__ import annotations
+from .ffmpeg_bin import ffmpeg_bin, ffprobe_bin
 
 import json
 import logging
@@ -344,7 +345,7 @@ def probe_media(path: Path, *, is_image_hint: bool = False) -> MediaProbe:
     """Inspect a local decrypted media file using ffprobe."""
     proc = subprocess.run(
         [
-            "ffprobe",
+            ffprobe_bin(),
             "-v", "error",
             "-show_streams",
             "-show_format",
@@ -567,7 +568,7 @@ def render_audio_cutout(
         codec_args = ["-c:a", "aac", "-b:a", "192k", "-ar", str(STUDIO_AR)]
 
     cmd = [
-        "ffmpeg", "-hide_banner", "-v", "error", "-y",
+        ffmpeg_bin(), "-hide_banner", "-v", "error", "-y",
         "-i", str(src_path),
         "-filter_complex", ";".join(graph),
         "-map", "[aout]",

@@ -8,6 +8,7 @@ renders always use the original, never the proxy.
 """
 
 from __future__ import annotations
+from .ffmpeg_bin import ffmpeg_bin, ffprobe_bin, nvenc_gpu_args
 
 import collections
 import logging
@@ -183,7 +184,7 @@ def build_proxy_command(
     frame count and timestamps match the original exactly.
     """
     cmd = [
-        "ffmpeg", "-y", "-v", "error",
+        ffmpeg_bin(), "-y", "-v", "error",
         *av1_input_decoder_args(codec),
         "-i", str(src),
         "-map", "0:v:0", "-map", "0:a:0?",
@@ -191,7 +192,7 @@ def build_proxy_command(
         "-vf", f"scale=-2:'min({PROXY_MAX_HEIGHT},ih)',format=yuv420p",
     ]
     if encoder == "h264_nvenc":
-        cmd += ["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "24", "-g", "30", "-bf", "0"]
+        cmd += ["-c:v", "h264_nvenc", *nvenc_gpu_args(), "-preset", "p1", "-cq", "24", "-g", "30", "-bf", "0"]
     else:
         cmd += [
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "24",
@@ -211,7 +212,7 @@ def count_video_frames(path: Path, codec: str = "") -> int:
     """Decoded video frame count via ffprobe (used by tests and verification)."""
     proc = subprocess.run(
         [
-            "ffprobe", "-v", "error", *av1_input_decoder_args(codec),
+            ffprobe_bin(), "-v", "error", *av1_input_decoder_args(codec),
             "-select_streams", "v:0", "-count_frames",
             "-show_entries", "stream=nb_read_frames",
             "-of", "default=nokey=1:noprint_wrappers=1", str(path),

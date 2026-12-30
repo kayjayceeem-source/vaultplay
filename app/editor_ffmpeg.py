@@ -2,6 +2,7 @@
 
 
 from __future__ import annotations
+from .ffmpeg_bin import ffmpeg_bin, ffprobe_bin, nvenc_gpu_args
 
 import asyncio
 import concurrent.futures
@@ -337,7 +338,7 @@ def probe_stream_bitrates(src_file: Path) -> dict[str, int]:
     try:
         proc = subprocess.run(
             [
-                "ffprobe", "-v", "error", "-print_format", "json",
+                ffprobe_bin(), "-v", "error", "-print_format", "json",
                 "-show_format", "-show_streams", str(src_file),
             ],
             capture_output=True, text=True, timeout=15, check=False,
@@ -401,9 +402,9 @@ NVENC_PROBE_HEIGHT = 256
 def _nvenc_probe_cmd() -> list[str]:
     """Return ffmpeg probe command using >=256x256 frame (NVIDIA NVENC rejects <145px)."""
     return [
-        "ffmpeg", "-y", "-v", "error",
+        ffmpeg_bin(), "-y", "-v", "error",
         "-f", "lavfi", "-i", f"color=c=black:s={NVENC_PROBE_WIDTH}x{NVENC_PROBE_HEIGHT}:d=0.1",
-        "-c:v", "h264_nvenc", "-preset", "p4", "-f", "null", "-",
+        "-c:v", "h264_nvenc", *nvenc_gpu_args(), "-preset", "p4", "-f", "null", "-",
     ]
 
 
@@ -499,7 +500,7 @@ def _build_ffmpeg_command(
     if not needs_reencode and src_codec and src_codec.lower() not in ("h264", "avc", "avc1"):
         needs_reencode = True
 
-    cmd = ["ffmpeg", "-y", "-v", "error", "-progress", "pipe:1", "-nostats"]
+    cmd = [ffmpeg_bin(), "-y", "-v", "error", "-progress", "pipe:1", "-nostats"]
 
     if not needs_reencode:
         # Fast lossless path: input-side -ss aligns cleanly on IDR keyframes (zero frozen frames).
@@ -605,6 +606,7 @@ def _build_ffmpeg_command(
     if use_nvenc:
         cmd.extend([
             "-c:v", "h264_nvenc",
+            *nvenc_gpu_args(),
             "-preset", "p4",
             "-rc", "vbr",
             "-cq", str(QUALITY_NVENC_CQ.get(params.quality, 21)),
@@ -838,7 +840,7 @@ def detect_black_bars_crop(
 
             probe = subprocess.run(
                 [
-                    "ffprobe", "-v", "error", "-select_streams", "v:0",
+                    ffprobe_bin(), "-v", "error", "-select_streams", "v:0",
                     "-show_entries", "stream=width,height:stream_side_data=rotation:stream_tags=rotate",
                     "-of", "json", str(src_file),
                 ],
@@ -856,7 +858,7 @@ def detect_black_bars_crop(
         return None
     seek = max(0.0, min(duration_sec * 0.25, 2.0)) if duration_sec > 0.5 else 0.0
     cmd = [
-        "ffmpeg", "-hide_banner", "-ss", f"{seek:.2f}", "-i", str(src_file),
+        ffmpeg_bin(), "-hide_banner", "-ss", f"{seek:.2f}", "-i", str(src_file),
         "-t", "2.0", "-vf", "cropdetect=24:2:0", "-f", "null", "-",
     ]
     res = subprocess.run(cmd, capture_output=True, text=True, timeout=20, check=False)

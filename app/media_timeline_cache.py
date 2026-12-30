@@ -17,6 +17,7 @@ v1.4.0 performance & workflow improvements:
 """
 
 from __future__ import annotations
+from .ffmpeg_bin import ffmpeg_bin, ffprobe_bin
 
 import array
 import contextlib
@@ -236,7 +237,7 @@ def _probe_duration_sec(src_path: Path) -> float:
     try:
         proc = subprocess.run(
             [
-                "ffprobe",
+                ffprobe_bin(),
                 "-v", "error",
                 "-show_entries", "format=duration",
                 "-of", "default=noprint_wrappers=1:nokey=1",
@@ -473,7 +474,7 @@ def _build_filmstrip_locked(
                 f"tile={frames}x1"
             )
             cmd = [
-                "ffmpeg", "-hide_banner", "-v", "error", "-y",
+                ffmpeg_bin(), "-hide_banner", "-v", "error", "-y",
                 "-i", str(src),
                 "-frames:v", "1",
                 "-vf", vf,
@@ -483,7 +484,7 @@ def _build_filmstrip_locked(
             proc = subprocess.run(cmd, capture_output=True, text=True, timeout=45, check=False)
             if proc.returncode != 0 or not out_jpg.is_file() or out_jpg.stat().st_size == 0:
                 cmd_fb = [
-                    "ffmpeg", "-hide_banner", "-v", "error", "-y",
+                    ffmpeg_bin(), "-hide_banner", "-v", "error", "-y",
                     "-i", str(src),
                     "-frames:v", "1",
                     "-vf", f"scale={FILMSTRIP_TILE_W}:{FILMSTRIP_TILE_H}:force_original_aspect_ratio=increase,crop={FILMSTRIP_TILE_W}:{FILMSTRIP_TILE_H}",
@@ -563,7 +564,7 @@ def get_or_build_waveform(
                     dur = _probe_duration_sec(src)
 
                 cmd = [
-                    "ffmpeg", "-hide_banner", "-v", "error",
+                    ffmpeg_bin(), "-hide_banner", "-v", "error",
                     "-i", str(src),
                     "-vn", "-ac", "1", "-ar", "4000",
                     "-f", "s16le",
@@ -659,7 +660,7 @@ def get_or_build_keyframes(
                     dur = _probe_duration_sec(src)
 
                 cmd = [
-                    "ffprobe",
+                    ffprobe_bin(),
                     "-v", "error",
                     "-select_streams", "v:0",
                     "-skip_frame", "nokey",
