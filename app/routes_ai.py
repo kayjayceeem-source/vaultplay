@@ -197,6 +197,9 @@ def get_ai_status(
 ) -> dict[str, Any]:
     engine = _require_unlocked(request)
     status = engine.get_status(user.id)
+    from .adaptive_controller import CONTROLLER
+
+    status["adaptive_concurrency"] = CONTROLLER.status()
     response.headers.update(NO_STORE_HEADERS)
     return status
 

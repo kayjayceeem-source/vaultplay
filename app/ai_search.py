@@ -82,7 +82,9 @@ DEFAULT_AI_SETTINGS: dict[str, Any] = {
 }
 
 # Global GPU inference semaphore (max 1 concurrent GPU inference across workers)
-_GPU_SEMAPHORE = threading.Semaphore(1)
+# v1.7.1: shared adaptive slots replace the single global GPU semaphore.
+from .adaptive_controller import CONTROLLER as _ADAPTIVE
+_GPU_SEMAPHORE = _ADAPTIVE.gpu
 
 
 # Background drain tuning: small batches with a gentle pause keep live requests snappy.

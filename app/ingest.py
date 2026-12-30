@@ -1042,6 +1042,14 @@ class IngestWorker:
         # Filenames currently being processed in the worker pool.
         self._in_flight: set[str] = set()
 
+    def _ingest_limited(self, *args):
+        """v1.7.1: ingest runs inside the adaptive background slots."""
+        from .adaptive_controller import CONTROLLER
+
+        CONTROLLER.notify_work()
+        with CONTROLLER.ingest:
+            return self._ingest_single(*args)
+
     def set_master_key(self, master_key: bytes) -> None:
         self.master_key = master_key
 
@@ -1157,7 +1165,7 @@ class IngestWorker:
         futures: dict[concurrent.futures.Future[str | None], tuple[str, Path, int, int]] = {}
         for item in dispatch:
             name, path, size, mtime_ns = item
-            fut = self._pool.submit(self._ingest_single, owner_id, name, path, size, mtime_ns)
+            fut = self._pool.submit(self._ingest_limited, owner_id, name, path, size, mtime_ns)
             futures[fut] = item
 
         ingested_ids: list[str] = []

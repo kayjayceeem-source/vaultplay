@@ -406,7 +406,7 @@ def get_or_build_filmstrip(
             use_enc = proxy_enc_path
             use_aid = proxy_asset_id
 
-        with _FILMSTRIP_BUILD_SLOTS:
+        with _adaptive_filmstrip_slots():
             return _build_filmstrip_locked(
                 root=root,
                 mdir=mdir,
@@ -691,3 +691,11 @@ def get_or_build_keyframes(
             if _staged_source_still_current(vault_dir, owner_id, clean_id, asset_id, db_path):
                 _atomic_write_bytes(kf_path, json.dumps(result).encode("utf-8"), root)
             return result
+
+
+def _adaptive_filmstrip_slots():
+    """v1.7.1: filmstrip builds share the adaptive background slots."""
+    from .adaptive_controller import CONTROLLER
+
+    CONTROLLER.notify_work()
+    return CONTROLLER.filmstrip

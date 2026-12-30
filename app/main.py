@@ -100,6 +100,9 @@ def create_app(
         purge_stale_face_ram_temp()  # M2: legacy/plaintext face-scan temps in RAM staging
         from .media_timeline_cache import purge_legacy_plaintext_filmstrips
         purge_legacy_plaintext_filmstrips(cfg.vault_dir)
+        from .adaptive_controller import CONTROLLER
+
+        CONTROLLER.start()
         edit_worker.start()
         studio_warmup.start()
         studio_worker.start()
@@ -161,7 +164,17 @@ def create_app(
                     content={"detail": "Vault is locked"},
                     headers={"Cache-Control": "private, no-store"},
                 )
-        return await call_next(request)
+        import time as _time
+
+        _t0 = _time.perf_counter()
+        try:
+            return await call_next(request)
+        finally:
+            # v1.7.1: UI latency signal for the adaptive background controller.
+            if request.url.path.startswith("/api/"):
+                from .adaptive_controller import UI_LATENCY
+
+                UI_LATENCY.record((_time.perf_counter() - _t0) * 1000.0)
 
     app.add_middleware(SecurityHeadersMiddleware)
 
