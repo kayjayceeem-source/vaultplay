@@ -176,7 +176,7 @@ def proxy_needed(plain_path: Path, probe, source_name: str, plain_size: int) -> 
 
 
 def build_proxy_command(
-    src: Path, out: Path, codec: str, threads: int, encoder: str = "libx264"
+    src: Path, out: Path, codec: str, threads: int, encoder: str = "libx264", *, copy_audio: bool = False
 ) -> list[str]:
     """Frame-preserving 720p proxy encode: short GOP, no B-frames, faststart.
 
@@ -201,7 +201,7 @@ def build_proxy_command(
         ]
     cmd += [
         "-pix_fmt", "yuv420p",
-        "-c:a", "aac", "-b:a", "128k",
+        *(["-c:a", "copy"] if copy_audio else ["-c:a", "aac", "-b:a", "128k"]),
         "-movflags", "+faststart",
         str(out),
     ]
@@ -426,11 +426,13 @@ def generate_proxy_for_media(
             from .editor import resolve_video_encoder
 
             plain_out = tmpdir / "proxy.mp4"
-            threads = min(4, max(1, settings.ffmpeg_threads))
+            threads = max(1, settings.ffmpeg_threads)
             timeout = max(1, settings.ffmpeg_timeout_sec)
             encoder = resolve_video_encoder(settings.ffmpeg_encoder)
             prefix = _low_priority_prefix()
-            cmd = build_proxy_command(plain_in, plain_out, probe.codec, threads, encoder)
+            # Jellyfin / Plex audio direct-stream: stream-copy AAC audio without re-encoding.
+            copy_audio = (getattr(probe, "audio_codec", "") or "").lower() == "aac"
+            cmd = build_proxy_command(plain_in, plain_out, probe.codec, threads, encoder, copy_audio=copy_audio)
             proc = subprocess.run(
                 [*prefix, *cmd], capture_output=True, text=True, timeout=timeout,
             )

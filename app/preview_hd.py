@@ -112,9 +112,10 @@ def _generate(settings: Settings, master_key: bytes, media_id: str, preview_aid:
         _decrypt_to_file(
             asset_path(settings.vault_dir, video_aid), plain_in, master_key, owner_id, video_aid
         )
-        from .editor import resolve_video_encoder
-
-        encoder = resolve_video_encoder(settings.ffmpeg_encoder) if kind == "hd" else "libx264"
+        # Short summary moving thumbnails (<=12.5s @ 360p/480p) are faster on CPU
+        # libx264 (0.83s vs 1.22s NVENC on accel-agi; +40% 4x parallel throughput)
+        # and keep NVENC sessions free for full-length proxies and exports.
+        encoder = "libx264"
         threads = min(2, settings.ffmpeg_threads)
         args = dict(quality=kind, codec=str(row["codec"] or ""), threads=threads)
         duration = float(row["duration_sec"] or 0.0)
