@@ -764,6 +764,29 @@ def refresh_person_cover(con: Any, owner_id: int, person_id: str) -> str | None:
     return best_id
 
 
+def _closest_merge_candidates(distances: np.ndarray, limit: int) -> list[int] | range:
+    """Return a superset of the closest candidates, preserving their original order."""
+    count = int(distances.size)
+    if limit <= 0 or count <= limit:
+        return range(count)
+
+    kth = float(np.partition(distances, limit - 1)[limit - 1])
+    cutoff = round(kth, 4)
+    margin = 1e-10
+    candidates = np.flatnonzero(distances <= cutoff + 0.00005 + margin)
+    if candidates.size <= 1024:
+        return candidates.tolist()
+
+    values = distances[candidates]
+    below = values < cutoff - 0.00005 - margin
+    same = (values > cutoff - 0.00005 + margin) & (values < cutoff + 0.00005 - margin)
+    keep = below.copy()
+    keep[np.flatnonzero(same)[:limit]] = True
+    for pos in np.flatnonzero(~below & ~same).tolist():
+        keep[pos] = round(float(values[pos]), 4) <= cutoff
+    return candidates[keep].tolist()
+
+
 def find_merge_suggestions(
     db_path: Path,
     owner_id: int,
@@ -814,34 +837,48 @@ def find_merge_suggestions(
     by_dim: dict[int, list[int]] = {}
     for idx, (_pid, _entry, c) in enumerate(centroids):
         by_dim.setdefault(int(c.shape[0]), []).append(idx)
+
+    left_parts: list[np.ndarray] = []
+    right_parts: list[np.ndarray] = []
+    distance_parts: list[np.ndarray] = []
     for dim_indices in by_dim.values():
         if len(dim_indices) < 2:
             continue
-        mat = np.stack([centroids[k][2] for k in dim_indices]).astype(np.float64)
+        mat = np.stack([centroids[k][2] for k in dim_indices]).astype(np.float64, copy=False)
         sims = mat @ mat.T
         rows_i, cols_j = np.triu_indices(len(dim_indices), 1)
         dists = np.maximum(0.0, 1.0 - sims[rows_i, cols_j])
         hits = np.nonzero(dists <= threshold)[0]
-        for h in hits:
-            i = dim_indices[int(rows_i[h])]
-            j = dim_indices[int(cols_j[h])]
-            pid_a, info_a, _ca = centroids[i]
-            pid_b, info_b, _cb = centroids[j]
-            dist = float(dists[h])
-            if info_b["name"] and not info_a["name"]:
-                target_info, source_info = info_b, info_a
-            else:
-                target_info, source_info = info_a, info_b
-            suggestions.append({
-                "target_id": target_info["id"],
-                "target_name": target_info["name"],
-                "target_count": len(target_info["vecs"]),
-                "source_id": source_info["id"],
-                "source_name": source_info["name"],
-                "source_count": len(source_info["vecs"]),
-                "distance": round(dist, 4),
-                "similarity": round(max(0.0, 1.0 - dist), 4),
-            })
+        mapping = np.asarray(dim_indices, dtype=np.intp)
+        left_parts.append(mapping[rows_i[hits]])
+        right_parts.append(mapping[cols_j[hits]])
+        distance_parts.append(dists[hits])
+        del sims, rows_i, cols_j, dists, hits
+
+    if not distance_parts:
+        return []
+
+    distances = np.concatenate(distance_parts)
+    left = np.concatenate(left_parts)
+    right = np.concatenate(right_parts)
+    for h in _closest_merge_candidates(distances, limit):
+        info_a = centroids[int(left[h])][1]
+        info_b = centroids[int(right[h])][1]
+        dist = float(distances[h])
+        if info_b["name"] and not info_a["name"]:
+            target_info, source_info = info_b, info_a
+        else:
+            target_info, source_info = info_a, info_b
+        suggestions.append({
+            "target_id": target_info["id"],
+            "target_name": target_info["name"],
+            "target_count": len(target_info["vecs"]),
+            "source_id": source_info["id"],
+            "source_name": source_info["name"],
+            "source_count": len(source_info["vecs"]),
+            "distance": round(dist, 4),
+            "similarity": round(max(0.0, 1.0 - dist), 4),
+        })
     suggestions.sort(key=lambda s: s["distance"])
     return suggestions[:limit]
 
