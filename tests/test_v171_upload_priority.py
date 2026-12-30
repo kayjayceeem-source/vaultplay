@@ -1,0 +1,140 @@
+"""Uploads produce thumbnails before a backlog of background derivatives starts."""
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+
+from app import ingest, proxy
+from app.db import db_conn
+from conftest import login_client, make_synthetic_video
+from test_v163_face_scan_race import EmptyOcr, FaceBackend
+
+
+@pytest.mark.parametrize("fail_upload", [False, True])
+def test_upload_thumbnail_precedes_background_backlog(vp_env, tmp_path, monkeypatch, fail_upload):
+    client = vp_env["client"]
+    headers = {"X-CSRF-Token": login_client(client)}
+    video = make_synthetic_video(tmp_path / "synthetic.mp4", duration_sec=1, width=320, height=180)
+
+    def upload(index):
+        # Distinct trailing data prevents duplicate detection.
+        data = video.read_bytes() + bytes([index])
+        return client.post(
+            "/api/v1/media/upload",
+            files={"file": (f"clip-{index}.mp4", data, "video/mp4")},
+            headers=headers,
+        )
+
+    backlog = []
+    for i in range(2):
+        response = upload(i)
+        assert response.status_code == 201, response.text
+        body = response.json()
+        backlog.append((body.get("item") or body.get("media") or body)["id"])
+
+    app = vp_env["app"]
+    worker = proxy.ProxyWorker(vp_env["settings"], vp_env["master_key"])
+    engine = app.state.ai_engine
+    engine.set_face_backend(FaceBackend())
+    engine.set_ocr_backend(EmptyOcr())
+
+    in_thumbnail = threading.Event()
+    release_thumbnail = threading.Event()
+    background_started = threading.Event()
+    proxy_claimed = threading.Event()
+    ai_submitted = threading.Event()
+    starts = []
+    lock = threading.Lock()
+
+    original_thumb = ingest.generate_thumb_and_preview
+    original_proxy = proxy.generate_proxy_for_media
+    original_faces = engine.run_faces_for_media
+    original_claim = worker._claim_next
+
+    def held_thumbnail(*args, **kwargs):
+        in_thumbnail.set()
+        assert release_thumbnail.wait(15)
+        if fail_upload:
+            raise RuntimeError("synthetic thumbnail failure")
+        return original_thumb(*args, **kwargs)
+
+    def record(kind, mid):
+        with lock:
+            starts.append((kind, mid, not release_thumbnail.is_set()))
+        background_started.set()
+
+    def tracked_proxy(settings, key, mid, **kwargs):
+        record("proxy", mid)
+        return original_proxy(settings, key, mid, **kwargs)
+
+    def tracked_faces(owner, mid, **kwargs):
+        record("faces", mid)
+        return original_faces(owner, mid, **kwargs)
+
+    def tracked_claim():
+        mid = original_claim()
+        if mid is not None:
+            proxy_claimed.set()
+        return mid
+
+    monkeypatch.setattr(ingest, "generate_thumb_and_preview", held_thumbnail)
+    monkeypatch.setattr(proxy, "generate_proxy_for_media", tracked_proxy)
+    monkeypatch.setattr(engine, "run_faces_for_media", tracked_faces)
+    monkeypatch.setattr(worker, "_claim_next", tracked_claim)
+
+    def scan():
+        ai_submitted.set()
+        return engine.scan_missing_for_owner(vp_env["user_id"], max_items=10, follow_new=True)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        uploaded = pool.submit(upload, 2)
+        scanned = None
+        try:
+            assert in_thumbnail.wait(10)
+            worker.start()
+            scanned = pool.submit(scan)
+            assert proxy_claimed.wait(10)
+            assert ai_submitted.wait(10)
+
+            # Both background queues are now active. Give a violating worker a
+            # bounded chance to reveal itself; the event returns immediately on failure.
+            violated = background_started.wait(0.3)
+            with lock:
+                observed = list(starts)
+            assert not violated, observed
+
+            release_thumbnail.set()
+            response = uploaded.result(timeout=15)
+            assert response.status_code == (400 if fail_upload else 201), response.text
+            scanned.result(timeout=15)
+
+            expected = set(backlog)
+            if not fail_upload:
+                body = response.json()
+                expected.add((body.get("item") or body.get("media") or body)["id"])
+
+            deadline = time.monotonic() + 15
+            tick = threading.Event()
+            while True:
+                with db_conn(vp_env["settings"].db_path) as con:
+                    rows = con.execute(
+                        "SELECT id, thumb_asset_id, proxy_relpath, face_scanned_at FROM media_items"
+                    ).fetchall()
+                by_id = {r["id"]: r for r in rows}
+                if all(
+                    mid in by_id and by_id[mid]["proxy_relpath"] is not None
+                    and by_id[mid]["face_scanned_at"] is not None
+                    for mid in expected
+                ):
+                    break
+                assert time.monotonic() < deadline, [dict(r) for r in rows]
+                tick.wait(0.02)
+
+            assert all(by_id[mid]["thumb_asset_id"] for mid in expected)
+            assert starts and not any(during for _, _, during in starts)
+            assert expected <= {mid for kind, mid, _ in starts if kind == "proxy"}
+            assert set(backlog) <= {mid for kind, mid, _ in starts if kind == "faces"}
+        finally:
+            release_thumbnail.set()
+            worker.stop()
