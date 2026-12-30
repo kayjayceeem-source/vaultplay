@@ -581,9 +581,30 @@
     clearClipFrames: clearClipFrames,
     decorateTrimHandle: decorateTrimHandle,
   };
+  function containBox(parentW, parentH, aspectW, aspectH) {
+    var scale = Math.min(parentW / aspectW, parentH / aspectH);
+    var width = aspectW * scale;
+    var height = aspectH * scale;
+    return {
+      left: (parentW - width) / 2,
+      top: (parentH - height) / 2,
+      width: width,
+      height: height
+    };
+  }
+
+  function applyBox(el, box) {
+    el.style.left = box.left.toFixed(2) + "px";
+    el.style.top = box.top.toFixed(2) + "px";
+    el.style.width = box.width.toFixed(2) + "px";
+    el.style.height = box.height.toFixed(2) + "px";
+  }
+
   window.FrameTimeline = Object.assign({}, window.VaultPlayTimelineRuler, {
     name: "프레임 타임라인",
-    create: create
+    create: create,
+    containBox: containBox,
+    applyBox: applyBox
   });
   // Backward-compatible alias for existing coordinate and ruler helpers.
   window.VaultPlayTimelineRuler = window.FrameTimeline;

@@ -1557,6 +1557,7 @@
       img.decoding = "async";
       img.onload = function () {
         rec.loaded = true;
+        rec.tileHeight = img.naturalHeight || 90;
         if (img.naturalWidth >= 160) {
           rec.frames = Math.max(1, Math.round(img.naturalWidth / 160));
         }
@@ -1575,27 +1576,61 @@
       }
       return false;
     }
+    function displayedVideoRect() {
+      var host = videoEl.parentElement;
+      var hostW = host.clientWidth;
+      var hostH = host.clientHeight;
+      var vw = videoEl.videoWidth;
+      var vh = videoEl.videoHeight;
+      if (!(hostW > 0 && hostH > 0 && vw > 0 && vh > 0)) return null;
+      var fit = window.FrameTimeline && window.FrameTimeline.containBox;
+      if (!fit) return null;
+      return fit(hostW, hostH, vw, vh);
+    }
+
     function showQlScrubPreview(sec, dur) {
       if (!currentMedia || !videoEl || !videoEl.parentElement) return;
       var rec = ensureQlFilmstripDims(currentMedia.id);
       if (!rec || !rec.loaded) return;
+      var box = displayedVideoRect();
+      if (!box) return;
+      var frames = Math.max(1, rec.frames || 12);
+      var tileWidth = 160;
+      var tileHeight = rec.tileHeight || 90;
+      var aspectDifference = Math.abs((videoEl.videoWidth / videoEl.videoHeight) / (tileWidth / tileHeight) - 1);
+      if (aspectDifference > 0.03) {
+        hideQlScrubPreview();
+        return;
+      }
       var host = videoEl.parentElement;
       var el = host.querySelector(".ql-scrub-preview");
       if (!el) {
         el = document.createElement("div");
         el.className = "ql-scrub-preview";
+        var tile = document.createElement("div");
+        tile.className = "ql-scrub-preview-tile";
+        el.appendChild(tile);
         host.appendChild(el);
       }
+      var tileEl = el.querySelector(".ql-scrub-preview-tile");
+      if (!tileEl) {
+        tileEl = document.createElement("div");
+        tileEl.className = "ql-scrub-preview-tile";
+        el.appendChild(tileEl);
+      }
+      window.FrameTimeline.applyBox(el, box);
+      var inner = window.FrameTimeline.containBox(box.width, box.height, tileWidth, tileHeight);
+      window.FrameTimeline.applyBox(tileEl, inner);
       var safeDur = Math.max(0.1, Number(dur) || Number(currentMedia.duration_sec) || 1);
       var frac = Math.max(0, Math.min(0.9999, (Number(sec) || 0) / safeDur));
-      var frames = Math.max(1, rec.frames || 12);
       var idx = Math.min(frames - 1, Math.floor(frac * frames));
       var posPct = frames > 1 ? ((idx / (frames - 1)) * 100) : 0;
-      el.style.backgroundImage = 'url("' + rec.url + '")';
-      el.style.backgroundSize = (frames * 100) + "% 100%";
-      el.style.backgroundPosition = posPct.toFixed(2) + "% 50%";
+      tileEl.style.backgroundImage = 'url("' + rec.url + '")';
+      tileEl.style.backgroundSize = (frames * 100) + "% 100%";
+      tileEl.style.backgroundPosition = posPct.toFixed(2) + "% 50%";
       el.hidden = false;
     }
+
     function hideQlScrubPreview() {
       if (!videoEl || !videoEl.parentElement) return;
       var el = videoEl.parentElement.querySelector(".ql-scrub-preview");

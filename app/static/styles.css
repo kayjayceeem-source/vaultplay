@@ -6079,11 +6079,16 @@ body.studio-picker-active .media-card {
 /* v1.4.0: instant filmstrip tile preview while scrubbing unbuffered ranges in Quick Edit */
 .ql-scrub-preview {
   position: absolute;
-  inset: 0;
   z-index: 4;
   pointer-events: none;
-  background-repeat: no-repeat;
+  overflow: hidden;
   background-color: #000;
+}
+
+.ql-scrub-preview-tile {
+  position: absolute;
+  pointer-events: none;
+  background-repeat: no-repeat;
 }
 
 /* v1.4.0: subtle first-sight ring + pill for a clip just saved this session */
