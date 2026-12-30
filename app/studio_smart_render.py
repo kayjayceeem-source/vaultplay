@@ -397,6 +397,15 @@ def try_studio_smart_render(
                 out_path.unlink(missing_ok=True)
                 return None
         else:
+            # Merge contiguous audio segments from the same source so AAC can be stream-copied.
+            merged_aud: list[tuple[Path, float, float, bool, str]] = []
+            for seg in audio_segs:
+                if merged_aud and merged_aud[-1][0] == seg[0] and abs(merged_aud[-1][2] - seg[1]) <= 0.02:
+                    p0, s0, _e0, ha0, ac0 = merged_aud[-1]
+                    merged_aud[-1] = (p0, s0, seg[2], ha0, ac0)
+                else:
+                    merged_aud.append(seg)
+            audio_segs = merged_aud
             audio_out = smart_dir / "audio.m4a"
             if len(audio_segs) == 1 and audio_segs[0][4] == "aac":
                 s_p, s0, e0, _, _ = audio_segs[0]
