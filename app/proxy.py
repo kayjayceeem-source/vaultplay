@@ -579,6 +579,12 @@ class ProxyWorker:
         return None
 
     def _loop(self) -> None:
+        # Background priority (same as the proxy ffmpeg "nice -n 10"): uploads and
+        # UI requests keep the CPU when they compete with preprocessing.
+        try:
+            os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 10)
+        except (AttributeError, OSError):
+            pass
         while not self._stop.is_set():
             mid = self._claim_next()
             if mid is None:

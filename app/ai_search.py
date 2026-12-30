@@ -436,6 +436,11 @@ class AISearchEngine:
             self.notify_owner(oid, reset_attempts=False)
 
     def _run_loop(self) -> None:
+        # Background priority so face/OCR backfill yields CPU to uploads and UI.
+        try:
+            os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 10)
+        except (AttributeError, OSError):
+            pass
         while not self._stop_event.is_set():
             self._wake_event.wait(timeout=15.0)
             self._wake_event.clear()
