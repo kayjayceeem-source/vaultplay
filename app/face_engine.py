@@ -811,29 +811,37 @@ def find_merge_suggestions(
 
     threshold = min(1.5, float(max_distance) * 1.25)
     suggestions: list[dict[str, Any]] = []
-    for i in range(len(centroids)):
-        pid_a, info_a, ca = centroids[i]
-        for j in range(i + 1, len(centroids)):
-            pid_b, info_b, cb = centroids[j]
-            if ca.shape != cb.shape:
-                continue
-            dist = float(max(0.0, 1.0 - float(np.dot(ca, cb))))
-            if dist <= threshold:
-                # Prefer named person as target
-                if info_b["name"] and not info_a["name"]:
-                    target_info, source_info = info_b, info_a
-                else:
-                    target_info, source_info = info_a, info_b
-                suggestions.append({
-                    "target_id": target_info["id"],
-                    "target_name": target_info["name"],
-                    "target_count": len(target_info["vecs"]),
-                    "source_id": source_info["id"],
-                    "source_name": source_info["name"],
-                    "source_count": len(source_info["vecs"]),
-                    "distance": round(dist, 4),
-                    "similarity": round(max(0.0, 1.0 - dist), 4),
-                })
+    by_dim: dict[int, list[int]] = {}
+    for idx, (_pid, _entry, c) in enumerate(centroids):
+        by_dim.setdefault(int(c.shape[0]), []).append(idx)
+    for dim_indices in by_dim.values():
+        if len(dim_indices) < 2:
+            continue
+        mat = np.stack([centroids[k][2] for k in dim_indices]).astype(np.float64)
+        sims = mat @ mat.T
+        rows_i, cols_j = np.triu_indices(len(dim_indices), 1)
+        dists = np.maximum(0.0, 1.0 - sims[rows_i, cols_j])
+        hits = np.nonzero(dists <= threshold)[0]
+        for h in hits:
+            i = dim_indices[int(rows_i[h])]
+            j = dim_indices[int(cols_j[h])]
+            pid_a, info_a, _ca = centroids[i]
+            pid_b, info_b, _cb = centroids[j]
+            dist = float(dists[h])
+            if info_b["name"] and not info_a["name"]:
+                target_info, source_info = info_b, info_a
+            else:
+                target_info, source_info = info_a, info_b
+            suggestions.append({
+                "target_id": target_info["id"],
+                "target_name": target_info["name"],
+                "target_count": len(target_info["vecs"]),
+                "source_id": source_info["id"],
+                "source_name": source_info["name"],
+                "source_count": len(source_info["vecs"]),
+                "distance": round(dist, 4),
+                "similarity": round(max(0.0, 1.0 - dist), 4),
+            })
     suggestions.sort(key=lambda s: s["distance"])
     return suggestions[:limit]
 

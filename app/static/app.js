@@ -2344,6 +2344,7 @@
         if (libraryEmpty) libraryEmpty.hidden = state.items.length > 0;
       }
       if (Date.now() - cached.fetchedAt < MEDIA_CACHE_FRESH_MS) {
+        setMediaLoading(false);
         return Promise.resolve();
       }
     }
@@ -2372,6 +2373,7 @@
         viewCount.textContent = state.items.length + "개";
         if (libraryEmpty) libraryEmpty.hidden = state.items.length > 0;
       }
+      setMediaLoading(false);
     }).catch(function (err) {
       // Only the newest request may clear the loading state; a newer request owns it.
       if (seq !== mediaLoadSeq) return;
@@ -3151,7 +3153,10 @@
     setTimeout(syncCollectionHeaderActions, 0);
     if (window.VP_VIEWS.clearHoverPreviews) window.VP_VIEWS.clearHoverPreviews();
     if (prevView === "studio" && nextView !== "studio" && window.VP_STUDIO && typeof window.VP_STUDIO.clearWarmup === "function") window.VP_STUDIO.clearWarmup();
-    if (nextView !== "library" && nextView !== "edited") cancelMediaLoad();
+    if (nextView !== "library" && nextView !== "edited") {
+      cancelMediaLoad();
+      setMediaLoading(false);
+    }
     clearSelection();
     closeMobileSidebar();
 
