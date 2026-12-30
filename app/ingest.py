@@ -299,7 +299,7 @@ def generate_thumb(
 ) -> None:
 
         from .adaptive_controller import slot as _kp_slot
-        with _kp_slot("thumbnail", interactive=False):
+        with _kp_slot("thumbnail", interactive=True):
             """Extract a JPEG poster frame at at_sec (or 25% into the clip)."""
             source = input_arg or str(src_path)
             dec_args = av1_input_decoder_args(codec)
@@ -383,7 +383,7 @@ def generate_thumb_and_preview(
 ) -> tuple[bool, bool]:
 
         from .adaptive_controller import slot as _kp_slot
-        with _kp_slot("preview", interactive=False):
+        with _kp_slot("preview", interactive=True):
             """Generate poster JPEG and muted sm summary preview in ONE ffmpeg invocation (Opt 3).
 
             Automatically falls back to separate generate_thumb / generate_preview calls if the

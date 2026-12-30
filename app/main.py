@@ -33,6 +33,19 @@ from .routes_media import router as media_router
 from .routes_studio import router as studio_router
 from .routes_system import router as system_router
 from .studio import StudioWorker
+
+
+# Bulk transfers take as long as the file is large (or as long as playback), so
+# their duration says nothing about UI responsiveness. Counting them made every
+# upload look like UI pressure and paused background jobs for ~15 s.
+_BULK_TRANSFER_MARKERS = ("/upload", "/stream", "/download", "/export", "/zip")
+
+
+def _is_bulk_transfer(request: Request) -> bool:
+    path = request.url.path
+    if request.method in ("POST", "PUT") and path.rstrip("/").endswith("/upload"):
+        return True
+    return any(marker in path for marker in _BULK_TRANSFER_MARKERS[1:])
 from .studio_warmup import StudioWarmupCache
 from .ai_search import AISearchEngine
 from .routes_ai import router as ai_router
@@ -181,7 +194,7 @@ def create_app(
             return await call_next(request)
         finally:
             # v1.7.1: UI latency signal for the adaptive background controller.
-            if request.url.path.startswith("/api/"):
+            if request.url.path.startswith("/api/") and not _is_bulk_transfer(request):
                 from .adaptive_controller import UI_LATENCY
 
                 UI_LATENCY.record((_time.perf_counter() - _t0) * 1000.0)
