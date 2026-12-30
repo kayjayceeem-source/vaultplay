@@ -607,12 +607,44 @@
         activityTimer = 0;
         if (!activityOpen) return;
         var session = activitySession;
+        refreshBackgroundStatus();
         Promise.resolve(opts.onActivityRefresh ? opts.onActivityRefresh() : null)
           .catch(function () {})
           .finally(function () {
             if (session === activitySession && activityOpen) scheduleActivityRefresh();
           });
       }, 1500);
+    }
+
+    var BACKGROUND_LABELS = {
+      ingest: "가져오기", filmstrip: "필름스트립", face: "얼굴", ocr: "OCR",
+      video: "영상 변환", edit: "편집", thumbnail: "썸네일", preview: "미리보기",
+      proxy: "프록시", waveform: "파형", keyframe: "키프레임", embedding: "스마트 검색",
+      download: "다운로드", studio: "스튜디오"
+    };
+    var BACKGROUND_REASONS = {
+      ui_latency: "화면 응답이 느려서", vram: "GPU 메모리 부족", io: "디스크 사용량 높음",
+      thermal: "CPU 온도 높음", cpu: "CPU 사용량 높음", ram: "메모리 부족"
+    };
+
+    function renderBackgroundStatus(st) {
+      var box = document.getElementById("activityBackground");
+      if (!box) return;
+      var ac = st && st.adaptive_concurrency;
+      if (!ac || !ac.jobs) { box.hidden = true; return; }
+      var parts = Object.keys(ac.jobs).map(function (job) {
+        return (BACKGROUND_LABELS[job] || job) + " " + ac.jobs[job].slots;
+      });
+      var head = ac.paused
+        ? "백그라운드 일시정지 · " + (BACKGROUND_REASONS[ac.pause_reason] || ac.pause_reason || "자원 부족")
+        : "백그라운드 작업 슬롯";
+      box.textContent = head + " · " + parts.join(" · ");
+      box.hidden = false;
+    }
+
+    function refreshBackgroundStatus() {
+      if (!activityOpen || !window.VP_API || !window.VP_API.getAiStatus) return;
+      window.VP_API.getAiStatus().then(renderBackgroundStatus).catch(function () {});
     }
 
     function openActivity() {
@@ -622,6 +654,7 @@
       activityButton.setAttribute("aria-expanded", "true");
       positionActivity();
       renderActivity();
+      refreshBackgroundStatus();
       if (opts.onActivityOpen) opts.onActivityOpen(true);
       if (opts.onActivityRefresh) Promise.resolve(opts.onActivityRefresh()).catch(function () {});
       scheduleActivityRefresh();
