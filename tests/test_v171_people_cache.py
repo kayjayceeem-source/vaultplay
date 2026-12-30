@@ -1,5 +1,6 @@
 """v1.7.1 behavior tests: stored People merge suggestions and invalidation (mock DB only)."""
 
+import time
 import uuid
 
 import numpy as np
@@ -109,6 +110,13 @@ def test_equivalence_and_clean_read_does_not_rebuild(world):
     first = world.stored()
     assert first == world.reference()
     assert len(first) > 0
+    # Pair rows and built_version are persisted about 1s after the request.
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        (dv, bv), dirty = world.state()
+        if dv == bv and dirty == 0:
+            break
+        time.sleep(0.05)
     (dv, bv), dirty = world.state()
     assert dv == bv and dirty == 0
     with db_conn(world.db) as con:
@@ -229,6 +237,18 @@ def test_min_visible_faces_hides_small_people_from_suggestions(world):
 
 def test_max_distance_change_rebuilds(world):
     world.stored()
-    other = face_engine.find_merge_suggestions(world.db, world.owner, max_distance=0.3, limit=50)
+    face_engine.find_merge_suggestions(world.db, world.owner, max_distance=0.3, limit=50)
+    deadline = time.monotonic() + 10
+    other = []
+    while time.monotonic() < deadline:
+        with db_conn(world.db) as con:
+            row = con.execute(
+                "SELECT built_max_distance FROM people_suggestion_state WHERE owner_id = ?",
+                (world.owner,),
+            ).fetchone()
+        if row is not None and row[0] is not None and float(row[0]) == 0.3:
+            other = face_engine.find_merge_suggestions(world.db, world.owner, max_distance=0.3, limit=50)
+            break
+        time.sleep(0.05)
     ref = face_engine.compute_merge_suggestions_uncached(world.db, world.owner, max_distance=0.3, limit=50)
     assert other == ref

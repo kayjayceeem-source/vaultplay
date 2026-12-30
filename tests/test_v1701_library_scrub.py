@@ -259,9 +259,10 @@ def test_people_large_dataset_shows_named_and_unnamed(env, page):
             "INSERT INTO people (id,owner_id,name,created_at,updated_at) VALUES (?,?,?,?,?)",
             people,
         )
+        # Background face scan replaces automatic faces. Seeded people must stay visible.
         con.executemany(
-            "INSERT INTO media_faces (id,media_id,owner_id,person_id,bbox_x,bbox_y,bbox_w,bbox_h,created_at,updated_at,embedding) "
-            "VALUES (?,?,?,?,0,0,1,1,?,?,?)",
+            "INSERT INTO media_faces (id,media_id,owner_id,person_id,bbox_x,bbox_y,bbox_w,bbox_h,created_at,updated_at,embedding,is_manual) "
+            "VALUES (?,?,?,?,0,0,1,1,?,?,?,1)",
             faces,
         )
     page.goto(env["srv"].base + "/", wait_until="domcontentloaded")
