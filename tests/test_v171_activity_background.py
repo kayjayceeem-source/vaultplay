@@ -1,4 +1,4 @@
-"""v1.7.1: activity tray shows background pause state and per-job slots (real click)."""
+"""v1.7.1: background pause state and slots stay in the status API, not in the activity tray."""
 
 from pathlib import Path
 
@@ -7,7 +7,7 @@ from test_download_retry_feedback import RetryEnv, login
 from test_v161_d_behavior_extra import _Server, _launch
 
 
-def test_activity_tray_shows_background_slots_after_real_click(tmp_path: Path, monkeypatch):
+def test_activity_tray_has_no_background_slot_display(tmp_path: Path, monkeypatch):
     with _Server(tmp_path) as srv, sync_playwright() as p:
         RetryEnv(srv, tmp_path, monkeypatch)
         browser = _launch(p)
@@ -16,11 +16,11 @@ def test_activity_tray_shows_background_slots_after_real_click(tmp_path: Path, m
         page.locator('[data-testid="activity-open"]').click()
         panel = page.locator('[data-testid="activity-popover"]')
         panel.wait_for(state="visible", timeout=5000)
-        box = page.locator('[data-testid="activity-background"]')
-        box.wait_for(state="visible", timeout=5000)
-        text = box.inner_text()
-        assert "슬롯" in text or "일시정지" in text, text
-        assert "얼굴" in text, text
+        assert page.locator("#activityBackground").count() == 0
+        assert page.locator('[data-testid="activity-background"]').count() == 0
+        text = panel.inner_text()
+        assert "백그라운드 작업 슬롯" not in text
+        assert "백그라운드 일시정지" not in text
         browser.close()
 
 
