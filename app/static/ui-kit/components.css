@@ -911,6 +911,12 @@ html[data-theme="light"] .studio-view #activityBtn.uk-activity-btn {
   min-height: 44px;
   border-radius: var(--uk-radius-pill);
 }
+
+.uk-player-glass.uk-player-glass.uk-glass-bar.uk-player-controls {
+  padding-left: 24px;
+  padding-right: 24px;
+}
+
 html.uk-reduced-glass .uk-player-glass.uk-player-glass {
   background: var(--uk-glass-bg-solid);
 }

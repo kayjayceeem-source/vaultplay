@@ -6667,7 +6667,6 @@ html[data-theme="light"] .ed-drag-time-badge { background: rgba(37, 99, 235, 0.1
 @container shorts (max-width: 850px) {
   .shorts-frame { --shorts-frame-width: min(calc((100cqh - 24px) * var(--shorts-ratio, 0.5625)), calc(100cqw - 190px)); }
 }
-.uk-player-glass.uk-player-glass.uk-glass-bar.shorts-playback { padding-left: 24px; padding-right: 24px; }
 .shorts-overlay-controls { position: absolute; top: 10px; left: 10px; z-index: 6; display: flex; align-items: center; gap: 2px; padding: 3px; border-radius: 999px; }
 .shorts-overlay-volume { display: flex; align-items: center; }
 .shorts-volume-slider { pointer-events: none; min-width: 0; width: 0; max-width: 0; opacity: 0; margin: 0; height: 4px; accent-color: #fff; transition: width 160ms ease, max-width 160ms ease, opacity 160ms ease, margin 160ms ease; }

@@ -274,3 +274,26 @@ def test_people_large_dataset_shows_named_and_unnamed(env, page):
     named = page.locator('.kp-person-card[data-person-id="person-0"] .kp-person-name').text_content()
     assert named == "Named 0"
     assert elapsed < 8
+
+
+@pytest.mark.parametrize("width,height", [(1024, 555), (1920, 1080)])
+def test_quickview_duration_stays_inside_control_pill(env, page, width, height):
+    page.set_viewport_size({"width": width, "height": height})
+    page.goto(env["srv"].base + "/", wait_until="networkidle")
+    page.locator(f'#mediaGrid .media-card[data-media-id="{env["port"]}"] .media-thumb-wrap').click()
+    page.locator("#qlPlayControls").wait_for(state="visible")
+    for floating in (False, True):
+        if floating:
+            page.locator("#qlFloatBtn").click()
+            page.locator("#quickLookOverlay.floating-mode").wait_for(state="visible")
+        page.wait_for_function("() => document.getElementById('quickLookOverlay').getAnimations({subtree:true}).every(a => a.effect.getTiming().iterations === Infinity || a.playState !== 'running' || a instanceof CSSTransition)")
+        m = page.evaluate("""() => {
+          const pill=document.getElementById('qlPlayControls');
+          const label=document.getElementById('qlTimeDur');
+          const p=pill.getBoundingClientRect(), l=label.getBoundingClientRect();
+          const cs=getComputedStyle(pill);
+          return {labelRight:l.right, limit:p.right-Math.min(parseFloat(cs.borderTopRightRadius),p.height/2),
+                  left:cs.paddingLeft,right:cs.paddingRight,width:l.width};
+        }""")
+        assert m["width"] > 0 and m["labelRight"] <= m["limit"] + 0.5, (floating, m)
+        assert m["left"] == m["right"], (floating, m)
