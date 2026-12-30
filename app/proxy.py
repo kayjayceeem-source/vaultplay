@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+from concurrent.futures import ThreadPoolExecutor
 import uuid
 from pathlib import Path
 
@@ -245,69 +246,90 @@ def _build_timeline_derivatives_from_staged(
     staged_orig: Path,
     staged_proxy: Path | None = None,
 ) -> None:
-    """Proactively build encrypted filmstrip, waveform, and keyframes from an already-staged file."""
+    """Proactively build encrypted filmstrip, waveform, and keyframes from an already-staged file.
+
+    The three derivatives are independent (separate per-kind item locks and cache
+    files), so they run concurrently from the same staged plaintext instead of
+    one after another. Each still goes through its own adaptive slot.
+    """
+    common = dict(
+        vault_dir=settings.vault_dir,
+        owner_id=owner_id,
+        media_id=media_id,
+        enc_path=enc_path,
+        asset_id=video_aid,
+        master_key=master_key,
+        duration_sec=duration_sec,
+        tmp_base=settings.tmp_dir,
+        db_path=settings.db_path,
+    )
+    jobs: list[tuple[str, object, Path]] = []
     if mime_type.startswith("video/"):
+        film_src = staged_proxy if (staged_proxy is not None and staged_proxy.is_file()) else staged_orig
+        jobs.append(("filmstrip", get_or_build_filmstrip, film_src))
+    if mime_type.startswith(("video/", "audio/")):
+        jobs.append(("waveform", get_or_build_waveform, staged_orig))
+    if mime_type.startswith("video/"):
+        jobs.append(("keyframes", get_or_build_keyframes, staged_orig))
+
+    def _run(job: tuple[str, object, Path]) -> None:
+        name, fn, src = job
         try:
-            get_or_build_filmstrip(
-                vault_dir=settings.vault_dir,
-                owner_id=owner_id,
-                media_id=media_id,
-                enc_path=enc_path,
-                asset_id=video_aid,
-                master_key=master_key,
-                duration_sec=duration_sec,
-                tmp_base=settings.tmp_dir,
-                staged_src=staged_proxy if (staged_proxy is not None and staged_proxy.is_file()) else staged_orig,
-                db_path=settings.db_path,
-            )
+            fn(**common, staged_src=src)  # type: ignore[operator]
         except Exception as exc:
-            logger.debug("Proactive filmstrip skipped for %s: %s", media_id, type(exc).__name__)
-        try:
-            get_or_build_waveform(
-                vault_dir=settings.vault_dir,
-                owner_id=owner_id,
-                media_id=media_id,
-                enc_path=enc_path,
-                asset_id=video_aid,
-                master_key=master_key,
-                duration_sec=duration_sec,
-                tmp_base=settings.tmp_dir,
-                staged_src=staged_orig,
-                db_path=settings.db_path,
-            )
-        except Exception as exc:
-            logger.debug("Proactive waveform skipped for %s: %s", media_id, type(exc).__name__)
-        try:
-            get_or_build_keyframes(
-                vault_dir=settings.vault_dir,
-                owner_id=owner_id,
-                media_id=media_id,
-                enc_path=enc_path,
-                asset_id=video_aid,
-                master_key=master_key,
-                duration_sec=duration_sec,
-                tmp_base=settings.tmp_dir,
-                staged_src=staged_orig,
-                db_path=settings.db_path,
-            )
-        except Exception as exc:
-            logger.debug("Proactive keyframes skipped for %s: %s", media_id, type(exc).__name__)
-    elif mime_type.startswith("audio/"):
-        try:
-            get_or_build_waveform(
-                vault_dir=settings.vault_dir,
-                owner_id=owner_id,
-                media_id=media_id,
-                enc_path=enc_path,
-                asset_id=video_aid,
-                master_key=master_key,
-                duration_sec=duration_sec,
-                tmp_base=settings.tmp_dir,
-                staged_src=staged_orig,
-                db_path=settings.db_path,
-            )
-        except Exception as exc:
-            logger.debug("Proactive audio waveform skipped for %s: %s", media_id, type(exc).__name__)
+            logger.debug("Proactive %s skipped for %s: %s", name, media_id, type(exc).__name__)
+
+    if len(jobs) <= 1:
+        for job in jobs:
+            _run(job)
+        return
+    with ThreadPoolExecutor(max_workers=len(jobs), thread_name_prefix="vp-timeline") as pool:
+        list(pool.map(_run, jobs))
+
+
+
+def _encode_and_store_proxy(
+    settings: Settings,
+    master_key: bytes,
+    media_id: str,
+    owner_id: int,
+    plain_in: Path,
+    plain_out: Path,
+    dst: Path,
+    proxy_aid: str,
+    probe,
+    video_aid: str,
+) -> str:
+    """Encode the proxy from staged plaintext, encrypt and record it."""
+    from .editor import resolve_video_encoder
+
+    threads = max(1, settings.ffmpeg_threads)
+    timeout = max(1, settings.ffmpeg_timeout_sec)
+    encoder = resolve_video_encoder(settings.ffmpeg_encoder)
+    prefix = _low_priority_prefix()
+    # Jellyfin / Plex audio direct-stream: stream-copy AAC audio without re-encoding.
+    copy_audio = (getattr(probe, "audio_codec", "") or "").lower() == "aac"
+    cmd = build_proxy_command(plain_in, plain_out, probe.codec, threads, encoder, copy_audio=copy_audio)
+    proc = subprocess.run(
+        [*prefix, *cmd], capture_output=True, text=True, timeout=timeout,
+    )
+    if encoder == "h264_nvenc" and (
+        proc.returncode != 0 or not plain_out.exists() or plain_out.stat().st_size == 0
+    ):
+        plain_out.unlink(missing_ok=True)
+        cmd = build_proxy_command(plain_in, plain_out, probe.codec, threads, "libx264")
+        proc = subprocess.run(
+            [*prefix, *cmd], capture_output=True, text=True, timeout=timeout,
+        )
+    if proc.returncode != 0 or not plain_out.exists() or plain_out.stat().st_size == 0:
+        logger.warning("Proxy encode failed for media %s", media_id)
+        return "failed"
+    encrypt_file(plain_out, dst, master_key, owner_id, proxy_aid)
+    size = plain_out.stat().st_size
+    if not _store_proxy(settings, media_id, video_aid, f"{proxy_aid}.lfme2", size):
+        dst.unlink(missing_ok=True)  # source was replaced/deleted meanwhile
+        return "failed"
+    return "done"
 
 
 def generate_proxy_for_media(
@@ -423,37 +445,16 @@ def generate_proxy_for_media(
                     )
                 return "skipped"
 
-            from .editor import resolve_video_encoder
-
             plain_out = tmpdir / "proxy.mp4"
-            threads = max(1, settings.ffmpeg_threads)
-            timeout = max(1, settings.ffmpeg_timeout_sec)
-            encoder = resolve_video_encoder(settings.ffmpeg_encoder)
-            prefix = _low_priority_prefix()
-            # Jellyfin / Plex audio direct-stream: stream-copy AAC audio without re-encoding.
-            copy_audio = (getattr(probe, "audio_codec", "") or "").lower() == "aac"
-            cmd = build_proxy_command(plain_in, plain_out, probe.codec, threads, encoder, copy_audio=copy_audio)
-            proc = subprocess.run(
-                [*prefix, *cmd], capture_output=True, text=True, timeout=timeout,
-            )
-            if encoder == "h264_nvenc" and (
-                proc.returncode != 0 or not plain_out.exists() or plain_out.stat().st_size == 0
-            ):
-                plain_out.unlink(missing_ok=True)
-                cmd = build_proxy_command(plain_in, plain_out, probe.codec, threads, "libx264")
-                proc = subprocess.run(
-                    [*prefix, *cmd], capture_output=True, text=True, timeout=timeout,
-                )
-            if proc.returncode != 0 or not plain_out.exists() or plain_out.stat().st_size == 0:
-                logger.warning("Proxy encode failed for media %s", media_id)
-                return "failed"
-            encrypt_file(plain_out, dst, master_key, owner_id, proxy_aid)
-            size = plain_out.stat().st_size
-            if not _store_proxy(settings, media_id, video_aid, f"{proxy_aid}.lfme2", size):
-                dst.unlink(missing_ok=True)  # source was replaced/deleted meanwhile
-                return "failed"
+            # Timeline derivatives only read the staged original, so build them
+            # while the proxy encodes instead of after it (Immich runs its
+            # thumbnail/preview jobs as independent queue jobs too).
+            timeline_pool = None
+            timeline_future = None
             if need_timeline:
-                _build_timeline_derivatives_from_staged(
+                timeline_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="vp-timeline-item")
+                timeline_future = timeline_pool.submit(
+                    _build_timeline_derivatives_from_staged,
                     settings=settings,
                     master_key=master_key,
                     owner_id=owner_id,
@@ -463,9 +464,17 @@ def generate_proxy_for_media(
                     mime_type=mime_type,
                     duration_sec=eff_dur,
                     staged_orig=plain_in,
-                    staged_proxy=plain_out,
                 )
-            return "done"
+            try:
+                proxy_result = _encode_and_store_proxy(
+                    settings, master_key, media_id, owner_id, plain_in, plain_out, dst, proxy_aid, probe,
+                    video_aid,
+                )
+            finally:
+                if timeline_future is not None:
+                    timeline_future.result()
+                    timeline_pool.shutdown(wait=True)
+            return proxy_result
     except subprocess.TimeoutExpired:
         logger.warning("Proxy encode timed out for media %s", media_id)
         return "failed"
