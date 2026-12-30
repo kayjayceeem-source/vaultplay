@@ -368,6 +368,59 @@ def bump_face_reset_gen(con: Any, owner_id: int) -> int:
     )
     return read_face_reset_gen(con, int(owner_id))
 
+def _detect_frame_candidates(
+    image_bytes: bytes,
+    backend: FaceBackend,
+    *,
+    min_score: float,
+    min_edge_px: int,
+    min_area_ratio: float,
+    min_sharpness: float,
+) -> tuple[list[dict[str, Any]], bool]:
+    """Detect quality-passing faces in one frame. Returns (faces, frame_decoded)."""
+    if not image_bytes:
+        return [], False
+    try:
+        with Image.open(io.BytesIO(image_bytes)) as im:
+            w, h = im.size
+            if w * h > MAX_IMAGE_PIXELS or w < 16 or h < 16:
+                return [], False
+            rgb = im.convert("RGB")
+    except Exception:
+        return [], False
+    out: list[dict[str, Any]] = []
+    for det in backend.detect_and_embed(rgb, min_score=min_score):
+        ok, qscore = evaluate_face_quality(
+            rgb,
+            det,
+            min_score=min_score,
+            min_edge_px=min_edge_px,
+            min_area_ratio=min_area_ratio,
+            min_sharpness=min_sharpness,
+        )
+        if not ok:
+            continue
+        bx = max(0.0, min(1.0, float(det.bbox_x)))
+        by = max(0.0, min(1.0, float(det.bbox_y)))
+        bw = max(0.01, min(1.0 - bx, float(det.bbox_w)))
+        bh = max(0.01, min(1.0 - by, float(det.bbox_h)))
+        vec = unpack_embedding(pack_embedding(det.embedding))
+        if vec is None:
+            continue
+        out.append({
+            "rgb": rgb,
+            "bbox_x": bx,
+            "bbox_y": by,
+            "bbox_w": bw,
+            "bbox_h": bh,
+            "score": float(det.score),
+            "quality_score": float(qscore),
+            "vec": vec,
+            "embedding": vec.astype(np.float32).tobytes(),
+        })
+    return out, True
+
+
 def detect_and_store_faces_for_frames(
     db_path: Path,
     vault_dir: Path,
@@ -386,6 +439,10 @@ def detect_and_store_faces_for_frames(
     expected_asset_id: str | None = None,
     expected_reset_gen: int | None = None,
     only_if_unscanned: bool = False,
+    video_rule: bool = False,
+    video_min_agree: int = 4,
+    video_max_distance: float | None = None,
+    video_retry_frame: Any = None,
 ) -> list[dict[str, Any]]:
     """Detect faces across 1+ full-res frames, apply 3-gate quality filter, dedup same-person,
     encrypt crops into vault_dir, commit atomically with overwrite/trash recheck, and set face_scanned_at.
@@ -402,50 +459,34 @@ def detect_and_store_faces_for_frames(
 
     candidates: list[dict[str, Any]] = []
     valid_frames = 0
+    # v1.7.1: faces grouped by input frame slot (video protagonist rule).
+    frames_faces: list[list[dict[str, Any]]] = []
     for image_bytes in frames:
-        if not image_bytes:
-            continue
-        try:
-            with Image.open(io.BytesIO(image_bytes)) as im:
-                w, h = im.size
-                if w * h > MAX_IMAGE_PIXELS or w < 16 or h < 16:
-                    continue
-                rgb = im.convert("RGB")
-        except Exception:
-            continue
-        valid_frames += 1
-        detected = backend.detect_and_embed(rgb, min_score=min_score)
-        for det in detected:
-            ok, qscore = evaluate_face_quality(
-                rgb,
-                det,
-                min_score=min_score,
-                min_edge_px=min_edge_px,
-                min_area_ratio=min_area_ratio,
-                min_sharpness=min_sharpness,
-            )
-            if not ok:
-                continue
-            bx = max(0.0, min(1.0, float(det.bbox_x)))
-            by = max(0.0, min(1.0, float(det.bbox_y)))
-            bw = max(0.01, min(1.0 - bx, float(det.bbox_w)))
-            bh = max(0.01, min(1.0 - by, float(det.bbox_h)))
-            vec = unpack_embedding(pack_embedding(det.embedding))
-            if vec is None:
-                continue
-            candidates.append({
-                "rgb": rgb,
-                "bbox_x": bx,
-                "bbox_y": by,
-                "bbox_w": bw,
-                "bbox_h": bh,
-                "score": float(det.score),
-                "quality_score": float(qscore),
-                "vec": vec,
-                "embedding": vec.astype(np.float32).tobytes(),
-            })
+        slot_faces, decoded = _detect_frame_candidates(
+            image_bytes, backend, min_score=min_score, min_edge_px=min_edge_px,
+            min_area_ratio=min_area_ratio, min_sharpness=min_sharpness,
+        )
+        frames_faces.append(slot_faces)
+        candidates.extend(slot_faces)
+        if decoded:
+            valid_frames += 1
 
-    if valid_frames == 0:
+    if video_rule and video_retry_frame is not None:
+        for slot, slot_faces in enumerate(frames_faces):
+            if slot_faces or slot >= len(frames):
+                continue
+            extra = video_retry_frame(slot)
+            if not extra:
+                continue
+            frames_faces[slot] = _detect_frame_candidates(
+                extra, backend, min_score=min_score, min_edge_px=min_edge_px,
+                min_area_ratio=min_area_ratio, min_sharpness=min_sharpness,
+            )
+            candidates.extend(frames_faces[slot])
+            if frames_faces[slot]:
+                valid_frames += 1
+
+    if valid_frames == 0 and not video_rule:
         return []
 
     # Sort best quality first; deduplicate same-person faces across multi-frame video samples
@@ -464,6 +505,15 @@ def detect_and_store_faces_for_frames(
                 deduped.append(cand)
     else:
         deduped = candidates
+
+    if video_rule:
+        from .video_protagonists import select_video_protagonists
+
+        deduped = select_video_protagonists(
+            frames_faces,
+            max_distance=float(video_max_distance if video_max_distance is not None else dedup_max_distance),
+            min_agree=int(video_min_agree),
+        )
 
     now = utc_now_iso()
     prepared: list[dict[str, Any]] = []
@@ -588,8 +638,13 @@ def cluster_owner_faces(
     max_distance: float = 0.5,
     min_faces: int = 3,
     reset_unmanual: bool = False,
+    deferred: bool = False,
 ) -> dict[str, int]:
-    """Clean-room Immich v4.0.1 incremental DBSCAN clustering over owner's non-trashed faces."""
+    """Immich-style incremental recognition over the owner's non-trashed faces.
+
+    deferred=False is the ingest pass; deferred=True is the idle retry pass.
+    Faces that already have a person are never reassigned.
+    """
     now = utc_now_iso()
     created_people = 0
     assigned_faces = 0
@@ -641,78 +696,60 @@ def cluster_owner_faces(
             return {"created_people": 0, "assigned_faces": 0, "total_faces": n}
 
         mat = np.stack([vecs[i] for i in valid_indices], axis=0)
-        # Cosine distance matrix: 1 - dot(u, v)
-        dist_mat = np.clip(1.0 - (mat @ mat.T), 0.0, 2.0)
 
-        # Pass 1: Incremental attach unassigned faces to closest existing person within max_distance
+        # v1.7.1: Immich-style recognition. Each unassigned face looks at its
+        # top-K nearest faces (K = min_faces, including itself), never all pairs.
+        # First pass (deferred=False): only core faces are assigned or start a person.
+        # Retry pass (deferred=True): non-core faces may join an existing person.
+        k = max(1, int(min_faces))
         for pos, gi in enumerate(valid_indices):
             if person_by_idx[gi] is not None:
                 continue
+            same_dim = list(range(len(valid_indices)))
+            # Top-K nearest search for this face only (one row, not the full pair matrix).
+            row = np.clip(1.0 - (mat @ mat[pos]), 0.0, 2.0)
+            order = sorted(same_dim, key=lambda q: float(row[q]))[:k]
+            matches = [q for q in order if float(row[q]) <= float(max_distance)]
+            if k > 1 and len(matches) <= 1:
+                continue
+            is_core = len(matches) >= k
+            if not is_core and not deferred:
+                continue
+
             best_pid: str | None = None
             best_dist = float(max_distance)
-            for opos, ogi in enumerate(valid_indices):
-                pid = person_by_idx[ogi]
-                if pid is None:
-                    continue
-                d = float(dist_mat[pos, opos])
-                if d <= best_dist:
-                    best_dist = d
+            for q in matches:
+                pid = person_by_idx[valid_indices[q]]
+                if pid is not None and float(row[q]) <= best_dist:
                     best_pid = pid
-            if best_pid is not None:
-                person_by_idx[gi] = best_pid
+                    best_dist = float(row[q])
+            if best_pid is None:
+                # Nearest face that already has a person, within max_distance.
+                for q in sorted(same_dim, key=lambda q: float(row[q])):
+                    d = float(row[q])
+                    if d > float(max_distance):
+                        break
+                    pid = person_by_idx[valid_indices[q]]
+                    if pid is not None:
+                        best_pid = pid
+                        break
+            if best_pid is None and is_core:
+                best_pid = uuid.uuid4().hex
                 con.execute(
-                    "UPDATE media_faces SET person_id = ?, updated_at = ? WHERE id = ? AND owner_id = ?",
-                    (best_pid, now, face_ids[gi], int(owner_id)),
+                    "INSERT INTO people(id, owner_id, name, cover_face_id, is_hidden, is_favorite, created_at, updated_at) "
+                    "VALUES (?, ?, '', ?, 0, 0, ?, ?)",
+                    (best_pid, int(owner_id), face_ids[gi], now, now),
                 )
-                assigned_faces += 1
-
-        # Pass 2: DBSCAN core-point expansion for remaining unassigned faces
-        visited: set[int] = set()
-        for pos, gi in enumerate(valid_indices):
-            if person_by_idx[gi] is not None or pos in visited:
+                created_people += 1
+            if best_pid is None:
                 continue
-            neighbors = [
-                opos for opos, ogi in enumerate(valid_indices)
-                if person_by_idx[ogi] is None and float(dist_mat[pos, opos]) <= float(max_distance)
-            ]
-            if len(neighbors) < int(min_faces):
-                continue
-
-            # Core point -> create new unnamed person and BFS expand density-reachable neighbors
-            new_pid = uuid.uuid4().hex
-            cover_fid = face_ids[gi]
+            person_by_idx[gi] = best_pid
             con.execute(
-                "INSERT INTO people(id, owner_id, name, cover_face_id, is_hidden, is_favorite, created_at, updated_at) "
-                "VALUES (?, ?, '', ?, 0, 0, ?, ?)",
-                (new_pid, int(owner_id), cover_fid, now, now),
+                "UPDATE media_faces SET person_id = ?, updated_at = ? WHERE id = ? AND owner_id = ?",
+                (best_pid, now, face_ids[gi], int(owner_id)),
             )
-            created_people += 1
+            assigned_faces += 1
 
-            queue = list(neighbors)
-            cluster_positions: set[int] = set()
-            while queue:
-                cur = queue.pop(0)
-                if cur in cluster_positions:
-                    continue
-                cgi = valid_indices[cur]
-                if person_by_idx[cgi] is not None:
-                    continue
-                cluster_positions.add(cur)
-                visited.add(cur)
-                person_by_idx[cgi] = new_pid
-                con.execute(
-                    "UPDATE media_faces SET person_id = ?, updated_at = ? WHERE id = ? AND owner_id = ?",
-                    (new_pid, now, face_ids[cgi], int(owner_id)),
-                )
-                assigned_faces += 1
-                sub_neighbors = [
-                    opos for opos, ogi in enumerate(valid_indices)
-                    if person_by_idx[ogi] is None and float(dist_mat[cur, opos]) <= float(max_distance)
-                ]
-                if len(sub_neighbors) >= int(min_faces):
-                    for sn in sub_neighbors:
-                        if sn not in cluster_positions:
-                            queue.append(sn)
 
         # v1.5.1: auto-select highest-quality face as cover for all non-pinned people of this owner
         person_rows = con.execute(

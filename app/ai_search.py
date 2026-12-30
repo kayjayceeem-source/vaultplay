@@ -447,6 +447,16 @@ class AISearchEngine:
                 if self._stop_event.wait(DRAIN_PAUSE_SEC):
                     break
                 self._requeue_for_next_batch(continue_later)
+            elif owners:
+                # Idle: the drain finished. Immich retries unassigned faces later;
+                # do it once here instead of waking up on a timer.
+                for oid in owners:
+                    if self._stop_event.is_set() or self.master_key is None:
+                        break
+                    try:
+                        self.retry_unassigned_faces(oid)
+                    except Exception:
+                        continue
             # Check idle unload
             self.maybe_idle_unload(300)
 
@@ -559,8 +569,10 @@ class AISearchEngine:
             "recognition_skipped": res.recognition_skipped,
         }
 
-    def _extract_video_face_frames(self, owner_id: int, row: Any) -> list[bytes]:
-        """Decrypt original video to a private temp and extract 5-6 evenly spaced full-res frames via ffmpeg pipe.
+    def _extract_video_face_frames(
+        self, owner_id: int, row: Any, ratios: tuple[float, ...] | None = None
+    ) -> list[bytes]:
+        """Decrypt original video to a private temp and extract the 4 protagonist sample frames via ffmpeg pipe.
 
         M2: the plaintext video goes to RAM staging (/dev/shm) when the shared RAM
         budget allows; otherwise to a disk vp-vface-* dir only if it is within the
@@ -577,13 +589,12 @@ class AISearchEngine:
         if not enc_path.exists():
             return []
 
+        from .video_protagonists import VIDEO_SAMPLE_RATIOS
+
         dur = float(row["duration_sec"] or 0.0)
-        if dur >= 120.0:
-            ratios = (0.08, 0.24, 0.40, 0.56, 0.72, 0.88)
-        elif dur > 0.5:
-            ratios = (0.10, 0.28, 0.46, 0.64, 0.82)
-        else:
-            ratios = (0.0,)
+        # v1.7.1 video protagonist rule: always the same 4 sample points.
+        if ratios is None:
+            ratios = VIDEO_SAMPLE_RATIOS
 
         try:
             plain_size = int(read_header(enc_path).plain_size)
@@ -613,11 +624,10 @@ class AISearchEngine:
                         if not in_ram and written > VFACE_DISK_MAX_BYTES:
                             return []
                         out_fh.write(chunk)
-            timestamps = [max(0.0, dur * r) for r in ratios] if dur > 0.5 else [0.0]
-            for ts in timestamps:
-                frame = _ffmpeg_single_frame(tmp_path, ts)
-                if frame:
-                    frames.append(frame)
+            # Keep one slot per sample point; b"" marks a failed extraction.
+            for r in ratios:
+                frame = _ffmpeg_single_frame(tmp_path, max(0.0, dur * r))
+                frames.append(frame or b"")
         except (VaultCryptoError, OSError):
             return []
         finally:
@@ -648,16 +658,32 @@ class AISearchEngine:
         media_type = self._mime_to_kind(row["mime_type"])
 
         frames: list[bytes] = []
-        if media_type == "video":
+        is_video = media_type == "video"
+        if is_video:
             frames = self._extract_video_face_frames(owner_id, row)
-        if not frames:
+        # A video never falls back to its preview image: the protagonist rule needs the 4 samples.
+        if not frames and not is_video:
             img_bytes = self._decrypt_media_preview(owner_id, row)
             if img_bytes:
                 frames = [img_bytes]
-        if not frames:
+        if not frames and not is_video:
+            return []
+        if is_video and not frames:
             return []
 
         max_dist = float(ai_cfg["face_max_distance"])
+        video_min_agree = 4
+        retry_missing_frame = None
+        if is_video:
+            from .video_protagonists import VIDEO_SAMPLE_RATIOS, read_video_face_settings, retry_ratio
+
+            with db_conn(self.settings.db_path) as con:
+                video_min_agree, retry_on = read_video_face_settings(con)
+            if retry_on:
+                def retry_missing_frame(slot: int) -> bytes:
+                    ratio = retry_ratio(VIDEO_SAMPLE_RATIOS[slot])
+                    got = self._extract_video_face_frames(owner_id, row, ratios=(ratio,))
+                    return got[0] if got else b""
         with _GPU_SEMAPHORE:
             self.touch_model_activity()
             faces = detect_and_store_faces_for_frames(
@@ -675,6 +701,10 @@ class AISearchEngine:
                 expected_asset_id=expected_asset_id,
                 expected_reset_gen=captured_reset_gen,
                 only_if_unscanned=only_if_unscanned,
+                video_rule=is_video,
+                video_min_agree=video_min_agree,
+                video_max_distance=max_dist,
+                video_retry_frame=retry_missing_frame,
             )
 
         if auto_cluster and faces:
@@ -686,6 +716,21 @@ class AISearchEngine:
                 min_faces=int(ai_cfg["face_min_faces"]),
             )
         return faces
+
+    def retry_unassigned_faces(self, owner_id: int) -> dict[str, int]:
+        """Idle retry (Immich deferred pass): attach unassigned faces to existing people,
+        or start a person when the face is a core point. Never moves assigned faces."""
+        if self.master_key is None:
+            return {"created_people": 0, "assigned_faces": 0}
+        ai_cfg = get_ai_settings(self.settings.db_path, owner_id)
+        return cluster_owner_faces(
+            self.settings.db_path,
+            owner_id,
+            min_score=float(ai_cfg["face_min_score"]),
+            max_distance=float(ai_cfg["face_max_distance"]),
+            min_faces=int(ai_cfg["face_min_faces"]),
+            deferred=True,
+        )
 
     def scan_missing_for_owner(self, owner_id: int, *, max_items: int = 25) -> dict[str, int]:
         """Process unindexed items in small batches, yielding locks between items."""
