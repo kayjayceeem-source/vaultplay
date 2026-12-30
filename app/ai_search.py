@@ -86,6 +86,7 @@ DEFAULT_AI_SETTINGS: dict[str, Any] = {
 # Global GPU inference semaphore (max 1 concurrent GPU inference across workers)
 # v1.7.1: shared adaptive slots replace the single global GPU semaphore.
 from .adaptive_controller import CONTROLLER as _ADAPTIVE
+from .upload_priority import wait_for_uploads
 
 # Bump when the video protagonist rule changes; older videos are rescanned.
 VIDEO_FACE_RULE_VERSION = 1
@@ -840,6 +841,8 @@ class AISearchEngine:
             ).fetchall()
         done = 0
         for r in rows:
+            if not wait_for_uploads(self._stop_event):
+                break
             if self._stop_event.is_set() or self.master_key is None:
                 break
             p95 = UI_LATENCY.p95()
@@ -942,6 +945,8 @@ class AISearchEngine:
             missing_ocr = [r for r in rows if str(r["id"]) not in tried_ocr][: int(max_items)]
 
         for r in missing_ocr:
+            if follow_new and not wait_for_uploads(self._stop_event):
+                break
             if self.master_key is None:
                 break
             mid = str(r["id"])
@@ -985,6 +990,8 @@ class AISearchEngine:
         faces_attempted += len(face_ids)
 
         def _scan_one(mid: str) -> int:
+            if follow_new and not wait_for_uploads(self._stop_event):
+                return 0
             if self.master_key is None or self._stop_event.is_set():
                 return 0
             try:
