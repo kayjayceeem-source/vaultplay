@@ -228,6 +228,8 @@ class OcrDisabledError(RuntimeError):
 
 
 # M2: plaintext video face-scan temps. Prefix starts with "vp-" so startup cleanup removes leftovers.
+# Longest side limit for sampled video frames used for face detection.
+VFACE_FRAME_MAX_WIDTH = 960
 VFACE_TEMP_PREFIX = "vp-vface-"
 VFACE_DISK_MAX_BYTES = 4 * 1024 ** 3
 VFACE_DISK_MIN_FREE_BYTES = 5 * 1024 ** 3
@@ -257,6 +259,9 @@ def _ffmpeg_single_frame(src: Path, ts: float) -> bytes | None:
         str(src),
         "-frames:v",
         "1",
+        # v1.7.1: small downscaled frame is enough for face detection and cheaper.
+        "-vf",
+        f"scale='min({VFACE_FRAME_MAX_WIDTH},iw)':-2",
         "-f",
         "image2pipe",
         "-vcodec",
@@ -589,12 +594,12 @@ class AISearchEngine:
         if not enc_path.exists():
             return []
 
-        from .video_protagonists import VIDEO_SAMPLE_RATIOS
+        from .video_protagonists import sample_ratios
 
         dur = float(row["duration_sec"] or 0.0)
-        # v1.7.1 video protagonist rule: always the same 4 sample points.
+        # v1.7.1 video protagonist rule: 4 points, 8 for long videos, 1 for very short.
         if ratios is None:
-            ratios = VIDEO_SAMPLE_RATIOS
+            ratios = sample_ratios(dur)
 
         try:
             plain_size = int(read_header(enc_path).plain_size)
@@ -672,18 +677,19 @@ class AISearchEngine:
             return []
 
         max_dist = float(ai_cfg["face_max_distance"])
-        video_min_agree = 4
         retry_missing_frame = None
         if is_video:
-            from .video_protagonists import VIDEO_SAMPLE_RATIOS, read_video_face_settings, retry_ratio
+            from .video_protagonists import retry_ratio, sample_ratios
 
-            with db_conn(self.settings.db_path) as con:
-                video_min_agree, retry_on = read_video_face_settings(con)
-            if retry_on:
-                def retry_missing_frame(slot: int) -> bytes:
-                    ratio = retry_ratio(VIDEO_SAMPLE_RATIOS[slot])
-                    got = self._extract_video_face_frames(owner_id, row, ratios=(ratio,))
-                    return got[0] if got else b""
+            dur = float(row["duration_sec"] or 0.0)
+            ratios = sample_ratios(dur)
+
+            # A sample point with no face is retried once at a neighbour point.
+            def retry_missing_frame(slot: int) -> bytes:
+                if slot >= len(ratios):
+                    return b""
+                got = self._extract_video_face_frames(owner_id, row, ratios=(retry_ratio(ratios[slot]),))
+                return got[0] if got else b""
         with _GPU_SEMAPHORE:
             self.touch_model_activity()
             faces = detect_and_store_faces_for_frames(
@@ -702,8 +708,7 @@ class AISearchEngine:
                 expected_reset_gen=captured_reset_gen,
                 only_if_unscanned=only_if_unscanned,
                 video_rule=is_video,
-                video_min_agree=video_min_agree,
-                video_max_distance=max_dist,
+                                video_max_distance=max_dist,
                 video_retry_frame=retry_missing_frame,
             )
 

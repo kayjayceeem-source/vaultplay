@@ -440,7 +440,6 @@ def detect_and_store_faces_for_frames(
     expected_reset_gen: int | None = None,
     only_if_unscanned: bool = False,
     video_rule: bool = False,
-    video_min_agree: int = 4,
     video_max_distance: float | None = None,
     video_retry_frame: Any = None,
 ) -> list[dict[str, Any]]:
@@ -478,7 +477,7 @@ def detect_and_store_faces_for_frames(
             extra = video_retry_frame(slot)
             if not extra:
                 continue
-            frames_faces[slot] = _detect_frame_candidates(
+            frames_faces[slot], _decoded = _detect_frame_candidates(
                 extra, backend, min_score=min_score, min_edge_px=min_edge_px,
                 min_area_ratio=min_area_ratio, min_sharpness=min_sharpness,
             )
@@ -512,7 +511,6 @@ def detect_and_store_faces_for_frames(
         deduped = select_video_protagonists(
             frames_faces,
             max_distance=float(video_max_distance if video_max_distance is not None else dedup_max_distance),
-            min_agree=int(video_min_agree),
         )
 
     now = utc_now_iso()
