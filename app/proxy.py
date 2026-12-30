@@ -511,7 +511,9 @@ class ProxyWorker:
     def __init__(self, settings: Settings, master_key: bytes) -> None:
         self.settings = settings
         self.master_key = master_key
-        self.workers = max(1, min(8, settings.proxy_workers))
+        # Threads only wait on the adaptive proxy gate; the gate (not this pool size)
+        # decides how many proxies run at once, so size the pool to the CPU.
+        self.workers = max(1, settings.proxy_workers, os.cpu_count() or 1)
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._threads: list[threading.Thread] = []

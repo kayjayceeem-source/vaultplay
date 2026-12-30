@@ -75,14 +75,13 @@ def job_start(job: str) -> int:
 
 
 def job_ceiling(job: str, cpu_threads: int, vram_total_gb: float | None) -> int:
-    """Per-job ceiling scaled from the Immich default by hardware vs the baseline."""
-    base, kind = IMMICH_JOB_DEFAULTS[job]
-    if kind == "gpu" and vram_total_gb:
-        factor = max(1.0, float(vram_total_gb) / BASELINE_VRAM_GB)
-    else:
-        factor = max(1.0, float(cpu_threads) / BASELINE_THREADS)
-    scaled = int(round(base * factor))
-    return max(base, min(overall_cap(cpu_threads), scaled))
+    """Starting slots for a job: the hardware ceiling, one slot per CPU thread.
+
+    Owner rule: start high and back off only on real pressure (RAM/VRAM/fd
+    admission, UI latency gradient, CPU/IO/thermal pressure). The Immich
+    defaults stay as the floor used when backing off (job_start).
+    """
+    return max(job_start(job), overall_cap(cpu_threads))
 
 
 def pressure_reason(s: Signals, limits: Limits) -> str | None:
@@ -851,7 +850,14 @@ class AdaptiveController:
             budget_total = min(self.cap, budget_total)
 
         # 3. Shared budget per resource, split by queue depth.
-        active_resources = {JOB_RESOURCE[j] for j, g in self.gates.items() if g.depth > 0}
+        # Only split a shared budget when the UI is actually slower (gradient < 1)
+        # or a user cap bounds the total. Without pressure every job keeps the
+        # slots hill climbing / the hardware start gave it.
+        active_resources = (
+            {JOB_RESOURCE[j] for j, g in self.gates.items() if g.depth > 0}
+            if (gradient < 1.0 or self.cap is not None)
+            else set()
+        )
         per_resource = budget_total / max(1, len(active_resources))
         for res in active_resources:
             members = {j: self.gates[j].depth for j in self.gates if JOB_RESOURCE[j] == res}

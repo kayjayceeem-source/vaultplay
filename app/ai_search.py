@@ -26,6 +26,7 @@ import signal
 import subprocess
 import tempfile
 import threading
+from concurrent.futures import ThreadPoolExecutor
 import time
 import weakref
 from pathlib import Path
@@ -906,20 +907,32 @@ class AISearchEngine:
             # items already tried in this drain.
             missing_faces = [r for r in rows if str(r["id"]) not in tried_faces][: int(max_items)]
 
+        face_ids: list[str] = []
         for r in missing_faces:
-            if self.master_key is None:
-                break
             mid = str(r["id"])
             with self._lock:
                 self._attempted_faces.setdefault(oid, set()).add(mid)
-            faces_attempted += 1
+            face_ids.append(mid)
+        faces_attempted += len(face_ids)
+
+        def _scan_one(mid: str) -> int:
+            if self.master_key is None or self._stop_event.is_set():
+                return 0
             try:
                 # The queue is a snapshot; another scan may have finished this item meanwhile.
-                detected = self.run_faces_for_media(owner_id, mid, auto_cluster=False, only_if_unscanned=True)
+                # run_faces_for_media takes the adaptive face slot itself.
+                return len(self.run_faces_for_media(owner_id, mid, auto_cluster=False, only_if_unscanned=True))
             except Exception:
-                continue
-            faces_detected += len(detected)
-            time.sleep(0.005)
+                return 0
+
+        # Items are independent; run them together and let the adaptive face gate
+        # decide how many run at once (it starts at the hardware ceiling).
+        if len(face_ids) <= 1:
+            faces_detected += sum(_scan_one(m) for m in face_ids)
+        else:
+            workers = max(1, min(len(face_ids), _ADAPTIVE.gates["face"].limit))
+            with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="vp-face-scan") as pool:
+                faces_detected += sum(pool.map(_scan_one, face_ids))
 
         if faces_detected > 0:
             cluster_owner_faces(

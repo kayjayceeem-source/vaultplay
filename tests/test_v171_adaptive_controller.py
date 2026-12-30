@@ -48,19 +48,15 @@ def test_idle_does_not_change_slots():
     assert next_slots(4, sig(busy=False, cpu_percent=99.0), L) == 4
 
 
-def test_per_job_scaling_from_immich_defaults():
-    # Home server baseline: 8 threads -> Immich defaults.
-    assert job_start("ingest") == 5 and job_ceiling("ingest", 8, None) == 5
-    assert job_ceiling("filmstrip", 8, None) == 3
-    # accel-agi: 24 threads -> x3.
-    assert job_ceiling("ingest", 24, None) == 15
-    assert job_ceiling("filmstrip", 24, None) == 9
-    assert job_ceiling("face", 24, 36.0) == 9
-    assert job_ceiling("ocr", 24, 36.0) == 4  # round(4.5) rounds to even
-    assert overall_cap(24) == 24
-    # Small machine scales down to the Immich default, not below.
+def test_jobs_start_at_hardware_ceiling_and_immich_defaults_are_the_floor():
+    # Owner rule: start at the hardware ceiling (one slot per CPU thread).
+    for job in ("ingest", "filmstrip", "face", "ocr", "proxy", "preview"):
+        assert job_ceiling(job, 8, None) == 8
+        assert job_ceiling(job, 24, None) == 24
+    # Immich defaults remain the floor used when backing off under pressure.
+    assert job_start("ingest") == 5 and job_start("filmstrip") == 3
     assert job_ceiling("ingest", 4, None) == 5
-
+    assert overall_cap(24) == 24
 
 def test_pause_on_severe_pressure_and_resume_after_clear_steps():
     from app.adaptive_controller import next_pause
