@@ -470,11 +470,22 @@ def detect_and_store_faces_for_frames(
         if decoded:
             valid_frames += 1
 
+    batch_retry = getattr(video_retry_frame, "batch", None)
+    prefetched: dict[int, bytes] = {}
+    if video_rule and batch_retry is not None:
+        # Extract every retry point in one parallel pass instead of one ffmpeg
+        # process (and one decrypt) per empty slot.
+        missing = [slot for slot, slot_faces in enumerate(frames_faces) if not slot_faces and slot < len(frames)]
+        if missing:
+            try:
+                prefetched = dict(batch_retry(missing) or {})
+            except Exception:
+                prefetched = {}
     if video_rule and video_retry_frame is not None:
         for slot, slot_faces in enumerate(frames_faces):
             if slot_faces or slot >= len(frames):
                 continue
-            extra = video_retry_frame(slot)
+            extra = prefetched.get(slot) if batch_retry is not None else video_retry_frame(slot)
             if not extra:
                 continue
             frames_faces[slot], _decoded = _detect_frame_candidates(

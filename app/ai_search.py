@@ -758,6 +758,18 @@ class AISearchEngine:
                     owner_id, row, ratios=(retry_ratio(ratios[slot]),), staged_path=staged_path,
                 )
                 return got[0] if got else b""
+
+            def retry_missing_frames(slots: list[int]) -> dict[int, bytes]:
+                """Retry several empty sample points at once from the same staged plaintext."""
+                valid = [s for s in slots if s < len(ratios)]
+                if not valid:
+                    return {}
+                got = self._extract_video_face_frames(
+                    owner_id, row, ratios=tuple(retry_ratio(ratios[s]) for s in valid), staged_path=staged_path,
+                )
+                return {s: (got[i] if i < len(got) else b"") for i, s in enumerate(valid)}
+
+            retry_missing_frame.batch = retry_missing_frames  # type: ignore[attr-defined]
         with _GPU_SEMAPHORE:
             self.touch_model_activity()
             faces = detect_and_store_faces_for_frames(
