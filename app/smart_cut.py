@@ -9,7 +9,7 @@ H.264 the demuxer left a timestamp hole at the first join (measured on accel-agi
 """
 
 from __future__ import annotations
-from .ffmpeg_bin import ffmpeg_bin, ffprobe_bin
+from .ffmpeg_bin import ffmpeg_bin, ffprobe_bin, nvenc_gpu_args
 
 import subprocess
 from pathlib import Path
@@ -101,6 +101,24 @@ def _encode_boundary(
     threads: int,
     timeout: int,
 ) -> None:
+    from .editor_ffmpeg import detect_nvenc_available
+
+    if detect_nvenc_available():
+        nv_cmd = [
+            ffmpeg_bin(), "-nostdin", "-y", "-loglevel", "error",
+            "-ss", f"{start:.6f}", "-to", f"{end:.6f}", "-i", str(src),
+            "-map", "0:v:0", "-an",
+            "-c:v", "h264_nvenc", *nvenc_gpu_args(),
+            "-preset", "p4", "-rc", "vbr", "-cq", str(crf + 1), "-b:v", "0",
+            "-maxrate", str(maxrate), "-bufsize", str(bufsize),
+            "-pix_fmt", "yuv420p",
+            "-force_key_frames", "expr:eq(n,0)",
+            "-f", "mpegts", str(dest),
+        ]
+        nv_proc = subprocess.run(nv_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=timeout)
+        if nv_proc.returncode == 0 and dest.is_file() and dest.stat().st_size > 0:
+            return
+        dest.unlink(missing_ok=True)
     _run(
         [
             ffmpeg_bin(), "-nostdin", "-y", "-loglevel", "error",
