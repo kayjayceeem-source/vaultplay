@@ -443,3 +443,21 @@ def test_retry_status_is_scoped_to_owner(vp_env):
     )
     assert response.status_code == 200, response.text
     assert [j["id"] for j in response.json()["jobs"]] == [own["id"]]
+
+
+def test_retry_status_rejects_overlong_id(vp_env):
+    from conftest import login_client
+
+    csrf = login_client(vp_env["client"])
+    ok = vp_env["client"].post(
+        "/api/downloads/retry-status",
+        json={"ids": ["a" * 64]},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert ok.status_code == 200, ok.text
+    too_long = vp_env["client"].post(
+        "/api/downloads/retry-status",
+        json={"ids": ["b" * 65]},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert too_long.status_code == 422, too_long.text

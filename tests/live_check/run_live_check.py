@@ -390,8 +390,17 @@ def run_check(base_url: str, username: str, password: str, out_dir: Path, ssh_ho
                 }""")
                 assert geom["box"]["top"] >= geom["vid"]["top"] - 3 and geom["box"]["bottom"] <= geom["vid"]["bottom"] + 3, f"crop box protrudes: {geom}"
                 # E: verify video compare-original hold button exists and works
-                cmp_btn = page.locator('[data-testid="video-edit-compare-original"]')
-                assert cmp_btn.is_visible(), "video compare-original button missing"
+                # v1.7.0 moved compare-original into the ... menu.
+                transform_before = page.locator("#qlVideoEl").evaluate("v => v.style.transform")
+                assert "rotate(" in transform_before, "rotated video has no edit transform"
+                click_tid("btn-edmore")
+                page.locator("#qlOverflowMenu").get_by_role("button", name="원본 보기 (누르고 있기 대신 전환)", exact=True).click()
+                clicks_ref[0] += 1
+                page.wait_for_function("() => !document.getElementById('qlVideoEl').style.transform.includes('rotate(')", timeout=5000)
+                click_tid("btn-edmore")
+                page.locator("#qlOverflowMenu").get_by_role("button", name="원본 보기 (누르고 있기 대신 전환)", exact=True).click()
+                clicks_ref[0] += 1
+                page.wait_for_function("t => document.getElementById('qlVideoEl').style.transform === t", arg=transform_before, timeout=5000)
                 # Switch to Trim so preview clip-path is active, then record preview aspect/orientation
                 page.locator("#edToolTrim").click()
                 clicks_ref[0] += 1
@@ -789,7 +798,9 @@ def run_check(base_url: str, username: str, password: str, out_dir: Path, ssh_ho
                 page.locator('[data-testid="video-tool-rotate"]').wait_for(state="visible", timeout=10000)
                 click_tid("video-tool-rotate")
                 page.wait_for_timeout(200)
-                click_tid("video-edit-cancel")
+                click_tid("btn-edmore")
+                page.locator("#qlOverflowMenu").get_by_role("button", name="취소", exact=True).click()
+                clicks_ref[0] += 1
                 dlg_ok = page.locator('[data-testid="confirm-ok"]')
                 dlg_ok.wait_for(state="visible", timeout=5000)
                 dlg_text = page.locator('[data-testid="confirm-ok"]').inner_text()
@@ -797,7 +808,9 @@ def run_check(base_url: str, username: str, password: str, out_dir: Path, ssh_ho
                 page.wait_for_timeout(200)
                 still_editing = page.evaluate("() => document.getElementById('quickLookOverlay').classList.contains('editing-mode')")
                 assert still_editing, "'계속 편집' should keep edit mode"
-                click_tid("video-edit-cancel")
+                click_tid("btn-edmore")
+                page.locator("#qlOverflowMenu").get_by_role("button", name="취소", exact=True).click()
+                clicks_ref[0] += 1
                 dlg_ok.wait_for(state="visible", timeout=5000)
                 dlg_ok.click()
                 page.wait_for_timeout(400)

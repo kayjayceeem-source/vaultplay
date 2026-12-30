@@ -6,7 +6,7 @@ import asyncio
 import json
 import shutil
 from pathlib import Path
-from typing import Any, Optional
+from typing import Annotated, Any, Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
 from pydantic import BaseModel, Field, ValidationError
@@ -283,7 +283,7 @@ def bulk_retry_failed(
 
 
 class RetryStatusRequest(BaseModel):
-    ids: list[str] = Field(default_factory=list, max_length=5000)
+    ids: list[Annotated[str, Field(max_length=64)]] = Field(default_factory=list, max_length=5000)
 
 
 @router.post("/retry-status")

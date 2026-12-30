@@ -116,6 +116,8 @@
 
     function showItem(item) {
       if (!item || !videoA || !videoB) return;
+      closeShortsNotes();
+      refreshNotesBadge(item);
       userPaused = false;
       if (endHintEl) endHintEl.hidden = true;
       var sb = standbyVideo();
@@ -128,14 +130,16 @@
         activeSlot = 1 - activeSlot;
         sb.hidden = false;
         sb.classList.add("active");
-        sb.muted = muted;
+        sb.muted = muted || volume === 0;
+        sb.volume = volume;
         sb.currentTime = 0;
         sb.play().catch(function () {});
       } else {
         cur.pause();
         cur.dataset.mediaId = item.id;
         cur.src = url;
-        cur.muted = muted;
+        cur.muted = muted || volume === 0;
+        cur.volume = volume;
         cur.hidden = false;
         cur.classList.add("active");
         if (sb) { sb.pause(); sb.hidden = true; sb.classList.remove("active"); }
@@ -341,7 +345,6 @@
       if (wrapEl) wrapEl.hidden = false;
       refillDeck(null);
       step(1);
-      if (controls) controls.firstHint();
     }
 
     function pause() {
@@ -370,10 +373,23 @@
       if (controls) controls.syncState(muted);
     }
 
+    var volume = 1;
+
+    function applyVolume() {
+      var silent = muted || volume === 0;
+      [videoA, videoB].forEach(function (v) {
+        if (!v) return;
+        v.volume = volume;
+        v.muted = silent;
+      });
+      var slider = document.getElementById("shortsVolumeSlider");
+      if (slider) slider.value = String(silent ? 0 : volume);
+    }
+
     function toggleMute() {
       muted = !muted;
-      if (videoA) videoA.muted = muted;
-      if (videoB) videoB.muted = muted;
+      if (!muted && volume === 0) volume = 1;
+      applyVolume();
       syncState();
     }
 
@@ -385,6 +401,55 @@
       if (result && typeof result.then === "function") {
         result.then(syncState, syncState);
       }
+    }
+
+    function setNotesBadge(n) {
+      var badge = document.getElementById("shortsNotesBadge");
+      if (!badge) return;
+      badge.textContent = n > 0 ? String(n) : "";
+      badge.hidden = !(n > 0);
+    }
+
+    function refreshNotesBadge(item) {
+      setNotesBadge(0);
+      if (!item || !window.VP_NOTES) return;
+      var id = String(item.id);
+      window.VP_NOTES.count(id, function (n) {
+        var cur = currentItem();
+        if (cur && String(cur.id) === id) setNotesBadge(n);
+      });
+    }
+
+    function closeShortsNotes() {
+      if (window.VP_NOTES && window.VP_NOTES.isOpen()) window.VP_NOTES.close();
+      var btn = document.getElementById("shortsNotesBtn");
+      if (btn) btn.setAttribute("aria-pressed", "false");
+    }
+
+    function toggleShortsNotes() {
+      if (!window.VP_NOTES) return;
+      if (window.VP_NOTES.isOpen()) {
+        closeShortsNotes();
+        return;
+      }
+      var item = currentItem();
+      if (!item) return;
+      var id = String(item.id);
+      window.VP_NOTES.open({
+        mediaId: id,
+        video: activeVideo(),
+        host: stageEl,
+        onCount: function (n) {
+          var cur = currentItem();
+          if (cur && String(cur.id) === id) setNotesBadge(n);
+        },
+        onClose: function () {
+          var btn = document.getElementById("shortsNotesBtn");
+          if (btn) btn.setAttribute("aria-pressed", "false");
+        }
+      });
+      var btn = document.getElementById("shortsNotesBtn");
+      if (btn) btn.setAttribute("aria-pressed", "true");
     }
 
     function back() {
@@ -399,6 +464,8 @@
         stageEl.inert = false;
         if (typeof opts.onCloseEdit === "function") opts.onCloseEdit();
       }
+      closeShortsNotes();
+      setNotesBadge(0);
       pause();
       if (controls) controls.clear();
       clearTimeout(endHintTimer);
@@ -433,6 +500,17 @@
     if (prevBtn) prevBtn.addEventListener("click", function () { navigate(-1); });
     if (nextBtn) nextBtn.addEventListener("click", function () { navigate(1); });
     if (muteBtn) muteBtn.addEventListener("click", toggleMute);
+    var notesButton = document.getElementById("shortsNotesBtn");
+    if (notesButton) notesButton.addEventListener("click", toggleShortsNotes);
+    var volumeSlider = document.getElementById("shortsVolumeSlider");
+    if (volumeSlider) {
+      volumeSlider.addEventListener("input", function () {
+        volume = Math.max(0, Math.min(1, Number(volumeSlider.value) || 0));
+        muted = volume === 0;
+        applyVolume();
+        syncState();
+      });
+    }
     if (favBtn) favBtn.addEventListener("click", toggleFavorite);
     if (openFullBtn) {
       openFullBtn.addEventListener("click", function () {

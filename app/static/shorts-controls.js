@@ -2,7 +2,6 @@
 (function () {
   "use strict";
 
-  var HINT_KEY = "kp_shorts_hint_seen_v1";
   var IDLE_MS = 2500;
 
   function timeText(value) {
@@ -31,7 +30,6 @@
     var dragging = false;
     var dialog = null;
     var dialogTrigger = null;
-    var hintSeen = false;
 
     function setText(id, value) {
       var el = $(id);
@@ -83,24 +81,6 @@
       idleTimer = 0;
       dragging = false;
       view.classList.remove("shorts-idle");
-    }
-
-    function showHint() {
-      $("shortsHint").hidden = false;
-      hintSeen = true;
-      try { localStorage.setItem(HINT_KEY, "1"); } catch (_e) {}
-    }
-
-    function hideHint() {
-      if (document.activeElement === $("shortsHintDismiss")) $("shortsHintDismiss").blur();
-      $("shortsHint").hidden = true;
-      wake();
-    }
-
-    function firstHint() {
-      try { hintSeen = hintSeen || localStorage.getItem(HINT_KEY) === "1"; } catch (_e) {}
-      if (!hintSeen) showHint();
-      else $("shortsHint").hidden = true;
     }
 
     function openDialog(kind, trigger) {
@@ -169,6 +149,10 @@
       $("shortsPlayBtn").setAttribute("aria-label", paused ? "재생" : "일시정지");
       $("shortsPlayBtn").querySelector("use").setAttribute("href", paused ? "#i-play" : "#i-pause");
       setTip($("shortsPlayBtn"), paused ? "재생 (Space)" : "일시정지 (Space)");
+      var overlayPlay = $("shortsOverlayPlayBtn");
+      overlayPlay.setAttribute("aria-label", paused ? "재생" : "일시정지");
+      overlayPlay.querySelector("use").setAttribute("href", paused ? "#i-play" : "#i-pause");
+      setTip(overlayPlay, paused ? "재생 (Space)" : "일시정지 (Space)");
     }
 
     function setTextIn(id, text) {
@@ -226,7 +210,6 @@
       mute.setAttribute("aria-pressed", muted ? "true" : "false");
       mute.setAttribute("aria-label", muted ? "소리 켜기" : "소리 끄기");
       setTip(mute, (muted ? "소리 켜기" : "소리 끄기") + " (M)");
-      setText("shortsMuteLabel", muted ? "소리 켜기" : "소리 끄기");
       $("shortsMuteIcon").setAttribute("href", muted ? "#i-mute" : "#i-vol");
     }
 
@@ -262,7 +245,6 @@
       setText("shortsElapsed", "0:00");
       setText("shortsDuration", "0:00");
       $("shortsPausedBtn").hidden = true;
-      $("shortsHint").hidden = true;
       syncStateEmpty();
     }
 
@@ -276,19 +258,13 @@
     }
 
     on("shortsBackBtn", "click", function () { api.back(); });
-    on("shortsHelpBtn", "click", function () { showHint(); wake(); });
-    on("shortsHintDismiss", "click", hideHint);
     on("shortsInfoBtn", "click", function () { openDialog("info", $("shortsInfoBtn")); });
     on("shortsMoreBtn", "click", function () { openDialog("more", $("shortsMoreBtn")); });
     on("shortsInfoClose", "click", function () { closeDialog(true); });
     on("shortsMoreClose", "click", function () { closeDialog(true); });
     on("shortsPlayBtn", "click", function () { api.togglePlay(); });
+    on("shortsOverlayPlayBtn", "click", function () { api.togglePlay(); });
     on("shortsPausedBtn", "click", function () { api.togglePlay(); });
-    on("shortsReplayHintBtn", "click", function () {
-      closeDialog(false);
-      showHint();
-      wake();
-    });
     on("shortsEditBtn", "click", function () {
       closeDialog(false);
       api.callItem("onEdit");
@@ -362,7 +338,6 @@
       syncItem: syncItem,
       syncState: syncState,
       syncPause: syncPause,
-      firstHint: firstHint,
       wake: wake,
       clear: clear,
       stopTimer: stopTimer,
@@ -375,7 +350,7 @@
       },
       closeTransient: function () {
         if (dialog) { closeDialog(true); return true; }
-        if (!$("shortsHint").hidden) { hideHint(); return true; }
+        if (window.VP_NOTES && window.VP_NOTES.isOpen()) { window.VP_NOTES.close(); return true; }
         return false;
       },
       dialogOpen: function () { return !!dialog; },
