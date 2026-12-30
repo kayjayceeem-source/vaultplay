@@ -177,23 +177,43 @@ def proxy_needed(plain_path: Path, probe, source_name: str, plain_size: int) -> 
 
 
 def build_proxy_command(
-    src: Path, out: Path, codec: str, threads: int, encoder: str = "libx264", *, copy_audio: bool = False
+    src: Path,
+    out: Path,
+    codec: str,
+    threads: int,
+    encoder: str = "libx264",
+    *,
+    copy_audio: bool = False,
+    cuda_decode: bool = False,
 ) -> list[str]:
     """Frame-preserving 720p proxy encode: short GOP, no B-frames, faststart.
 
     encoder is "h264_nvenc" or "libx264"; both keep -fps_mode passthrough so the
     frame count and timestamps match the original exactly.
     """
+    use_cuda = cuda_decode and encoder == "h264_nvenc"
+    gpu_args = nvenc_gpu_args() if encoder == "h264_nvenc" else []
     cmd = [
         ffmpeg_bin(), "-y", "-v", "error",
         *av1_input_decoder_args(codec),
+    ]
+    if use_cuda:
+        # NVDEC + scale_cuda keeps 1080p decode off the CPU. Alone this is slower
+        # than software decode, but when background jobs already fill the CPU it
+        # finishes sooner (accel-agi, 180s 1080p under load: 66.9s -> 10.5s).
+        idx = gpu_args[1] if len(gpu_args) == 2 else "0"
+        cmd += ["-hwaccel", "cuda", "-hwaccel_output_format", "cuda", "-hwaccel_device", idx]
+    cmd += [
         "-i", str(src),
         "-map", "0:v:0", "-map", "0:a:0?",
         "-fps_mode", "passthrough",
-        "-vf", f"scale=-2:'min({PROXY_MAX_HEIGHT},ih)',format=yuv420p",
     ]
+    if use_cuda:
+        cmd += ["-vf", f"scale_cuda=-2:{PROXY_MAX_HEIGHT}"]
+    else:
+        cmd += ["-vf", f"scale=-2:'min({PROXY_MAX_HEIGHT},ih)',format=yuv420p"]
     if encoder == "h264_nvenc":
-        cmd += ["-c:v", "h264_nvenc", *nvenc_gpu_args(), "-preset", "p1", "-cq", "24", "-g", "30", "-bf", "0"]
+        cmd += ["-c:v", "h264_nvenc", *gpu_args, "-preset", "p1", "-cq", "24", "-g", "30", "-bf", "0"]
     else:
         cmd += [
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "24",
@@ -201,7 +221,7 @@ def build_proxy_command(
             "-threads", str(max(1, threads)),
         ]
     cmd += [
-        "-pix_fmt", "yuv420p",
+        *([] if use_cuda else ["-pix_fmt", "yuv420p"]),
         *(["-c:a", "copy"] if copy_audio else ["-c:a", "aac", "-b:a", "128k"]),
         "-movflags", "+faststart",
         str(out),
@@ -294,6 +314,21 @@ def _build_timeline_derivatives_from_staged(
 
 
 
+
+_proxy_active = 0
+_proxy_active_lock = threading.Lock()
+
+
+def _proxy_encode_contended() -> bool:
+    """True when another proxy encode is already running.
+
+    A single proxy is faster with software decode. Concurrent proxies share a
+    saturated CPU, so later overlapping encodes decode on the GPU instead.
+    """
+    with _proxy_active_lock:
+        return _proxy_active > 1
+
+
 def _encode_and_store_proxy(
     settings: Settings,
     master_key: bytes,
@@ -315,10 +350,25 @@ def _encode_and_store_proxy(
     prefix = _low_priority_prefix()
     # Jellyfin / Plex audio direct-stream: stream-copy AAC audio without re-encoding.
     copy_audio = (getattr(probe, "audio_codec", "") or "").lower() == "aac"
-    cmd = build_proxy_command(plain_in, plain_out, probe.codec, threads, encoder, copy_audio=copy_audio)
+    cuda_decode = encoder == "h264_nvenc" and _proxy_encode_contended()
+    cmd = build_proxy_command(
+        plain_in, plain_out, probe.codec, threads, encoder,
+        copy_audio=copy_audio, cuda_decode=cuda_decode,
+    )
     proc = subprocess.run(
         [*prefix, *cmd], capture_output=True, text=True, timeout=timeout,
     )
+    if cuda_decode and (
+        proc.returncode != 0 or not plain_out.exists() or plain_out.stat().st_size == 0
+    ):
+        # CUDA decode is optional. Retry the normal NVENC path before CPU fallback.
+        plain_out.unlink(missing_ok=True)
+        cmd = build_proxy_command(
+            plain_in, plain_out, probe.codec, threads, encoder, copy_audio=copy_audio,
+        )
+        proc = subprocess.run(
+            [*prefix, *cmd], capture_output=True, text=True, timeout=timeout,
+        )
     if encoder == "h264_nvenc" and (
         proc.returncode != 0 or not plain_out.exists() or plain_out.stat().st_size == 0
     ):
@@ -473,12 +523,17 @@ def generate_proxy_for_media(
                     duration_sec=eff_dur,
                     staged_orig=plain_in,
                 )
+            global _proxy_active
+            with _proxy_active_lock:
+                _proxy_active += 1
             try:
                 proxy_result = _encode_and_store_proxy(
                     settings, master_key, media_id, owner_id, plain_in, plain_out, dst, proxy_aid, probe,
                     video_aid,
                 )
             finally:
+                with _proxy_active_lock:
+                    _proxy_active -= 1
                 if timeline_future is not None:
                     timeline_future.result()
                     timeline_pool.shutdown(wait=True)
