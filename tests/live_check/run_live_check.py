@@ -654,9 +654,16 @@ def run_check(base_url: str, username: str, password: str, out_dir: Path, ssh_ho
                     assert is_video and w > 0 and h > 0 and w / h <= 0.805 and 0 < dur <= 90.5, (
                         f"Shorts displayed an ineligible item {mid}: {w}x{h}, {dur}s"
                     )
-                    # Titles are intentionally absent from the player; verify visible details instead.
                     page.mouse.move(310, 820)
                     page.mouse.move(320, 825)
+                    assert page.locator('#shortsHint, [data-testid="shorts-help"], [data-testid="shorts-more-help"]').count() == 0
+                    title = page.locator('#shortsFrame [data-testid="shorts-title"]')
+                    title.wait_for(state="visible")
+                    assert title.text_content() == str(m.get("title") or ""), title.text_content()
+                    for tid in ("shorts-overlay-play", "shorts-mute", "shorts-notes", "shorts-back"):
+                        assert page.locator(f'[data-testid="{tid}"]').is_visible(), tid
+                    overlay = page.locator("#shortsFrame #shortsOverlayControls")
+                    assert overlay.locator('[data-testid="shorts-mute"]').count() == 1
                     click_tid("shorts-info")
                     details = page.locator('[data-testid="shorts-info-list"]')
                     details.wait_for(state="visible")

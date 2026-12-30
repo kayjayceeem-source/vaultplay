@@ -529,7 +529,15 @@ def test_all_ui_entrypoints_real_click_and_coverage_gate(tmp_path: Path) -> None
                 page.mouse.move(320, 825)
             assert try_click(tid, wait_ms=100), f"Shorts control could not be clicked: {tid}"
 
-        for tid in ("shorts-overlay-play", "shorts-mute", "shorts-notes", "shorts-fav"):
+        shorts_click("shorts-overlay-play")
+        page.wait_for_function("() => document.querySelector('#shortsView video.shorts-video.active').paused")
+        shorts_click("shorts-overlay-play")
+        page.wait_for_function("() => !document.querySelector('#shortsView video.shorts-video.active').paused")
+        shorts_click("shorts-notes")
+        page.locator("#qlNotesDrawer").wait_for(state="visible")
+        page.keyboard.press("Escape")
+        page.locator("#qlNotesDrawer").wait_for(state="hidden")
+        for tid in ("shorts-mute", "shorts-fav"):
             shorts_click(tid)
         shorts_click("shorts-play")
         shorts_click("shorts-resume")
