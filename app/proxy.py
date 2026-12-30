@@ -641,6 +641,45 @@ class ProxyWorker:
                 return mid
         return None
 
+    def _prefer_longest_queued(self, mid: str) -> str:
+        """Start the longest pending conversion first (longest-processing-time scheduling).
+
+        Uploads can leave several conversions queued together. Starting the longest
+        ones first shortens the time until the whole backlog is finished.
+        """
+        with self._lock:
+            queued = [q for q in self._prep_queue if q not in self._in_flight and q not in self._failed]
+            if not queued:
+                return mid
+            ids = [mid, *queued]
+            marks = ",".join("?" for _ in ids)
+            with db_conn(self.settings.db_path) as con:
+                rows = con.execute(
+                    f"SELECT id, duration_sec, height, plain_size, mime_type FROM media_items "
+                    f"WHERE id IN ({marks}) AND deleted_at IS NULL",
+                    ids,
+                ).fetchall()
+
+            def estimated_cost(row) -> float:
+                height = int(row["height"] or 0)
+                if not str(row["mime_type"] or "").startswith("video/") or height < PROXY_MAX_HEIGHT:
+                    return 0.0
+                if height == PROXY_MAX_HEIGHT and int(row["plain_size"] or 0) <= SMALL_PROXY_MAX_BYTES:
+                    return 0.0
+                return float(row["duration_sec"] or 0.0)
+
+            if not rows:
+                return mid
+            by_id = {str(r["id"]): r for r in rows}
+            # Keep queue order when estimated conversion times are equal.
+            best = max((item for item in ids if item in by_id), key=lambda item: estimated_cost(by_id[item]))
+            if best != mid:
+                self._prep_queue.remove(best)
+                self._prep_queue.appendleft(mid)
+                self._in_flight.discard(mid)
+                self._in_flight.add(best)
+            return best
+
     def _loop(self) -> None:
         # Background priority (same as the proxy ffmpeg "nice -n 10"): uploads and
         # UI requests keep the CPU when they compete with preprocessing.
@@ -660,6 +699,7 @@ class ProxyWorker:
 
                 if not wait_for_uploads(self._stop):
                     continue
+                mid = self._prefer_longest_queued(mid)
                 with _kp_slot("proxy"):
                     result = generate_proxy_for_media(self.settings, self.master_key, mid)
             finally:
