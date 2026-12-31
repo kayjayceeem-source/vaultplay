@@ -128,25 +128,37 @@ def test_paged_library_and_windowed_people_in_browser(tmp_path: Path):
             page.wait_for_selector("#appShell:not([hidden])", timeout=15000)
             page.wait_for_selector('[data-testid="media-card"]', timeout=15000)
 
-            # QuickView next crosses a page boundary (item 120 -> 121).
-            page.click('[data-testid="nav-library"]')
-            page.wait_for_selector('[data-testid="media-card"]', timeout=15000)
-            _wait(page, lambda: page.locator("#viewCount").inner_text().strip() == f"{N_MEDIA}개")
-            boundary = full[119]
+            # QuickView next/prev crosses a page boundary.
+            # The photo viewer moves between photos, so pick the photos on either side of item 120.
+            items = page.evaluate(
+                "fetch('/api/v1/media?sort=newest&filter=all').then(r => r.json()).then(d => d.items.map(i => ({id: i.id, kind: i.media_kind})))"
+            )
+            photo_idx = [i for i, item in enumerate(items) if item["kind"] == "photo"]
+            before = items[max(i for i in photo_idx if i < 120)]["id"]
+            after = items[min(i for i in photo_idx if i >= 120)]["id"]
             for _ in range(40):
-                if page.locator(f'#mediaGrid .media-card[data-media-id="{boundary}"]').count():
+                if page.locator(f'#mediaGrid .media-card[data-media-id="{before}"]').count():
                     break
+                page.mouse.move(700, 500)
                 page.mouse.wheel(0, 3000)
                 page.wait_for_timeout(120)
-            page.locator(f'#mediaGrid .media-card[data-media-id="{boundary}"] .media-thumb-wrap').first.click()
-            page.wait_for_timeout(800)
-            page.keyboard.press("ArrowRight")
-            page.wait_for_timeout(800)
-            def overlay_has(mid):
-                return page.evaluate("(id) => document.getElementById('quickLookOverlay').outerHTML.includes(id)", mid)
-            assert _wait(page, lambda: overlay_has(full[120])), "QuickView next did not cross the page boundary"
-            page.keyboard.press("ArrowLeft")
-            assert _wait(page, lambda: overlay_has(full[119])), "QuickView prev did not return across the page boundary"
+            page.locator(f'#mediaGrid .media-card[data-media-id="{before}"] .media-thumb-wrap').first.click()
+
+            def showing(mid):
+                return _wait(page, lambda: page.evaluate(
+                    """id => {
+                      const overlay = document.getElementById('quickLookOverlay');
+                      const link = document.getElementById('qlPhotoDownload');
+                      return !overlay.hidden && !!link && link.getAttribute('href') === '/api/media/' + id + '/download';
+                    }""",
+                    mid,
+                ))
+
+            assert showing(before), "QuickView did not open the selected photo"
+            page.click("#qlPhotoNext")
+            assert showing(after), "QuickView next did not cross the page boundary"
+            page.click("#qlPhotoPrev")
+            assert showing(before), "QuickView prev did not return across the page boundary"
             page.keyboard.press("Escape")
 
             # People: only visible cards are in the DOM, counts and summary are complete.
