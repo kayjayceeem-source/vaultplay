@@ -38,6 +38,7 @@ from .zipstream import sanitize_zip_filename
 
 router = APIRouter(prefix="/api", tags=["media"])
 
+from . import media_paging
 from .routes_media_helpers import (  # noqa: F401 - public re-exports
     NO_STORE_HEADERS,
     _RANGE_RE,
@@ -116,6 +117,9 @@ def list_media(
     filter: str = Query(default="all"),
     trashed: bool = Query(default=False),
     sort: str = Query(default="newest"),
+    paged: bool = Query(default=False),
+    limit: Optional[int] = Query(default=None, ge=1, le=500),
+    cursor: Optional[str] = Query(default=None, max_length=1024),
     user: AuthenticatedUser = Depends(require_user),
 ) -> dict:
     db_path: Path = request.app.state.settings.db_path
@@ -354,23 +358,59 @@ def list_media(
     }
     if sort not in order_map:
         raise HTTPException(status_code=422, detail=f"Invalid sort value: {sort}")
-    if collection_id and sort == "newest":
+    collection_order = bool(collection_id and sort == "newest")
+    if collection_order:
         order_sql = "ci.position ASC, ci.added_at ASC"
     else:
         order_sql = order_map[sort]
 
+    # v1.7.2 first load: paged=1 (or a cursor) returns one keyset page.
+    paging = bool(paged or cursor)
+    page_limit = media_paging.clamp_limit(limit)
+    keys = media_paging.sort_keys(sort, collection_order)
+    sort_id = media_paging.sort_id_for(sort, collection_order)
+    page_where = ""
+    page_params: list[Any] = []
+    if paging and cursor:
+        try:
+            values, last_id = media_paging.decode_cursor(cursor, sort_id, len(keys) - 1)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        clause, page_params = media_paging.keyset_where(keys, values, last_id)
+        page_where = " AND " + clause
+    if paging:
+        order_sql = media_paging.order_by_sql(keys)
+
+    key_select = (", " + media_paging.select_key_sql(keys)) if paging else ""
     sql = (
-        "SELECT m.*, mp.title AS parent_title, wp.position_sec, wp.updated_at AS progress_updated_at "
-        "FROM media_items m "
+        "SELECT m.*, mp.title AS parent_title, wp.position_sec, wp.updated_at AS progress_updated_at"
+        + key_select
+        + " FROM media_items m "
         + " ".join(joins)
         + " WHERE "
         + " AND ".join(where)
+        + page_where
         + f" ORDER BY {order_sql}"
+        + (f" LIMIT {page_limit + 1}" if paging else "")
+    )
+    count_sql = (
+        "SELECT COUNT(*) FROM media_items m "
+        + " ".join(joins)
+        + " WHERE "
+        + " AND ".join(where)
     )
 
     similar_items: list[dict[str, Any]] = []
     with db_conn(db_path) as con:
-        rows = con.execute(sql, join_params + params).fetchall()
+        rows = con.execute(sql, join_params + params + page_params).fetchall()
+        matched_total: Optional[int] = None
+        next_cursor: Optional[str] = None
+        if paging:
+            has_more = len(rows) > page_limit
+            rows = rows[:page_limit]
+            if has_more and rows:
+                next_cursor = media_paging.encode_cursor(sort_id, rows[-1], len(keys) - 1)
+            matched_total = int(con.execute(count_sql, join_params + params).fetchone()[0])
         mids = [str(r["id"]) for r in rows]
         tags_map = _load_tags_map(con, mids)
         col_map = _load_collections_map(con, mids)
@@ -409,13 +449,20 @@ def list_media(
         )
 
     response.headers.update(NO_STORE_HEADERS)
-    return {
+    result = {
         "items": items,
         "similar_items": similar_items,
         "total": len(items),
         "trash_count": trash_count,
         "edited_count": edited_count,
     }
+    if paging:
+        # total stays the number of items in this response for old readers;
+        # matched_total is every item matching the filters.
+        result["matched_total"] = matched_total
+        result["next_cursor"] = next_cursor
+        result["has_more"] = next_cursor is not None
+    return result
 
 
 MAX_EXCLUDE_IDS = 100
