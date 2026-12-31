@@ -2114,6 +2114,17 @@
   // one, and a slow stale response can never overwrite the latest list.
   var mediaLoadSeq = 0;
   var mediaLoadAbort = null;
+  var mediaActiveRequest = null;
+
+  function trackMediaRequest(promise, cacheKey, seq) {
+    var entry = { promise: Promise.resolve(promise), key: cacheKey, seq: seq, session: captureUserSession() };
+    mediaActiveRequest = entry;
+    function done() {
+      if (mediaActiveRequest === entry) mediaActiveRequest = null;
+    }
+    entry.promise.then(done, done);
+    return promise;
+  }
 
   function cancelMediaLoad() {
     mediaLoadSeq++;
@@ -2387,6 +2398,16 @@
   }
 
   function loadMediaView(opts) {
+    var before = mediaLoadSeq;
+    var promise = startMediaViewLoad(opts);
+    if (promise && mediaLoadSeq !== before) {
+      var key = state.view + "::" + JSON.stringify(buildMediaQueryParams());
+      return trackMediaRequest(promise, key, mediaLoadSeq);
+    }
+    return promise;
+  }
+
+  function startMediaViewLoad(opts) {
     opts = opts || {};
     setMediaLoading(true);
     if (state.similarSource && state.view === "library") {
@@ -3161,12 +3182,7 @@
       });
     },
     onMediaAdded: function () {
-      markMediaCacheDirty();
-      refreshUserQuota();
-      refreshSidebarCollections().then(refreshCollectionsOverviewIfVisible);
-      if (state.view === "library" || openedCollection()) {
-        refreshGridPartial();
-      }
+      queueDownloadMediaRefresh();
     },
     onTaskbarSync: function (jobs, counts) {
       taskbar.setDownloadJobs(jobs, counts);
@@ -3755,7 +3771,33 @@
     }, UPLOAD_REFRESH_MS);
   }
 
-  function refreshGridPartial() {
+  // Keep previously loaded later pages when a download only adds items to the
+  // first page. If the result cannot be verified, use the full refresh instead.
+  function mergeDownloadFirstPage(res, cacheKey) {
+    var first = (res && res.items) || [];
+    if (!res || !res.next_cursor) return null;
+    if (lastRenderedCacheKey !== cacheKey || mediaPage.key !== cacheKey) return null;
+    if (!first.length || !state.items || !state.items.length) return null;
+    var lastId = first[first.length - 1].id;
+    var index = state.items.findIndex(function (it) { return it && it.id === lastId; });
+    if (index < 0) return null;
+    var seen = new Set(first.map(function (it) { return it.id; }));
+    var merged = first.slice();
+    for (var i = index + 1; i < state.items.length; i++) {
+      var item = state.items[i];
+      if (item && !seen.has(item.id)) {
+        merged.push(item);
+        seen.add(item.id);
+      }
+    }
+    // Every added item must be accounted for by the refreshed first page.
+    // This also preserves a partially prefetched list and its next cursor.
+    if (typeof res.matched_total !== "number" || typeof mediaPage.total !== "number") return null;
+    if (merged.length !== state.items.length + res.matched_total - mediaPage.total) return null;
+    return merged;
+  }
+
+  function refreshGridPartial(opts) {
     var col = openedCollection();
     if (state.view !== "library" && !(state.view === "collections" && col)) return Promise.resolve();
     if (state.similarSource && state.view === "library") return Promise.resolve();
@@ -3765,21 +3807,35 @@
     cancelMediaLoad();
     var pSeq = mediaLoadSeq;
     var refreshSession = captureUserSession();
+    var downloadUpdate = !!(opts && typeof opts === "object" && opts.downloadUpdate);
     var wantCount = Math.max(MEDIA_PAGE_SIZE, (state.items || []).length);
     var acc = [];
+    var mergedPage = null;
     var fetchPages = function (cursor) {
       var pp = pagedParams(params);
       if (cursor) pp.cursor = cursor;
       return window.VP_API.listMedia(pp).then(function (res) {
+        if (pSeq !== mediaLoadSeq || !refreshSession()) return res;
         acc = acc.concat((res && res.items) || []);
+        if (downloadUpdate && !cursor) {
+          var merged = mergeDownloadFirstPage(res, cacheKey);
+          if (merged) {
+            mergedPage = {
+              key: mediaPage.key, cursor: mediaPage.cursor, hasMore: mediaPage.hasMore,
+              total: res.matched_total, dateCounts: res.date_counts || null, loading: null
+            };
+            return Object.assign({}, res, { items: merged });
+          }
+        }
         if (res && res.next_cursor && acc.length < wantCount) return fetchPages(res.next_cursor);
         return Object.assign({}, res, { items: acc });
       });
     };
-    return fetchPages(null).then(function (res) {
+    var promise = fetchPages(null).then(function (res) {
       if (pSeq !== mediaLoadSeq || !refreshSession()) return;
       var items = (res && res.items) || [];
-      rememberPage(res, cacheKey);
+      if (mergedPage) mediaPage = mergedPage;
+      else rememberPage(res, cacheKey);
       scheduleMediaPrefetch();
       var sig = computeItemsSignature(items);
       mediaCacheDirty = false;
@@ -3790,6 +3846,44 @@
       lastRenderedCacheKey = cacheKey;
       lastRenderedSignature = sig;
     }).catch(function () {});
+    return trackMediaRequest(promise, cacheKey, pSeq);
+  }
+
+  // Download completions are coalesced. They never cancel a Library request
+  // that is already loading; one trailing refresh brings in the newer items.
+  var DOWNLOAD_REFRESH_MS = 1000;
+  var downloadRefresh = null;
+  var downloadRefreshLast = 0;
+
+  function queueDownloadMediaRefresh() {
+    markMediaCacheDirty();
+    if (downloadRefresh && downloadRefresh.session()) return;
+    if (downloadRefresh) clearTimeout(downloadRefresh.timer);
+    var pending = { session: captureUserSession(), timer: 0 };
+    downloadRefresh = pending;
+
+    function run() {
+      if (downloadRefresh !== pending) return;
+      if (!pending.session()) {
+        downloadRefresh = null;
+        return;
+      }
+      var active = mediaActiveRequest;
+      if (active && active.seq === mediaLoadSeq && active.session()) {
+        active.promise.then(run, run);
+        return;
+      }
+      downloadRefresh = null;
+      downloadRefreshLast = Date.now();
+      refreshUserQuota();
+      refreshSidebarCollections().then(refreshCollectionsOverviewIfVisible);
+      if (state.view === "library" || openedCollection()) {
+        refreshGridPartial({ downloadUpdate: true });
+      }
+    }
+
+    var delay = Math.max(100, DOWNLOAD_REFRESH_MS - (Date.now() - downloadRefreshLast));
+    pending.timer = setTimeout(run, delay);
   }
 
   function refreshAfterUploads() {
