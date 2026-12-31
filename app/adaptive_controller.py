@@ -206,17 +206,24 @@ def hill_climb_next(
                 step = max(1, current // 4)
                 return max(floor, current - step), -1, False
             return current, 1, True
-        if direction < 0 and change < -PLATEAU_GAIN:
+        if direction < 0:
+            # One reduction already answered a throughput drop. Hold if stable;
+            # if throughput keeps falling or starts rising, try more slots again.
+            if -PLATEAU_GAIN <= change < PLATEAU_GAIN:
+                return current, 1, True
             direction = 1
         plateaued = False
     elif plateaued and direction > 0:
         return current, 1, True
+    # A stored downward direction alone is not a reason to remove slots.
+    direction = 1
     step = max(1, current // 4)
-    nxt = current + direction * step
-    if ceiling is not None and nxt > ceiling:
-        nxt, direction = ceiling, -1
+    nxt = current + step
+    if ceiling is not None and nxt >= ceiling:
+        # Hold at the ceiling; only pressure or a measured throughput drop lowers it.
+        return ceiling, 1, current == ceiling
     if nxt < floor:
-        nxt, direction = floor, 1
+        nxt = floor
     return max(FLOOR_SLOTS, nxt), direction, False
 
 
