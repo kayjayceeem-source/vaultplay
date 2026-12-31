@@ -541,7 +541,11 @@ class AdjustableSlots:
                     took_global = False
                     if not blocked and not nested:
                         took_global = owner.global_budget.try_acquire(interactive=interactive)
-                        blocked = not took_global
+                        # Interactive work (upload thumbnail/preview, edits) is never
+                        # held back by background jobs that fill the global cap. It
+                        # takes a unit when one is free and otherwise runs without one;
+                        # its ffmpeg processes still pass the shared ffmpeg admission.
+                        blocked = not took_global and not interactive
                         if blocked and interactive and not counted_interactive_global:
                             owner.global_budget.note_interactive_wait(1)
                             counted_interactive_global = True
@@ -555,9 +559,6 @@ class AdjustableSlots:
                             owner.global_budget.release()
                             took_global = False
                     if not blocked:
-                        if took_global:
-                            owner.note_global_acquired()
-                            pass
                         break
                     # Recheck admission periodically; releases also notify.
                     self._cond.wait(timeout=0.5)

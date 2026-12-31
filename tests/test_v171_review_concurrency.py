@@ -177,3 +177,77 @@ def test_video_face_extraction_runs_inside_face_slot():
     gate.acquire()  # re-entrant for the same thread
     gate.release()
     gate.release()
+
+
+def _fresh_controller_gates(monkeypatch, cap: int):
+    ctl = AdaptiveController()
+    ctl.cap = cap
+    monkeypatch.setattr(ac, "CONTROLLER", ctl)
+    # Admission (RAM/VRAM/fd) is not under test here.
+    monkeypatch.setattr(ctl, "admit", lambda job: None)
+    return ctl
+
+
+def test_interactive_thumbnail_is_not_blocked_by_background_filling_global_cap(monkeypatch):
+    ctl = _fresh_controller_gates(monkeypatch, 2)
+    # Two background jobs on two worker threads fill a cap of 2.
+    release_bg = threading.Event()
+    bg_ready = threading.Semaphore(0)
+
+    def background(job: str) -> None:
+        gate = ctl.gates[job]
+        gate.acquire()
+        bg_ready.release()
+        release_bg.wait(10)
+        gate.release()
+
+    bg = [threading.Thread(target=background, args=(job,), daemon=True) for job in ("proxy", "download")]
+    for t in bg:
+        t.start()
+    for _ in bg:
+        assert bg_ready.acquire(timeout=5)
+    assert ctl.global_budget.in_use == 2
+    entered = threading.Event()
+
+    def thumbnail() -> None:
+        with ac.slot("thumbnail", interactive=True):
+            entered.set()
+
+    t = threading.Thread(target=thumbnail, daemon=True)
+    t.start()
+    try:
+        assert entered.wait(3), "interactive thumbnail waited for the global cap held by background"
+    finally:
+        release_bg.set()
+        for b in bg:
+            b.join(5)
+        t.join(5)
+    assert ctl.global_budget.in_use == 0
+
+
+def test_background_global_unit_is_still_bounded_after_release(monkeypatch):
+    ctl = _fresh_controller_gates(monkeypatch, 1)
+    gate = ctl.gates["proxy"]
+    # Same worker thread runs several jobs in a row, as pool threads do.
+    for _ in range(3):
+        gate.acquire()
+        assert ctl.thread_holds_global()
+        gate.release()
+        assert not ctl.thread_holds_global()
+    gate.acquire()
+    second_entered = threading.Event()
+
+    def other() -> None:
+        ctl.gates["download"].acquire()
+        second_entered.set()
+        ctl.gates["download"].release()
+
+    t = threading.Thread(target=other, daemon=True)
+    t.start()
+    try:
+        assert not second_entered.wait(1.0), "background job skipped the full global cap"
+    finally:
+        gate.release()
+        t.join(5)
+    assert second_entered.is_set()
+    assert ctl.global_budget.in_use == 0
