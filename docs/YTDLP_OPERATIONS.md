@@ -37,6 +37,10 @@ VAULTPLAY_TMP_DIR, VAULTPLAY_YTDLP_PYTHON이 운영 경로를 가리키지 않�
 가상환경을 최종 위치로 옮길 때 실행 스크립트와 활성화 파일의 경로를 바꾸고,
 옮긴 뒤 다시 확인합니다. 실패하면 이전 가상환경을 복원합니다.
 
+기존 가상환경을 제자리에서 업데이트할 때는 같은 가상환경의 bin 안에 있는 기본 링크
+(예: bin/python → bin/python3)를 따라갑니다. 그 뒤의 링크와 최종 Python은
+/usr/bin 또는 /usr/local/bin에 있어야 합니다. 다른 위치를 거치거나 링크가 순환하면 업데이트를 거부합니다.
+
 참고:
 - 환경 변수로 배포별 설정을 분리하는 방식: https://12factor.net/config
 - Python 가상환경이 절대 경로를 저장하는 방식: https://docs.python.org/3/library/venv.html
