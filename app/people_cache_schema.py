@@ -156,6 +156,8 @@ def ensure_people_cache_schema(con: sqlite3.Connection) -> None:
     if media_cols and "video_face_rule" not in media_cols:
         # 0 = scanned with the old multi-frame rule; backfill rescans videos.
         con.execute("ALTER TABLE media_items ADD COLUMN video_face_rule INTEGER NOT NULL DEFAULT 0")
+    if media_cols and "video_face_failures" not in media_cols:
+        con.execute("ALTER TABLE media_items ADD COLUMN video_face_failures INTEGER NOT NULL DEFAULT 0")
     if cols and "video_core" not in cols:
         con.execute("ALTER TABLE media_faces ADD COLUMN video_core INTEGER NOT NULL DEFAULT 0")
     con.executescript(PEOPLE_CACHE_SQL)

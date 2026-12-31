@@ -194,6 +194,40 @@ def try_studio_smart_render(
     on_process: Optional[Callable[[Optional["subprocess.Popen[str]"]], None]] = None,
 ) -> Optional[ExportVerification]:
     """Attempt Premiere/Resolve/LosslessCut-style smart rendering; return None to fall back."""
+    from .smart_cut import restrict_piece_permissions
+
+    try:
+        return _try_studio_smart_render(
+            clips=clips, probes=probes, audio_clips=audio_clips, overlays=overlays,
+            aspect_ratio=aspect_ratio, bgm_ducking=bgm_ducking, original_volume=original_volume,
+            quality=quality, resolution=resolution, fps=fps, codec=codec, work_dir=work_dir,
+            out_path=out_path, threads=threads, on_progress=on_progress,
+            should_cancel=should_cancel, on_process=on_process,
+        )
+    finally:
+        restrict_piece_permissions(work_dir / "smartrender")
+
+
+def _try_studio_smart_render(
+    *,
+    clips: list[dict[str, Any]],
+    probes: list[MediaProbe],
+    audio_clips: list[dict[str, Any]],
+    overlays: list[dict[str, Any]] | None,
+    aspect_ratio: str,
+    bgm_ducking: bool,
+    original_volume: float,
+    quality: str,
+    resolution: str,
+    fps: str | int,
+    codec: str,
+    work_dir: Path,
+    out_path: Path,
+    threads: int = 2,
+    on_progress: Optional[Callable[[int], None]] = None,
+    should_cancel: Optional[Callable[[], bool]] = None,
+    on_process: Optional[Callable[[Optional["subprocess.Popen[str]"]], None]] = None,
+) -> Optional[ExportVerification]:
     if not clips or str(codec or "h264").lower() != "h264":
         return None
     if audio_clips or bgm_ducking or abs(float(original_volume) - 1.0) > 0.01:
@@ -220,8 +254,17 @@ def try_studio_smart_render(
     any_stream_copy = False
     expected_dur = 0.0
 
+    from .smart_cut import source_rotation
+
+    rotation_cache: dict[Path, int] = {}
     for c, p in zip(clips, probes):
         if p.is_image or not p.has_video:
+            return None
+        # Review M1: rotated sources mix auto-rotated re-encoded spans with the
+        # unrotated stream-copied middle. Fall back to the full render.
+        if p.path not in rotation_cache:
+            rotation_cache[p.path] = source_rotation(p.path)
+        if rotation_cache[p.path] % 360 != 0:
             return None
         if (p.video_codec or "").lower() not in ("h264", "avc", "avc1"):
             return None

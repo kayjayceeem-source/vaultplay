@@ -11,6 +11,7 @@ H.264 the demuxer left a timestamp hole at the first join (measured on accel-agi
 from __future__ import annotations
 from .ffmpeg_bin import ffmpeg_bin, ffprobe_bin, nvenc_gpu_args
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -24,6 +25,47 @@ from .editor_ffmpeg import (
 )
 
 _KEYFRAME_EPS = 0.02
+
+
+def source_rotation(src: Path) -> int:
+    """Display rotation (degrees) of the first video stream, 0 when unknown."""
+    import json
+
+    proc = subprocess.run(
+        [
+            ffprobe_bin(), "-v", "error", "-select_streams", "v:0",
+            "-show_entries", "stream_side_data=rotation:stream_tags=rotate",
+            "-of", "json", str(src),
+        ],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=30,
+    )
+    if proc.returncode != 0:
+        return 0
+    try:
+        stream = (json.loads(proc.stdout or "{}").get("streams") or [{}])[0]
+    except (ValueError, IndexError):
+        return 0
+    for sd in stream.get("side_data_list") or []:
+        if isinstance(sd, dict) and "rotation" in sd:
+            try:
+                return int(round(float(sd["rotation"])))
+            except (TypeError, ValueError):
+                pass
+    tags = stream.get("tags") or {}
+    try:
+        return int(round(float(tags.get("rotate", 0))))
+    except (TypeError, ValueError):
+        return 0
+
+
+def restrict_piece_permissions(work: Path) -> None:
+    """Plaintext smart cut/render pieces are readable by the owner only (0600)."""
+    try:
+        for piece in work.iterdir():
+            if piece.is_file():
+                os.chmod(piece, 0o600)
+    except OSError:
+        pass
 
 
 def smart_cut_eligible(params: EditParams, src_codec: str) -> bool:
@@ -145,10 +187,32 @@ def try_smart_cut(
     """Write a frame-accurate trim to dest. Return False when the caller should re-encode."""
     if not smart_cut_eligible(params, "h264"):
         return False
+    # Review M1: a rotated source (phone portrait video) would mix auto-rotated
+    # re-encoded boundaries with the unrotated stream-copied middle. Full render
+    # handles rotation correctly.
+    if source_rotation(src) % 360 != 0:
+        return False
     start = float(params.trim_start)
     end = float(params.trim_end)
     work = dest.parent / "smartcut"
     work.mkdir(parents=True, exist_ok=True)
+    try:
+        return _try_smart_cut_in(work, src, dest, params, ffmpeg_threads=ffmpeg_threads, timeout=timeout)
+    finally:
+        restrict_piece_permissions(work)
+
+
+def _try_smart_cut_in(
+    work: Path,
+    src: Path,
+    dest: Path,
+    params: EditParams,
+    *,
+    ffmpeg_threads: int,
+    timeout: int,
+) -> bool:
+    start = float(params.trim_start)
+    end = float(params.trim_end)
     try:
         keys = _keyframes(src)
         if len(keys) < 2:

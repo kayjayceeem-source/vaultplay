@@ -90,6 +90,8 @@ from .upload_priority import wait_for_uploads
 
 # Bump when the video protagonist rule changes; older videos are rescanned.
 VIDEO_FACE_RULE_VERSION = 1
+# Give up rescanning a video after this many failed attempts (review L2).
+VIDEO_FACE_MAX_FAILURES = 3
 _GPU_SEMAPHORE = _ADAPTIVE.gpu
 
 
@@ -743,6 +745,27 @@ class AISearchEngine:
         is_video, staged_path, auto_cluster, only_if_unscanned,
     ):
         frames: list[bytes] = []
+        # Review H1: for videos the face slot is held from frame extraction (up to
+        # min(points, cpu) ffmpeg) through detection, so face workers cannot multiply
+        # ffmpeg outside admission. The inner detection slot is re-entrant.
+        face_slot_held = False
+        if is_video:
+            _GPU_SEMAPHORE.acquire()
+            face_slot_held = True
+        try:
+            return self._detect_faces_slotted(
+                owner_id, media_id, row, ai_cfg, key, expected_asset_id, captured_reset_gen,
+                is_video, staged_path, auto_cluster, only_if_unscanned,
+            )
+        finally:
+            if face_slot_held:
+                _GPU_SEMAPHORE.release()
+
+    def _detect_faces_slotted(
+        self, owner_id, media_id, row, ai_cfg, key, expected_asset_id, captured_reset_gen,
+        is_video, staged_path, auto_cluster, only_if_unscanned,
+    ):
+        frames: list[bytes] = []
         if is_video:
             frames = self._extract_video_face_frames(owner_id, row, staged_path=staged_path)
         # A video never falls back to its preview image: the protagonist rule needs the 4 samples.
@@ -828,8 +851,13 @@ class AISearchEngine:
         Returns the number of videos rescanned.
         """
         from .adaptive_controller import UI_LATENCY, UI_P95_BUDGET_MS
+        from .video_face_backup import prune_old_backups
 
         oid = int(owner_id)
+        try:
+            prune_old_backups(self.settings.db_path)
+        except Exception:
+            pass
         with db_conn(self.settings.db_path) as con:
             rows = con.execute(
                 "SELECT id FROM media_items WHERE owner_id = ? AND deleted_at IS NULL "
@@ -855,10 +883,18 @@ class AISearchEngine:
                 self._rescan_video_preserving_manual(oid, mid)
                 done += 1
             except Exception:
+                # Review L2: a failed rescan keeps the old rule so it is retried later,
+                # until the per-video failure cap is reached.
                 with db_conn(self.settings.db_path) as con:
                     con.execute(
-                        "UPDATE media_items SET video_face_rule = ? WHERE id = ? AND owner_id = ?",
-                        (VIDEO_FACE_RULE_VERSION, mid, oid),
+                        "UPDATE media_items SET video_face_failures = COALESCE(video_face_failures, 0) + 1 "
+                        "WHERE id = ? AND owner_id = ?",
+                        (mid, oid),
+                    )
+                    con.execute(
+                        "UPDATE media_items SET video_face_rule = ? "
+                        "WHERE id = ? AND owner_id = ? AND COALESCE(video_face_failures, 0) >= ?",
+                        (VIDEO_FACE_RULE_VERSION, mid, oid, VIDEO_FACE_MAX_FAILURES),
                     )
         if done:
             ai_cfg = get_ai_settings(self.settings.db_path, oid)
@@ -1272,7 +1308,10 @@ class AISearchEngine:
         self.vector_manager.remove_media(owner_id, media_id)
         purge_media_ocr(self.settings.db_path, owner_id, media_id)
         purge_media_faces(self.settings.db_path, self.settings.vault_dir, owner_id, media_id)
+        from .video_face_backup import delete_backup_for_media
+
         with db_conn(self.settings.db_path) as con:
+            delete_backup_for_media(con, int(owner_id), media_id)
             con.execute(
                 "DELETE FROM media_keyframes WHERE media_id = ? AND owner_id = ?",
                 (media_id, int(owner_id)),
@@ -1289,6 +1328,9 @@ class AISearchEngine:
         with db_write_conn(self.settings.db_path) as con:
             bump_face_reset_gen(con, oid)
             thumb_assets = purge_owner_faces_in_tx(con, oid)
+            from .video_face_backup import delete_backups_for_owner
+
+            delete_backups_for_owner(con, oid)
             cur = con.execute(
                 "UPDATE media_items SET face_scanned_at = NULL WHERE owner_id = ?",
                 (oid,),
@@ -1305,7 +1347,10 @@ class AISearchEngine:
         self.vector_manager.purge_owner(owner_id)
         purge_owner_ocr(self.settings.db_path, owner_id)
         purge_owner_faces(self.settings.db_path, self.settings.vault_dir, owner_id)
+        from .video_face_backup import delete_backups_for_owner
+
         with db_conn(self.settings.db_path) as con:
+            delete_backups_for_owner(con, int(owner_id))
             con.execute("DELETE FROM media_keyframes WHERE owner_id = ?", (int(owner_id),))
             con.execute("DELETE FROM ai_settings WHERE owner_id = ?", (int(owner_id),))
 

@@ -131,3 +131,42 @@ def restore_video_faces(db_path: Path, owner_id: int, media_id: str) -> int:
                 [r[c] for c in cols],
             )
         return len(rows)
+
+
+# Backups are only needed while a failed rescan may still be restored or names
+# reattached. After this many days they are pruned (review L1).
+BACKUP_RETENTION_DAYS = 7
+
+
+def _table_exists(con: Any) -> bool:
+    row = con.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (BACKUP_TABLE,)
+    ).fetchone()
+    return row is not None
+
+
+def delete_backup_for_media(con: Any, owner_id: int, media_id: str) -> None:
+    if _table_exists(con):
+        con.execute(
+            f"DELETE FROM {BACKUP_TABLE} WHERE media_id = ? AND owner_id = ?",
+            (media_id, int(owner_id)),
+        )
+
+
+def delete_backups_for_owner(con: Any, owner_id: int) -> None:
+    if _table_exists(con):
+        con.execute(f"DELETE FROM {BACKUP_TABLE} WHERE owner_id = ?", (int(owner_id),))
+    con.execute("DELETE FROM people_suggestion_state WHERE owner_id = ?", (int(owner_id),))
+
+
+def prune_old_backups(db_path: Path, retention_days: int = BACKUP_RETENTION_DAYS) -> int:
+    """Delete backup rows older than retention_days or whose media no longer exists."""
+    with db_conn(db_path) as con:
+        if not _table_exists(con):
+            return 0
+        cur = con.execute(
+            f"DELETE FROM {BACKUP_TABLE} WHERE backed_up_at < datetime('now', ?) "
+            f"OR media_id NOT IN (SELECT id FROM media_items)",
+            (f"-{int(retention_days)} days",),
+        )
+        return int(cur.rowcount or 0)

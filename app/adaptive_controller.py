@@ -108,7 +108,13 @@ SEVERE_IO_PRESSURE_PERCENT = 60.0
 SEVERE_UI_BUDGET_FACTOR = 2.0
 
 
+# Severe RAM shortage (available below 5%) pauses new background admissions.
+SEVERE_RAM_AVAILABLE_RATIO = 0.05
+
+
 def severe_reason(s: Signals, limits: Limits) -> str | None:
+    if s.ram_available_ratio is not None and s.ram_available_ratio < SEVERE_RAM_AVAILABLE_RATIO:
+        return "ram"
     if s.ui_p95_ms is not None and s.ui_p95_ms > limits.ui_budget_ms * SEVERE_UI_BUDGET_FACTOR:
         return "ui_latency"
     if s.vram_free_ratio is not None and s.vram_free_ratio < SEVERE_VRAM_FREE_RATIO:
@@ -428,6 +434,48 @@ def read_vram_free_bytes() -> int | None:
     return min(frees) if frees else None
 
 
+# Timeline derivatives often run inside a proxy job on a helper thread, and that
+# proxy waits for them. They never take a global unit, so the parent cannot
+# deadlock waiting for a child that waits for the parent's unit. Their ffmpeg
+# processes are still bounded by the shared ffmpeg admission.
+NESTED_JOBS = {"filmstrip", "waveform", "keyframe"}
+
+
+class _GlobalBudget:
+    """Units of the global concurrency cap held by running background jobs.
+
+    Non-blocking try_acquire keeps the gate's own wait loop in charge, so a job
+    that cannot get a global unit rechecks every 0.5 s like other admission waits.
+    Interactive waiters are counted so background jobs let them take freed units first.
+    """
+
+    def __init__(self, limit_fn) -> None:
+        self._limit_fn = limit_fn
+        self._in_use = 0
+        self._interactive_waiting = 0
+        self._lock = threading.Lock()
+
+    @property
+    def in_use(self) -> int:
+        return self._in_use
+
+    def try_acquire(self, interactive: bool = False) -> bool:
+        with self._lock:
+            limit = max(FLOOR_SLOTS, int(self._limit_fn()))
+            if self._in_use < limit and (interactive or self._interactive_waiting == 0):
+                self._in_use += 1
+                return True
+            return False
+
+    def note_interactive_wait(self, delta: int) -> None:
+        with self._lock:
+            self._interactive_waiting = max(0, self._interactive_waiting + delta)
+
+    def release(self) -> None:
+        with self._lock:
+            self._in_use = max(0, self._in_use - 1)
+
+
 class AdjustableSlots:
     """Counting gate whose limit can change while slots are held."""
 
@@ -440,6 +488,11 @@ class AdjustableSlots:
         self.completed = 0
         self.job = ""
         self.owner = None
+        # Per-thread stack: did each acquisition on this gate take a global unit?
+        self._global_stack = threading.local()
+        # Re-entrancy: a thread that already holds this gate may enter it again
+        # (video face frame extraction runs inside the face slot).
+        self._reentry = threading.local()
         self._rss_at_start: int | None = None
         self._cond = threading.Condition()
 
@@ -458,6 +511,15 @@ class AdjustableSlots:
         Interactive work (the user is waiting on it) goes before background waiters and
         is not held by a background pause. Admission checks still apply.
         """
+        depth = getattr(self._reentry, "d", 0)
+        if depth > 0:
+            self._reentry.d = depth + 1
+            stack = getattr(self._global_stack, "s", None)
+            if stack is None:
+                stack = self._global_stack.s = []
+            stack.append(False)
+            return
+        counted_interactive_global = False
         with self._cond:
             self._waiting += 1
             if interactive:
@@ -472,10 +534,30 @@ class AdjustableSlots:
                             or self._in_use >= self._limit
                             or self._interactive_waiting > 0
                         )
+                    owner = self.owner or CONTROLLER
+                    # A slot taken inside another slot of the same thread (proxy ->
+                    # filmstrip) is nested work and does not take a second global unit.
+                    nested = (not self.job) or self.job in NESTED_JOBS or owner.thread_holds_global()
+                    took_global = False
+                    if not blocked and not nested:
+                        took_global = owner.global_budget.try_acquire(interactive=interactive)
+                        blocked = not took_global
+                        if blocked and interactive and not counted_interactive_global:
+                            owner.global_budget.note_interactive_wait(1)
+                            counted_interactive_global = True
+                        elif took_global and counted_interactive_global:
+                            owner.global_budget.note_interactive_wait(-1)
+                            counted_interactive_global = False
                     if not blocked and self.job:
-                        reason = (self.owner or CONTROLLER).admit(self.job)
+                        reason = owner.admit(self.job)
                         blocked = reason is not None
+                        if blocked and took_global:
+                            owner.global_budget.release()
+                            took_global = False
                     if not blocked:
+                        if took_global:
+                            owner.note_global_acquired()
+                            pass
                         break
                     # Recheck admission periodically; releases also notify.
                     self._cond.wait(timeout=0.5)
@@ -484,6 +566,15 @@ class AdjustableSlots:
                 if interactive:
                     self._interactive_waiting -= 1
                     self._cond.notify_all()
+                if counted_interactive_global:
+                    (self.owner or CONTROLLER).global_budget.note_interactive_wait(-1)
+            stack = getattr(self._global_stack, "s", None)
+            if stack is None:
+                stack = self._global_stack.s = []
+            stack.append(took_global)
+            self._reentry.d = 1
+            if took_global:
+                owner.note_global_acquired()
             self._in_use += 1
             self._rss_at_start = read_rss_bytes()
 
@@ -493,12 +584,29 @@ class AdjustableSlots:
             self._cond.notify_all()
 
     def release(self) -> None:
+        depth = getattr(self._reentry, "d", 0)
+        if depth > 1:
+            self._reentry.d = depth - 1
+            stack = getattr(self._global_stack, "s", None)
+            if stack:
+                stack.pop()
+            return
+        self._reentry.d = 0
+        release_global = False
         if self.job:
-            (self.owner or CONTROLLER).note_usage(self.job, self._rss_at_start)
+            owner = self.owner or CONTROLLER
+            owner.note_usage(self.job, self._rss_at_start)
+        stack = getattr(self._global_stack, "s", None)
+        if stack:
+            release_global = bool(stack.pop())
         with self._cond:
             self._in_use = max(0, self._in_use - 1)
             self.completed += 1
             self._cond.notify_all()
+        if release_global:
+            owner = self.owner or CONTROLLER
+            owner.note_global_released()
+            owner.global_budget.release()
 
     def __enter__(self) -> "AdjustableSlots":
         (self.owner or CONTROLLER).notify_work()
@@ -709,9 +817,12 @@ class AdaptiveController:
     def __init__(self, interval: float = ADJUST_INTERVAL_SEC) -> None:
         self.threads = os.cpu_count() or 4
         self.vram_total_gb = read_vram_total_gb()
-        env = os.environ.get("KEEPPLAY_BG_CONCURRENCY_CAP", "").strip()
-        # Optional user cap only. Empty means unlimited; hill climbing decides.
-        self.cap: int | None = int(env) if env.isdigit() and int(env) > 0 else None
+        # Default global cap = CPU thread count (Kaycee 2026-12-30). Env or the
+        # admin setting may raise or lower it; empty means the default.
+        self.default_cap = overall_cap(self.threads)
+        self.cap: int = self._env_cap() or self.default_cap
+        self.global_budget = _GlobalBudget(lambda: self.cap)
+        self._global_depth = threading.local()
         self.user_caps: dict[str, int] = {}
         self._plateau: dict[str, bool] = {}
         self._backed_off: set[str] = set()
@@ -758,9 +869,30 @@ class AdaptiveController:
     def ingest(self) -> AdjustableSlots:
         return self.gates["ingest"]
 
+    @staticmethod
+    def _env_cap() -> int | None:
+        for name in ("VAULTPLAY_MAX_CONCURRENCY", "KEEPPLAY_BG_CONCURRENCY_CAP"):
+            raw = os.environ.get(name, "").strip()
+            if raw.isdigit() and int(raw) > 0:
+                return int(raw)
+        return None
+
+    def ffmpeg_limit(self) -> int:
+        """Concurrent ffmpeg processes allowed app-wide."""
+        return max(FLOOR_SLOTS, int(self.cap))
+
+    def thread_holds_global(self) -> bool:
+        return getattr(self._global_depth, "n", 0) > 0
+
+    def note_global_acquired(self) -> None:
+        self._global_depth.n = getattr(self._global_depth, "n", 0) + 1
+
+    def note_global_released(self) -> None:
+        self._global_depth.n = max(0, getattr(self._global_depth, "n", 0) - 1)
+
     def apply_ceilings(self, overall: int | None, jobs: dict[str, int]) -> None:
-        """Apply optional admin caps live. None/empty means unlimited."""
-        self.cap = overall if overall else None
+        """Apply admin caps live. None/empty overall restores the env or default cap."""
+        self.cap = overall if overall else (self._env_cap() or self.default_cap)
         self.user_caps = {job: n for job, n in jobs.items() if n}
         for job, gate in self.gates.items():
             cap = self.user_caps.get(job)
@@ -775,6 +907,12 @@ class AdaptiveController:
         avail, total = read_mem_bytes()
         opened, fd_limit = read_fd_usage()
         cache = self._admission_samples
+        if avail is not None and total:
+            # Jobs admitted since the last reading have not shown up in MemAvailable yet.
+            avail = max(0, avail - cache.reserved("ram"))
+            if avail / total < SEVERE_RAM_AVAILABLE_RATIO:
+                self.admission_block = "ram"
+                return "ram"
         vram_free = None
         if JOB_RESOURCE.get(job) == "gpu":
             vram_free = cache.get("vram", read_vram_free_bytes)
@@ -802,6 +940,7 @@ class AdaptiveController:
         if reason is None:
             # The next admitted job runs roughly one ffmpeg or one inference.
             cache.reserve("ffmpeg", 1)
+            cache.reserve("ram", self.job_ram_peak.get(job, DEFAULT_RAM_NEED.get(job, 64 * 1024 * 1024)))
             if vram_free is not None:
                 cache.reserve("vram", self.job_vram_peak.get(job, DEFAULT_VRAM_NEED.get(job, 0)))
         self.admission_block = reason
@@ -894,9 +1033,12 @@ class AdaptiveController:
             if gate.depth <= gate.limit:
                 targets[job] = gate.limit
                 continue
+            hw_ceiling = self.ceilings[job]
+            if self.user_caps.get(job):
+                hw_ceiling = min(hw_ceiling, self.user_caps[job])
             nxt, direction, plateaued = hill_climb_next(
                 gate.limit, self._direction.get(job, 1), self._last_tp.get(job), tp,
-                self.user_caps.get(job), FLOOR_SLOTS, self._plateau.get(job, False),
+                hw_ceiling, FLOOR_SLOTS, self._plateau.get(job, False),
             )
             self._direction[job] = direction
             self._plateau[job] = plateaued
@@ -943,8 +1085,7 @@ class AdaptiveController:
             cap = self.user_caps.get(job)
             if cap is not None:
                 n = min(n, cap)
-            if self.cap is not None:
-                n = min(n, self.cap)
+            n = min(n, self.cap, self.ceilings[job])
             if n != gate.limit:
                 gate.set_limit(n)
         self.last_gradient = gradient
@@ -994,9 +1135,17 @@ class _SlotUse:
     def __enter__(self) -> AdjustableSlots:
         (self.gate.owner or CONTROLLER).notify_work()
         self.gate.acquire(interactive=self.interactive)
+        if self.interactive:
+            from .ffmpeg_admission import mark_interactive
+
+            self._prev_interactive = mark_interactive(True)
         return self.gate
 
     def __exit__(self, *exc: object) -> None:
+        if self.interactive:
+            from .ffmpeg_admission import mark_interactive
+
+            mark_interactive(getattr(self, "_prev_interactive", False))
         self.gate.release()
 
 
@@ -1007,13 +1156,13 @@ def slot(job: str, interactive: bool = False) -> _SlotUse:
 
 CONTROLLER = AdaptiveController()
 
-# No numeric maximum: the admin cap is optional, and empty means unlimited.
+# Empty admin cap means the default (CPU thread count); admins may raise it.
 SETTING_OVERALL = "adaptive_overall_ceiling"
 SETTING_JOB_PREFIX = "adaptive_ceiling_"
 
 
 def validate_ceiling(value: object) -> int | None:
-    """None/0/empty means unlimited. Otherwise a positive integer user cap."""
+    """None/0/empty means the default cap. Otherwise a positive integer user cap."""
     if value is None or value == "" or value == 0:
         return None
     if isinstance(value, bool) or not isinstance(value, int):

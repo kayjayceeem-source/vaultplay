@@ -6,6 +6,7 @@ from .ffmpeg_bin import ffmpeg_bin, ffprobe_bin
 from contextlib import contextmanager
 import math
 import os
+import logging
 import shutil
 import subprocess
 import tempfile
@@ -187,41 +188,33 @@ _MP3_FFMPEG_BIN: Optional[str] = None
 _MP3_FFMPEG_LOCK = threading.Lock()
 
 
+logger = logging.getLogger("vaultplay.audio_extract")
+
+
 def resolve_mp3_ffmpeg() -> str:
-    """Return an ffmpeg binary path that supports libmp3lame (handles custom PATH builds)."""
+    """Return the configured ffmpeg binary (VAULTPLAY_FFMPEG_BIN).
+
+    Review I3: never scan PATH for other ffmpeg builds; only the configured
+    binary is executed. libmp3lame support is checked on that binary alone.
+    """
     global _MP3_FFMPEG_BIN
     with _MP3_FFMPEG_LOCK:
         if _MP3_FFMPEG_BIN is not None:
             return _MP3_FFMPEG_BIN
-        candidates: list[str] = []
-        cfg_ff = ffmpeg_bin()
-        primary = cfg_ff if cfg_ff != "ffmpeg" else shutil.which("ffmpeg")
-        if primary:
-            candidates.append(primary)
-        import os as _os
-        for d in _os.environ.get("PATH", "").split(_os.pathsep):
-            if not d:
-                continue
-            cand = str(Path(d) / ("ffmpeg.exe" if _os.name == "nt" else "ffmpeg"))
-            if cand not in candidates and Path(cand).is_file():
-                candidates.append(cand)
-        if _os.name != "nt" and "/usr/bin/ffmpeg" not in candidates and Path("/usr/bin/ffmpeg").is_file():
-            candidates.append("/usr/bin/ffmpeg")
-        for cand in candidates:
-            try:
-                p = subprocess.run(
-                    [cand, "-hide_banner", "-encoders"],
-                    capture_output=True,
-                    text=True,
-                    timeout=10,
-                )
-                if p.returncode == 0 and "libmp3lame" in (p.stdout or ""):
-                    _MP3_FFMPEG_BIN = cand
-                    return cand
-            except Exception:
-                continue
-        _MP3_FFMPEG_BIN = primary or ffmpeg_bin()
-        return _MP3_FFMPEG_BIN
+        cand = ffmpeg_bin()
+        try:
+            p = subprocess.run(
+                [cand, "-hide_banner", "-encoders"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            if p.returncode == 0 and "libmp3lame" not in (p.stdout or ""):
+                logger.warning("configured ffmpeg has no libmp3lame encoder; MP3 export may fail")
+        except Exception:
+            pass
+        _MP3_FFMPEG_BIN = cand
+        return cand
 
 
 def _run_ffmpeg_extract(
