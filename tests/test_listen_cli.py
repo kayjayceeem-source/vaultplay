@@ -323,10 +323,14 @@ def test_launcher_disables_uvicorn_proxy_headers(monkeypatch, tmp_path) -> None:
     monkeypatch.setenv("VAULTPLAY_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("FORWARDED_ALLOW_IPS", "*")
     calls: list[dict] = []
-    monkeypatch.setattr(launcher, "create_app", lambda settings: object())
+    from types import SimpleNamespace
+
+    app = SimpleNamespace(state=SimpleNamespace())
+    monkeypatch.setattr(launcher, "create_app", lambda settings: app)
     monkeypatch.setattr(launcher.uvicorn, "run", lambda app, **kwargs: calls.append(kwargs))
 
     assert launcher.main(["--listen"]) == 0
     assert len(calls) == 1
+    assert app.state.separate_ingest is True
     assert calls[0]["proxy_headers"] is False
     assert calls[0]["host"] == "0.0.0.0"
