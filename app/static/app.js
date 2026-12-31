@@ -146,6 +146,10 @@
     scheduleToastRemoval(el, isError);
   }
 
+  document.addEventListener("vp:toast", function (e) {
+    if (e.detail && e.detail.message) showToast(e.detail.message, Boolean(e.detail.error));
+  });
+
   function scheduleToastRemoval(el, isError) {
     if (el._toastTimer) clearTimeout(el._toastTimer);
     el._toastTimer = setTimeout(function () { el.remove(); }, isError ? 3600 : 2400);

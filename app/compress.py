@@ -334,6 +334,15 @@ def compress_media_item(
         COMPRESS_SLOTS.release()
 
 
+def _settle_unchanged_asset(conn, owner_id: int, media_id: str, asset_id: str) -> None:
+    """Record compression only if the source file did not change while encoding."""
+    conn.execute(
+        "UPDATE media_items SET compress_settled_asset_id = ? "
+        "WHERE id = ? AND owner_id = ? AND video_asset_id = ?",
+        (asset_id, media_id, owner_id, asset_id),
+    )
+
+
 def _compress_media_item_locked(
     settings: Settings,
     master_key: bytes,
@@ -359,6 +368,9 @@ def _compress_media_item_locked(
     row = dict(row_obj)
     est = estimate_compression_row(row, codec=codec_norm)
     if est["skip"] and not verify_parity:
+        with db_write_conn(settings.db_path) as conn:
+            asset = str(row["video_asset_id"])
+            _settle_unchanged_asset(conn, owner_id, media_id, asset)
         return {
             "ok": True,
             "skipped": True,
@@ -397,6 +409,9 @@ def _compress_media_item_locked(
         out_size = out_tmp.stat().st_size
         actual_savings_pct = round(((src_size - out_size) / src_size) * 100.0, 1) if src_size > 0 else 0.0
         if actual_savings_pct < MIN_SAVINGS_PCT:
+            with db_write_conn(settings.db_path) as conn:
+                asset = str(row["video_asset_id"])
+                _settle_unchanged_asset(conn, owner_id, media_id, asset)
             return {
                 "ok": True,
                 "skipped": True,
@@ -438,12 +453,12 @@ def _compress_media_item_locked(
             old_proxy_id = None
             with db_write_conn(settings.db_path) as conn:
                 cur = conn.execute(
-                    "UPDATE media_items SET video_asset_id = ?, plain_size = ?, codec = ?, "
+                    "UPDATE media_items SET video_asset_id = ?, compress_settled_asset_id = ?, plain_size = ?, codec = ?, "
                     "mime_type = 'video/mp4', width = ?, height = ?, duration_sec = ?, edited_at = ?, "
                     "thumb_asset_id = ?, preview_asset_id = ?, proxy_relpath = NULL, proxy_size_bytes = NULL "
                     "WHERE id = ? AND owner_id = ? AND video_asset_id = ? AND deleted_at IS NULL",
                     (
-                        new_asset_id, out_size, out_codec, out_w, out_h, out_dur, now,
+                        new_asset_id, new_asset_id, out_size, out_codec, out_w, out_h, out_dur, now,
                         new_thumb_id, new_preview_id, media_id, owner_id, old_asset_id,
                     ),
                 )
@@ -501,16 +516,19 @@ def _compress_media_item_locked(
                         "(id, owner_id, title, channel, description, duration_sec, width, height, "
                         " fps, codec, mime_type, plain_size, video_asset_id, thumb_asset_id, "
                         " preview_asset_id, source_name, source_sha256, parent_media_id, edited_at, "
-                        " deleted_at, favorite, created_at, ingested_at, preview_summary) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'video/mp4', ?, ?, ?, ?, ?, NULL, ?, ?, NULL, 0, ?, ?, 0)",
+                        " deleted_at, favorite, created_at, ingested_at, preview_summary, compress_settled_asset_id) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'video/mp4', ?, ?, ?, ?, ?, NULL, ?, ?, NULL, 0, ?, ?, 0, ?)",
                         (
                             result_id, owner_id, new_title[:240], str(row.get("channel") or ""),
                             str(row.get("description") or ""), out_dur, out_w, out_h,
                             float(row.get("fps") or 0.0), out_codec, out_size,
                             new_asset_id, new_thumb_id, new_preview_id, new_src_name,
-                            media_id, now, now, now,
+                            media_id, now, now, now, new_asset_id,
                         ),
                     )
+                    # The default mode saves a separate compressed copy; the source has been handled too.
+                    source_asset = str(row["video_asset_id"])
+                    _settle_unchanged_asset(conn, owner_id, media_id, source_asset)
             except Exception:
                 _unlink_assets(settings, created_assets)
                 created_assets = []
@@ -551,7 +569,8 @@ def scan_bloated_edits(db_path: Path, owner_id: int) -> dict[str, Any]:
         rows = conn.execute(
             "SELECT c.id, c.title, c.plain_size, c.width, c.height, c.duration_sec, c.mime_type, "
             "       c.parent_media_id, p.plain_size AS parent_size, p.width AS parent_w, "
-            "       p.height AS parent_h, p.duration_sec AS parent_dur "
+            "       p.height AS parent_h, p.duration_sec AS parent_dur, "
+            "       c.video_asset_id, c.compress_settled_asset_id "
             "FROM media_items c "
             "JOIN media_items p ON p.id = c.parent_media_id AND p.owner_id = c.owner_id "
             "WHERE c.owner_id = ? AND c.deleted_at IS NULL AND p.deleted_at IS NULL "
@@ -571,8 +590,16 @@ def scan_bloated_edits(db_path: Path, owner_id: int) -> dict[str, Any]:
         px_ratio = min(2.0, c_px / p_px)
         dur_ratio = min(1.5, c_dur / p_dur)
         expected_max = int(p_size * px_ratio * dur_ratio * 1.4)
+        # Already compressed once by this feature and unchanged since: do not offer it again,
+        # even if it is still larger than its parent (the encoder cannot shrink it further).
+        if r["compress_settled_asset_id"] and r["compress_settled_asset_id"] == r["video_asset_id"]:
+            continue
         if c_size > expected_max and c_size > 100_000:
             est = estimate_compression_row(dict(r), codec="h264")
+            # Copies compressed before v1.7.2 have no marker. If the file is already near the
+            # encoder's target (estimated savings < 15%), compressing again cannot help.
+            if est["skip"]:
+                continue
             est_save = max(est["savings_bytes"], max(0, c_size - int(p_size * px_ratio * dur_ratio)))
             total_savings += est_save
             bloated.append({
