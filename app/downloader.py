@@ -633,10 +633,19 @@ class DownloadWorker:
                     raise HTTPException(status_code=404, detail="선택한 컬렉션을 찾을 수 없습니다.")
 
             # v1.5.1: Channel/user/playlist URLs with allow_playlist=True expand non-blocking into a grouped batch
+            from .instagram_listing import parse_instagram_profile
+
+            # A profile link is a collection even when the playlist checkbox is off.
+            # The download page always sends allow_playlist=false unless that box is checked.
+            instagram_profile = parse_instagram_profile(clean_url) is not None
             should_expand = (
                 url_info["kind"] in ("channel", "playlist")
-                and bool(opts.get("allow_playlist"))
-                and (self._batch_expander is not None or self._custom_runner is None)
+                and (bool(opts.get("allow_playlist")) or instagram_profile)
+                and (
+                    self._batch_expander is not None
+                    or self._custom_runner is None
+                    or instagram_profile
+                )
             )
             if should_expand:
                 return self._enqueue_batch_expansion(

@@ -65,6 +65,9 @@
       }
       return false;
     }
+    if (raw.indexOf("인스타 로그인 쿠키가 필요해요") !== -1) {
+      return raw;
+    }
     if (has("다운로드 도구를 실행할 수 없어요")) {
       return "다운로드 도구를 실행할 수 없어요 (관리자 확인 필요)";
     }
