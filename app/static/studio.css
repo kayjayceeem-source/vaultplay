@@ -3701,3 +3701,213 @@ html[data-theme="light"] .studio-view .st-primary-btn:disabled {
     min-width: 120px;
   }
 }
+
+
+/* ===== v1.7.3: Proportional TV/High-DPI Studio Layout + Collapsible/Resizable Timeline =====
+   Windows 150-300% display scaling produces short CSS viewports (e.g. 1280x600..720 or 960x540).
+   Video preview always gets vertical priority (>=52% height); timeline scales proportionally with clamp(). */
+.studio-view:not([hidden]) {
+  --st-topbar-h: clamp(36px, 5.4dvh, 48px);
+  --st-transport-h: clamp(28px, 4.2dvh, 36px);
+  --st-toolbar-h: clamp(34px, 5.2dvh, 44px);
+  --st-lane-video: clamp(38px, 6.4dvh, 62px);
+  --st-lane-audio: clamp(26px, 4.2dvh, 40px);
+  --st-lane-sub: clamp(24px, 3.6dvh, 32px);
+  --st-timeline-max-h: clamp(96px, 26dvh, 240px);
+}
+
+.studio-view .st-topbar {
+  min-height: var(--st-topbar-h);
+  padding: clamp(4px, 0.7dvh, 8px) 12px;
+  gap: 8px;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.studio-view .st-topbar-left,
+.studio-view .st-topbar-right {
+  flex-wrap: nowrap;
+  flex: 0 0 auto;
+  gap: 6px;
+}
+
+.studio-view .st-topbar .st-pill-btn,
+.studio-view .st-topbar .st-ghost-btn,
+.studio-view .st-topbar .st-primary-btn {
+  height: clamp(28px, 3.8dvh, 34px);
+  padding: 0 11px;
+  font-size: clamp(11.5px, 1.4dvh, 13px);
+}
+
+.studio-view .st-title-input {
+  min-width: 110px;
+  max-width: clamp(140px, 20vw, 260px);
+  padding: 4px 10px;
+  font-size: clamp(13px, 1.6dvh, 15px);
+}
+
+/* Override the v1.6.4 wrap rule so narrow/scaled desktop/TV viewports never double the topbar height */
+@media (max-width: 1180px) {
+  .studio-view .st-topbar {
+    flex-wrap: nowrap !important;
+    overflow-x: auto !important;
+  }
+  .studio-view .st-topbar-left,
+  .studio-view .st-topbar-right {
+    flex-wrap: nowrap !important;
+    flex: 0 0 auto !important;
+  }
+}
+
+.studio-view .st-nle-preview-wrap {
+  flex: 1 1 62%;
+  min-height: clamp(210px, 50dvh, 72dvh);
+}
+
+.studio-view .st-nle-stage {
+  flex: 1 1 0;
+  min-height: clamp(180px, 44dvh, 68dvh);
+  max-height: none;
+}
+
+.studio-view .st-nle-stage .st-stage-frame {
+  width: 100%;
+  height: 100%;
+  max-width: 100%;
+  max-height: 100%;
+}
+
+.studio-view .st-nle-stage .st-stage-frame.ratio-9-16 {
+  width: auto;
+  max-width: 100%;
+  height: 100%;
+  aspect-ratio: 9 / 16;
+}
+
+.studio-view .st-nle-transport {
+  height: var(--st-transport-h);
+  min-height: var(--st-transport-h);
+  padding: 0 12px;
+  gap: 8px;
+}
+
+.studio-view .st-nle-resizer {
+  flex: 0 0 auto;
+  height: 8px;
+  cursor: row-resize;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #101218;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  touch-action: none;
+  user-select: none;
+}
+.studio-view .st-nle-resizer::after {
+  content: "";
+  width: 36px;
+  height: 3px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.22);
+  transition: background 0.14s ease, width 0.14s ease;
+}
+.studio-view .st-nle-resizer:hover::after,
+.studio-view .st-nle-resizer.dragging::after {
+  background: rgba(96, 165, 250, 0.85);
+  width: 56px;
+}
+
+.studio-view .st-nle-timeline {
+  flex: 0 1 auto;
+  max-height: var(--st-timeline-max-h);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  min-height: 0;
+}
+
+.studio-view .st-nle-timeline.collapsed {
+  max-height: var(--st-toolbar-h) !important;
+}
+
+.studio-view .st-nle-timeline.collapsed .st-nle-body {
+  display: none !important;
+}
+
+.studio-view .st-nle-body {
+  flex: 1 1 auto;
+  min-height: 0 !important;
+  max-height: none;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
+}
+
+.studio-view .st-nle-h-row.video,
+.studio-view .st-nle-lane.video {
+  height: var(--st-lane-video);
+}
+.studio-view .st-nle-clip {
+  top: 3px;
+  height: calc(var(--st-lane-video) - 6px);
+}
+.studio-view .st-nle-h-row.audio,
+.studio-view .st-nle-lane.audio {
+  height: var(--st-lane-audio);
+}
+.studio-view .st-nle-audio-clip {
+  top: 3px;
+  height: calc(var(--st-lane-audio) - 6px);
+}
+.studio-view .st-nle-h-row.overlay,
+.studio-view .st-nle-lane.overlay,
+.studio-view .st-nle-h-row.blur,
+.studio-view .st-nle-lane.blur {
+  height: var(--st-lane-sub);
+}
+
+.studio-view .st-nle-toolbar {
+  height: var(--st-toolbar-h);
+  min-height: var(--st-toolbar-h);
+  padding: 0 12px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.studio-view .st-nle-tb-btn {
+  height: clamp(26px, 3.6dvh, 30px);
+}
+
+.st-tl-toggle-btn {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: #d1d5db;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.st-tl-toggle-btn:hover {
+  background: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+}
+html[data-theme="light"] .studio-view .st-nle-resizer {
+  background: #eceff4;
+  border-top-color: rgba(15, 23, 42, 0.1);
+}
+html[data-theme="light"] .studio-view .st-nle-resizer::after {
+  background: rgba(15, 23, 42, 0.25);
+}
+html[data-theme="light"] .st-tl-toggle-btn {
+  background: rgba(15, 23, 42, 0.06);
+  border-color: rgba(15, 23, 42, 0.16);
+  color: #1f2937;
+}

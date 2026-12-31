@@ -26,7 +26,9 @@
   var pendingOverlayLane = null;
   var activeModal = null;
   var activeWaveSurfer = null;
-  var stageMode = "video"; // "video" | "audio" — "audio" docks the waveform editor above the timeline
+  var stageMode = "video";
+  var timelineCollapsed = false;
+  var timelineCustomMaxH = null; // "video" | "audio" — "audio" docks the waveform editor above the timeline
   var audioEditSnapshot = null; // v1.3.1: audio clip values captured when the waveform editor opens (for 취소)
 
   // v1.3.1: crisp inline SVG transport icons. Text glyphs like "❚❚" render as stacked
@@ -4723,8 +4725,77 @@
       trans.appendChild(playBtn);
       trans.appendChild(nextBtn);
       trans.appendChild(tc);
+
+      var tlToggle = document.createElement("button");
+      tlToggle.type = "button";
+      tlToggle.className = "st-tl-toggle-btn";
+      tlToggle.setAttribute("data-testid", "studio-timeline-toggle");
+      tlToggle.setAttribute("aria-expanded", timelineCollapsed ? "false" : "true");
+      tlToggle.textContent = timelineCollapsed ? "▴ 타임라인 펼치기" : "▾ 타임라인 접기";
+      tlToggle.title = "타임라인 접기 / 펼치기 (영상 화면 넓히기)";
+      tlToggle.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        timelineCollapsed = !timelineCollapsed;
+        var nleEl = shell.querySelector(".st-nle-timeline");
+        if (nleEl) nleEl.classList.toggle("collapsed", timelineCollapsed);
+        tlToggle.setAttribute("aria-expanded", timelineCollapsed ? "false" : "true");
+        tlToggle.textContent = timelineCollapsed ? "▴ 타임라인 펼치기" : "▾ 타임라인 접기";
+      });
+      trans.appendChild(tlToggle);
+
       mon.appendChild(trans);
     shell.appendChild(mon);
+
+    // Drag splitter between preview stage and timeline (lets TV/scaled users resize freely)
+    var resizer = document.createElement("div");
+    resizer.className = "st-nle-resizer";
+    resizer.setAttribute("role", "separator");
+    resizer.setAttribute("aria-orientation", "horizontal");
+    resizer.setAttribute("aria-label", "타임라인 높이 조절");
+    resizer.title = "드래그하여 타임라인 높이 조절 (더블클릭 초기화)";
+    resizer.addEventListener("dblclick", function () {
+      timelineCustomMaxH = null;
+      timelineCollapsed = false;
+      var nleEl = shell.querySelector(".st-nle-timeline");
+      if (nleEl) {
+        nleEl.classList.remove("collapsed");
+        nleEl.style.removeProperty("--st-timeline-max-h");
+        nleEl.style.removeProperty("max-height");
+      }
+      tlToggle.setAttribute("aria-expanded", "true");
+      tlToggle.textContent = "▾ 타임라인 접기";
+    });
+    resizer.addEventListener("pointerdown", function (ev) {
+      ev.preventDefault();
+      var nleEl = shell.querySelector(".st-nle-timeline");
+      if (!nleEl) return;
+      if (timelineCollapsed) {
+        timelineCollapsed = false;
+        nleEl.classList.remove("collapsed");
+        tlToggle.setAttribute("aria-expanded", "true");
+        tlToggle.textContent = "▾ 타임라인 접기";
+      }
+      resizer.classList.add("dragging");
+      try { resizer.setPointerCapture(ev.pointerId); } catch (_) {}
+      var startY = ev.clientY;
+      var startH = nleEl.getBoundingClientRect().height;
+      var maxAllowed = Math.max(140, Math.round(window.innerHeight * 0.45));
+      function onMove(me) {
+        var nextH = Math.max(84, Math.min(maxAllowed, Math.round(startH + (startY - me.clientY))));
+        timelineCustomMaxH = nextH;
+        nleEl.style.maxHeight = nextH + "px";
+      }
+      function onUp() {
+        resizer.classList.remove("dragging");
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onUp);
+      }
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onUp);
+    });
+    shell.appendChild(resizer);
 
     if (ytState.open) shell.appendChild(buildYoutubeInlineBar());
 
@@ -4733,7 +4804,8 @@
 
     // 3. Unified NLE Multi-Track Timeline (Seamlessly attached to the Preview Frame!)
     var nle = document.createElement("section");
-    nle.className = "st-nle-timeline";
+    nle.className = "st-nle-timeline" + (timelineCollapsed ? " collapsed" : "");
+    if (timelineCustomMaxH && !timelineCollapsed) nle.style.maxHeight = timelineCustomMaxH + "px";
     nle.setAttribute("aria-label", "타임라인");
 
     var body = document.createElement("div");
