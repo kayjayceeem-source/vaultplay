@@ -104,12 +104,15 @@
     return ["done", "failed", "canceled", "skipped", "removed"].indexOf(status) !== -1;
   }
 
-  function statusLabel(job) {
+  // The cooldown is local to createDownloader(); callers pass it in. Referencing
+  // that local here threw ReferenceError for sleeping jobs, leaving only the
+  // queue count visible.
+  function statusLabel(job, cooldownSec) {
     if (job.status === "queued") return "대기 중";
     if (job.status === "paused") return "일시정지";
     if (job.status === "sleeping") {
       var remSec = sleepRemaining(job);
-      if (!remSec && ytCooldownSec > 0) remSec = Math.ceil(ytCooldownSec);
+      if (!remSec && cooldownSec > 0) remSec = Math.ceil(cooldownSec);
       if (remSec > 0) return "YouTube 요청 제한 — " + countdownText(remSec) + " 후 자동으로 다시 시도";
       return "YouTube 요청 제한 — 곧 자동으로 다시 시도";
     }
@@ -1119,7 +1122,7 @@
       if (job._retried && job.status === "failed") return "다시 실패";
       if (job.status === "skipped") return "이미 보관함에 있음";
       if (job.status === "removed") return "목록에서 삭제됨";
-      var label = statusLabel(job);
+      var label = statusLabel(job, ytCooldownSec);
       if (job.status === "downloading") {
         label += " · " + Math.max(0, Math.min(100, Math.round(job.progress_pct || 0))) + "%";
       }
@@ -2117,7 +2120,7 @@
         var pct = Math.max(2, Math.min(100, Math.round(job.progress_pct || 0)));
         var subText = [
           job.format_label || job.preset,
-          statusLabel(job),
+          statusLabel(job, ytCooldownSec),
           job.status === "downloading" ? (pct + "%") : "",
           job.speed_text,
           job.eta_text ? ("ETA " + job.eta_text) : "",
@@ -2176,7 +2179,7 @@
       var pct = Math.max(0, Math.min(100, Math.round(job.progress_pct || 0)));
       meta.textContent = [
         job.format_label || job.preset,
-        statusLabel(job),
+        statusLabel(job, ytCooldownSec),
         job.status === "downloading" ? (pct + "%") : "",
         job.speed_text,
         job.eta_text ? ("ETA " + job.eta_text) : "",
@@ -2304,7 +2307,7 @@
         phUse.setAttribute("href", isAudio ? "#i-music" : "#i-download");
         phSvg.appendChild(phUse);
         var phSpan = document.createElement("span");
-        phSpan.textContent = isAudio ? (job.format_label || "MP3") : statusLabel(job);
+        phSpan.textContent = isAudio ? (job.format_label || "MP3") : statusLabel(job, ytCooldownSec);
         ph.appendChild(phSvg);
         ph.appendChild(phSpan);
         thumbWrap.appendChild(ph);
@@ -2312,7 +2315,7 @@
 
       var pill = document.createElement("span");
       pill.className = "dl-thumb-badge";
-      pill.textContent = job.format_label || statusLabel(job);
+      pill.textContent = job.format_label || statusLabel(job, ytCooldownSec);
       thumbWrap.appendChild(pill);
       card.appendChild(thumbWrap);
 
