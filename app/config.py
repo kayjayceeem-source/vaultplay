@@ -240,7 +240,7 @@ def purge_stale_temp(settings: Settings) -> int:
     removed = 0
     for child in tmp_dir.iterdir():
         # M2: also drop legacy plaintext video face-scan temps (".vface-*").
-        if not child.name.startswith(("vp-", ".vface-")) or child.is_symlink():
+        if not child.name.startswith(("vp-", ".vface-", "kp-bck-")) or child.is_symlink():
             continue
         try:
             if child.is_dir():
