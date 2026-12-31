@@ -128,9 +128,19 @@ def test_bloated_scan_hides_copies_compressed_before_marker_existed(tmp_path: Pa
         with db_write_conn(srv.app.state.settings.db_path) as conn:
             conn.execute("UPDATE media_items SET parent_media_id = ? WHERE id = ?", (pid, eid))
         assert c.post("/api/media/bloated-edits/compress", headers={"X-Confirm-Destructive": "1"}).json()["replaced"] == 1
+        # Legacy detection depends on recorded size, not on the encoder that produced it.
+        # Use a deterministic size near the encoder target, still larger than the parent limit.
         with db_write_conn(srv.app.state.settings.db_path) as conn:
-            conn.execute("UPDATE media_items SET compress_settled_asset_id = NULL WHERE id = ?", (eid,))
+            conn.execute(
+                "UPDATE media_items SET compress_settled_asset_id = NULL, plain_size = ? WHERE id = ?",
+                (330_000, eid),
+            )
         assert c.get("/api/media/bloated-edits").json()["count"] == 0
+
+        # A legacy copy that can still save substantial space remains eligible.
+        with db_write_conn(srv.app.state.settings.db_path) as conn:
+            conn.execute("UPDATE media_items SET plain_size = ? WHERE id = ?", (700_000, eid))
+        assert c.get("/api/media/bloated-edits").json()["count"] == 1
 
 
 def test_bloated_banner_trimmed_copy_of_long_parent_is_not_reoffered(tmp_path: Path):

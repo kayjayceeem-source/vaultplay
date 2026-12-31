@@ -254,7 +254,7 @@ def test_l1_ffmpeg_timeout_marks_job_failed(vp_env, tmp_path: Path, monkeypatch)
 
     def hanging_popen(cmd, *args, **kwargs):
         # Simulate an ffmpeg that never finishes and never prints progress.
-        if isinstance(cmd, list) and cmd and cmd[0] == "ffmpeg" and "-progress" in cmd:
+        if isinstance(cmd, list) and cmd and os.path.basename(str(cmd[0])) == "ffmpeg" and "-progress" in cmd:
             return real_popen(["sleep", "60"], *args, **kwargs)
         return real_popen(cmd, *args, **kwargs)
 
