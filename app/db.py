@@ -688,6 +688,23 @@ def _migrate_schema(con: sqlite3.Connection) -> None:
         # v1.7.2: video asset id of an edit copy after the bloated-edit compression ran on it.
         # While it equals video_asset_id, the copy is not offered for compression again.
         con.execute("ALTER TABLE media_items ADD COLUMN compress_settled_asset_id TEXT")
+        # Recover earlier default-mode compressions: compressed copies keep the _compressed.mp4 name.
+        # Overwrites before v1.7.2 left no history; one more run settles those.
+        con.execute(
+            "UPDATE media_items SET compress_settled_asset_id = video_asset_id "
+            "WHERE mime_type = 'video/mp4' AND parent_media_id IS NOT NULL "
+            "  AND source_name LIKE '%\\_compressed.mp4' ESCAPE '\\'"
+        )
+        con.execute(
+            "UPDATE media_items AS src SET compress_settled_asset_id = src.video_asset_id "
+            "WHERE src.compress_settled_asset_id IS NULL AND EXISTS ("
+            "  SELECT 1 FROM media_items cp WHERE cp.parent_media_id = src.id "
+            "    AND cp.owner_id = src.owner_id AND cp.deleted_at IS NULL "
+            "    AND cp.compress_settled_asset_id = cp.video_asset_id "
+            "    AND cp.source_name LIKE '%\\_compressed.mp4' ESCAPE '\\' "
+            "    AND (src.edited_at IS NULL OR src.edited_at <= cp.created_at)"
+            ")"
+        )
     if "parent_media_id" not in cols:
         con.execute(
             "ALTER TABLE media_items ADD COLUMN parent_media_id TEXT "
