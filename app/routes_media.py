@@ -407,7 +407,9 @@ def list_media(
         matched_total: Optional[int] = None
         next_cursor: Optional[str] = None
         date_counts: Optional[dict[str, int]] = None
-        if paging:
+        # The client keeps the counts from the first page for subsequent pages.
+        first_counts = not (paging and cursor)
+        if paging and first_counts:
             date_counts = _local_day_counts(
                 con, joins, join_params, where, params, tz_offset_min
             )
@@ -416,7 +418,8 @@ def list_media(
             rows = rows[:page_limit]
             if has_more and rows:
                 next_cursor = media_paging.encode_cursor(sort_id, rows[-1], len(keys) - 1)
-            matched_total = int(con.execute(count_sql, join_params + params).fetchone()[0])
+            if first_counts:
+                matched_total = int(con.execute(count_sql, join_params + params).fetchone()[0])
         mids = [str(r["id"]) for r in rows]
         tags_map = _load_tags_map(con, mids)
         col_map = _load_collections_map(con, mids)
@@ -439,20 +442,23 @@ def list_media(
                 stags = _load_tags_map(con, smids)
                 scols = _load_collections_map(con, smids)
                 similar_items = [_serialize_media(r, stags.get(str(r["id"]), []), scols.get(str(r["id"]), [])) for r in sem_rows]
-        trash_count = int(
-            con.execute(
-                "SELECT COUNT(*) FROM media_items WHERE owner_id = ? AND deleted_at IS NOT NULL",
-                (user.id,),
-            ).fetchone()[0]
-        )
-        edited_count = int(
-            con.execute(
-                "SELECT COUNT(*) FROM media_items "
-                "WHERE owner_id = ? AND deleted_at IS NULL "
-                "AND (parent_media_id IS NOT NULL OR edited_at IS NOT NULL)",
-                (user.id,),
-            ).fetchone()[0]
-        )
+        trash_count: Optional[int] = None
+        edited_count: Optional[int] = None
+        if first_counts:
+            trash_count = int(
+                con.execute(
+                    "SELECT COUNT(*) FROM media_items WHERE owner_id = ? AND deleted_at IS NOT NULL",
+                    (user.id,),
+                ).fetchone()[0]
+            )
+            edited_count = int(
+                con.execute(
+                    "SELECT COUNT(*) FROM media_items "
+                    "WHERE owner_id = ? AND deleted_at IS NULL "
+                    "AND (parent_media_id IS NOT NULL OR edited_at IS NOT NULL)",
+                    (user.id,),
+                ).fetchone()[0]
+            )
 
     response.headers.update(NO_STORE_HEADERS)
     result = {

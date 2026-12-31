@@ -50,7 +50,11 @@ def test_paged_list_walks_every_sort_in_the_same_order(vp_env):
                 params["cursor"] = cursor
             page = client.get("/api/v1/media", params=params).json()
             pages += 1
-            assert page["matched_total"] == 300
+            if cursor:
+                assert page["matched_total"] is None
+                assert page["date_counts"] is None
+            else:
+                assert page["matched_total"] == 300
             assert len(page["items"]) <= 40
             got += [it["id"] for it in page["items"]]
             cursor = page["next_cursor"]
