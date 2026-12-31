@@ -16,6 +16,21 @@ DB, 보관함, 업로드 폴더, 임시 폴더는 VAULTPLAY_DATA_DIR 또는 각�
 물려받은 VAULTPLAY_DB, VAULTPLAY_VAULT_DIR, VAULTPLAY_INBOX_DIR,
 VAULTPLAY_TMP_DIR, VAULTPLAY_YTDLP_PYTHON이 운영 경로를 가리키지 않는지 확인하세요.
 
+## 운영 다운로드 도구 보호
+
+업데이트 직전에 환경 변수로 지정한 경로와 기본 경로를 모두 확인하고, 심볼릭 링크의
+중간 경로와 최종 경로까지 검사합니다. 대상이 /opt/vaultplay 아래이면 운영 인스턴스만
+가상환경을 만들거나 업데이트할 수 있습니다.
+
+- 운영 인스턴스: 실행 중인 앱 코드가 /opt/vaultplay에 있고,
+  DB가 /mnt/vault-nvme/vaultplay/db/vaultplay.db인 경우입니다.
+- 그 밖의 모든 인스턴스: 운영 경로가 아닌 다른 인스턴스입니다. 업데이트를 거부하고
+  오류 로그와 \`blocked: production venv\` 상태를 남깁니다.
+- 다른 운영 위치를 추가 보호하려면 VAULTPLAY_PRODUCTION_DIR와
+  VAULTPLAY_PRODUCTION_DB를 함께 설정합니다. DB 설정이 없으면 추가 위치의 업데이트는 모두 거부합니다.
+- 격리된 경로의 가상환경은 계속 업데이트할 수 있습니다. 이 제한은 생성·업데이트에만 적용되며
+  다운로드 실행 자체는 바꾸지 않습니다.
+
 업데이트는 /usr/bin/python3으로 임시 가상환경을 만듭니다. 이 파일이 없으면
 기본 Python을 사용하되, /home 또는 /tmp 등 서비스가 접근하지 못할 수 있는 경로는 거부합니다.
 가상환경을 최종 위치로 옮길 때 실행 스크립트와 활성화 파일의 경로를 바꾸고,

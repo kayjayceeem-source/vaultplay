@@ -50,7 +50,10 @@ from .quotas import (
 )
 from .ytdlp_guard import is_forbidden_ip as _guard_is_forbidden_ip
 from .download_errors import is_tool_process_failure, tool_unavailable
-from .ytdlp_venv import UnsafeInterpreterError, check_existing_venv, relocate_venv, select_base_python
+from .ytdlp_venv import (
+    ProtectedVenvError, UnsafeInterpreterError, check_existing_venv,
+    ensure_update_allowed, relocate_venv, select_base_python,
+)
 
 logger = logging.getLogger("vaultplay.downloader")
 
@@ -505,6 +508,22 @@ class YtdlpEngineManager:
         self._updating = True
         try:
             py_path, isolated = resolve_ytdlp_python(self.settings)
+            try:
+                ensure_update_allowed(self.settings, py_path)
+            except ProtectedVenvError as exc:
+                status = "blocked: production venv"
+                logger.error("yt-dlp update blocked: %s", exc)
+                now = self._record_check(status)
+                return {
+                    "ok": False,
+                    "previous_version": None,
+                    "current_version": None,
+                    "updated": False,
+                    "rolled_back": False,
+                    "error": str(exc),
+                    "last_checked_at": now,
+                    "last_update_status": status,
+                }
             checker = smoke_checker or smoke_check_ytdlp
             runner = pip_runner or self._run_pip
 

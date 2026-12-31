@@ -9,6 +9,7 @@ import os
 import re
 import sys
 from pathlib import Path
+from typing import Any
 
 SYSTEM_PYTHON = "/usr/bin/python3"
 _PROTECTED_ROOTS = (
@@ -74,6 +75,107 @@ def select_base_python(requested: str | Path | None = None) -> str:
     raise UnsafeInterpreterError(
         "시스템 Python을 찾을 수 없어 yt-dlp 업데이트를 중단했습니다."
     )
+
+
+# Production installation protected from updates by test and benchmark instances.
+# An instance is production only when BOTH its running code and its database match.
+# This requires no extra production setting: inherited or missing VAULTPLAY_INSTANCE
+# cannot turn a test copy into production. Other deployments may register an additional
+# pair with VAULTPLAY_PRODUCTION_DIR and VAULTPLAY_PRODUCTION_DB.
+APP_ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_PRODUCTION_DIR = Path("/opt/vaultplay")
+DEFAULT_PRODUCTION_DB = Path("/mnt/vault-nvme/vaultplay/db/vaultplay.db")
+
+
+class ProtectedVenvError(RuntimeError):
+    """A non-production instance attempted to change the production downloader."""
+
+
+def _trace_symlinks(path: Path) -> list[Path]:
+    """Return every path visited while resolving symlinks, including intermediate links.
+
+    A venv's python normally links to /usr/bin/python3, so checking only the final
+    target would miss a link chain that passes through the production venv.
+    """
+    p = Path(path)
+    if not p.is_absolute():
+        p = Path.cwd() / p
+    pending = list(reversed(p.parts[1:]))
+    current = Path(p.anchor)
+    visited = [current]
+    links = 0
+    while pending:
+        part = pending.pop()
+        if part in ("", "."):
+            continue
+        if part == "..":
+            current = current.parent
+            continue
+        candidate = current / part
+        visited.append(candidate)
+        if candidate.is_symlink():
+            links += 1
+            if links > 40:
+                raise ProtectedVenvError(f"yt-dlp 경로의 심볼릭 링크가 너무 많거나 순환합니다: {path}")
+            target = Path(os.readlink(candidate))
+            if target.is_absolute():
+                current = Path(target.anchor)
+                target_parts = target.parts[1:]
+            else:
+                target_parts = target.parts
+            pending.extend(reversed(target_parts))
+        else:
+            current = candidate
+    return visited
+
+
+def _within(path: Path, root: Path) -> bool:
+    return path == root or root in path.parents
+
+
+def ensure_update_allowed(settings: Any, python_path: Path) -> None:
+    """Refuse updates to a production yt-dlp venv from any non-production instance.
+
+    Does not open or modify the production files.
+    """
+    protected: list[tuple[Path, Path | None]] = [(DEFAULT_PRODUCTION_DIR, DEFAULT_PRODUCTION_DB)]
+    custom = os.environ.get("VAULTPLAY_PRODUCTION_DIR", "").strip()
+    if custom:
+        db = os.environ.get("VAULTPLAY_PRODUCTION_DB", "").strip()
+        protected.append((Path(os.path.abspath(custom)), Path(db) if db else None))
+
+    try:
+        traces = [
+            _trace_symlinks(Path(python_path).parent.parent),
+            _trace_symlinks(Path(python_path)),
+        ]
+    except (OSError, RuntimeError) as exc:
+        raise ProtectedVenvError(f"yt-dlp 경로를 확인할 수 없어 업데이트를 중단했습니다: {python_path}") from exc
+
+    app_root = Path(os.path.realpath(APP_ROOT))
+    db_path = Path(os.path.realpath(settings.db_path))
+    for install, production_db in protected:
+        roots = {Path(os.path.abspath(install)), _resolve_root(install)}
+        if not any(_within(p, root) for trace in traces for p in trace for root in roots):
+            continue
+        is_production = (
+            production_db is not None
+            and app_root in roots
+            and db_path == _resolve_root(production_db)
+        )
+        if not is_production:
+            raise ProtectedVenvError(
+                f"운영 인스턴스가 아니므로 운영 yt-dlp 가상환경을 만들거나 업데이트할 수 없습니다: "
+                f"{python_path} (보호된 설치 폴더: {install}). "
+                "VAULTPLAY_YTDLP_PYTHON을 이 인스턴스 전용 경로로 지정하세요."
+            )
+
+
+def _resolve_root(path: Path) -> Path:
+    try:
+        return Path(os.path.realpath(path))
+    except (OSError, RuntimeError) as exc:
+        raise ProtectedVenvError(f"운영 경로를 확인할 수 없습니다: {path}") from exc
 
 
 def check_existing_venv(python_path: Path) -> None:

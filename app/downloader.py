@@ -187,6 +187,8 @@ def resolve_ytdlp_python(settings: Settings) -> tuple[Path, bool]:
     # separate venvs built from the same base Python share one symlink target
     # (e.g. /usr/bin/python3.x), so resolving the executable itself would make a
     # dedicated yt-dlp venv look like the app's own interpreter (v1.0.0.1).
+    # Writing to the resolved environment is separately guarded by
+    # ytdlp_venv.ensure_update_allowed() before every update.
     app_bin_dir = Path(sys.executable).parent.resolve()
 
     def is_other_venv(candidate: Path) -> bool:
