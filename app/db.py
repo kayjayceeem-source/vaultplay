@@ -990,6 +990,63 @@ def init_db(db_path: Path) -> None:
         # v1.7.2 first load: matches the default "newest" order
         # COALESCE(NULLIF(taken_at, ''), ingested_at) DESC, ingested_at DESC, id DESC
         # so keyset pages read in index order without a temp B-tree sort.
+        # v1.7.2: persisted per-person media/face counts for the People list.
+        # dirty is set by triggers on media_faces and media_items changes.
+        con.execute(
+            """
+            CREATE TABLE IF NOT EXISTS people_list_counts (
+                person_id TEXT PRIMARY KEY REFERENCES people(id) ON DELETE CASCADE,
+                owner_id INTEGER NOT NULL,
+                media_count INTEGER NOT NULL DEFAULT 0,
+                face_count INTEGER NOT NULL DEFAULT 0,
+                dirty INTEGER NOT NULL DEFAULT 1
+            )
+            """
+        )
+        con.execute(
+            "CREATE INDEX IF NOT EXISTS idx_people_list_counts_owner "
+            "ON people_list_counts(owner_id, dirty)"
+        )
+        for trg, event in (
+            ("trg_plc_faces_insert", "AFTER INSERT ON media_faces"),
+            ("trg_plc_faces_delete", "AFTER DELETE ON media_faces"),
+        ):
+            ref = "NEW" if "insert" in trg else "OLD"
+            con.execute(
+                f"CREATE TRIGGER IF NOT EXISTS {trg} {event} "
+                f"WHEN {ref}.person_id IS NOT NULL BEGIN "
+                f"UPDATE people_list_counts SET dirty = 1 WHERE person_id = {ref}.person_id; END"
+            )
+        con.execute(
+            """
+            CREATE TRIGGER IF NOT EXISTS trg_plc_faces_update AFTER UPDATE ON media_faces
+            BEGIN
+                UPDATE people_list_counts SET dirty = 1
+                WHERE person_id IN (OLD.person_id, NEW.person_id);
+            END
+            """
+        )
+        con.execute(
+            """
+            CREATE TRIGGER IF NOT EXISTS trg_plc_media_trash AFTER UPDATE OF deleted_at ON media_items
+            WHEN OLD.deleted_at IS NOT NEW.deleted_at
+            BEGIN
+                UPDATE people_list_counts SET dirty = 1 WHERE person_id IN (
+                    SELECT person_id FROM media_faces WHERE media_id = NEW.id AND person_id IS NOT NULL
+                );
+            END
+            """
+        )
+        con.execute(
+            """
+            CREATE TRIGGER IF NOT EXISTS trg_plc_media_delete BEFORE DELETE ON media_items
+            BEGIN
+                UPDATE people_list_counts SET dirty = 1 WHERE person_id IN (
+                    SELECT person_id FROM media_faces WHERE media_id = OLD.id AND person_id IS NOT NULL
+                );
+            END
+            """
+        )
         con.execute(
             "CREATE INDEX IF NOT EXISTS idx_media_owner_del_sortdate "
             "ON media_items(owner_id, deleted_at, "

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from typing import Any
+from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
@@ -11,7 +11,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from .ai_search import get_ai_settings
 from .auth import AuthenticatedUser, require_user, require_destructive_confirm, utc_now_iso
 from .routes_media import NO_STORE_HEADERS
-from .db import db_conn
+from .db import db_conn, db_write_conn
+from .people_counts import refresh_people_list_counts
 from .face_engine import (
     PeopleMergeError,
     cleanup_orphan_people,
@@ -64,6 +65,8 @@ def list_people(
     response: Response,
     include_hidden: bool = Query(default=False),
     include_all: bool = Query(default=False),
+    limit: Optional[int] = Query(default=None, ge=1, le=2000),
+    offset: int = Query(default=0, ge=0),
     user: AuthenticatedUser = Depends(require_user),
 ) -> dict[str, Any]:
     _require_unlocked(request)
@@ -71,16 +74,17 @@ def list_people(
     ai_cfg = get_ai_settings(db_path, user.id)
     min_faces = int(ai_cfg["face_min_faces"])
 
+    # v1.7.2: read persisted counts; only dirty/missing people are recounted.
+    with db_write_conn(db_path) as con:
+        refresh_people_list_counts(con, user.id)
     with db_conn(db_path) as con:
         rows = con.execute(
             "SELECT p.id, p.name, p.cover_face_id, p.is_hidden, p.is_favorite, p.birthday, p.updated_at, "
-            "       COUNT(DISTINCT CASE WHEN m.deleted_at IS NULL THEN f.media_id END) AS media_count, "
-            "       COUNT(CASE WHEN m.deleted_at IS NULL THEN f.id END) AS face_count "
+            "       COALESCE(c.media_count, 0) AS media_count, "
+            "       COALESCE(c.face_count, 0) AS face_count "
             "FROM people p "
-            "LEFT JOIN media_faces f ON f.person_id = p.id AND f.owner_id = p.owner_id "
-            "LEFT JOIN media_items m ON m.id = f.media_id AND m.owner_id = p.owner_id "
+            "LEFT JOIN people_list_counts c ON c.person_id = p.id "
             "WHERE p.owner_id = ? "
-            "GROUP BY p.id "
             "ORDER BY p.is_favorite DESC, media_count DESC, p.updated_at DESC",
             (user.id,),
         ).fetchall()
@@ -136,9 +140,26 @@ def list_people(
     )
 
     response.headers.update(NO_STORE_HEADERS)
+    page_info: dict[str, Any] = {}
+    if limit is not None:
+        # v1.7.2: optional page over the visible list in display order
+        # (named people first, then unnamed). Without limit the full lists return.
+        combined = named + unnamed
+        page = combined[offset:offset + limit]
+        page_ids = {p["id"] for p in page}
+        page_info = {
+            "named_total": len(named),
+            "unnamed_total": len(unnamed),
+            "offset": offset,
+            "limit": limit,
+            "has_more": offset + limit < len(combined),
+        }
+        named = [p for p in named if p["id"] in page_ids]
+        unnamed = [p for p in unnamed if p["id"] in page_ids]
     return {
         "named": named,
         "unnamed": unnamed,
+        **page_info,
         "top_people": top_people,
         "hidden_count": hidden_count,
         "merge_suggestions": suggestions,

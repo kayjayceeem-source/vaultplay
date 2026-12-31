@@ -568,6 +568,99 @@
       return arr;
     }
 
+
+    // v1.7.2: render only the people near the viewport. Spacers above and below
+    // keep the scroll height and card positions the same as rendering everyone.
+    var PEOPLE_OVERSCAN_ROWS = 3;
+    var peopleWindows = new Map(); // grid -> { list, start, end, cols, rowH, raf }
+
+    function gridColumns(grid) {
+      var tpl = window.getComputedStyle(grid).gridTemplateColumns || "";
+      var n = tpl.split(" ").filter(function (x) { return x && x !== "none"; }).length;
+      return Math.max(1, n);
+    }
+
+    function makeSpacer(grid, height) {
+      var sp = document.createElement("div");
+      sp.className = "kp-people-spacer";
+      sp.setAttribute("aria-hidden", "true");
+      var cols = gridColumns(grid);
+      sp.style.cssText = "grid-column: 1 / -1; height: " + Math.max(0, height) + "px; pointer-events: none;";
+      void cols;
+      return sp;
+    }
+
+    function renderWindow(grid, force) {
+      var w = peopleWindows.get(grid);
+      if (!w) return;
+      var list = w.list;
+      var cols = gridColumns(grid);
+      var gap = parseFloat(window.getComputedStyle(grid).rowGap) || 0;
+      var rect = grid.getBoundingClientRect();
+      var vh = window.innerHeight || 800;
+      var rowH = w.rowH || 0;
+      var rows = Math.ceil(list.length / cols);
+      var start = 0;
+      var end = list.length;
+      if (rowH > 0) {
+        var firstRow = Math.floor((-rect.top) / (rowH + gap)) - PEOPLE_OVERSCAN_ROWS;
+        var lastRow = Math.ceil((vh - rect.top) / (rowH + gap)) + PEOPLE_OVERSCAN_ROWS;
+        start = Math.max(0, Math.min(rows, firstRow)) * cols;
+        end = Math.min(list.length, Math.max(0, lastRow) * cols);
+        if (end <= start) end = Math.min(list.length, start + cols);
+      } else {
+        end = Math.min(list.length, cols * 8);
+      }
+      if (!force && w.start === start && w.end === end && w.cols === cols && grid.childNodes.length) return;
+      var frag = document.createDocumentFragment();
+      if (start > 0 && rowH > 0) {
+        var aboveRows = start / cols;
+        frag.appendChild(makeSpacer(grid, aboveRows * rowH + (aboveRows - 1) * gap));
+      }
+      for (var i = start; i < end; i++) frag.appendChild(buildPersonCard(list[i]));
+      if (end < list.length && rowH > 0) {
+        var belowRows = Math.ceil((list.length - end) / cols);
+        frag.appendChild(makeSpacer(grid, belowRows * rowH + (belowRows - 1) * gap));
+      }
+      grid.textContent = "";
+      grid.appendChild(frag);
+      if (!w.rowH) {
+        var card = grid.querySelector(".kp-person-card");
+        if (card) {
+          w.rowH = card.getBoundingClientRect().height;
+          w.start = -1;
+          renderWindow(grid, true);
+          return;
+        }
+      }
+      w.start = start;
+      w.end = end;
+      w.cols = cols;
+    }
+
+    function scheduleWindow(grid) {
+      var w = peopleWindows.get(grid);
+      if (!w || w.raf) return;
+      w.raf = window.requestAnimationFrame(function () {
+        w.raf = 0;
+        renderWindow(grid, false);
+      });
+    }
+
+    function windowedGrid(grid, list) {
+      var prev = peopleWindows.get(grid);
+      peopleWindows.set(grid, { list: list, start: -1, end: -1, cols: 0, rowH: prev ? prev.rowH : 0, raf: 0 });
+      grid.textContent = "";
+      renderWindow(grid, true);
+    }
+
+    window.addEventListener("scroll", function () {
+      peopleWindows.forEach(function (_w, grid) { if (grid.isConnected && grid.offsetParent !== null) scheduleWindow(grid); });
+    }, { passive: true });
+    window.addEventListener("resize", function () {
+      peopleWindows.forEach(function (w, grid) { w.rowH = 0; if (grid.isConnected) renderWindow(grid, true); });
+    });
+
     function renderPeopleList() {
       if (listWrap) listWrap.hidden = Boolean(state.activePersonId);
       if (detailWrap) detailWrap.hidden = !state.activePersonId;
@@ -590,10 +683,10 @@
         if (searchInput && peopleViewEl && !peopleViewEl.hidden) {
           peopleQuery = String(searchInput.value || "").trim().toLowerCase();
         }
-        state.named.forEach(function (p) {
-          if (peopleQuery && String(p.name || "").toLowerCase().indexOf(peopleQuery) < 0) return;
-          namedGrid.appendChild(buildPersonCard(p));
+        var namedShown = state.named.filter(function (p) {
+          return !(peopleQuery && String(p.name || "").toLowerCase().indexOf(peopleQuery) < 0);
         });
+        windowedGrid(namedGrid, namedShown);
       }
 
       if (unnamedSection && unnamedGrid) {
@@ -602,9 +695,7 @@
           unnamedSection.hidden = false;
           var sum = unnamedSection.querySelector("summary");
           if (sum) sum.textContent = "이름 미지정 인물 (" + state.unnamed.length + ")";
-          state.unnamed.forEach(function (p) {
-            unnamedGrid.appendChild(buildPersonCard(p));
-          });
+          windowedGrid(unnamedGrid, state.unnamed);
         } else {
           unnamedSection.hidden = true;
         }
