@@ -322,7 +322,7 @@ def insert_batch_children_atomic(
     return inserted_specs
 
 
-def summarize_owner_batches(con: Any, owner_id: int, *, limit: int = 50) -> list[dict[str, Any]]:
+def summarize_owner_batches(con: Any, owner_id: int, *, limit: int = 50, batch_id: str | None = None) -> list[dict[str, Any]]:
     """Return batch group cards with live aggregated child counts (strictly owner_id-scoped)."""
     rows = con.execute(
         "SELECT b.id, b.title, b.source_url, b.status AS batch_status, b.error_message, "
@@ -336,10 +336,11 @@ def summarize_owner_batches(con: Any, owner_id: int, *, limit: int = 50) -> list
         "       SUM(CASE WHEN j.status = 'canceled' THEN 1 ELSE 0 END) AS canceled "
         "FROM download_batches b "
         "LEFT JOIN download_jobs j ON j.batch_id = b.id AND j.owner_id = b.owner_id "
-        "WHERE b.owner_id = ? "
+        "WHERE b.owner_id = ? " + ("AND b.id = ? " if batch_id is not None else "") +
         "GROUP BY b.id "
         "ORDER BY b.created_at DESC LIMIT ?",
-        (int(owner_id), max(1, min(100, int(limit)))),
+        (int(owner_id), str(batch_id), max(1, min(100, int(limit)))) if batch_id is not None
+        else (int(owner_id), max(1, min(100, int(limit)))),
     ).fetchall()
 
     out: list[dict[str, Any]] = []

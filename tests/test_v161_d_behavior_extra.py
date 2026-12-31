@@ -77,6 +77,9 @@ class _Server:
         raise RuntimeError("test server did not start")
 
     def __exit__(self, *exc):
+        hub = getattr(self.app.state, "event_hub", None)
+        if hub is not None:
+            hub.close_all()
         self.server.should_exit = True
         self.thread.join(timeout=5)
 

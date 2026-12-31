@@ -1623,6 +1623,10 @@
       return reason;
     }
 
+    function pushEnabled() {
+      return !!(window.VP_EVENTS && window.VP_EVENTS.isEnabled());
+    }
+
     function startRetryPolling() {
       clearTimeout(retryPollTimer);
       retryPollTimer = 0;
@@ -1631,7 +1635,7 @@
         finishRetry();
         return;
       }
-      if (document.hidden) return;
+      if (pushEnabled() || document.hidden) return;
       retryPollTimer = window.setTimeout(pollRetries, 700);
     }
 
@@ -1664,7 +1668,7 @@
           retryConnectionError(false);
           renderAll();
           syncBadgesAndTaskbar();
-          if (changedTerminal) refresh();
+          if (changedTerminal && !pushEnabled()) refresh();
         })
         .catch(function () {
           if (session === retrySession) retryConnectionError(true);
@@ -1678,7 +1682,7 @@
           if (retrySubmitting) return;
           if (retryOperationActive()) {
             clearTimeout(retryPollTimer);
-            if (!document.hidden) retryPollTimer = window.setTimeout(pollRetries, 1000);
+            if (!pushEnabled() && !document.hidden) retryPollTimer = window.setTimeout(pollRetries, 1000);
           } else {
             finishRetry();
           }
@@ -1780,6 +1784,7 @@
     }
 
     document.addEventListener("visibilitychange", function () {
+      if (pushEnabled()) return;
       if (!document.hidden && userKey !== "anon") {
         if (retryOperationActive() && !retrySubmitting) pollRetries();
         if (counts.active > 0 || activityOpen) refresh();
@@ -1820,6 +1825,7 @@
       st.requestToken = token;
       st.loading = true;
       st.error = "";
+      st.pendingDeltas = [];
 
       function current() {
         return session === retrySession && st.requestToken === token && expandedBatches[batchId] === st;
@@ -1841,7 +1847,21 @@
       }).then(function (data) {
         if (!current()) return;
         if (!data || !Array.isArray(data.items)) throw new Error("Invalid batch response");
-        st.data = data;
+        var children = data.items.slice();
+        var total = Number(data.total) || 0;
+        (st.pendingDeltas || []).forEach(function (ev) {
+          var job = ev.job;
+          var index = children.findIndex(function (j) { return String(j.id) === String(ev.entity_id); });
+          var filter = st.status || "all";
+          var matches = !!job && (filter === "all" ||
+            (filter === "active" && ["queued","paused","sleeping","downloading","ingesting"].indexOf(job.status) !== -1) ||
+            job.status === filter);
+          if (index >= 0 && matches) children[index] = job;
+          else if (index >= 0) { children.splice(index, 1); total = Math.max(0, total - 1); }
+          else if (matches && st.page === 1 && children.length < limit) { children.push(job); total++; }
+        });
+        st.pendingDeltas = [];
+        st.data = Object.assign({}, data, { items: children, total: total });
         st.error = "";
       }).catch(function () {
         if (!current()) return;
@@ -2257,16 +2277,29 @@
         } else {
           queueSection.hidden = false;
           if (queueCountEl) queueCountEl.textContent = String(queuedJobs.length);
-          queueListEl.textContent = "";
-          queuedJobs.forEach(function (job, idx) {
+          var oldQueue = new Map();
+          Array.prototype.forEach.call(queueListEl.children, function (node) {
+            var key = node.getAttribute("data-download-id");
+            if (key) oldQueue.set(key, node);
+          });
+          var nextQueue = queuedJobs.map(function (job, idx) {
+            var signature = JSON.stringify(displayRetryJob(job)) + ":" + idx + ":" + ytCooldownSec + ":" + retrySubmitting;
+            var previous = oldQueue.get(String(job.id));
+            if (previous && previous._queueSignature === signature) return previous;
             var row = buildJobRow(job);
             row.setAttribute("data-queue-pos", String(idx + 1));
             var badge = document.createElement("span");
             badge.className = "dl-queue-pos-badge";
             badge.textContent = "#" + (idx + 1);
             row.insertBefore(badge, row.firstChild);
-            queueListEl.appendChild(row);
+            row._queueSignature = signature;
+            return row;
           });
+          nextQueue.forEach(function (row, idx) {
+            var at = queueListEl.childNodes[idx] || null;
+            if (at !== row) queueListEl.insertBefore(row, at);
+          });
+          while (queueListEl.childNodes.length > nextQueue.length) queueListEl.removeChild(queueListEl.lastChild);
         }
       }
 
@@ -2623,9 +2656,185 @@
       if (open) pollActiveOnly();
     }
 
+    var downloadJournal = [];
+    var downloadJournalSeq = 0;
+    var pendingDownloadPulls = 0;
+
+    function patchList(list, id, job) {
+      var out = list.slice();
+      var idx = out.findIndex(function (j) { return String(j.id) === String(id); });
+      if (!job) {
+        if (idx >= 0) out.splice(idx, 1);
+      } else if (idx >= 0) {
+        out[idx] = job;
+      } else {
+        out.unshift(job);
+      }
+      return out;
+    }
+
+    function applyDownloadDelta(ev) {
+      if (ev.type === "download_batch_changed") {
+        batchGroups = batchGroups.filter(function (b) { return String(b.id) !== String(ev.entity_id); });
+        if (ev.batch) {
+          // Preserve the existing position when updating a known group.
+          batchGroups.unshift(ev.batch);
+        }
+        if (ev.batch) {
+          batchGroups.sort(function (a, b) { return String(b.created_at || "").localeCompare(String(a.created_at || "")); });
+        }
+        batchGroups = batchGroups.slice(0, 50);
+        return;
+      }
+      if (ev.type !== "download_changed" && ev.type !== "download_removed") return;
+      var id = String(ev.entity_id);
+      var job = ev.job || null;
+      var active = !!job && ["queued", "paused", "sleeping", "downloading", "ingesting"].indexOf(job.status) !== -1;
+      var historical = !!job && ["done", "failed", "canceled"].indexOf(job.status) !== -1;
+
+      activeJobs = patchList(activeJobs, id, active && !job.batch_id ? job : null);
+      var rank = { downloading: 0, ingesting: 1, queued: 2, sleeping: 3, paused: 4 };
+      activeJobs.sort(function (a, b) {
+        var d = (rank[a.status] === undefined ? 4 : rank[a.status]) - (rank[b.status] === undefined ? 4 : rank[b.status]);
+        return d || (Number(b.queue_priority || 0) - Number(a.queue_priority || 0)) ||
+          String(a.created_at || "").localeCompare(String(b.created_at || ""));
+      });
+
+      var knownHistory = historyJobs.some(function (j) { return String(j.id) === id; });
+      if (historical && !job.batch_id && (currentPage === 1 || knownHistory)) {
+        historyJobs = patchList(historyJobs, id, job);
+        knownDoneIds[id] = job.status === "done" ? true : knownDoneIds[id];
+        if (currentPage === 1 && historyJobs.length > pageSize) historyJobs = historyJobs.slice(0, pageSize);
+      } else if (knownHistory) {
+        historyJobs = patchList(historyJobs, id, null);
+      }
+
+      if (activityOpen) activityJobs = patchList(activityJobs, id, job);
+
+      if (ev.counts) counts = Object.assign({}, counts, ev.counts);
+      if (typeof ev.all_paused === "boolean") allPaused = ev.all_paused;
+      if (ev.yt_cooldown_remaining_sec !== undefined) ytCooldownSec = Number(ev.yt_cooldown_remaining_sec) || 0;
+
+      var bid = ev.batch_id ? String(ev.batch_id) : "";
+      if (bid) {
+        var bi = batchGroups.findIndex(function (b) { return String(b.id) === bid; });
+        if (ev.batch) {
+          if (bi >= 0) batchGroups[bi] = ev.batch;
+          else batchGroups.unshift(ev.batch);
+        } else if (bi >= 0) {
+          batchGroups.splice(bi, 1);
+        }
+        var bs = expandedBatches[bid];
+        if (bs) {
+          if (bs.data && Array.isArray(bs.data.items)) {
+            var children = bs.data.items.slice();
+            var ci = children.findIndex(function (j) { return String(j.id) === id; });
+            var filter = bs.status || "all";
+            var matches = !!job && (
+              filter === "all" ||
+              (filter === "active" && active) ||
+              (filter === "failed" && job.status === "failed") ||
+              (filter === "done" && job.status === "done")
+            );
+            var changedCount = false;
+            if (ci >= 0 && matches) children[ci] = job;
+            else if (ci >= 0 && !matches) {
+              children.splice(ci, 1);
+              changedCount = true;
+            } else if (ci < 0 && matches && bs.page === 1 && children.length < 50) {
+              children.push(job);
+              changedCount = true;
+            }
+            bs.data = Object.assign({}, bs.data, { items: children });
+            if (changedCount) {
+              var deltaCount = ci >= 0 ? -1 : 1;
+              bs.data.total = Math.max(0, Number(bs.data.total || 0) + deltaCount);
+            }
+            if (bs.loading) bs.pendingDeltas = (bs.pendingDeltas || []).concat([ev]);
+          } else {
+            bs.stale = true;
+            if (bs.loading) bs.pendingDeltas = (bs.pendingDeltas || []).concat([ev]);
+          }
+        }
+      }
+
+      var retry = retryIndex[id];
+      if (retry && !retry.pending && String(retry.current.id) === id) {
+        retry.current = job || Object.assign({}, retry.current, { status: "removed" });
+        retryPanelError = false;
+      }
+    }
+
+    function renderDownloadDelta(ev) {
+      renderPauseAllButton();
+      renderActiveJobs();
+      renderHistory(false);
+      if (retryIndex[ev.entity_id] && !retryOperationActive()) finishRetry();
+      syncBadgesAndTaskbar();
+      if (popOpen) renderQuickRecent();
+    }
+
+    function syncActivityHistory() {
+      if (!activityOpen) return;
+      // The activity snapshot already contains the history rows requested by the user.
+      historyJobs = activityJobs.filter(function (j) {
+        return !j.batch_id && ["done", "failed", "canceled"].indexOf(j.status) !== -1;
+      }).slice(0, pageSize);
+      renderHistory(false);
+    }
+
+    function pullDownloads(params) {
+      var start = downloadJournalSeq;
+      var session = retrySession;
+      pendingDownloadPulls++;
+      return window.VP_API.listDownloads(params).finally(function () {
+        pendingDownloadPulls--;
+      }).then(function (data) {
+        if (session === retrySession && downloadJournalSeq > start) {
+          // Run after the caller has stored the pulled response.
+          setTimeout(function () {
+            if (session !== retrySession || !pushEnabled()) return;
+            var replay = downloadJournal.filter(function (entry) { return entry.seq > start; });
+            replay.forEach(function (entry) { applyDownloadDelta(entry.ev); });
+            if (replay.length) renderDownloadDelta(replay[replay.length - 1].ev);
+          }, 0);
+        }
+        return data;
+      }).finally(function () {
+        setTimeout(function () {
+          if (!pendingDownloadPulls) downloadJournal = [];
+        }, 0);
+      });
+    }
+
+    if (window.VP_EVENTS) {
+      window.VP_EVENTS.subscribe(function (ev) {
+        if (ev.type !== "download_changed" && ev.type !== "download_removed" && ev.type !== "download_batch_changed") return;
+        if (pendingDownloadPulls) {
+          downloadJournal.push({ seq: ++downloadJournalSeq, ev: ev });
+          if (downloadJournal.length > 500) downloadJournal.shift();
+        }
+        applyDownloadDelta(ev);
+        if (ev.type === "download_batch_changed") {
+          renderActiveJobs();
+          syncBadgesAndTaskbar();
+        } else {
+          // Progress-only updates reuse existing rows in renderActiveJobs.
+          renderDownloadDelta(ev);
+        }
+      });
+      window.VP_EVENTS.onConnection(function (isConnected, reset) {
+        if (reset) refresh();
+        schedulePoll();
+      });
+    }
+
     function schedulePoll() {
       clearTimeout(pollTimer);
       pollTimer = 0;
+      // Connected and disconnected operation both use VP_EVENTS.
+      // The central stream owns the only fallback timer.
+      if (pushEnabled()) return;
       if (document.hidden) return;
       var hasExpanding = batchGroups.some(function (b) { return b.status === "expanding"; });
       if (counts.active > 0 || hasExpanding || retryOperationActive() || activityOpen) {
@@ -2653,12 +2862,12 @@
       var prevActive = counts.active;
       var generation = listGeneration;
       var request = activityOpen
-        ? window.VP_API.listDownloads({ status: "all", limit: 100, offset: 0, group_batches: false }).then(function (data) {
+        ? pullDownloads({ status: "all", limit: 100, offset: 0, group_batches: false }).then(function (data) {
             data = Object.assign({}, data);
             data.activitySnapshot = true;
             return data;
           })
-        : window.VP_API.listDownloads({ status: "active", limit: 50, offset: 0, group_batches: true });
+        : pullDownloads({ status: "active", limit: 50, offset: 0, group_batches: true });
       return request
         .then(function (data) {
           if (generation !== listGeneration) {
@@ -2693,12 +2902,14 @@
           // active count also happens when a job fails or is canceled, and reloading
           // the Library then aborted the list request that was still loading.
           if (counts.completed > prevCompleted) {
-            onMediaAdded();
-            refreshHistory();
+            if (!pushEnabled()) onMediaAdded();
+            if (!pushEnabled()) refreshHistory();
+            else syncActivityHistory();
           } else if (prevActive > 0 && counts.active < prevActive) {
-            refreshHistory();
+            if (!pushEnabled()) refreshHistory();
+            else syncActivityHistory();
           }
-          refreshExpandedActiveBatches(prevActive > 0 && counts.active === 0);
+          if (!pushEnabled()) refreshExpandedActiveBatches(prevActive > 0 && counts.active === 0);
           schedulePoll();
         })
         .catch(function () {
@@ -2719,7 +2930,7 @@
     function refreshHistory() {
       var offset = Math.max(0, (currentPage - 1) * pageSize);
       var generation = listGeneration;
-      return window.VP_API.listDownloads({ status: "history", limit: pageSize, offset: offset, group_batches: true })
+      return pullDownloads({ status: "history", limit: pageSize, offset: offset, group_batches: true })
         .then(function (data) {
           if (generation !== listGeneration) return;
           historyJobs = Array.isArray(data && data.items) ? data.items : [];
@@ -2739,7 +2950,7 @@
           renderHistory(false);
           syncBadgesAndTaskbar();
           if (popOpen) renderQuickRecent();
-          if (newlyDone) onMediaAdded();
+          if (newlyDone && !pushEnabled()) onMediaAdded();
         })
         .catch(function () {});
     }
@@ -2747,8 +2958,8 @@
     function refresh() {
       var generation = listGeneration;
       return Promise.all([
-        window.VP_API.listDownloads({ status: "active", limit: 50, offset: 0, group_batches: true }),
-        window.VP_API.listDownloads({ status: "history", limit: pageSize, offset: Math.max(0, (currentPage - 1) * pageSize), group_batches: true }),
+        pullDownloads({ status: "active", limit: 50, offset: 0, group_batches: true }),
+        pullDownloads({ status: "history", limit: pageSize, offset: Math.max(0, (currentPage - 1) * pageSize), group_batches: true }),
       ]).then(function (res) {
         if (generation !== listGeneration) {
           schedulePoll();
@@ -2817,6 +3028,7 @@
     }
 
     function clearSession() {
+      downloadJournal = [];
       resetRetries();
       activityOpen = false;
       activityJobs = [];

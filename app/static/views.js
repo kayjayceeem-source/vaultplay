@@ -553,6 +553,12 @@
           }
         }
         var cardNode = existingMap.get(it.id);
+        if (cardNode && opts.changedIds && opts.changedIds.map(String).indexOf(String(it.id)) !== -1) {
+          var replacement = buildCard(it, q);
+          cardNode.parentNode.replaceChild(replacement, cardNode);
+          if (cursor === cardNode) cursor = replacement;
+          cardNode = replacement;
+        }
         if (cardNode) {
           cardNode.setAttribute("data-index", String(q));
           cardNode.classList.toggle("selected", selectedIds.has(it.id));

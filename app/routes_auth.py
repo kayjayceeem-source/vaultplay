@@ -30,12 +30,15 @@ class LoginRequest(BaseModel):
 
 def _user_payload(db_path, user_id: int, username: str, is_admin: bool) -> dict:
     with db_conn(db_path) as con:
+        row = con.execute("SELECT seq FROM sqlite_sequence WHERE name = 'user_events'").fetchone()
+        event_cursor = int(row[0]) if row else 0
         used_bytes = get_user_used_bytes(con, user_id)
         effective_quota_bytes = get_effective_quota_bytes(con, user_id)
     return {
         "id": user_id,
         "username": username,
         "is_admin": is_admin,
+        "event_cursor": event_cursor,
         "used_bytes": used_bytes,
         "effective_quota_bytes": effective_quota_bytes,
     }

@@ -140,6 +140,9 @@ def create_app(
         try:
             yield
         finally:
+            event_hub = getattr(_app.state, "event_hub", None)
+            if event_hub is not None:
+                event_hub.close_all()
             ai_engine.stop()
             semantic_service.stop()
             worker.stop()
@@ -233,6 +236,9 @@ def create_app(
     app.include_router(admin_router)
     app.include_router(ai_router)
     app.include_router(people_router)
+    from .routes_events import router as events_router
+
+    app.include_router(events_router)
 
     if STATIC_DIR.exists():
         app.mount(

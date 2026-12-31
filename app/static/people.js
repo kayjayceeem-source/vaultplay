@@ -822,6 +822,61 @@
       });
     }
 
+    if (window.VP_EVENTS) {
+      window.VP_EVENTS.subscribe(function (ev) {
+        if (ev.type !== "people_changed") return;
+        var id = String(ev.entity_id);
+        var previous = (state.named || []).concat(state.unnamed || []).find(function (p) {
+          return String(p.id) === id;
+        });
+        state.named = (state.named || []).filter(function (p) { return String(p.id) !== id; });
+        state.unnamed = (state.unnamed || []).filter(function (p) { return String(p.id) !== id; });
+        state.topPeople = (state.topPeople || []).filter(function (p) { return String(p.id) !== id; });
+        var p = ev.person;
+        if (previous && previous.is_hidden && !state.includeHidden) {
+          state.hiddenCount = Math.max(0, (state.hiddenCount || 0) - 1);
+        }
+        if (p && p.media_count > 0) {
+          if (p.is_hidden && !state.includeHidden) {
+            state.hiddenCount = (state.hiddenCount || 0) + 1;
+          } else {
+            (p.name ? state.named : state.unnamed).unshift(p);
+          }
+          if (!p.is_hidden) state.topPeople.unshift(p);
+        }
+        document.querySelectorAll("#peopleNamedGrid .kp-person-cell, #peopleUnnamedGrid .kp-person-cell").forEach(function (cell) {
+          var card = cell.querySelector("[data-person-id]");
+          if (!card || card.getAttribute("data-person-id") !== id) return;
+          var visible = p && p.media_count > 0 && (!p.is_hidden || state.includeHidden);
+          var target = p && p.name ? namedGrid : unnamedGrid;
+          if (!visible || cell.parentNode !== target) {
+            cell.remove();
+          } else if (cell.contains(document.activeElement)) {
+            // Preserve an inline edit that the user is typing.
+            var count = cell.querySelector(".kp-person-count");
+            if (count) count.textContent = (p.media_count || 0) + "개" + (p.is_hidden ? " · 숨김" : "");
+          } else {
+            cell.parentNode.replaceChild(buildPersonCard(p), cell);
+          }
+        });
+        if (!state.activePersonId && p && p.media_count > 0 && (!p.is_hidden || state.includeHidden)) {
+          var grid = p.name ? namedGrid : unnamedGrid;
+          var exists = grid && Array.prototype.some.call(grid.querySelectorAll("[data-person-id]"), function (card) {
+            return card.getAttribute("data-person-id") === id;
+          });
+          if (grid && !exists) grid.insertBefore(buildPersonCard(p), grid.firstChild);
+          if (!p.name && unnamedSection) unnamedSection.hidden = false;
+        }
+        if (emptyState && !state.activePersonId) {
+          emptyState.hidden = (state.named.length + state.unnamed.length) > 0;
+        }
+      });
+      window.VP_EVENTS.onConnection(function (connected, reset) {
+        var view = document.getElementById("peopleView");
+        if (reset && view && !view.hidden) refresh();
+      });
+    }
+
     function refreshTopPeople() {
       return api.listPeople({ include_hidden: false }).then(function (data) {
         state.topPeople = (data && data.top_people) || [];
