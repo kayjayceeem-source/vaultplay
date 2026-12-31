@@ -48,9 +48,9 @@ def test_tiktok_batch_still_skips_cookies_when_checkbox_is_off(env, monkeypatch)
     save_user_cookies(
         env["settings"], env["mk"], env["uid"], COOKIE_TEXT.encode("utf-8"), env["tmp_path"]
     )
-    opted_out = _run_batch_listing(env, monkeypatch, use_cookies=False)
-    assert opted_out["called"], opted_out
-    assert opted_out["cookie_path"] is None
+    listed = _run_batch_listing(env, monkeypatch, use_cookies=False)
+    assert listed["called"], listed
+    assert listed["cookie_path"] is None
 
 
 def test_missing_instagram_cookies_message_has_no_engine_or_checkbox(env, monkeypatch):

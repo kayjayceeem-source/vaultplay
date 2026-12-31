@@ -70,3 +70,36 @@ def record_instagram_source(
         "(owner_id, post_code, media_id, media_item_id) VALUES (?, ?, ?, ?)",
         (int(owner_id), post_code, media_id, media_item_id),
     )
+
+
+def backfill_instagram_media_sources(con: Any) -> int:
+    """Map completed Instagram jobs to their saved media. Safe to run repeatedly."""
+    import json
+
+    rows = con.execute(
+        "SELECT owner_id, url, media_ids_json FROM download_jobs "
+        "WHERE status = 'done' AND url LIKE '%instagram.com/%'"
+    ).fetchall()
+    added = 0
+    for row in rows:
+        code = instagram_shortcode(str(row["url"] or ""))
+        if not code:
+            continue
+        try:
+            media_ids = json.loads(row["media_ids_json"] or "[]")
+        except ValueError:
+            continue
+        if not isinstance(media_ids, list):
+            continue
+        for media_id in media_ids:
+            exists = con.execute(
+                "SELECT 1 FROM media_items WHERE id = ? AND owner_id = ?",
+                (str(media_id), int(row["owner_id"])),
+            ).fetchone()
+            if exists is None:
+                continue
+            before = con.total_changes
+            record_instagram_source(con, int(row["owner_id"]), code, str(media_id), "")
+            if con.total_changes > before:
+                added += 1
+    return added

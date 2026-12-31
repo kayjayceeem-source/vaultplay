@@ -1,4 +1,4 @@
-"""Batch listing must receive the user's decrypted cookies only when opted in."""
+"""Batch listing uses stored cookies only when the site asks for login."""
 from __future__ import annotations
 
 import time
@@ -17,7 +17,7 @@ from app.main import create_app
 
 COOKIE_TEXT = (
     "# Netscape HTTP Cookie File\n"
-    ".instagram.com\tTRUE\t/\tTRUE\t2147483647\tsessionid\tsynthetic-session\n"
+            ".instagram.com\tTRUE\t/\tTRUE\t2147483647\tsessionid\tinstagram-session\n"
 )
 
 
@@ -108,7 +108,7 @@ def _run_batch_listing(env, monkeypatch, *, use_cookies: bool) -> dict:
     return seen
 
 
-def test_batch_listing_receives_cookies_only_when_user_opted_in(env, monkeypatch):
+def test_tiktok_batch_listing_skips_cookies_when_listing_succeeds(env, monkeypatch):
     save_user_cookies(
         env["settings"],
         env["mk"],
@@ -116,16 +116,59 @@ def test_batch_listing_receives_cookies_only_when_user_opted_in(env, monkeypatch
         COOKIE_TEXT.encode("utf-8"),
         env["tmp_path"],
     )
+    listed = _run_batch_listing(env, monkeypatch, use_cookies=True)
+    assert listed["called"], listed
+    assert listed["cookie_path"] is None, "public listing must not receive cookies"
 
-    opted_in = _run_batch_listing(env, monkeypatch, use_cookies=True)
-    assert opted_in["called"], opted_in
-    assert opted_in["cookie_path"] is not None, (
-        "opted-in batch listing did not receive the decrypted cookies file: "
-        f"status={opted_in['batch_status']} error={opted_in['batch_error']}"
+
+def test_tiktok_batch_listing_retries_once_with_matching_cookies(env, monkeypatch):
+    import app.downloader as downloader
+
+    save_user_cookies(
+        env["settings"],
+        env["mk"],
+        env["uid"],
+        (
+            "# Netscape HTTP Cookie File\n"
+            ".tiktok.com\tTRUE\t/\tTRUE\t2147483647\tsessionid\ttiktok-session\n"
+            ".instagram.com\tTRUE\t/\tTRUE\t2147483647\tsessionid\tinstagram-session\n"
+        ).encode("utf-8"),
+        env["tmp_path"],
     )
-    assert "synthetic-session" in (opted_in["cookie_text"] or "")
-    assert not Path(opted_in["cookie_path"]).exists(), "temporary cookies file must be removed"
+    worker = env["app"].state.download_worker
+    worker._url_resolver = lambda host, port, *a, **kw: [(2, 1, 6, "", ("93.184.216.34", port))]
+    worker.pause_all(env["uid"])
+    calls = []
 
-    opted_out = _run_batch_listing(env, monkeypatch, use_cookies=False)
-    assert opted_out["called"], opted_out
-    assert opted_out["cookie_path"] is None, "cookies must not be passed unless the user opted in"
+    def fake_expand(settings, source_url, *, max_items=None, cookie_path=None, timeout_sec=120.0):
+        text = Path(cookie_path).read_text(encoding="utf-8") if cookie_path else ""
+        calls.append(text)
+        if cookie_path is None:
+            raise RuntimeError("Sign in to confirm you're not a bot")
+        return "@creator_demo", [
+            {
+                "url": "https://www.tiktok.com/@creator_demo/video/7300000000000000001",
+                "title": "clip",
+                "video_id": "7300000000000000001",
+            }
+        ]
+
+    monkeypatch.setattr(downloader, "expand_collection_url", fake_expand)
+    batch_id = uuid.uuid4().hex
+    now = utc_now_iso()
+    source = "https://www.tiktok.com/@creator_demo"
+    with db_conn(env["db_path"]) as con:
+        con.execute(
+            "INSERT INTO download_batches "
+            "(id, owner_id, title, source_url, status, error_message, total_expected, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, 'expanding', '', 0, ?, ?)",
+            (batch_id, env["uid"], source, source, now, now),
+        )
+    worker._expand_batch_worker(
+        batch_id, env["uid"], source, "best",
+        {"allow_playlist": True, "use_cookies": False}, None, None,
+    )
+    assert len(calls) == 2, calls
+    assert calls[0] == ""
+    assert "tiktok-session" in calls[1]
+    assert "instagram-session" not in calls[1]

@@ -185,11 +185,11 @@ def parse_safe_extra_flags(raw: str | None) -> list[str]:
     if not text:
         return []
     if len(text) > 512:
-        raise ValueError("추가 yt-dlp 플래그는 최대 512자까지 입력할 수 있습니다.")
+        raise ValueError("추가 다운로드 옵션은 최대 512자까지 입력할 수 있습니다.")
     try:
         tokens = shlex.split(text)
     except ValueError as exc:
-        raise ValueError("추가 yt-dlp 플래그의 따옴표가 닫히지 않았습니다.") from exc
+        raise ValueError("추가 다운로드 옵션의 따옴표가 닫히지 않았습니다.") from exc
 
     out: list[str] = []
     i = 0
@@ -205,7 +205,7 @@ def parse_safe_extra_flags(raw: str | None) -> list[str]:
                 out.extend([flag, clean_val])
                 i += 1
                 continue
-            raise ValueError(f"보안상 허용되지 않는 yt-dlp 플래그입니다: {flag}")
+            raise ValueError(f"보안상 허용되지 않는 다운로드 옵션입니다: {flag}")
 
         if tok in SAFE_BOOL_FLAGS:
             out.append(tok)
@@ -220,7 +220,7 @@ def parse_safe_extra_flags(raw: str | None) -> list[str]:
             i += 2
             continue
 
-        raise ValueError(f"보안상 허용되지 않는 yt-dlp 플래그입니다: {tok}")
+        raise ValueError(f"보안상 허용되지 않는 다운로드 옵션입니다: {tok}")
 
     return out
 
@@ -273,7 +273,6 @@ def normalize_options(preset: str, options: dict[str, Any] | None) -> dict[str, 
         raise ValueError("자막 언어 코드 형식이 올바르지 않습니다 (예: ko,en).")
 
     embed_metadata = bool(opts.get("embed_metadata", True))
-    use_cookies = bool(opts.get("use_cookies", False))
     smart_pacing = bool(opts.get("smart_pacing", True))
 
     extra_flags_raw = str(opts.get("extra_flags") or "").strip()
@@ -291,7 +290,6 @@ def normalize_options(preset: str, options: dict[str, Any] | None) -> dict[str, 
         "sub_langs": sub_langs if embed_subs else "",
         "embed_metadata": embed_metadata,
         "sponsorblock": sponsorblock,
-        "use_cookies": use_cookies,
         "smart_pacing": smart_pacing,
         "extra_flags": extra_flags_raw,
         "extra_flags_list": extra_flags_list,

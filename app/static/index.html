@@ -535,10 +535,6 @@
               </div>
 
               <div class="dl-hc-cookies-row">
-                <label class="dl-opt-check">
-                  <input id="dlTabUseCookies" type="checkbox" />
-                  <span>내 암호화 cookies.txt 사용</span>
-                </label>
                 <span id="dlTabCookiesStatus" class="dl-cookies-status">등록된 쿠키 없음</span>
                 <input id="dlTabCookiesInput" type="file" accept=".txt,text/plain" hidden />
                 <button id="dlTabCookiesUploadBtn" type="button" class="uk-btn uk-btn-ghost uk-btn-xs" data-testid="btn-dltabcookiesupload">cookies.txt 업로드</button>
@@ -546,7 +542,7 @@
               </div>
 
               <label class="dl-opt-field dl-opt-full">
-                <span>추가 yt-dlp 플래그 (허용된 안전 플래그만 사용 가능)</span>
+                <span>추가 다운로드 옵션 (허용된 안전 플래그만 사용 가능)</span>
                 <input id="dlTabExtraFlags" type="text" maxlength="512" class="dl-text-input" placeholder="예: --limit-rate 5M --embed-chapters --dateafter 20250101" />
               </label>
             </div>
@@ -804,7 +800,7 @@
               <div class="admin-ytdlp-ico"><svg><use href="#i-download"/></svg></div>
               <div>
                 <div class="admin-ytdlp-title-row">
-                  <strong>yt-dlp 다운로드 엔진</strong>
+                  <strong>다운로드 엔진</strong>
                   <span id="adminYtdlpBadge" class="admin-status-badge is-ok">확인 중</span>
                 </div>
                 <div class="admin-ytdlp-sub">

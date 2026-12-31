@@ -787,11 +787,10 @@ class DownloadWorker:
         try:
             from .instagram_listing import parse_instagram_profile
 
-            # Instagram profile listing needs the stored login cookies.
-            # Use them when the file exists, even if the per-download checkbox is off.
+            # Instagram profile listing needs the stored login cookies up front.
+            # Other batch listings start without cookies and retry once if needed.
             instagram_profile = parse_instagram_profile(source_url)
-            want_cookies = bool(opts.get("use_cookies")) or instagram_profile is not None
-            if want_cookies and self.master_key is not None:
+            if instagram_profile is not None and self.master_key is not None:
                 from .config import make_private_tempdir
                 cookie_dir = Path(make_private_tempdir(self.settings, prefix="kp-bck-"))
                 # Argument order is (settings, master_key, owner_id, tmpdir), same as
@@ -817,12 +816,41 @@ class DownloadWorker:
             if self._batch_expander is not None:
                 batch_title, raw_entries = self._batch_expander(source_url, opts)
             else:
-                batch_title, raw_entries = expand_collection_url(
-                    self.settings,
-                    source_url,
-                    max_items=opts.get("max_items"),
-                    cookie_path=cookie_path,
-                )
+                try:
+                    batch_title, raw_entries = expand_collection_url(
+                        self.settings,
+                        source_url,
+                        max_items=opts.get("max_items"),
+                        cookie_path=cookie_path,
+                    )
+                except Exception as first_exc:
+                    from .cookie_pick import looks_like_auth_error, write_matching_cookies
+
+                    if (
+                        cookie_path is not None
+                        or instagram_profile is not None
+                        or self.master_key is None
+                        or not looks_like_auth_error(str(first_exc))
+                    ):
+                        raise
+                    from .config import make_private_tempdir
+
+                    cookie_dir = Path(make_private_tempdir(self.settings, prefix="kp-bck-"))
+                    cookie_path = materialize_user_cookies(
+                        self.settings, self.master_key, owner_id, cookie_dir
+                    )
+                    if cookie_path is not None:
+                        cookie_path = write_matching_cookies(
+                            cookie_path, cookie_path.read_bytes(), source_url
+                        )
+                    if cookie_path is None:
+                        raise
+                    batch_title, raw_entries = expand_collection_url(
+                        self.settings,
+                        source_url,
+                        max_items=opts.get("max_items"),
+                        cookie_path=cookie_path,
+                    )
 
             # Check if batch was canceled while expanding
             with db_conn(self.settings.db_path) as con:
@@ -2226,7 +2254,7 @@ self, owner_id: int, job_id: str) -> bool:
             if rc != 0:
                 if tool_failed or is_tool_process_failure(rc):
                     raise tool_unavailable("download", f"exit={rc}")
-                msg = last_err_line or f"yt-dlp가 오류 코드 {rc}로 종료되었습니다."
+                msg = last_err_line or f"다운로드 엔진이 오류 코드 {rc}로 종료되었습니다."
                 raise RuntimeError(msg)
         finally:
             watchdog.cancel()
@@ -2313,16 +2341,18 @@ self, owner_id: int, job_id: str) -> bool:
                 if cur.rowcount == 0 or self._is_paused(job_id) or self._is_canceled(job_id):
                     return
 
-                from .instagram_listing import is_instagram_url, filter_instagram_cookies
+                from .cookie_pick import prefers_cookies_up_front, write_matching_cookies
 
-                instagram_job = is_instagram_url(url)
-                if (options.get("use_cookies") or instagram_job) and self.master_key is not None:
+                # Ignore the old per-download use_cookies flag. Instagram gets
+                # matching stored cookies up front; other sites start without them.
+                if prefers_cookies_up_front(url) and self.master_key is not None:
                     cookies_path = materialize_user_cookies(
                         self.settings, self.master_key, owner_id, job_tmpdir
                     )
-                    if cookies_path is not None and instagram_job:
-                        cookies_path.write_bytes(filter_instagram_cookies(cookies_path.read_bytes()))
-                        cookies_path.chmod(0o600)
+                    if cookies_path is not None:
+                        cookies_path = write_matching_cookies(
+                            cookies_path, cookies_path.read_bytes(), url
+                        )
                     if cookies_path is not None:
                         with self._lock:
                             self._cookie_paths[job_id] = cookies_path
@@ -2373,16 +2403,52 @@ self, owner_id: int, job_id: str) -> bool:
                             remaining_quota = get_remaining_quota_bytes(con, owner_id)
                             if remaining_quota is not None and remaining_quota <= 0:
                                 enforce_user_quota(con, owner_id, incoming_bytes=1)
-                        self._run_subprocess_download(
-                            job_id,
-                            url,
-                            preset,
-                            options,
-                            out_dir,
-                            cookies_path=cookies_path,
-                            smart_pacing_sleep=use_yt_batch,
-                            max_filesize_bytes=remaining_quota,
-                        )
+                        try:
+                            self._run_subprocess_download(
+                                job_id,
+                                url,
+                                preset,
+                                options,
+                                out_dir,
+                                cookies_path=cookies_path,
+                                smart_pacing_sleep=use_yt_batch,
+                                max_filesize_bytes=remaining_quota,
+                            )
+                        except Exception as first_exc:
+                            from .cookie_pick import looks_like_auth_error, prefers_cookies_up_front, write_matching_cookies
+
+                            can_retry = (
+                                cookies_path is None
+                                and not prefers_cookies_up_front(url)
+                                and self.master_key is not None
+                                and looks_like_auth_error(str(first_exc))
+                                and not self._is_canceled(job_id)
+                                and not self._is_paused(job_id)
+                            )
+                            if not can_retry:
+                                raise
+                            retry_cookies = materialize_user_cookies(
+                                self.settings, self.master_key, owner_id, job_tmpdir
+                            )
+                            if retry_cookies is not None:
+                                retry_cookies = write_matching_cookies(
+                                    retry_cookies, retry_cookies.read_bytes(), url
+                                )
+                            if retry_cookies is None:
+                                raise
+                            cookies_path = retry_cookies
+                            with self._lock:
+                                self._cookie_paths[job_id] = cookies_path
+                            self._run_subprocess_download(
+                                job_id,
+                                url,
+                                preset,
+                                options,
+                                out_dir,
+                                cookies_path=cookies_path,
+                                smart_pacing_sleep=use_yt_batch,
+                                max_filesize_bytes=remaining_quota,
+                            )
                 finally:
                     if instagram_held:
                         from .instagram_limits import GATE

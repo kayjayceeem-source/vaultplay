@@ -1013,3 +1013,7 @@ def init_db(db_path: Path) -> None:
         from .upload_collections import backfill_uploads_collection_once
 
         backfill_uploads_collection_once(con)
+
+        from .instagram_dedupe import backfill_instagram_media_sources
+
+        backfill_instagram_media_sources(con)

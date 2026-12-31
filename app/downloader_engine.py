@@ -408,11 +408,11 @@ def smoke_check_ytdlp(python_path: Path, timeout: int = 15) -> tuple[bool, str, 
             output = (v_proc.stderr or "") + chr(10) + (v_proc.stdout or "")
             if is_tool_process_failure(v_proc.returncode, output):
                 return False, "", str(tool_unavailable("smoke", f"exit={v_proc.returncode}"))
-            err = (v_proc.stderr or v_proc.stdout or "yt-dlp --version 실패").strip()[:200]
+            err = (v_proc.stderr or v_proc.stdout or "다운로드 엔진 버전 확인 실패").strip()[:200]
             return False, "", err
         version = (v_proc.stdout or "").strip().splitlines()[0].strip() if (v_proc.stdout or "").strip() else ""
         if not version:
-            return False, "", "yt-dlp 버전 출력이 비어 있습니다."
+            return False, "", "다운로드 엔진 버전 출력이 비어 있습니다."
 
         # Parse the real hardened argv through the guard (v1.1.0.1): "--version" exits
         # before option parsing, and checking only "--ignore-config --no-exec" missed the
@@ -430,14 +430,14 @@ def smoke_check_ytdlp(python_path: Path, timeout: int = 15) -> tuple[bool, str, 
             )
             cmd = cmd[: cmd.index("--")] + ["--help"]
             if "--proto" in cmd:
-                return False, version, "yt-dlp가 지원하지 않는 --proto 플래그가 포함되어 있습니다."
+                return False, version, "다운로드 엔진이 지원하지 않는 옵션이 포함되어 있습니다."
             h_proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
             if h_proc.returncode != 0:
                 err = (h_proc.stderr or h_proc.stdout or "CLI 플래그 점검 실패").strip()[:200]
                 return False, version, err
         return True, version, ""
     except subprocess.TimeoutExpired:
-        return False, "", "yt-dlp 점검 시간이 초과되었습니다."
+        return False, "", "다운로드 엔진 점검 시간이 초과되었습니다."
     except OSError as exc:
         return False, "", str(tool_unavailable("smoke", type(exc).__name__))
 
@@ -487,7 +487,7 @@ class YtdlpEngineManager:
             msg = (proc.stderr or proc.stdout or f"pip exit {proc.returncode}").strip()
             return False, sanitize_ingest_error(msg)[:240]
         except subprocess.TimeoutExpired:
-            return False, "yt-dlp 업데이트 시간이 초과되었습니다."
+            return False, "다운로드 엔진 업데이트 시간이 초과되었습니다."
         except OSError as exc:
             return False, sanitize_ingest_error(str(exc))[:240]
 
@@ -506,7 +506,7 @@ class YtdlpEngineManager:
     ) -> dict[str, Any]:
         """Upgrade yt-dlp with verify-before-activate and automatic rollback on failure."""
         if not self._update_lock.acquire(blocking=False):
-            raise HTTPException(status_code=409, detail="이미 yt-dlp 업데이트가 진행 중입니다.")
+            raise HTTPException(status_code=409, detail="이미 다운로드 엔진 업데이트가 진행 중입니다.")
 
         self._updating = True
         process_locks = ExitStack()
@@ -539,7 +539,7 @@ class YtdlpEngineManager:
                     "current_version": None,
                     "updated": False,
                     "rolled_back": False,
-                    "error": "전용 yt-dlp 가상환경이 설정되지 않아 앱 본체 보호를 위해 업데이트를 건너뛰었습니다.",
+                    "error": "전용 다운로드 엔진 환경이 설정되지 않아 앱 본체 보호를 위해 업데이트를 건너뛰었습니다.",
                     "last_checked_at": now,
                     "last_update_status": "blocked: isolated venv required",
                 }

@@ -232,7 +232,7 @@ def test_v130_m2a_batch_revalidates_tampered_urls_and_pause_deletes_cookies(vp_e
         settings,
         vp_env["master_key"],
         vp_env["user_id"],
-        b"# Netscape HTTP Cookie File\n.example.com\tTRUE\t/\tTRUE\t2147483647\tsid\tsecret123\n",
+        b"# Netscape HTTP Cookie File\n.instagram.com\tTRUE\t/\tTRUE\t2147483647\tsid\tsecret123\n",
         tmp_path,
     )
 
@@ -255,7 +255,7 @@ def test_v130_m2a_batch_revalidates_tampered_urls_and_pause_deletes_cookies(vp_e
     try:
         r_enq = client.post(
             "/api/downloads",
-            json={"url": "https://example.com/watch?v=pause1", "preset": "1080p", "use_cookies": True},
+            json={"url": "https://www.instagram.com/reel/PauseCookie1/", "preset": "1080p", "use_cookies": True},
             headers=headers,
         )
         assert r_enq.status_code == 201, r_enq.text
