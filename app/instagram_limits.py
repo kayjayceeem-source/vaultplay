@@ -13,7 +13,10 @@ from typing import Any, Callable
 
 PACE_MIN_SEC = 6.0
 PACE_MAX_SEC = 12.0
-COOLDOWN_SEC = 30 * 60
+COOLDOWN_SEC = 30 * 60  # legacy name; rate limits now back off from 60 s
+# v1.7.3: rate-limit backoff starts at 60 s and grows, capped at 30 min.
+RATE_BACKOFF_SEC = (60.0, 180.0, 420.0, 900.0, 1800.0)
+SETTING_BACKOFF_STEP = "instagram_backoff_step"
 SETTING_COOLDOWN_UNTIL = "instagram_cooldown_until"
 SETTING_COOLDOWN_REASON = "instagram_cooldown_reason"
 
@@ -36,6 +39,7 @@ class InstagramGate:
         self._last_end = 0.0
         self._cooldown_until = 0.0
         self._cooldown_reason = ""
+        self._backoff_step = 0
 
     def cooldown_remaining(self) -> float:
         return max(0.0, self._cooldown_until - self._wall())
@@ -45,11 +49,26 @@ class InstagramGate:
             return ""
         return self._cooldown_reason
 
-    def note_block(self, reason: str, seconds: float = COOLDOWN_SEC) -> None:
+    def note_block(self, reason: str, seconds: float | None = None) -> float:
+        """Pause Instagram. Rate limits back off from 60 s; login/challenge keep 30 min
+        because only a new cookie or a check in the browser can clear them.
+        """
         with self._cond:
+            if seconds is None:
+                if reason == "rate_limit":
+                    idx = min(self._backoff_step, len(RATE_BACKOFF_SEC) - 1)
+                    seconds = RATE_BACKOFF_SEC[idx]
+                    self._backoff_step += 1
+                else:
+                    seconds = COOLDOWN_SEC
             self._cooldown_until = max(self._cooldown_until, self._wall() + max(0.0, seconds))
             self._cooldown_reason = reason
             self._cond.notify_all()
+            return float(seconds)
+
+    def note_success(self) -> None:
+        with self._cond:
+            self._backoff_step = 0
 
     def load_persisted(self, settings: Any) -> None:
         from .db import db_conn

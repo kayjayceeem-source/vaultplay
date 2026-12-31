@@ -302,9 +302,13 @@ def expand_instagram_batch(
                     GATE.release()
     except InstagramListingError as exc:
         if exc.category in ("rate_limit", "login", "challenge"):
-            GATE.note_block(exc.category)
+            wait = GATE.note_block(exc.category)
             GATE.persist(worker.settings)
-            _pause_instagram_jobs(worker, exc.category)
+            if exc.category == "rate_limit":
+                sleep_instagram_jobs_for_limit(worker, "", wait)
+                worker._ensure_wake_thread()
+            else:
+                _pause_instagram_jobs(worker, exc.category)
         _fail_batch(
             worker,
             batch_id,
@@ -328,3 +332,31 @@ def expand_instagram_batch(
             "WHERE id = ? AND owner_id = ? AND status != 'canceled'",
             (title, note, utc_now_iso(), batch_id, int(owner_id)),
         )
+
+
+def sleep_instagram_jobs_for_limit(worker: Any, failed_job_id: str, wait_sec: float) -> None:
+    """Put Instagram jobs to sleep after a rate limit; they retry when the backoff ends."""
+    from datetime import datetime, timedelta, timezone
+
+    minutes = max(1, int((max(0.0, wait_sec) + 59) // 60))
+    message = f"인스타그램이 잠시 요청을 제한했어요, 약 {minutes}분 뒤 다시 시도"
+    wake_at = (datetime.now(timezone.utc) + timedelta(seconds=max(1.0, wait_sec))).isoformat(timespec="seconds")
+    with db_write_conn(worker.settings.db_path) as con:
+        rows = con.execute(
+            "SELECT id FROM download_jobs "
+            "WHERE (status IN ('queued','sleeping','downloading') OR id = ?) "
+            "AND url LIKE '%instagram.com/%' "
+            "AND COALESCE(pause_reason, '') != 'manual'",
+            (failed_job_id,),
+        ).fetchall()
+        con.execute(
+            "UPDATE download_jobs SET status = 'sleeping', pause_reason = 'instagram_backoff', "
+            "wake_at = ?, speed_text = '', eta_text = '', error_message = ?, updated_at = ? "
+            "WHERE (status IN ('queued','sleeping','downloading') OR id = ?) "
+            "AND url LIKE '%instagram.com/%' "
+            "AND COALESCE(pause_reason, '') != 'manual'",
+            (wake_at, message, utc_now_iso(), failed_job_id),
+        )
+    with worker._lock:
+        for row in rows:
+            worker._sleeping_jobs.add(str(row["id"]))
