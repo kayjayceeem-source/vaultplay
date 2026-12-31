@@ -1319,6 +1319,7 @@
       { file: "studio.css", as: "style" },
       { file: "vendor/wavesurfer/wavesurfer.min.js", as: "script" },
       { file: "vendor/wavesurfer/regions.min.js", as: "script" },
+      { file: "studio-overlay-box.js", as: "script" },
       { file: "studio.js", as: "script" },
     ];
     // v1.6.2: <link rel=preload> warned when Studio was never opened; fetch warms the HTTP cache quietly.
@@ -1358,6 +1359,7 @@
     }
     studioLoadPromise = loadScriptOnce(studioAssetUrl("vendor/wavesurfer/wavesurfer.min.js"))
       .then(function () { return loadScriptOnce(studioAssetUrl("vendor/wavesurfer/regions.min.js")); })
+      .then(function () { return loadScriptOnce(studioAssetUrl("studio-overlay-box.js")); })
       .then(function () { return loadScriptOnce(studioAssetUrl("studio.js")); })
       .then(function () { return loadScriptOnce(studioAssetUrl("studio-picker.js")); })
       .then(function () { return window.VP_STUDIO; })
