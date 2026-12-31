@@ -684,6 +684,10 @@ def _migrate_schema(con: sqlite3.Connection) -> None:
         con.execute("ALTER TABLE media_items ADD COLUMN proxy_relpath TEXT")
     if "proxy_size_bytes" not in cols:
         con.execute("ALTER TABLE media_items ADD COLUMN proxy_size_bytes INTEGER")
+    if "compress_settled_asset_id" not in cols:
+        # v1.7.2: video asset id of an edit copy after the bloated-edit compression ran on it.
+        # While it equals video_asset_id, the copy is not offered for compression again.
+        con.execute("ALTER TABLE media_items ADD COLUMN compress_settled_asset_id TEXT")
     if "parent_media_id" not in cols:
         con.execute(
             "ALTER TABLE media_items ADD COLUMN parent_media_id TEXT "

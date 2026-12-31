@@ -551,7 +551,8 @@ def scan_bloated_edits(db_path: Path, owner_id: int) -> dict[str, Any]:
         rows = conn.execute(
             "SELECT c.id, c.title, c.plain_size, c.width, c.height, c.duration_sec, c.mime_type, "
             "       c.parent_media_id, p.plain_size AS parent_size, p.width AS parent_w, "
-            "       p.height AS parent_h, p.duration_sec AS parent_dur "
+            "       p.height AS parent_h, p.duration_sec AS parent_dur, "
+            "       c.video_asset_id, c.compress_settled_asset_id "
             "FROM media_items c "
             "JOIN media_items p ON p.id = c.parent_media_id AND p.owner_id = c.owner_id "
             "WHERE c.owner_id = ? AND c.deleted_at IS NULL AND p.deleted_at IS NULL "
@@ -571,8 +572,16 @@ def scan_bloated_edits(db_path: Path, owner_id: int) -> dict[str, Any]:
         px_ratio = min(2.0, c_px / p_px)
         dur_ratio = min(1.5, c_dur / p_dur)
         expected_max = int(p_size * px_ratio * dur_ratio * 1.4)
+        # Already compressed once by this feature and unchanged since: do not offer it again,
+        # even if it is still larger than its parent (the encoder cannot shrink it further).
+        if r["compress_settled_asset_id"] and r["compress_settled_asset_id"] == r["video_asset_id"]:
+            continue
         if c_size > expected_max and c_size > 100_000:
             est = estimate_compression_row(dict(r), codec="h264")
+            # Copies compressed before v1.7.2 have no marker. If the file is already near the
+            # encoder's target (estimated savings < 15%), compressing again cannot help.
+            if est["skip"]:
+                continue
             est_save = max(est["savings_bytes"], max(0, c_size - int(p_size * px_ratio * dur_ratio)))
             total_savings += est_save
             bloated.append({

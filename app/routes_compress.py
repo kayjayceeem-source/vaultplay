@@ -13,10 +13,20 @@ from .compress import (
     estimate_single_compression_sample,
     scan_bloated_edits,
 )
-from .db import db_conn
+from .db import db_write_conn
 
 router = APIRouter(prefix="/api", tags=["compress"])
 NO_STORE = {"Cache-Control": "no-store"}
+
+
+def _mark_compress_settled(db_path, owner_id: int, media_id: str) -> None:
+    """Remember that bloated-edit compression already ran on the item's current file."""
+    with db_write_conn(db_path) as conn:
+        conn.execute(
+            "UPDATE media_items SET compress_settled_asset_id = video_asset_id "
+            "WHERE id = ? AND owner_id = ?",
+            (media_id, owner_id),
+        )
 
 
 def _caches(request: Request) -> dict:
@@ -123,6 +133,10 @@ def compress_bloated_edits(
             **_caches(request),
         )
         results.append(res)
+        # Replaced or "already small enough": this file is done. A later edit changes
+        # video_asset_id, which makes the copy eligible again.
+        if res.get("ok"):
+            _mark_compress_settled(request.app.state.settings.db_path, user.id, item["id"])
     replaced = sum(1 for r in results if r.get("ok") and not r.get("skipped"))
     skipped = sum(1 for r in results if r.get("skipped"))
     failed = sum(1 for r in results if not r.get("ok"))
