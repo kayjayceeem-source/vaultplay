@@ -169,6 +169,43 @@
   var GRID_INITIAL_BATCH = 60;
   var GRID_NEXT_BATCH = 60;
 
+  // Map server UTC-day counts to local day keys. Items store their UTC day, so a
+  // local day gets the UTC days of the loaded items that fall on it. Days that
+  // straddle midnight are split by the loaded items' share.
+  function utcDayOf(item) {
+    var raw = String((item && (item.taken_at || item.ingested_at || item.created_at)) || "").trim();
+    if (!raw) return "";
+    if (/[zZ]$|[+-]\d{2}:?\d{2}$/.test(raw)) {
+      var dt = new Date(raw);
+      if (!isNaN(dt.getTime())) return dt.toISOString().slice(0, 10);
+    }
+    return raw.slice(0, 10);
+  }
+
+  function localDateCounts(list, utcCounts) {
+    var localOfUtc = {};
+    var loadedPerUtc = {};
+    for (var i = 0; i < list.length; i++) {
+      var u = utcDayOf(list[i]);
+      var l = itemDateKey(list[i]);
+      loadedPerUtc[u] = (loadedPerUtc[u] || 0) + 1;
+      localOfUtc[u] = localOfUtc[u] || {};
+      localOfUtc[u][l] = (localOfUtc[u][l] || 0) + 1;
+    }
+    var out = {};
+    Object.keys(utcCounts || {}).forEach(function (u) {
+      var total = Number(utcCounts[u]) || 0;
+      var split = localOfUtc[u];
+      if (!split) return;
+      var loaded = loadedPerUtc[u] || 1;
+      Object.keys(split).forEach(function (l) {
+        var share = split[l] === loaded ? total : Math.round(total * split[l] / loaded);
+        out[l] = (out[l] || 0) + share;
+      });
+    });
+    return out;
+  }
+
   function renderMediaGrid(gridEl, items, opts) {
     opts = opts || {};
     var selectedIds = opts.selectedIds || new Set();
@@ -490,9 +527,16 @@
 
     var dateCounts = {};
     if (groupByDate) {
-      for (var dc = 0; dc < list.length; dc++) {
-        var dk = itemDateKey(list[dc]);
-        dateCounts[dk] = (dateCounts[dk] || 0) + 1;
+      // v1.7.2: with paged loading the server sends counts for every matching
+      // item per UTC day; regroup them into the local day keys used here.
+      var serverCounts = opts.dateCounts || null;
+      if (serverCounts) {
+        dateCounts = serverCounts;
+      } else {
+        for (var dc = 0; dc < list.length; dc++) {
+          var dk = itemDateKey(list[dc]);
+          dateCounts[dk] = (dateCounts[dk] || 0) + 1;
+        }
       }
     }
     var lastDateKey = "";
@@ -519,6 +563,7 @@
 
     var rendered = 0;
     var sentinel = null;
+    var remoteRequested = false;
 
     if (isPartial) {
       var savedScrollY = window.scrollY;
@@ -597,6 +642,12 @@
         gridEl.appendChild(frag);
       }
       if (rendered >= list.length) {
+        if (typeof opts.onNeedMore === "function" && opts.hasMoreRemote && !remoteRequested) {
+          remoteRequested = true;
+          opts.onNeedMore();
+          return;
+        }
+        if (opts.hasMoreRemote) return;
         if (sentinel && sentinel.parentNode) sentinel.parentNode.removeChild(sentinel);
         sentinel = null;
         var ob = gridObservers.get(gridEl);

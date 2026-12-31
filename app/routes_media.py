@@ -405,6 +405,11 @@ def list_media(
         rows = con.execute(sql, join_params + params + page_params).fetchall()
         matched_total: Optional[int] = None
         next_cursor: Optional[str] = None
+        date_counts: Optional[dict[str, int]] = None
+        if paging:
+            date_counts = _local_day_counts(
+                con, joins, join_params, where, params, tz_offset_min
+            )
         if paging:
             has_more = len(rows) > page_limit
             rows = rows[:page_limit]
@@ -462,7 +467,50 @@ def list_media(
         result["matched_total"] = matched_total
         result["next_cursor"] = next_cursor
         result["has_more"] = next_cursor is not None
+        result["date_counts"] = date_counts
     return result
+
+def _local_day_counts(
+    con: Any,
+    joins: list[str],
+    join_params: list[Any],
+    where: list[str],
+    params: list[Any],
+    tz_offset_min: Optional[int],
+) -> dict[str, int]:
+    """Count matching items per local calendar day, like the grid date headers.
+
+    Aware timestamps (ending in Z or an offset) move by the browser offset
+    (JS getTimezoneOffset: minutes behind UTC). Naive values keep their date.
+    """
+    from datetime import datetime, timedelta, timezone
+
+    sql = (
+        "SELECT COALESCE(NULLIF(m.taken_at, ''), m.ingested_at, m.created_at) AS d "
+        "FROM media_items m " + " ".join(joins) + " WHERE " + " AND ".join(where)
+    )
+    shift = timedelta(minutes=-(tz_offset_min or 0))
+    counts: dict[str, int] = {}
+    for (raw,) in con.execute(sql, join_params + params).fetchall():
+        text = str(raw or "").strip()
+        key = "0000-00-00"
+        if text:
+            aware = text.endswith(("Z", "z")) or (
+                len(text) >= 6 and text[-6] in "+-" and text[-3] == ":"
+            ) or (len(text) >= 5 and text[-5] in "+-" and text[-4:].isdigit())
+            if aware:
+                try:
+                    dt = datetime.fromisoformat(text.replace("Z", "+00:00").replace("z", "+00:00"))
+                    if dt.tzinfo is None:
+                        dt = dt.replace(tzinfo=timezone.utc)
+                    key = (dt.astimezone(timezone.utc) + shift).date().isoformat()
+                except ValueError:
+                    key = text[:10]
+            else:
+                key = text[:10]
+        counts[key] = counts.get(key, 0) + 1
+    return counts
+
 
 
 MAX_EXCLUDE_IDS = 100
