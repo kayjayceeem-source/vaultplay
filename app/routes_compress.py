@@ -13,7 +13,7 @@ from .compress import (
     estimate_single_compression_sample,
     scan_bloated_edits,
 )
-from .db import db_write_conn
+from .db import db_conn, db_write_conn
 
 router = APIRouter(prefix="/api", tags=["compress"])
 NO_STORE = {"Cache-Control": "no-store"}
