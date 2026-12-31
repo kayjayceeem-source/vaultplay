@@ -128,6 +128,23 @@ def test_v013_db_migration_relaxes_source_sha256_and_preserves_data(tmp_path: Pa
     con.close()
     init_db(db)  # idempotent second run
     with db_conn(db) as con2:
+        before_events = con2.execute(
+            "SELECT COALESCE(MAX(id), 0) FROM user_events"
+        ).fetchone()[0]
+        con2.execute("DELETE FROM media_tags WHERE media_id='m1'")
+        con2.execute("UPDATE media_items SET title='migrated clip' WHERE id='m1'")
+        events = {
+            r[0] for r in con2.execute(
+                "SELECT type FROM user_events WHERE id > ? AND entity_id='m1'", (before_events,)
+            )
+        }
+        assert "media_updated" in events
+        checks = con2.execute(
+            "SELECT COUNT(*) FROM user_events WHERE id > ? AND type='media_updated' AND entity_id='m1'",
+            (before_events,),
+        ).fetchone()[0]
+        assert checks == 2
+    with db_conn(db) as con2:
         assert con2.execute("SELECT COUNT(*) FROM media_items").fetchone()[0] == 3
 
 

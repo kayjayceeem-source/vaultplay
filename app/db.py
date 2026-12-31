@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import random
 import sqlite3
 import threading
@@ -632,9 +633,24 @@ def _relax_source_sha256_not_null(db_path: Path) -> None:
             after = con.execute("SELECT COUNT(*) FROM media_items__mig").fetchone()[0]
             if before != after:
                 raise RuntimeError("media_items migration row count mismatch")
+            # SQLite revalidates other triggers during RENAME. Preserve and
+            # restore dependent triggers. Triggers on media_items are recreated later.
+            trigger_rows = [
+                (str(r["name"]), str(r["sql"]))
+                for r in con.execute(
+                    "SELECT name, tbl_name, sql FROM sqlite_master "
+                    "WHERE type = 'trigger' AND sql IS NOT NULL ORDER BY rowid"
+                ).fetchall()
+                if str(r["tbl_name"]) != "media_items"
+                and re.search(r"\bmedia_items\b", str(r["sql"]), re.IGNORECASE)
+            ]
+            for name, _ in trigger_rows:
+                con.execute(f"DROP TRIGGER {_quote_ident(name)}")
             con.execute("DROP TABLE media_items")
             con.execute("ALTER TABLE media_items__mig RENAME TO media_items")
             for sql in index_sql:
+                con.execute(sql)
+            for _, sql in trigger_rows:
                 con.execute(sql)
             con.execute("COMMIT")
         except Exception:
@@ -714,27 +730,11 @@ def _migrate_schema(con: sqlite3.Connection) -> None:
         con.execute("ALTER TABLE media_items ADD COLUMN proxy_relpath TEXT")
     if "proxy_size_bytes" not in cols:
         con.execute("ALTER TABLE media_items ADD COLUMN proxy_size_bytes INTEGER")
+    recover_compressed = "compress_settled_asset_id" not in cols
     if "compress_settled_asset_id" not in cols:
         # v1.7.2: video asset id of an edit copy after the bloated-edit compression ran on it.
         # While it equals video_asset_id, the copy is not offered for compression again.
         con.execute("ALTER TABLE media_items ADD COLUMN compress_settled_asset_id TEXT")
-        # Recover earlier default-mode compressions: compressed copies keep the _compressed.mp4 name.
-        # Overwrites before v1.7.2 left no history; one more run settles those.
-        con.execute(
-            "UPDATE media_items SET compress_settled_asset_id = video_asset_id "
-            "WHERE mime_type = 'video/mp4' AND parent_media_id IS NOT NULL "
-            "  AND source_name LIKE '%\\_compressed.mp4' ESCAPE '\\'"
-        )
-        con.execute(
-            "UPDATE media_items AS src SET compress_settled_asset_id = src.video_asset_id "
-            "WHERE src.compress_settled_asset_id IS NULL AND EXISTS ("
-            "  SELECT 1 FROM media_items cp WHERE cp.parent_media_id = src.id "
-            "    AND cp.owner_id = src.owner_id AND cp.deleted_at IS NULL "
-            "    AND cp.compress_settled_asset_id = cp.video_asset_id "
-            "    AND cp.source_name LIKE '%\\_compressed.mp4' ESCAPE '\\' "
-            "    AND (src.edited_at IS NULL OR src.edited_at <= cp.created_at)"
-            ")"
-        )
     if "parent_media_id" not in cols:
         con.execute(
             "ALTER TABLE media_items ADD COLUMN parent_media_id TEXT "
@@ -879,6 +879,29 @@ def _migrate_schema(con: sqlite3.Connection) -> None:
             "CREATE INDEX IF NOT EXISTS idx_download_jobs_owner_status "
             "ON download_jobs(owner_id, status, created_at DESC)"
         )
+
+
+    # Old databases receive the referenced columns earlier in this migration.
+    if recover_compressed:
+        # Recover earlier default-mode compressions: compressed copies keep the _compressed.mp4 name.
+        # Overwrites before v1.7.2 left no history; one more run settles those.
+        con.execute(
+            "UPDATE media_items SET compress_settled_asset_id = video_asset_id "
+            "WHERE mime_type = 'video/mp4' AND parent_media_id IS NOT NULL "
+            "  AND source_name LIKE '%\\_compressed.mp4' ESCAPE '\\'"
+        )
+        con.execute(
+            "UPDATE media_items AS src SET compress_settled_asset_id = src.video_asset_id "
+            "WHERE src.compress_settled_asset_id IS NULL AND EXISTS ("
+            "  SELECT 1 FROM media_items cp WHERE cp.parent_media_id = src.id "
+            "    AND cp.owner_id = src.owner_id AND cp.deleted_at IS NULL "
+            "    AND cp.compress_settled_asset_id = cp.video_asset_id "
+            "    AND cp.source_name LIKE '%\\_compressed.mp4' ESCAPE '\\' "
+            "    AND (src.edited_at IS NULL OR src.edited_at <= cp.created_at)"
+            ")"
+        )
+
+
 
 
 def _rebuild_download_jobs_with_sleeping(con: sqlite3.Connection) -> None:
