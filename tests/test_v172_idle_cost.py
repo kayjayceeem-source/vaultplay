@@ -11,4 +11,7 @@ def test_idle_tab_only_keeps_push_connection(tmp_path, record_property):
     assert result["initial_sse_connections"] == 1, result
     assert result["idle_requests"] == [], result
     # Idle push delivery must not poll the event log.
-    assert not any("user_events" in sql for sql, _ in result["top_queries"]), result
+    # Background writes may wake the stream; heartbeats themselves must not read it.
+    assert result["unsolicited_event_reads"] == 0, result
+    record_property("idle_dom_mutations", result["dom_mutations"])
+    assert result["dom_mutations"] == 0, result

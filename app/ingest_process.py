@@ -66,7 +66,8 @@ def _receive(stream: Any) -> Any:
 class _Channel:
     """One running child process and the requests waiting on it."""
 
-    def __init__(self, temp_dir: str | None) -> None:
+    def __init__(self, temp_dir: str | None, on_commit=None) -> None:
+        self.on_commit = on_commit
         root = str(Path(__file__).resolve().parent.parent)
         env = os.environ.copy()
         env["PYTHONPATH"] = root + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
@@ -88,7 +89,11 @@ class _Channel:
         self.reader = threading.Thread(target=self._read_loop, name="kp-ingest-ipc", daemon=True)
         self.reader.start()
         try:
-            self.send({"type": "init", "temp_dir": temp_dir if temp_dir is not None else tempfile.gettempdir()})
+            self.send({
+                "type": "init",
+                "temp_dir": temp_dir if temp_dir is not None else tempfile.gettempdir(),
+                "forward_commits": on_commit is not None,
+            })
         except BaseException:
             self.close()
             raise
@@ -175,6 +180,9 @@ class _Channel:
                     ).start()
                 elif kind == "release":
                     self._release(msg["gate"])
+                elif kind == "commit":
+                    if self.on_commit is not None:
+                        self.on_commit()
         except (EOFError, OSError, ValueError):
             pass
         except Exception:
@@ -246,9 +254,19 @@ class IngestProcess:
                 if self.channel is not None:
                     self.channel.close()
                 tmp = self.settings.tmp_dir
-                self.channel = _Channel(str(tmp) if tmp is not None else None)
+                from functools import partial
+                from .routes_events import notify_commit
+                self.channel = _Channel(
+                    str(tmp) if tmp is not None else None,
+                    on_commit=partial(notify_commit, self.settings.db_path),
+                )
             channel = self.channel
-        media_id = channel.run(kwargs)
+        try:
+            media_id = channel.run(kwargs)
+        finally:
+            # Child-process commits do not wake the web process by themselves.
+            from .routes_events import notify_commit
+            notify_commit(self.settings.db_path)
         from .ai_search import notify_ai_media_changed
         from .proxy import notify_proxy_workers
 
@@ -341,6 +359,17 @@ def child_main() -> None:
             except Exception:
                 error = RuntimeError(str(exc))
             send({"type": "result", "id": msg["id"], "ok": False, "error": error})
+
+    if init.get("forward_commits"):
+        from . import db
+
+        def forward_commit() -> None:
+            try:
+                send({"type": "commit"})
+            except (OSError, ValueError):
+                pass  # The parent has exited.
+
+        db._forward_commit = forward_commit
 
     try:
         while True:

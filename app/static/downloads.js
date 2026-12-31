@@ -1806,9 +1806,10 @@
       Array.prototype.forEach.call(nodes, function (node) {
         var wake = Number(node.getAttribute("data-dl-countdown"));
         var remaining = Math.max(0, Math.ceil((wake - Date.now()) / 1000));
-        node.textContent = remaining > 0
+        var text = remaining > 0
           ? "YouTube 요청 제한 — " + countdownText(remaining) + " 후 자동으로 다시 시도"
           : "YouTube 요청 제한 — 곧 자동으로 다시 시도";
+        if (node.textContent !== text) node.textContent = text;
       });
     }
 

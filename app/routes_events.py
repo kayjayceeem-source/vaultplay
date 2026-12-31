@@ -87,6 +87,7 @@ class Subscriber:
     def __init__(self, loop: asyncio.AbstractEventLoop):
         self.event = asyncio.Event()
         self.closing = False
+        self.expires_at: str | None = None
 
 
 def hub_for(app) -> EventHub:
@@ -233,22 +234,30 @@ def latest_cursor(con) -> int:
     return int(row[0]) if row else 0
 
 
-def session_valid(con, user: AuthenticatedUser) -> bool:
+def session_expiry(con, user: AuthenticatedUser) -> str | None:
     row = con.execute(
-        "SELECT 1 FROM sessions s JOIN users u ON u.id = s.user_id "
+        "SELECT s.expires_at FROM sessions s JOIN users u ON u.id = s.user_id "
         "WHERE s.token_hash = ? AND s.user_id = ? AND s.expires_at > ? AND u.is_active = 1",
         (user.token_hash, user.id, utc_now_iso()),
     ).fetchone()
-    return row is not None
+    return str(row["expires_at"]) if row is not None else None
 
 
-def read_events(app, user: AuthenticatedUser, cursor: int | None) -> dict[str, Any]:
+def session_valid(con, user: AuthenticatedUser) -> bool:
+    return session_expiry(con, user) is not None
+
+
+def read_events(app, user: AuthenticatedUser, cursor: int | None,
+                session_state: Subscriber | None = None) -> dict[str, Any]:
     """Read a user's changes after cursor without exposing other users' rows."""
     owner = user.id
     with db_conn(app.state.settings.db_path) as con:
         con.execute("BEGIN")
-        if not session_valid(con, user):
+        expires_at = session_expiry(con, user)
+        if expires_at is None:
             return {"unauthorized": True}
+        if session_state is not None:
+            session_state.expires_at = expires_at
         latest = latest_cursor(con)
         if cursor is None:
             return {"cursor": latest, "events": [], "reset": False, "has_more": False}
@@ -400,7 +409,7 @@ async def stream_events(
                 if getattr(request.app.state, "vault_locked", False):
                     yield encode("session_expired", {})
                     return
-                result = await asyncio.to_thread(read_events, request.app, user, current)
+                result = await asyncio.to_thread(read_events, request.app, user, current, sub)
                 if result.get("unauthorized"):
                     yield encode("session_expired", {})
                     return
@@ -412,11 +421,16 @@ async def stream_events(
                 current = result["cursor"]
                 if result["has_more"]:
                     continue
-                try:
-                    await asyncio.wait_for(sub.event.wait(), timeout=HEARTBEAT_SEC)
-                except asyncio.TimeoutError:
-                    # Heartbeats are transport-only and do not query the database.
-                    yield "event: heartbeat\ndata: {}\n\n"
+                while True:
+                    try:
+                        await asyncio.wait_for(sub.event.wait(), timeout=HEARTBEAT_SEC)
+                        break
+                    except asyncio.TimeoutError:
+                        # Heartbeats are transport-only and do not query the database.
+                        yield "event: heartbeat\ndata: {}\n\n"
+                        expired = sub.expires_at is not None and sub.expires_at <= utc_now_iso()
+                        if expired or getattr(request.app.state, "vault_locked", False):
+                            break
         finally:
             hub.unsubscribe(sub)
 

@@ -498,10 +498,16 @@ def db_conn(db_path: Path) -> Iterator[sqlite3.Connection]:
         con.close()
 
 
+# Set only inside the ingest child, which forwards commits to its parent.
+_forward_commit = None
+
+
 def _notify_events(db_path: Path) -> None:
     from .routes_events import notify_commit
 
     notify_commit(db_path)
+    if _forward_commit is not None:
+        _forward_commit()
 
 
 def is_locked_error(exc: BaseException) -> bool:

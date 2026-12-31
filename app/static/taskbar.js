@@ -500,6 +500,16 @@
 
     var activitySections = {};
 
+    // Avoid rewriting unchanged DOM on every pushed update.
+    function setActivityText(el, value) {
+      value = String(value);
+      if (el.textContent !== value) el.textContent = value;
+    }
+
+    function setActivityAttr(el, name, value) {
+      if (el.getAttribute(name) !== value) el.setAttribute(name, value);
+    }
+
     function renderActivity() {
       if (!activityButton || !activityPanel) return;
       var groups = collectActivity();
@@ -515,7 +525,7 @@
       var badge = document.getElementById("activityCount");
       var dot = document.getElementById("activityFailureDot");
       badge.hidden = count === 0;
-      badge.textContent = count > 99 ? "99+" : String(count);
+      setActivityText(badge, count > 99 ? "99+" : String(count));
       dot.hidden = failedCount === 0;
       activityButton.classList.toggle("is-running", running);
       var ring = activityButton.querySelector(".uk-activity-ring");
@@ -535,7 +545,7 @@
       var label = "작업 활동";
       if (activeCount) label += ", 진행 중 " + activeCount + "개";
       if (failedCount) label += ", 실패 " + failedCount + "개";
-      activityButton.setAttribute("aria-label", label);
+      setActivityAttr(activityButton, "aria-label", label);
       activityButton.title = label;
 
       if (!activityOpen) return;
@@ -547,12 +557,12 @@
       var editPending = Object.keys(activityRetryPending).length > 0;
       retryAll.hidden = retryableDownloads + retryableEdits.length === 0 && !downloadRetrying && !editPending;
       retryAll.disabled = (retryableDownloads + retryableEdits.length === 0) && (downloadRetrying || editPending);
-      retryAll.textContent = retryAll.disabled ? "다시 시도 중…" : "모두 재시도";
-      retryAll.setAttribute("aria-busy", downloadRetrying || editPending ? "true" : "false");
+      setActivityText(retryAll, retryAll.disabled ? "다시 시도 중…" : "모두 재시도");
+      setActivityAttr(retryAll, "aria-busy", downloadRetrying || editPending ? "true" : "false");
 
       var summary = document.getElementById("activityRetrySummary");
       var summaryText = typeof opts.getRetrySummary === "function" ? opts.getRetrySummary() : "";
-      summary.textContent = summaryText;
+      setActivityText(summary, summaryText);
       summary.hidden = !summaryText;
 
       var wanted = new Set();
@@ -570,7 +580,7 @@
         var items = groups[group];
         var limit = group === "done" ? 5 : 50;
         var heading = def[1] + " " + (items.length + (group === "active" ? extraActive : 0));
-        section.firstChild.textContent = heading;
+        setActivityText(section.firstChild, heading);
         section.hidden = items.length === 0;
         var list = section.lastChild;
         items.slice(0, limit).forEach(function (item, idx) {
@@ -582,12 +592,27 @@
           if (existing && existing.sig === sig) {
             node = existing.node;
             existing.current.item = item;
+          } else if (existing && item.group === "active" && item.action === "취소"
+                     && !item.pending && !item.sleep && existing.progressOnly === JSON.stringify([
+                       item.group, item.icon, item.title, item.pending, item.action, item.progress !== null && item.progress !== undefined])) {
+            // Keep the cancel button stable while only download progress changes.
+            node = existing.node;
+            existing.sig = sig;
+            existing.current.item = item;
+            var body = node.querySelector(".uk-activity-row-body");
+            setActivityText(body.querySelector(".uk-activity-detail"), item.detail);
+            var bar = body.querySelector(".uk-activity-progress");
+            if (bar) bar.value = Math.max(0, Math.min(100, item.progress || 0));
           } else {
             var wrapper = buildActivityRow(item);
             var current = { item: item };
             node = wrapper;
             if (existing) existing.node.remove();
-            activityRows.set(item.key, { node: node, sig: sig, current: current });
+            activityRows.set(item.key, {
+              node: node, sig: sig, current: current,
+              progressOnly: item.group === "active" && !item.sleep
+                ? JSON.stringify([item.group, item.icon, item.title, item.pending, item.action, item.progress !== null && item.progress !== undefined]) : null
+            });
           }
           if (list.children[idx] !== node) list.insertBefore(node, list.children[idx] || null);
         });
@@ -791,8 +816,8 @@
       var pause = document.getElementById("activityPauseBtn");
       if (pause) {
         pause.hidden = !(downloadCounts.active > 0 || downloadCounts.allPaused);
-        pause.textContent = downloadCounts.allPaused ? "전체 재개" : "전체 일시정지";
-        pause.setAttribute("aria-pressed", downloadCounts.allPaused ? "true" : "false");
+        setActivityText(pause, downloadCounts.allPaused ? "전체 재개" : "전체 일시정지");
+        setActivityAttr(pause, "aria-pressed", downloadCounts.allPaused ? "true" : "false");
       }
       var clear = document.getElementById("activityClearBtn");
       if (clear) clear.hidden = !(downloadCounts.completed > 0);
