@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -418,6 +419,9 @@ async def stream_events(
     # Admit before sending headers so a full server can return HTTP 429.
     sub = hub.subscribe(user.id)
 
+    # Only bytes written to this client reset the heartbeat deadline.
+    last_write = [time.monotonic()]
+
     async def generate():
         current = cursor
         try:
@@ -448,11 +452,21 @@ async def stream_events(
                 for event in result["events"]:
                     yield encode("delta", event, event["id"])
                 current = result["cursor"]
+                # Other users' writes also wake this loop; they must not delay heartbeats.
+                if time.monotonic() - last_write[0] >= HEARTBEAT_SEC:
+                    yield "event: heartbeat\ndata: {}\n\n"
+                    expired = sub.expires_at is not None and sub.expires_at <= utc_now_iso()
+                    if expired or getattr(request.app.state, "vault_locked", False):
+                        yield encode("session_expired", {})
+                        return
                 if result["has_more"]:
                     continue
                 while True:
                     try:
-                        await asyncio.wait_for(sub.event.wait(), timeout=HEARTBEAT_SEC)
+                        remaining = HEARTBEAT_SEC - (time.monotonic() - last_write[0])
+                        if remaining <= 0:
+                            raise asyncio.TimeoutError
+                        await asyncio.wait_for(sub.event.wait(), timeout=remaining)
                         break
                     except asyncio.TimeoutError:
                         # Heartbeats are transport-only and do not query the database.
@@ -467,8 +481,13 @@ async def stream_events(
 
     class AdmittedStreamingResponse(StreamingResponse):
         async def __call__(self, scope, receive, send):
+            async def tracked_send(message):
+                await send(message)
+                if message["type"] == "http.response.body" and message.get("body"):
+                    last_write[0] = time.monotonic()
+
             try:
-                await super().__call__(scope, receive, send)
+                await super().__call__(scope, receive, tracked_send)
             finally:
                 # Also release the slot if the client disconnected before iteration began.
                 hub.unsubscribe(sub)
