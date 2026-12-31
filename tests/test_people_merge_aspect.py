@@ -163,6 +163,9 @@ def test_people_merge_thumbnails_keep_aspect_ratio(server, theme):
 
     def mock_people(route):
         path = urlparse(route.request.url).path
+        image_path = path.split("/account/", 1)[0]
+        if image_path in images:
+            path = image_path
         if path in images:
             route.fulfill(status=200, content_type="image/png", body=images[path])
         elif path == "/api/people":
@@ -179,8 +182,8 @@ def test_people_merge_thumbnails_keep_aspect_ratio(server, theme):
                                       timezone_id="America/New_York", reduced_motion="reduce")
             ctx.add_init_script(f"localStorage.setItem('vp_theme', '{theme}');")
             page = ctx.new_page()
-            page.route("**/api/people**", mock_people)
-            page.route("**/api/media/*/thumb**", mock_people)
+            page.route(lambda url: "/api/people" in str(url), mock_people)
+            page.route(lambda url: "/api/media/" in str(url) and "/thumb" in str(url), mock_people)
             page.goto(server, wait_until="domcontentloaded")
             page.fill('[data-testid="login-username"]', "tester")
             page.fill('[data-testid="login-password"]', "TestPass1234!")

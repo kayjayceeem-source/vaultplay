@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+
 import io
 import subprocess
 import time
@@ -100,7 +102,7 @@ def test_repeated_cold_loads_show_all_visible_thumbnails(env, page, transient_fa
         else:
             route.continue_()
 
-    page.route("**/api/media/*/thumb*", route_thumb)
+    page.route(lambda url: bool(re.search(r"/api/media/[^/]+/thumb(?:[/?]|$)", str(url))), route_thumb)
     cdp = page.context.new_cdp_session(page)
     cdp.send("Network.enable")
     cdp.send("Network.emulateNetworkConditions", {
