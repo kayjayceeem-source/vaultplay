@@ -12,38 +12,29 @@ from pathlib import Path
 from typing import Any
 
 SYSTEM_PYTHON = "/usr/bin/python3"
-_PROTECTED_ROOTS = (
-    "/home", "/tmp", "/var/tmp", "/private/tmp", "/private/var/tmp",
-    "/root", "/run/user", "/Users",
-)
+# Only operating-system interpreters are readable by the hardened system service.
+_SYSTEM_PYTHON_DIRS = (Path("/usr/bin"), Path("/usr/local/bin"))
 
 
 class UnsafeInterpreterError(RuntimeError):
     """No interpreter that a system service can reliably execute is available."""
 
 
-def _under(path: Path, root: str) -> bool:
-    try:
-        path.relative_to(root)
-        return True
-    except ValueError:
-        return False
+def _is_system_python_location(path: Path) -> bool:
+    return path.parent in _SYSTEM_PYTHON_DIRS
 
 
 def is_unsafe_interpreter(path: str | Path) -> bool:
-    """Check both the given path and its symlink target."""
+    """Allow only system Python locations, checking the given path and its target."""
     raw = Path(path)
-    variants = [Path(os.path.abspath(raw))]
+    if not raw.is_absolute():
+        return True
     try:
-        variants.append(raw.resolve())
+        variants = [Path(os.path.abspath(raw)), raw.resolve()]
     except (OSError, RuntimeError):
         # An unreadable or looping interpreter cannot be trusted.
         return True
-    roots = list(_PROTECTED_ROOTS)
-    home = os.environ.get("HOME")
-    if home and home != "/" and os.name != "nt":
-        roots.append(home)
-    return any(_under(p, root) for p in variants for root in roots)
+    return not all(_is_system_python_location(p) for p in variants)
 
 
 def _usable(path: str | Path | None) -> bool:
@@ -191,7 +182,10 @@ def check_existing_venv(python_path: Path) -> None:
         lines = []
     for line in lines:
         key, sep, value = line.partition("=")
-        if sep and key.strip() in ("home", "executable") and value.strip():
+        if sep and key.strip() == "home" and value.strip():
+            # pyvenv.cfg records the directory containing the base interpreter.
+            dependencies.append(str(Path(value.strip()) / "python3"))
+        elif sep and key.strip() == "executable" and value.strip():
             dependencies.append(value.strip())
 
     current = python_path
