@@ -3531,6 +3531,12 @@
       if (isAct) btn.setAttribute("aria-current", "page");
       else btn.removeAttribute("aria-current");
     });
+    document.querySelectorAll(".mobile-bottom-nav .mobile-nav-item[data-view]").forEach(function (btn) {
+      var isAct = btn.getAttribute("data-view") === nextView;
+      btn.classList.toggle("active", isAct);
+      if (isAct) btn.setAttribute("aria-current", "page");
+      else btn.removeAttribute("aria-current");
+    });
 
     appShell.classList.toggle("studio-mode", nextView === "studio");
     libraryView.hidden = !(nextView === "library" || nextView === "edited");
@@ -3669,6 +3675,19 @@
       switchView(btn.getAttribute("data-view"));
     });
   });
+  document.querySelectorAll(".mobile-bottom-nav .mobile-nav-item[data-view]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      switchView(btn.getAttribute("data-view"));
+    });
+  });
+  var mobileMoreBtn = document.getElementById("mobileMoreBtn");
+  if (mobileMoreBtn) {
+    mobileMoreBtn.addEventListener("click", function () {
+      if (sidebar && sidebar.classList.contains("open")) closeMobileSidebar();
+      else if (typeof openMobileSidebar === "function") openMobileSidebar();
+      else if (mobileMenuBtn) mobileMenuBtn.click();
+    });
+  }
 
   document.querySelectorAll("[data-filter-kind]").forEach(function (btn) {
     btn.addEventListener("click", function () {

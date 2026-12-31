@@ -543,6 +543,37 @@
         wheelLockUntil = now + 260;
         navigate(dir);
       }, { passive: false });
+
+      // v1.7.3: Vertical touch swipe for mobile Shorts (YouTube Mobile convention: swipe up = next, down = prev)
+      var touchStartY = 0;
+      var touchStartX = 0;
+      var touchStartTs = 0;
+      var touchActive = false;
+      stageEl.addEventListener("touchstart", function (ev) {
+        if (!viewEl || viewEl.hidden || !ev.touches || ev.touches.length !== 1) return;
+        if (controls && (controls.dialogOpen() || controls.externalOverlayOpen())) return;
+        var tgt = ev.target;
+        if (tgt && tgt.closest && tgt.closest("button, input, textarea, select, [role='slider']")) return;
+        touchStartY = ev.touches[0].clientY;
+        touchStartX = ev.touches[0].clientX;
+        touchStartTs = Date.now();
+        touchActive = true;
+      }, { passive: true });
+      stageEl.addEventListener("touchend", function (ev) {
+        if (!touchActive || !ev.changedTouches || !ev.changedTouches.length) return;
+        touchActive = false;
+        var dy = ev.changedTouches[0].clientY - touchStartY;
+        var dx = ev.changedTouches[0].clientX - touchStartX;
+        var dt = Math.max(1, Date.now() - touchStartTs);
+        // Require primarily vertical swipe (>=48px or fast flick >=28px in <250ms)
+        if (Math.abs(dy) < 28 || Math.abs(dy) < Math.abs(dx) * 1.2) return;
+        if (Math.abs(dy) < 48 && dt > 250) return;
+        var now = Date.now();
+        if (now < wheelLockUntil) return;
+        wheelLockUntil = now + 260;
+        navigate(dy < 0 ? 1 : -1);
+      }, { passive: true });
+      stageEl.addEventListener("touchcancel", function () { touchActive = false; }, { passive: true });
     }
     function shortcutKey(ev) {
       var key = String(ev.key || "").toLowerCase();

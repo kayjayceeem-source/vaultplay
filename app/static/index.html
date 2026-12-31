@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="/static/ui-kit/components.css" />
   <link rel="stylesheet" href="/static/ui-kit/media-grid.css" />
   <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="stylesheet" href="/static/mobile.css" />
 </head>
 <body data-has-session="__VP_HAS_SESSION__" data-asset-token="__VP_ASSET_TOKEN__">
   <!-- Crisp 1.55px stroke SF-inspired icon sprite -->
@@ -113,6 +114,28 @@
   <!-- Persistent App Shell (log-freely identical collapsible left sidebar + main content) -->
   <div id="appShell" class="app-shell" hidden>
     <div id="sidebarBackdrop" class="sidebar-backdrop" hidden></div>
+    <nav id="mobileBottomNav" class="mobile-bottom-nav" aria-label="모바일 주 탐색" data-testid="mobile-bottom-nav">
+      <button type="button" class="mobile-nav-item active" data-view="library" data-testid="mobile-nav-library" aria-current="page">
+        <svg><use href="#i-library"/></svg>
+        <span>보관함</span>
+      </button>
+      <button type="button" class="mobile-nav-item" data-view="shorts" data-testid="mobile-nav-shorts">
+        <svg><use href="#i-play"/></svg>
+        <span>쇼츠</span>
+      </button>
+      <button type="button" class="mobile-nav-item" data-view="downloads" data-testid="mobile-nav-downloads">
+        <svg><use href="#i-download"/></svg>
+        <span>다운로드</span>
+      </button>
+      <button type="button" class="mobile-nav-item" data-view="people" data-testid="mobile-nav-people">
+        <svg><use href="#i-people"/></svg>
+        <span>인물</span>
+      </button>
+      <button id="mobileMoreBtn" type="button" class="mobile-nav-item" data-testid="mobile-nav-more" aria-label="더보기 메뉴">
+        <svg><use href="#i-more"/></svg>
+        <span>더보기</span>
+      </button>
+    </nav>
 
     <aside id="sidebar" class="sidebar" aria-label="주 탐색">
       <div class="sidebar-top">
