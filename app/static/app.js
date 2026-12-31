@@ -1108,6 +1108,7 @@
   }
 
   function decorateStudioPickerCards() {
+    if (window.VP_LIBRARY_VIRTUAL) window.VP_LIBRARY_VIRTUAL.setDecorator(decorateStudioPickerCards);
     var cards = document.querySelectorAll(".media-card[data-media-id]");
     cards.forEach(function (card) {
       var badge = card.querySelector(".studio-picker-badge");

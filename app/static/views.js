@@ -21,6 +21,16 @@
     activePreviewVid = null;
   }
 
+  function stopCardPreviews(card) {
+    if (!card.querySelectorAll) return;
+    card.querySelectorAll("video.media-preview-vid").forEach(function (vid) {
+      stopPreview(vid);
+      previewVids.delete(vid);
+      vid.remove();
+      if (activePreviewVid === vid) activePreviewVid = null;
+    });
+  }
+
   function fmtDur(sec) {
     var s = Math.max(0, Math.round(Number(sec) || 0));
     var h = Math.floor(s / 3600);
@@ -83,7 +93,8 @@
       scrubber.hidden = true;
       return;
     }
-    var headers = Array.prototype.slice.call(gridEl.querySelectorAll(".media-date-header[data-date-key]"));
+    var virtualDates = window.VP_LIBRARY_VIRTUAL && window.VP_LIBRARY_VIRTUAL.dates(gridEl);
+    var headers = virtualDates || Array.prototype.slice.call(gridEl.querySelectorAll(".media-date-header[data-date-key]"));
     if (headers.length < 1) {
       scrubber.hidden = true;
       return;
@@ -136,7 +147,9 @@
         var rect = track.getBoundingClientRect();
         if (rect.height <= 0) return;
         var ratio = Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
-        var curHeaders = Array.prototype.slice.call(document.querySelectorAll("#mediaGrid .media-date-header[data-date-key]"));
+        var library = document.getElementById("mediaGrid");
+        var curHeaders = (window.VP_LIBRARY_VIRTUAL && library && window.VP_LIBRARY_VIRTUAL.dates(library)) ||
+          Array.prototype.slice.call(document.querySelectorAll("#mediaGrid .media-date-header[data-date-key]"));
         if (!curHeaders.length) return;
         var idx = Math.min(curHeaders.length - 1, Math.round(ratio * (curHeaders.length - 1)));
         var target = curHeaders[idx];
@@ -217,6 +230,13 @@
       gridObservers.delete(gridEl);
     }
     var list = Array.isArray(items) ? items : [];
+    var virtual = window.VP_LIBRARY_VIRTUAL;
+    var useVirtual = !!virtual && virtual.enabled(gridEl, list);
+    if (virtual && virtual.has(gridEl) && !useVirtual) {
+      virtual.detach(gridEl);
+      if (window.VP_THUMB_MEMORY) window.VP_THUMB_MEMORY.releaseWithin(gridEl);
+      opts = Object.assign({}, opts, { partial: false });
+    }
     var isPartial = !!opts.partial && gridEl.querySelectorAll(".media-card").length > 0;
     if (!isPartial) {
       clearHoverPreviews();
@@ -295,6 +315,7 @@
           hoverTimers.delete(hoverTimer);
           hoverTimer = setTimeout(function () {
             hoverTimers.delete(hoverTimer);
+            if (!card.isConnected) return;
             if (activePreviewVid && activePreviewVid !== previewVid) stopPreview(activePreviewVid);
             if (!previewVid) {
               previewVid = document.createElement("video");
@@ -568,6 +589,22 @@
     var rendered = 0;
     var sentinel = null;
     var remoteRequested = false;
+
+    if (useVirtual) {
+      virtual.render(gridEl, list, {
+        opts: opts,
+        partial: isPartial,
+        grouped: groupByDate,
+        selected: selectedIds,
+        card: buildCard,
+        header: buildDateHeader,
+        dateKey: itemDateKey,
+        dateSpacer: buildDateSpacer,
+        release: stopCardPreviews,
+        sync: function () { syncTimelineScrubber(groupByDate ? gridEl : null); },
+      });
+      return;
+    }
 
     if (isPartial) {
       var savedScrollY = window.scrollY;
@@ -864,6 +901,7 @@
 
   function patchCardFavorite(gridEl, mediaId, isFav) {
     if (!gridEl || !mediaId) return false;
+    if (window.VP_LIBRARY_VIRTUAL) window.VP_LIBRARY_VIRTUAL.patch(gridEl, mediaId, "favorite", isFav);
     var card = gridEl.querySelector('.media-card[data-media-id="' + CSS.escape(String(mediaId)) + '"]');
     if (!card) return false;
     var btn = card.querySelector('.card-act-btn[title*="즐겨찾기"]');
@@ -875,6 +913,7 @@
 
   function patchCardTitle(gridEl, mediaId, title) {
     if (!gridEl || !mediaId) return false;
+    if (window.VP_LIBRARY_VIRTUAL) window.VP_LIBRARY_VIRTUAL.patch(gridEl, mediaId, "title", title);
     var card = gridEl.querySelector('.media-card[data-media-id="' + CSS.escape(String(mediaId)) + '"]');
     if (!card) return false;
     var el = card.querySelector(".card-title");
@@ -886,6 +925,9 @@
 
   function removeCardsFromGrid(gridEl, mediaIds) {
     if (!gridEl || !mediaIds || !mediaIds.length) return 0;
+    if (window.VP_LIBRARY_VIRTUAL && window.VP_LIBRARY_VIRTUAL.has(gridEl)) {
+      return window.VP_LIBRARY_VIRTUAL.remove(gridEl, mediaIds);
+    }
     var idSet = new Set(mediaIds.map(String));
     var removed = 0;
     gridEl.querySelectorAll(".media-card[data-media-id]").forEach(function (card) {
@@ -940,6 +982,7 @@
     titleEl.textContent = String(file.name || "업로드 중").replace(/\.[^.]+$/, "");
     card.appendChild(titleEl);
     gridEl.insertBefore(card, gridEl.firstChild);
+    if (window.VP_LIBRARY_VIRTUAL) window.VP_LIBRARY_VIRTUAL.refresh(gridEl);
     if (window.VP_GALLERY_ZOOM) window.VP_GALLERY_ZOOM.layoutGrid(gridEl);
     return card;
   }
@@ -964,6 +1007,7 @@
     if (!gridEl || !key) return;
     var card = gridEl.querySelector('.kp-uploading-card[data-upload-id="' + CSS.escape(key) + '"]');
     if (card && card.parentNode === gridEl) gridEl.removeChild(card);
+    if (window.VP_LIBRARY_VIRTUAL) window.VP_LIBRARY_VIRTUAL.refresh(gridEl);
   }
 
   function clearUploadingCards(gridEl) {
