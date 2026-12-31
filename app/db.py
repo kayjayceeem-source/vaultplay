@@ -987,6 +987,14 @@ def init_db(db_path: Path) -> None:
             "CREATE INDEX IF NOT EXISTS idx_media_owner_taken "
             "ON media_items(owner_id, deleted_at, taken_at DESC)"
         )
+        # v1.7.2 first load: matches the default "newest" order
+        # COALESCE(NULLIF(taken_at, ''), ingested_at) DESC, ingested_at DESC, id DESC
+        # so keyset pages read in index order without a temp B-tree sort.
+        con.execute(
+            "CREATE INDEX IF NOT EXISTS idx_media_owner_del_sortdate "
+            "ON media_items(owner_id, deleted_at, "
+            "COALESCE(NULLIF(taken_at, ''), ingested_at) DESC, ingested_at DESC, id DESC)"
+        )
         con.execute(
             "CREATE INDEX IF NOT EXISTS idx_media_owner_camera "
             "ON media_items(owner_id, deleted_at, camera_model)"
