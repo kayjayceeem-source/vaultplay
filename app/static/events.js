@@ -201,6 +201,39 @@
       var data = parse(ev);
       if (sameUser(data)) resetTo(data.cursor);
     });
+    es.addEventListener("connection_replaced", function () {
+      if (!alive()) return;
+      // Reconnecting immediately would replace another tab and start a loop.
+      closeSource();
+      clearTimers();
+      releaseReady();
+      publishConnection(false, false);
+
+      function removeListeners() {
+        document.removeEventListener("visibilitychange", onVisible);
+        window.removeEventListener("focus", resume);
+        window.removeEventListener("pointerdown", resume, true);
+        window.removeEventListener("keydown", resume, true);
+      }
+      function active() {
+        return gen === generation && userId !== null && source === null;
+      }
+      function resume() {
+        removeListeners();
+        if (active() && !document.hidden) connect(gen);
+        else if (active()) addListeners();
+      }
+      function onVisible() {
+        if (!document.hidden) resume();
+      }
+      function addListeners() {
+        document.addEventListener("visibilitychange", onVisible);
+        window.addEventListener("focus", resume);
+        window.addEventListener("pointerdown", resume, true);
+        window.addEventListener("keydown", resume, true);
+      }
+      addListeners();
+    });
     es.addEventListener("session_expired", function () {
       if (!alive()) return;
       stop();

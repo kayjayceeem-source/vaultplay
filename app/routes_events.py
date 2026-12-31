@@ -15,6 +15,8 @@ from .db import db_conn
 
 router = APIRouter()
 HEARTBEAT_SEC = 25.0
+MAX_STREAMS_PER_USER = 4
+MAX_STREAMS_TOTAL = 64
 PAGE_SIZE = 200
 
 _hubs: dict[str, "EventHub"] = {}
@@ -39,22 +41,40 @@ class EventHub:
 
     def __init__(self, db_path: Path):
         self.db_path = Path(db_path)
-        self.subscribers: set[Subscriber] = set()
+        # dict keeps connection order so the oldest stream can be replaced first.
+        self.subscribers: dict[Subscriber, None] = {}
         self.fd: int | None = None
         self.loop: asyncio.AbstractEventLoop | None = None
 
-    def subscribe(self) -> "Subscriber":
+    def subscribe(self, user_id: int | None = None) -> "Subscriber":
         loop = asyncio.get_running_loop()
+        mine = [s for s in self.subscribers if user_id is not None and s.user_id == user_id]
+        excess = max(0, len(mine) - MAX_STREAMS_PER_USER + 1)
+        if len(self.subscribers) - excess >= MAX_STREAMS_TOTAL:
+            raise HTTPException(
+                status_code=429,
+                detail="실시간 연결이 너무 많습니다. 잠시 후 다시 시도해 주세요.",
+                headers={"Retry-After": "10"},
+            )
+        for old in mine[:excess]:
+            old.evicted = True
+            old.closing = True
+            self.unsubscribe(old)
+            if old.loop is not loop and not old.loop.is_closed():
+                old.loop.call_soon_threadsafe(old.event.set)
+            else:
+                old.event.set()
         sub = Subscriber(loop)
+        sub.user_id = user_id
         if not self.subscribers:
             self.loop = loop
             with _hubs_lock:
                 _hubs[_key(self.db_path)] = self
-        self.subscribers.add(sub)
+        self.subscribers[sub] = None
         return sub
 
     def unsubscribe(self, sub: "Subscriber") -> None:
-        self.subscribers.discard(sub)
+        self.subscribers.pop(sub, None)
         if not self.subscribers:
             with _hubs_lock:
                 if _hubs.get(_key(self.db_path)) is self:
@@ -85,8 +105,11 @@ class EventHub:
 
 class Subscriber:
     def __init__(self, loop: asyncio.AbstractEventLoop):
+        self.loop = loop
         self.event = asyncio.Event()
         self.closing = False
+        self.user_id: int | None = None
+        self.evicted = False
         self.expires_at: str | None = None
 
 
@@ -392,11 +415,15 @@ async def stream_events(
             raise HTTPException(status_code=422, detail="Invalid event cursor")
 
     hub = hub_for(request.app)
+    # Admit before sending headers so a full server can return HTTP 429.
+    sub = hub.subscribe(user.id)
 
     async def generate():
-        sub = hub.subscribe()
         current = cursor
         try:
+            if sub.evicted:
+                yield encode("connection_replaced", {})
+                return
             if current is None:
                 initial = await asyncio.to_thread(read_events, request.app, user, None)
                 if initial.get("unauthorized"):
@@ -410,6 +437,8 @@ async def stream_events(
                     yield encode("session_expired", {})
                     return
                 result = await asyncio.to_thread(read_events, request.app, user, current, sub)
+                if sub.evicted:
+                    break
                 if result.get("unauthorized"):
                     yield encode("session_expired", {})
                     return
@@ -431,10 +460,20 @@ async def stream_events(
                         expired = sub.expires_at is not None and sub.expires_at <= utc_now_iso()
                         if expired or getattr(request.app.state, "vault_locked", False):
                             break
+            if sub.evicted:
+                yield encode("connection_replaced", {})
         finally:
             hub.unsubscribe(sub)
 
-    return StreamingResponse(
+    class AdmittedStreamingResponse(StreamingResponse):
+        async def __call__(self, scope, receive, send):
+            try:
+                await super().__call__(scope, receive, send)
+            finally:
+                # Also release the slot if the client disconnected before iteration began.
+                hub.unsubscribe(sub)
+
+    return AdmittedStreamingResponse(
         generate(),
         media_type="text/event-stream",
         headers={
