@@ -572,7 +572,7 @@
         existingMap.set(node.getAttribute("data-media-id"), node);
       });
       var wantIds = new Set();
-      var renderCount = Math.min(list.length, Math.max(GRID_INITIAL_BATCH, existingMap.size + 24));
+      var renderCount = Math.min(list.length, Math.max(GRID_INITIAL_BATCH, existingMap.size));
       for (var p = 0; p < renderCount; p++) wantIds.add(list[p].id);
       existingMap.forEach(function (node, id) {
         if (!wantIds.has(id) && node.parentNode === gridEl) gridEl.removeChild(node);
