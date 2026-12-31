@@ -518,6 +518,20 @@
       badge.textContent = count > 99 ? "99+" : String(count);
       dot.hidden = failedCount === 0;
       activityButton.classList.toggle("is-running", running);
+      var ring = activityButton.querySelector(".uk-activity-ring");
+      var arc = document.getElementById("activityRingArc");
+      if (ring && arc) {
+        var progressJobs = groups.active.filter(function (j) {
+          return !j.minimized && typeof j.progress === "number" && j.progress > 0;
+        });
+        var determinate = progressJobs.length > 0;
+        var value = determinate
+          ? progressJobs.reduce(function (sum, j) { return sum + Math.min(100, j.progress); }, 0) / progressJobs.length
+          : 25;
+        arc.style.strokeDasharray = "100 100";
+        arc.style.strokeDashoffset = String(100 - value);
+        ring.classList.toggle("is-indeterminate", !determinate);
+      }
       var label = "작업 활동";
       if (activeCount) label += ", 진행 중 " + activeCount + "개";
       if (failedCount) label += ", 실패 " + failedCount + "개";

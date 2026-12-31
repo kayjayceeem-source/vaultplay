@@ -718,20 +718,48 @@ html[data-theme="dark"] .uk-dl-waiting,
 .uk-activity-icon {
   position: relative;
   display: inline-flex;
+  flex: 0 0 28px;
   align-items: center;
   justify-content: center;
   width: 28px;
   height: 28px;
   border-radius: 50%;
 }
-.uk-activity-btn.is-running .uk-activity-icon::after {
-  content: "";
+/* SVG ring: the circle and its whole stroke stay inside a square viewBox. */
+.uk-activity-btn .uk-activity-icon .uk-activity-ring {
+  display: none;
   position: absolute;
-  inset: 0;
-  border: 2px solid var(--uk-accent);
-  border-right-color: transparent;
-  border-radius: 50%;
-  animation: ukRetrySpin .9s linear infinite;
+  top: 50%;
+  left: 50%;
+  width: 30px;
+  height: 30px;
+  min-width: 30px;
+  max-width: none;
+  flex: none;
+  margin: 0;
+  transform: translate(-50%, -50%);
+  overflow: visible;
+  pointer-events: none;
+  fill: none;
+}
+.uk-activity-btn.is-running .uk-activity-icon .uk-activity-ring { display: block; }
+.uk-activity-ring-track,
+.uk-activity-ring-arc {
+  fill: none;
+  stroke-width: 2.5;
+}
+.uk-activity-ring-track { stroke: var(--uk-ctl-border-rest, rgba(127, 127, 127, .3)); }
+.uk-activity-ring-arc {
+  stroke: var(--uk-accent);
+  stroke-linecap: round;
+}
+.uk-activity-btn .uk-activity-icon .uk-activity-ring.is-indeterminate {
+  animation: ukActivityRingSpin 1.2s linear infinite;
+  transform-origin: center;
+}
+@keyframes ukActivityRingSpin {
+  from { transform: translate(-50%, -50%) rotate(0deg); }
+  to { transform: translate(-50%, -50%) rotate(360deg); }
 }
 .uk-activity-count {
   position: absolute;
@@ -877,7 +905,7 @@ html[data-theme="light"] .studio-view #activityBtn.uk-activity-btn {
 }
 .uk-floating-audio[hidden] { display: none; }
 @media (prefers-reduced-motion: reduce) {
-  .uk-activity-btn.is-running .uk-activity-icon::after { animation: none; }
+  .uk-activity-btn .uk-activity-icon .uk-activity-ring.is-indeterminate { animation: none; }
 }
 
 /* Shared player glass: only the parent bar, rail or dock blurs the media. */
