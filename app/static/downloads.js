@@ -2517,8 +2517,13 @@
           if (popOpen) renderQuickRecent();
 
           syncTrackedDownloads();
-          if (counts.completed > prevCompleted || (prevActive > 0 && counts.active < prevActive)) {
+          // Only a newly completed download adds media to the Library. A drop in the
+          // active count also happens when a job fails or is canceled, and reloading
+          // the Library then aborted the list request that was still loading.
+          if (counts.completed > prevCompleted) {
             onMediaAdded();
+            refreshHistory();
+          } else if (prevActive > 0 && counts.active < prevActive) {
             refreshHistory();
           }
           refreshExpandedActiveBatches(prevActive > 0 && counts.active === 0);

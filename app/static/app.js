@@ -2106,9 +2106,13 @@
   // one, and a slow stale response can never overwrite the latest list.
   var mediaLoadSeq = 0;
   var mediaLoadAbort = null;
+  // True while the Library list request started by loadMediaView is pending.
+  var mediaListInFlight = false;
+  var MEDIA_LIST_TIMEOUT_MS = 20000;
 
   function cancelMediaLoad() {
     mediaLoadSeq++;
+    mediaListInFlight = false;
     if (mediaLoadAbort) {
       mediaLoadAbort.abort();
       mediaLoadAbort = null;
@@ -2354,8 +2358,17 @@
     var loadSession = captureUserSession();
     var controller = typeof AbortController === "function" ? new AbortController() : null;
     mediaLoadAbort = controller;
+    mediaListInFlight = true;
+    // A list request that never answers must not leave the grid dimmed forever.
+    var timedOut = false;
+    var timeoutId = controller ? setTimeout(function () {
+      timedOut = true;
+      controller.abort();
+    }, MEDIA_LIST_TIMEOUT_MS) : 0;
 
     return window.VP_API.listMedia(params, controller ? { signal: controller.signal } : undefined).then(function (res) {
+      clearTimeout(timeoutId);
+      if (seq === mediaLoadSeq) mediaListInFlight = false;
       if (seq !== mediaLoadSeq || !loadSession()) return;
       var items = res.items || [];
       var similarItems = res.similar_items || [];
@@ -2376,8 +2389,14 @@
       setMediaLoading(false);
     }).catch(function (err) {
       // Only the newest request may clear the loading state; a newer request owns it.
+      clearTimeout(timeoutId);
       if (seq !== mediaLoadSeq) return;
+      mediaListInFlight = false;
       setMediaLoading(false);
+      if (timedOut && loadSession()) {
+        showToast("목록을 불러오지 못했습니다. 다시 시도해 주세요", true);
+        return;
+      }
       if (!loadSession() || (err && err.name === "AbortError")) return;
       showToast(err.message || "목록을 불러오지 못했습니다", true);
     });
@@ -3628,6 +3647,13 @@
     if (state.view !== "library" && !(state.view === "collections" && col)) return Promise.resolve();
     if (state.similarSource && state.view === "library") return Promise.resolve();
     markMediaCacheDirty();
+    // A Library list request that is still loading owns the grid. Aborting it here
+    // left the grid empty or dimmed (is-loading) until this refresh finished, and a
+    // newer refresh could drop this refresh's result too. Let that request finish;
+    // it already reads the latest data.
+    if (mediaListInFlight) {
+      return Promise.resolve();
+    }
     var params = buildMediaQueryParams();
     var cacheKey = state.view + "::" + JSON.stringify(params);
     cancelMediaLoad();
