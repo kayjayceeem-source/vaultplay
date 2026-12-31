@@ -152,7 +152,7 @@ def test_browser_account_switch_does_not_request_or_render_previous_thumbnails(t
 
         with page.expect_response(lambda r: r.url.endswith("/api/auth/logout")) as logout:
             _logout_ui(page)
-        assert logout.value.headers.get("clear-site-data") == '"cache"'
+        assert logout.value.all_headers().get("clear-site-data") == '"cache"'
 
         # A must not leave cached bytes that the browser serves to B.
         requests.clear()
