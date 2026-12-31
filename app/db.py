@@ -246,6 +246,16 @@ CREATE TABLE IF NOT EXISTS download_batches (
     updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS instagram_media_sources (
+    owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    post_code TEXT NOT NULL,
+    media_id TEXT NOT NULL DEFAULT '',
+    media_item_id TEXT REFERENCES media_items(id) ON DELETE CASCADE,
+    PRIMARY KEY (owner_id, post_code, media_id)
+);
+CREATE INDEX IF NOT EXISTS idx_instagram_media_sources_media
+    ON instagram_media_sources(media_item_id);
+
 CREATE TABLE IF NOT EXISTS download_jobs (
     id TEXT PRIMARY KEY,
     owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,

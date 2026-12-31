@@ -812,6 +812,12 @@ def canonical_download_url(url: str, allow_playlist: bool = False) -> str:
             return f"youtube:{video_id}"
         if list_id:
             return f"youtube:list:{list_id}"
+    if host in ("instagram.com", "www.instagram.com"):
+        from .instagram_listing import instagram_shortcode
+
+        code = instagram_shortcode(raw)
+        if code:
+            return f"instagram:{code}"
     kept = sorted(
         (k, v)
         for k, vals in query.items()

@@ -794,6 +794,22 @@ class DownloadWorker:
                 cookie_path = materialize_user_cookies(
                     self.settings, self.master_key, owner_id, cookie_dir
                 )
+            from .instagram_listing import parse_instagram_profile
+
+            if self._batch_expander is None and parse_instagram_profile(source_url) is not None:
+                from .instagram_batch import expand_instagram_batch
+
+                expand_instagram_batch(
+                    self,
+                    batch_id,
+                    owner_id,
+                    source_url,
+                    preset,
+                    opts,
+                    collection_id,
+                    cookie_path,
+                )
+                return
             if self._batch_expander is not None:
                 batch_title, raw_entries = self._batch_expander(source_url, opts)
             else:
@@ -2301,6 +2317,25 @@ self, owner_id: int, job_id: str) -> bool:
                         with self._lock:
                             self._cookie_paths[job_id] = cookies_path
 
+                instagram_held = False
+                from .instagram_listing import instagram_shortcode
+                if instagram_shortcode(url):
+                    from .instagram_limits import GATE
+                    GATE.load_persisted(self.settings)
+                    if GATE.cooldown_remaining() > 0:
+                        reason = GATE.cooldown_reason() or "rate_limit"
+                        from .instagram_listing import ERROR_MESSAGES
+                        self._update_job(
+                            job_id,
+                            status="paused",
+                            pause_reason="instagram_cooldown",
+                            error_message=ERROR_MESSAGES.get(reason, ERROR_MESSAGES["rate_limit"]),
+                        )
+                        return
+                    if not GATE.acquire(lambda: self._is_canceled(job_id) or self._is_paused(job_id)):
+                        return
+                    instagram_held = True
+
                 try:
                     if self._custom_runner is not None:
                         def _report_progress(pct: float, *, title: str | None = None, speed: str = "", eta: str = "") -> None:
@@ -2339,6 +2374,10 @@ self, owner_id: int, job_id: str) -> bool:
                             max_filesize_bytes=remaining_quota,
                         )
                 finally:
+                    if instagram_held:
+                        from .instagram_limits import GATE
+                        GATE.release()
+                        instagram_held = False
                     # ALWAYS delete decrypted cookies immediately after yt-dlp finishes.
                     self._unlink_job_cookies(job_id)
                     if cookies_path is not None:
@@ -2383,6 +2422,14 @@ self, owner_id: int, job_id: str) -> bool:
                     if not first_title:
                         first_title = Path(clean_name).stem[:120]
                     media_ids.append(mid)
+                    from .instagram_listing import instagram_shortcode
+                    post_code = instagram_shortcode(url)
+                    if post_code:
+                        from .duplicates import extract_bracket_video_id
+                        from .instagram_dedupe import record_instagram_source
+                        child_id = extract_bracket_video_id(clean_name) or ""
+                        with db_write_conn(self.settings.db_path) as con:
+                            record_instagram_source(con, owner_id, post_code, mid, child_id)
                     if self._on_media_ingested is not None:
                         try:
                             self._on_media_ingested(mid, owner_id)
@@ -2439,6 +2486,24 @@ self, owner_id: int, job_id: str) -> bool:
                         return
                     else:
                         msg = sanitize_ingest_error(raw_msg)[:240]
+                        from .instagram_listing import instagram_shortcode
+                        if instagram_shortcode(url):
+                            low = raw_msg.lower()
+                            category = ""
+                            if "429" in low or "too many requests" in low:
+                                category = "rate_limit"
+                            elif "challenge" in low:
+                                category = "challenge"
+                            elif "login" in low or "cookies" in low:
+                                category = "login"
+                            if category:
+                                from .instagram_batch import _pause_instagram_jobs
+                                from .instagram_limits import GATE
+                                from .instagram_listing import ERROR_MESSAGES
+                                GATE.note_block(category)
+                                GATE.persist(self.settings)
+                                _pause_instagram_jobs(self, category)
+                                msg = ERROR_MESSAGES[category]
                     logger.warning("download failed job=%s reason=%s", job_id, classify_download_error(raw_msg))
                     self._update_job(
                         job_id,
