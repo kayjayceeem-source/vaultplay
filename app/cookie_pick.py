@@ -83,6 +83,7 @@ def looks_like_auth_error(message: str) -> bool:
 def write_matching_cookies(path: Path, raw: bytes, url: str) -> Path | None:
     filtered = filter_cookies_for_url(raw, url)
     if not filtered:
+        path.unlink(missing_ok=True)
         return None
     path.write_bytes(filtered)
     path.chmod(0o600)

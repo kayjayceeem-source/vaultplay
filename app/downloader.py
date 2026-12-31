@@ -839,7 +839,10 @@ class DownloadWorker:
                         cookie_path is not None
                         or instagram_profile is not None
                         or self.master_key is None
-                        or not looks_like_auth_error(str(first_exc))
+                        or not (
+                            getattr(first_exc, "cookies_may_help", False)
+                            or looks_like_auth_error(str(first_exc))
+                        )
                     ):
                         raise
                     from .config import make_private_tempdir

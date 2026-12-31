@@ -57,3 +57,45 @@ def test_backfill_instagram_sources_is_idempotent(tmp_path):
     assert first == 1
     assert second == 0
     assert [(r["post_code"], r["media_item_id"]) for r in rows] == [("OldCode1", "m1")]
+
+def test_database_startup_backfills_completed_instagram_jobs(tmp_path):
+    db = tmp_path / "startup.db"
+    init_db(db)
+    from app.auth import create_user, utc_now_iso
+
+    uid = create_user(db, "alice", "AlicePass123!", is_admin=True)
+    now = utc_now_iso()
+    from app.instagram_dedupe import record_instagram_source
+
+    with db_conn(db) as con:
+        for mid in ("m1", "m2"):
+            con.execute(
+                "INSERT INTO media_items "
+                "(id, owner_id, title, video_asset_id, thumb_asset_id, preview_asset_id, source_name, source_video_id, created_at, ingested_at) "
+                "VALUES (?, ?, 'old', 'a', 't', 'p', 'old.mp4', '', ?, ?)",
+                (mid, uid, now, now),
+            )
+        for job, code, mid, status in (
+            ("j1", "OldCode1", "m1", "done"),
+            ("j2", "NewCode2", "m2", "done"),
+            ("j3", "Failed3", "m2", "failed"),
+        ):
+            con.execute(
+                "INSERT INTO download_jobs "
+                "(id, owner_id, url, preset, status, media_ids_json, created_at, updated_at) "
+                "VALUES (?, ?, ?, 'best', ?, ?, ?, ?)",
+                (job, uid, f"https://www.instagram.com/p/{code}/", status, json.dumps([mid]), now, now),
+            )
+        record_instagram_source(con, uid, "NewCode2", "m2", "Child2")
+
+    for _ in range(2):
+        init_db(db)
+        with db_conn(db) as con:
+            rows = con.execute(
+                "SELECT post_code, media_item_id FROM instagram_media_sources WHERE owner_id = ? ORDER BY post_code",
+                (uid,),
+            ).fetchall()
+        assert [(r["post_code"], r["media_item_id"]) for r in rows] == [
+            ("NewCode2", "m2"),
+            ("OldCode1", "m1"),
+        ]

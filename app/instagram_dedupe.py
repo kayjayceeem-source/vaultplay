@@ -98,6 +98,13 @@ def backfill_instagram_media_sources(con: Any) -> int:
             ).fetchone()
             if exists is None:
                 continue
+            already = con.execute(
+                "SELECT 1 FROM instagram_media_sources "
+                "WHERE owner_id = ? AND post_code = ? AND media_item_id = ? LIMIT 1",
+                (int(row["owner_id"]), code, str(media_id)),
+            ).fetchone()
+            if already is not None:
+                continue
             before = con.total_changes
             record_instagram_source(con, int(row["owner_id"]), code, str(media_id), "")
             if con.total_changes > before:
