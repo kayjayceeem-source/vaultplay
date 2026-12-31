@@ -27,6 +27,14 @@ _IOPRIO_CLASS_BE = 2
 _IOPRIO_CLASS_SHIFT = 13
 
 
+_ingest_child = False
+
+
+def mark_ingest_child() -> None:
+    global _ingest_child
+    _ingest_child = True
+
+
 def is_background() -> bool:
     return bool(getattr(_local, "background", False))
 
@@ -38,6 +46,13 @@ def background_ingest(fn: Callable[..., Any]) -> Callable[..., Any]:
     def wrapped(*args: Any, **kwargs: Any) -> Any:
         from .upload_priority import is_upload_processing
 
+        if not _ingest_child and not is_background() and not is_upload_processing():
+            from .ingest_process import manager_for
+
+            settings = kwargs.get("settings")
+            manager = manager_for(settings) if settings is not None else None
+            if manager is not None:
+                return manager.run(kwargs)
         previous = is_background()
         _local.background = not is_upload_processing()
         try:

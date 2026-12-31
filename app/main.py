@@ -126,6 +126,12 @@ def create_app(
             build_all_owners_in_background(cfg.db_path)
         except Exception:
             pass
+        from .ingest_process import IngestProcess
+
+        ingest_process = IngestProcess(cfg)
+        _app.state.ingest_process = ingest_process
+        if getattr(_app.state, "separate_ingest", False):
+            ingest_process.start()
         edit_worker.start()
         studio_warmup.start()
         studio_worker.start()
@@ -148,6 +154,7 @@ def create_app(
             studio_worker.stop()
             studio_warmup.stop()
             edit_worker.stop()
+            ingest_process.stop()
             from .staging import get_media_stager
             get_media_stager().cleanup_all()
 
@@ -263,4 +270,6 @@ def create_app(
 
 def app_factory() -> FastAPI:
     """Factory target for uvicorn --factory app.main:app_factory."""
-    return create_app()
+    app = create_app()
+    app.state.separate_ingest = True
+    return app
