@@ -2129,8 +2129,20 @@
             var newToggle = card.querySelector(".dl-batch-toggle");
             if (oldToggle && newToggle) {
               oldToggle.setAttribute("aria-expanded", newToggle.getAttribute("aria-expanded"));
-              Array.prototype.slice.call(oldToggle.childNodes).forEach(function (n) { oldToggle.removeChild(n); });
-              while (newToggle.firstChild) oldToggle.appendChild(newToggle.firstChild);
+              // Browser clicks require the same target for pointer down and up.
+              // Preserve the inner label nodes while updating their text.
+              var oldWrap = oldToggle.firstElementChild;
+              var newWrap = newToggle.firstElementChild;
+              if (oldWrap && newWrap && oldWrap.children.length === newWrap.children.length) {
+                Array.prototype.forEach.call(newWrap.children, function (next, index) {
+                  var previous = oldWrap.children[index];
+                  if (previous.textContent !== next.textContent) previous.textContent = next.textContent;
+                  if (previous.title !== next.title) previous.title = next.title;
+                });
+              } else {
+                while (oldToggle.firstChild) oldToggle.removeChild(oldToggle.firstChild);
+                while (newToggle.firstChild) oldToggle.appendChild(newToggle.firstChild);
+              }
             }
             var previousItems = oldCard.querySelector(".dl-batch-items");
             var nextItems = card.querySelector(".dl-batch-items");
