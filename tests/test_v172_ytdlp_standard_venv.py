@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import shutil
 import socket
+import subprocess
 import threading
 import time
 from pathlib import Path
@@ -27,17 +28,30 @@ def standard_venv(tmp_path: Path, monkeypatch):
     data = tmp_path / "data"
     data.mkdir()
     venv = tmp_path / "install" / "ytdlp-venv"
-    (venv / "bin").mkdir(parents=True)
-    (venv / "pyvenv.cfg").write_text(
-        "home = /usr/bin\n"
-        "include-system-site-packages = false\n"
-        "version = 3.12.3\n"
-        "executable = /usr/bin/python3.12\n"
-        f"command = /usr/bin/python3 -m venv {venv}\n"
+    subprocess.run(
+        ["/usr/bin/python3", "-m", "venv", "--without-pip", str(venv)],
+        check=True, capture_output=True, text=True,
     )
-    (venv / "bin" / "python").symlink_to("python3")
-    (venv / "bin" / "python3").symlink_to("/usr/bin/python3")
-    (venv / "bin" / "python3.12").symlink_to("python3")
+    # Fix the internal link chain exercised by the safety tests.
+    for name, target in (
+        ("python", "python3"),
+        ("python3", "/usr/bin/python3"),
+        ("python3.12", "python3"),
+    ):
+        link = venv / "bin" / name
+        if link.is_symlink() or link.exists():
+            link.unlink()
+        link.symlink_to(target)
+    # The update installs both engines; provide the listing engine offline while
+    # retaining the real interpreter and the real import verification.
+    site = Path(subprocess.check_output(
+        [str(venv / "bin" / "python"), "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
+        text=True,
+    ).strip())
+    gallery = site / "gallery_dl"
+    gallery.mkdir(parents=True)
+    (gallery / "__init__.py").write_text("", encoding="utf-8")
+    (gallery / "__main__.py").write_text("print('test-version')\n", encoding="utf-8")
     values = {
         "VAULTPLAY_DATA_DIR": str(data),
         "VAULTPLAY_DB": str(data / "test.db"),
@@ -153,6 +167,28 @@ def test_internal_links_do_not_allow_unsafe_base_interpreters(standard_venv, mon
     assert state["calls"] == []
 
 
+def test_standard_venv_update_rolls_back_when_listing_engine_is_missing(standard_venv, monkeypatch):
+    settings, venv, state = standard_venv
+    calls = []
+
+    def pip(self, path, args, timeout=180):
+        calls.append(list(args))
+        if "--upgrade" in args:
+            state["version"] = "2026.12.31"
+            for module in venv.glob("lib/python*/site-packages/gallery_dl/__main__.py"):
+                module.write_text("raise SystemExit(1)\n", encoding="utf-8")
+        else:
+            state["version"] = "2026.12.12"
+        return True, ""
+
+    monkeypatch.setattr(YtdlpEngineManager, "_run_pip", pip)
+    result = YtdlpEngineManager(settings).update()
+    assert result["ok"] is False, result
+    assert result["rolled_back"] is True, result
+    assert result["current_version"] == "2026.12.12"
+    assert "목록 도구를 실행할 수 없습니다." in result["error"]
+
+
 def test_venv_directory_alias_with_absolute_internal_link(standard_venv, monkeypatch, tmp_path):
     from dataclasses import replace
 
@@ -226,7 +262,7 @@ def test_admin_button_updates_standard_venv_and_shows_conflicts_and_errors(stand
                 response = click()
                 assert response.status == 200
                 assert response.json()["updated"] is True, response.json()
-                expect(page.get_by_text("yt-dlp를 2026.12.31 버전으로 업데이트했습니다.").first).to_be_visible()
+                expect(page.get_by_text("다운로드 엔진을 2026.12.31 버전으로 업데이트했습니다.").first).to_be_visible()
                 expect(page.locator("#adminYtdlpVersion")).to_have_text("2026.12.31")
 
                 response = click()
@@ -238,7 +274,7 @@ def test_admin_button_updates_standard_venv_and_shows_conflicts_and_errors(stand
                 with venv_update_lock(venv / "bin" / "python"):
                     response = click()
                     assert response.status == 409
-                    expect(page.get_by_text("이미 yt-dlp 업데이트가 진행 중입니다.").first).to_be_visible()
+                    expect(page.get_by_text("이미 다운로드 엔진 업데이트가 진행 중입니다.").first).to_be_visible()
                 assert len(state["calls"]) == before
 
                 state["fail"] = True
