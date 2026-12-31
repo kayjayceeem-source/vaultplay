@@ -7,6 +7,7 @@
 
   function setThumbAccount(uid) {
     thumbAccount = uid === undefined || uid === null ? null : String(uid);
+    if (window.VP_THUMB_MEMORY) window.VP_THUMB_MEMORY.setAccount(thumbAccount);
   }
 
   // Fallback URLs built by the browser still separate accounts. Without a

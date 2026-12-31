@@ -220,6 +220,7 @@
     var isPartial = !!opts.partial && gridEl.querySelectorAll(".media-card").length > 0;
     if (!isPartial) {
       clearHoverPreviews();
+      if (window.VP_THUMB_MEMORY) window.VP_THUMB_MEMORY.releaseWithin(gridEl);
       gridEl.textContent = "";
     }
 
@@ -263,7 +264,10 @@
         }
         img.alt = item.title || "";
         var thumbSrc = (item.thumb_url || "") + (item.thumb_rev ? ("?v=" + encodeURIComponent(item.thumb_rev)) : "");
-        img.src = thumbSrc;
+        var thumbCache = window.VP_THUMB_MEMORY;
+        if (!thumbCache || !thumbCache.attach(img, thumbSrc, idx < 12)) {
+          img.src = thumbSrc;
+        }
         if (thumbSrc) {
           var thumbRetry = 0;
           var thumbDelays = [400, 1200, 3000];

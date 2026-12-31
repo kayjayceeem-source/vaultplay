@@ -110,6 +110,7 @@
   }
 
   function evict(mediaId) {
+    if (window.VP_THUMB_MEMORY) window.VP_THUMB_MEMORY.evict(mediaId);
     var key = String(mediaId || "");
     if (!key) return;
     var inflight = pending.get(key);
@@ -143,6 +144,7 @@
   }
 
   function clear() {
+    if (window.VP_THUMB_MEMORY) window.VP_THUMB_MEMORY.clear();
     sessionGen++;
     cancelAllPending();
     entries.forEach(function (rec) {
