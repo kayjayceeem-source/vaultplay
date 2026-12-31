@@ -26,6 +26,13 @@ _YTDLP_GUARD_SCRIPT = Path(__file__).resolve().parent / "ytdlp_guard.py"
 
 from fastapi import HTTPException
 
+from .download_errors import (
+    DownloadToolUnavailable,
+    is_tool_process_failure,
+    start_download_tool,
+    tool_unavailable,
+)
+
 from .config import Settings
 from .downloader import URLValidationError, resolve_ytdlp_python, validate_download_url
 
@@ -249,13 +256,18 @@ def probe_download_url(
                 clean_url,
             ]
 
-        proc = subprocess.Popen(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-            shell=False,
-        )
+        try:
+            proc = start_download_tool(
+                subprocess.Popen,
+                cmd,
+                "probe",
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+                shell=False,
+            )
+        except DownloadToolUnavailable as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
 
         timed_out = threading.Event()
 
@@ -303,6 +315,9 @@ def probe_download_url(
                 status_code=504,
                 detail="미리보기 응답 시간이 초과되었습니다.",
             )
+        if is_tool_process_failure(proc.returncode):
+            err = tool_unavailable("probe", f"exit={proc.returncode}")
+            raise HTTPException(status_code=503, detail=str(err))
         if proc.returncode != 0:
             raise HTTPException(
                 status_code=422,

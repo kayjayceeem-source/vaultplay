@@ -49,6 +49,7 @@ from .quotas import (
     set_app_setting,
 )
 from .ytdlp_guard import is_forbidden_ip as _guard_is_forbidden_ip
+from .download_errors import is_tool_process_failure, tool_unavailable
 from .ytdlp_venv import UnsafeInterpreterError, check_existing_venv, relocate_venv, select_base_python
 
 logger = logging.getLogger("vaultplay.downloader")
@@ -388,9 +389,9 @@ def build_ytdlp_command(
 
 def smoke_check_ytdlp(python_path: Path, timeout: int = 15) -> tuple[bool, str, str]:
     """Verify yt-dlp responds to --version and hardened CLI flags without crashing."""
-    if not python_path.exists():
-        return False, "", "yt-dlp 실행 환경을 찾을 수 없습니다."
     try:
+        if not python_path.exists():
+            return False, "", str(tool_unavailable("smoke", "missing"))
         v_proc = subprocess.run(
             [str(python_path), "-m", "yt_dlp", "--version"],
             capture_output=True,
@@ -398,6 +399,9 @@ def smoke_check_ytdlp(python_path: Path, timeout: int = 15) -> tuple[bool, str, 
             timeout=timeout,
         )
         if v_proc.returncode != 0:
+            output = (v_proc.stderr or "") + chr(10) + (v_proc.stdout or "")
+            if is_tool_process_failure(v_proc.returncode, output):
+                return False, "", str(tool_unavailable("smoke", f"exit={v_proc.returncode}"))
             err = (v_proc.stderr or v_proc.stdout or "yt-dlp --version 실패").strip()[:200]
             return False, "", err
         version = (v_proc.stdout or "").strip().splitlines()[0].strip() if (v_proc.stdout or "").strip() else ""
@@ -429,7 +433,7 @@ def smoke_check_ytdlp(python_path: Path, timeout: int = 15) -> tuple[bool, str, 
     except subprocess.TimeoutExpired:
         return False, "", "yt-dlp 점검 시간이 초과되었습니다."
     except OSError as exc:
-        return False, "", sanitize_ingest_error(str(exc))[:200]
+        return False, "", str(tool_unavailable("smoke", type(exc).__name__))
 
 
 class YtdlpEngineManager:

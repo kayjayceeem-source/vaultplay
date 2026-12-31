@@ -31,6 +31,12 @@ from .config import Settings
 from .crypto import encrypt_file
 from .db import db_conn
 from .downloader import resolve_ytdlp_python
+from .download_errors import (
+    DownloadToolUnavailable,
+    is_tool_process_failure,
+    start_download_tool,
+    tool_unavailable,
+)
 from .ingest import asset_path, generate_thumb
 from .studio_render import probe_media
 from .quotas import get_remaining_quota_bytes, serialized_quota_write
@@ -182,8 +188,10 @@ def _run_ytdlp(cmd: list[str]) -> subprocess.CompletedProcess:
     popen_kwargs: dict[str, Any] = {}
     if os.name == "posix":
         popen_kwargs["start_new_session"] = True
-    proc = subprocess.Popen(
+    proc = start_download_tool(
+        subprocess.Popen,
         cmd,
+        "studio",
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -264,9 +272,17 @@ def import_youtube_to_library(
             cmd.append("--")
             cmd.append(clean_url)
 
-            proc = _run_ytdlp(cmd)
+            try:
+                proc = _run_ytdlp(cmd)
+            except DownloadToolUnavailable as exc:
+                raise StudioYouTubeError(str(exc)) from exc
 
             if proc.returncode != 0:
+                output = (proc.stderr or "") + chr(10) + (proc.stdout or "")
+                if is_tool_process_failure(proc.returncode, output):
+                    raise StudioYouTubeError(
+                        str(tool_unavailable("studio", f"exit={proc.returncode}"))
+                    )
                 # Raw stderr can contain server temp paths; keep it in server logs only.
                 logger.warning(
                     "Studio YouTube import failed (rc=%s): %s",

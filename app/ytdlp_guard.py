@@ -264,16 +264,27 @@ def install_protocol_guard(args: list[str]) -> None:
     install_child_process_protocol_guard()
 
 
+def _report_tool_failure(exc: BaseException) -> None:
+    # Fixed exit code distinguishes a broken tool from a website error.
+    sys.stderr.write("KEEPPLAY_DOWNLOAD_TOOL_UNAVAILABLE\n")
+    raise SystemExit(78) from exc
+
+
 def main(argv: list[str] | None = None) -> None:
-    install_socket_ssrf_guard()
     args = list(sys.argv[1:] if argv is None else argv)
     try:
+        install_socket_ssrf_guard()
         install_protocol_guard(args)
     except ProtocolBlockedError as exc:
         sys.stderr.write(f"ERROR: {exc}\n")
         raise SystemExit(2) from exc
+    except Exception as exc:
+        _report_tool_failure(exc)
     sys.argv = ["yt-dlp", *args]
-    runpy.run_module("yt_dlp", run_name="__main__", alter_sys=True)
+    try:
+        runpy.run_module("yt_dlp", run_name="__main__", alter_sys=True)
+    except ImportError as exc:
+        _report_tool_failure(exc)
 
 
 if __name__ == "__main__":

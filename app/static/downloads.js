@@ -65,6 +65,9 @@
       }
       return false;
     }
+    if (has("다운로드 도구를 실행할 수 없어요")) {
+      return "다운로드 도구를 실행할 수 없어요 (관리자 확인 필요)";
+    }
     if (has("429", "too many requests", "rate limit", "rate-limit", "요청 제한", "속도 제한")) {
       return "YouTube 요청 제한 — 잠시 후 다시 시도해 주세요";
     }

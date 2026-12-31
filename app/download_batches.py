@@ -16,6 +16,7 @@ from typing import Any
 from fastapi import HTTPException
 
 from .auth import utc_now_iso
+from .download_errors import is_tool_process_failure, start_download_tool, tool_unavailable
 from .downloader_engine import _serialize_job, make_dedup_key
 from .duplicates import extract_url_video_id, get_owner_library_video_ids
 from .downloader_options import format_label_for, is_youtube_url
@@ -182,20 +183,24 @@ def expand_collection_url(
     cmd = build_expand_command(settings, source_url, cap=cap, cookie_path=cookie_path)
 
     with _EXPAND_SEMAPHORE:
-        proc = subprocess.Popen(
+        proc = start_download_tool(
+            subprocess.Popen,
             cmd,
+            "batch",
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             stdin=subprocess.DEVNULL,
             start_new_session=True,
         )
         try:
-            out, _err = _communicate_capped(proc, timeout_sec)
+            out, err = _communicate_capped(proc, timeout_sec)
         except subprocess.TimeoutExpired:
             raise RuntimeError("목록을 불러오는 데 시간이 너무 오래 걸려 중단되었습니다.")
         except _OutputTooLarge as exc:
             raise RuntimeError(str(exc)) from exc
 
+    if is_tool_process_failure(proc.returncode, err.decode("utf-8", errors="replace")):
+        raise tool_unavailable("batch", f"exit={proc.returncode}")
     if proc.returncode != 0 or not out:
         raise RuntimeError("채널/재생목록에서 영상 목록을 가져오지 못했습니다.")
 

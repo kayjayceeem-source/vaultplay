@@ -159,7 +159,7 @@ def relocate_venv(staging_dir: Path, final_dir: Path) -> None:
         if not p.is_file() or p.is_symlink():
             continue
         data = p.read_bytes()
-        if bytes([0]) in data:
+        if b"\x00" in data:
             continue
         try:
             data.decode("utf-8")

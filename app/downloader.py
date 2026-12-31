@@ -80,7 +80,14 @@ from .upload_collections import (
     link_media_to_collection,
 )
 
-from .download_errors import classify_download_error
+from .download_errors import (
+    DownloadToolUnavailable,
+    classify_download_error,
+    contains_tool_failure,
+    is_tool_process_failure,
+    start_download_tool,
+    tool_unavailable,
+)
 
 logger = logging.getLogger("vaultplay.downloader")
 
@@ -2070,7 +2077,10 @@ self, owner_id: int, job_id: str) -> bool:
         smart_pacing_sleep: bool = False,
         max_filesize_bytes: int | None = None,
     ) -> None:
-        py_path, _ = resolve_ytdlp_python(self.settings)
+        try:
+            py_path, _ = resolve_ytdlp_python(self.settings)
+        except OSError as exc:
+            raise tool_unavailable("download", type(exc).__name__) from exc
         cmd = build_ytdlp_command(
             py_path,
             url,
@@ -2081,8 +2091,10 @@ self, owner_id: int, job_id: str) -> bool:
             smart_pacing_sleep=smart_pacing_sleep,
             max_filesize_bytes=max_filesize_bytes,
         )
-        proc = subprocess.Popen(
+        proc = start_download_tool(
+            subprocess.Popen,
             cmd,
+            "download",
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -2122,6 +2134,7 @@ self, owner_id: int, job_id: str) -> bool:
         last_push = 0.0
         last_size_check = 0.0
         last_err_line = ""
+        tool_failed = False
         detected_title = ""
         try:
             assert proc.stdout is not None
@@ -2150,6 +2163,8 @@ self, owner_id: int, job_id: str) -> bool:
                 line = raw_line.strip()
                 if not line:
                     continue
+                if contains_tool_failure(line):
+                    tool_failed = True
                 if "ERROR:" in line or _is_rate_limit_error(line):
                     last_err_line = line
                 m_dest = _DEST_RE.search(line)
@@ -2184,6 +2199,8 @@ self, owner_id: int, job_id: str) -> bool:
                     detail="저장 공간 한도를 초과하여 다운로드를 중단했습니다.",
                 )
             if rc != 0:
+                if tool_failed or is_tool_process_failure(rc):
+                    raise tool_unavailable("download", f"exit={rc}")
                 msg = last_err_line or f"yt-dlp가 오류 코드 {rc}로 종료되었습니다."
                 raise RuntimeError(msg)
         finally:
@@ -2408,7 +2425,9 @@ self, owner_id: int, job_id: str) -> bool:
             except Exception as exc:
                 if not self._is_canceled(job_id) and not self._is_paused(job_id):
                     raw_msg = str(exc)
-                    if url_info.get("is_youtube") and _is_rate_limit_error(raw_msg):
+                    if isinstance(exc, DownloadToolUnavailable):
+                        msg = raw_msg
+                    elif url_info.get("is_youtube") and _is_rate_limit_error(raw_msg):
                         logger.warning("download sleeping job=%s reason=rate_limit", job_id)
                         self._record_youtube_rate_limit()
                         self._sleep_for_rate_limit(owner_id, job_id, _parse_retry_after(raw_msg))
