@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 import re
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -167,6 +168,54 @@ def _resolve_root(path: Path) -> Path:
         return Path(os.path.realpath(path))
     except (OSError, RuntimeError) as exc:
         raise ProtectedVenvError(f"운영 경로를 확인할 수 없습니다: {path}") from exc
+
+
+class UpdateInProgressError(RuntimeError):
+    """Another process is updating an environment in the same installation."""
+
+
+@contextmanager
+def venv_update_lock(python_path: Path):
+    """Serialize yt-dlp updates across processes.
+
+    Lock the parent directory of the canonical venv. The lock survives replacing
+    the venv during a staged update, needs no writable lock file, and is released
+    by the OS if the process exits. Fcntl locks apply to Linux and macOS.
+    """
+    python_path = Path(python_path)
+    venv = python_path.parent.parent if python_path.parent.name == "bin" else python_path.parent
+    directory = Path(os.path.realpath(venv)).parent
+    while not directory.exists() and directory != directory.parent:
+        directory = directory.parent
+
+    try:
+        import fcntl
+    except ImportError:
+        # Windows: use a byte-range lock on a sidecar file.
+        import msvcrt
+        lock_path = Path(os.path.realpath(venv)).parent / (Path(os.path.realpath(venv)).name + ".update.lock")
+        with open(lock_path, "a+b") as handle:
+            handle.seek(0)
+            try:
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError as exc:
+                raise UpdateInProgressError("이미 yt-dlp 업데이트가 진행 중입니다.") from exc
+            try:
+                yield
+            finally:
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        return
+
+    fd = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0))
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise UpdateInProgressError("이미 yt-dlp 업데이트가 진행 중입니다.") from exc
+        yield
+    finally:
+        os.close(fd)
 
 
 def check_existing_venv(python_path: Path) -> None:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from contextlib import ExitStack
 import ipaddress
 import json
 import logging
@@ -52,7 +53,8 @@ from .ytdlp_guard import is_forbidden_ip as _guard_is_forbidden_ip
 from .download_errors import is_tool_process_failure, tool_unavailable
 from .ytdlp_venv import (
     ProtectedVenvError, UnsafeInterpreterError, check_existing_venv,
-    ensure_update_allowed, relocate_venv, select_base_python,
+    UpdateInProgressError, ensure_update_allowed, relocate_venv, select_base_python,
+    venv_update_lock,
 )
 
 logger = logging.getLogger("vaultplay.downloader")
@@ -506,6 +508,7 @@ class YtdlpEngineManager:
             raise HTTPException(status_code=409, detail="이미 yt-dlp 업데이트가 진행 중입니다.")
 
         self._updating = True
+        process_locks = ExitStack()
         try:
             py_path, isolated = resolve_ytdlp_python(self.settings)
             try:
@@ -539,6 +542,12 @@ class YtdlpEngineManager:
                     "last_checked_at": now,
                     "last_update_status": "blocked: isolated venv required",
                 }
+
+            # Hold one inter-process lock across staging, in-place upgrade and rollback.
+            try:
+                process_locks.enter_context(venv_update_lock(py_path))
+            except UpdateInProgressError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
 
             try:
                 if pip_runner is None:
@@ -615,6 +624,7 @@ class YtdlpEngineManager:
                 "last_update_status": status_msg,
             }
         finally:
+            process_locks.close()
             self._updating = False
             self._update_lock.release()
 
