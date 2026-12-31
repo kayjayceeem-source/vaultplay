@@ -18,6 +18,14 @@ COOKIE = (
 
 def _mock_listing(monkeypatch):
     import app.instagram_batch as batch
+    from app.instagram_limits import GATE
+
+    # The cooldown is process-wide. An earlier rate-limit test must not pause this one.
+    GATE._cooldown_until = 0.0
+    GATE._cooldown_reason = ""
+    GATE._busy = False
+    GATE._last_end = 0.0
+    GATE._pace = (0.0, 0.0)
 
     def fake_command(python_path, section, username, cookie_path):
         return [sys.executable, str(FAKE), "--section", section, "--mode", "ok"]
