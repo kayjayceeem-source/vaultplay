@@ -1145,6 +1145,12 @@ class _SlotUse:
         self.interactive = interactive
 
     def __enter__(self) -> AdjustableSlots:
+        from .background_priority import is_background
+
+        # Downloads and inbox ingest share the derivative functions with direct
+        # uploads. They must not jump ahead of a user who is waiting.
+        if self.interactive and is_background():
+            self.interactive = False
         (self.gate.owner or CONTROLLER).notify_work()
         self.gate.acquire(interactive=self.interactive)
         if self.interactive:

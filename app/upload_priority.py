@@ -40,6 +40,10 @@ def upload_processing() -> Iterator[None]:
                 _cond.notify_all()
 
 
+def is_upload_processing() -> bool:
+    return bool(getattr(_local, "upload", False))
+
+
 def wait_for_uploads(stop: threading.Event | None = None) -> bool:
     """Wait before starting background work. Return False if the worker is stopping."""
     if getattr(_local, "upload", False):

@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .auth import utc_now_iso
+from .background_priority import background_ingest
 from .config import Settings
 from .crypto import VaultCryptoError, encrypt_file, encrypt_file_with_sha256, open_regular_nofollow
 from .db import db_conn
@@ -589,6 +590,7 @@ def find_duplicate_by_source_sha256(
         return str(row["id"]) if row else None
 
 
+@background_ingest
 def encrypt_and_register_video(
     *,
     settings: Settings,

@@ -21,6 +21,8 @@ import threading
 from pathlib import Path
 from typing import Any, Callable
 
+from .background_priority import is_background, lower_child_priority
+
 NVENC_ENCODERS = {"h264_nvenc": "libx264", "hevc_nvenc": "libx265"}
 # GeForce drivers allow 8 concurrent NVENC sessions per GPU (driver 550+).
 DEFAULT_NVENC_SESSIONS_PER_GPU = 8
@@ -32,8 +34,9 @@ _local = threading.local()
 class PriorityPermits:
     """Counting permits with an interactive lane that is served first."""
 
-    def __init__(self, limit_fn: Callable[[], int]) -> None:
+    def __init__(self, limit_fn: Callable[[], int], interactive_reserve: int = 0) -> None:
         self._limit_fn = limit_fn
+        self._interactive_reserve = max(0, int(interactive_reserve))
         self._in_use = 0
         self._interactive_waiting = 0
         self._cond = threading.Condition()
@@ -48,7 +51,9 @@ class PriorityPermits:
             if interactive:
                 self._interactive_waiting += 1
             try:
-                while self._in_use >= max(1, self._limit_fn()) or (
+                while self._in_use >= max(1, self._limit_fn()) + (
+                    self._interactive_reserve if interactive else 0
+                ) or (
                     not interactive and self._interactive_waiting > 0
                 ):
                     self._cond.wait(timeout=0.25)
@@ -98,7 +103,9 @@ def nvenc_session_limit() -> int:
     return DEFAULT_NVENC_SESSIONS_PER_GPU * gpus
 
 
-FFMPEG_PERMITS = PriorityPermits(_ffmpeg_limit)
+# Interactive ffmpeg (direct uploads, edits) has two extra permits. Background
+# work still uses the whole limit, so throughput stays at the hardware ceiling.
+FFMPEG_PERMITS = PriorityPermits(_ffmpeg_limit, interactive_reserve=2)
 NVENC_PERMITS = PriorityPermits(nvenc_session_limit)
 
 
@@ -124,6 +131,10 @@ def _is_ffmpeg(argv: list[str]) -> bool:
         if Path(part).name in ("ffmpeg", "ffmpeg.exe"):
             return True
     return False
+
+
+def _is_ffprobe(argv: list[str]) -> bool:
+    return bool(argv) and Path(argv[0]).name in ("ffprobe", "ffprobe.exe")
 
 
 def _nvenc_index(argv: list[str]) -> int | None:
@@ -203,8 +214,12 @@ class AdmittedPopen(_ORIGINAL_POPEN):  # type: ignore[misc, valid-type]
     def __init__(self, args: Any, *pargs: Any, **kwargs: Any) -> None:
         self._kp_ticket: _Ticket | None = None
         argv = _argv(args)
+        background = is_background()
+        lower = background and argv is not None and (
+            _is_ffmpeg(argv) or _is_ffprobe(argv)
+        )
         if argv is not None and _is_ffmpeg(argv):
-            interactive = bool(getattr(_local, "interactive", False))
+            interactive = bool(getattr(_local, "interactive", False)) and not background
             nv_idx = _nvenc_index(argv)
             nvenc = False
             if nv_idx is not None:
@@ -220,6 +235,8 @@ class AdmittedPopen(_ORIGINAL_POPEN):  # type: ignore[misc, valid-type]
         except BaseException:
             self._release_ticket()
             raise
+        if lower:
+            lower_child_priority(self.pid)
 
     def _release_ticket(self) -> None:
         ticket = getattr(self, "_kp_ticket", None)
