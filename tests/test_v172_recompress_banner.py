@@ -128,3 +128,41 @@ def test_bloated_scan_hides_copies_compressed_before_marker_existed(tmp_path: Pa
         with db_write_conn(srv.app.state.settings.db_path) as conn:
             conn.execute("UPDATE media_items SET compress_settled_asset_id = NULL WHERE id = ?", (eid,))
         assert c.get("/api/media/bloated-edits").json()["count"] == 0
+
+
+def test_bloated_banner_trimmed_copy_of_long_parent_is_not_reoffered(tmp_path: Path):
+    """Short trim of a long, well-compressed parent: duration scaling makes expected_max small."""
+    from fastapi.testclient import TestClient
+    from test_v161_d_behavior_extra import _Server
+
+    parent = tmp_path / "parent_long.mp4"
+    child = tmp_path / "trim_bloated.mp4"
+    subprocess.run(
+        ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
+         "testsrc2=size=1280x720:rate=30:duration=120", "-c:v", "libsvtav1", "-preset", "10", "-crf", "40",
+         "-pix_fmt", "yuv420p", str(parent)],
+        check=True, capture_output=True,
+    )
+    subprocess.run(
+        ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error", "-ss", "10", "-t", "3", "-i", str(parent),
+         "-c:v", "libx264", "-preset", "ultrafast", "-crf", "4", "-pix_fmt", "yuv420p", str(child)],
+        check=True,
+    )
+    with _Server(tmp_path) as srv:
+        c = TestClient(srv.app)
+        lr = c.post("/api/auth/login", json={"username": "tester", "password": "Password123!"})
+        c.headers["X-CSRF-Token"] = lr.json()["csrf_token"]
+        with parent.open("rb") as f:
+            pid = c.post("/api/media/upload", files={"file": (parent.name, f, "video/mp4")}).json()["item"]["id"]
+        with child.open("rb") as f:
+            cid = c.post("/api/media/upload", files={"file": (child.name, f, "video/mp4")}).json()["item"]["id"]
+        with db_write_conn(srv.app.state.settings.db_path) as conn:
+            conn.execute("UPDATE media_items SET parent_media_id = ? WHERE id = ?", (pid, cid))
+        before = c.get("/api/media/bloated-edits").json()
+        assert before["count"] == 1, before
+        run = c.post("/api/media/bloated-edits/compress", headers={"X-Confirm-Destructive": "1"}).json()
+        assert run["replaced"] == 1, run
+        after_size = run["results"][0]["after_bytes"]
+        # The compressed trim is still above the parent-scaled limit; only the marker hides it.
+        assert after_size > before["items"][0]["expected_max_bytes"], (after_size, before["items"][0])
+        assert c.get("/api/media/bloated-edits").json()["count"] == 0
