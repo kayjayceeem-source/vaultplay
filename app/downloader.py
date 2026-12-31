@@ -2485,7 +2485,17 @@ self, owner_id: int, job_id: str) -> bool:
                 if not files:
                     raise RuntimeError("다운로드된 미디어 파일이 없습니다.")
 
-                self._update_job(job_id, status="ingesting", progress_pct=96.0, speed_text="", eta_text="")
+                # A pause, cancellation or resume can occur after the checks above.
+                # Only the still-downloading job may enter ingestion.
+                with db_write_conn(self.settings.db_path) as con:
+                    cur = con.execute(
+                        "UPDATE download_jobs SET status = 'ingesting', progress_pct = 96.0, "
+                        "speed_text = '', eta_text = '', updated_at = ? "
+                        "WHERE id = ? AND status = 'downloading'",
+                        (utc_now_iso(), job_id),
+                    )
+                if cur.rowcount == 0:
+                    return
                 self._canary_progress(job_id, 96.0)
                 media_ids: list[str] = []
                 first_title = ""
