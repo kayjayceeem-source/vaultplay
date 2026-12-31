@@ -38,6 +38,14 @@ def invalidate_system_info_cache() -> None:
 
 PATCH_NOTES: list[dict[str, Any]] = [
     {
+        "version": "1.7.2.1",
+        "date": "2026-12-31",
+        "title": "실시간 연결 유지 수정",
+        "items": [
+            "다른 사용자의 다운로드나 저장 작업이 계속되어도 실시간 연결이 끊기지 않고 유지됩니다.",
+        ],
+    },
+    {
         "version": "1.7.2",
         "date": "2026-12-31",
         "title": "보관함 빠른 첫 화면 · 바뀐 것만 바로 반영 · 다운로드 화면 수정",
