@@ -616,6 +616,8 @@
     function scheduleActivityRefresh() {
       clearTimeout(activityTimer);
       activityTimer = 0;
+      // Opening the panel pulls once; subsequent job changes arrive through SSE.
+      if (window.VP_EVENTS && window.VP_EVENTS.isEnabled()) return;
       if (!activityOpen || document.hidden) return;
       activityTimer = setTimeout(function () {
         activityTimer = 0;
