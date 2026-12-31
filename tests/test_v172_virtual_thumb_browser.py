@@ -113,10 +113,19 @@ def test_virtual_library_scroll_scrub_resize_selection_and_open(tmp_path):
             "e.name.includes('/api/v1/media?') && e.name.includes('cursor=')).length >= 8",
             timeout=20000,
         )
-        full = page.evaluate(
-            "fetch('/api/v1/media?sort=newest&filter=all&limit=1000').then(r=>r.json())"
-            ".then(d=>d.items.map(i=>String(i.id)))"
-        )
+        full = page.evaluate("""async () => {
+          const ids = [];
+          let cursor = null;
+          do {
+            const q = new URLSearchParams({paged:'1', sort:'newest', filter:'all'});
+            if (cursor) q.set('cursor', cursor);
+            const d = await fetch('/api/v1/media?' + q).then(r => r.json());
+            ids.push(...d.items.map(i => String(i.id)));
+            cursor = d.next_cursor;
+          } while (cursor);
+          return ids;
+        }""")
+        assert len(full) == 1000
         page.wait_for_function("() => document.documentElement.scrollHeight > 60000")
 
         def check():

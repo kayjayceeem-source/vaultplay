@@ -106,19 +106,31 @@ def test_paged_library_and_windowed_people_in_browser(tmp_path: Path):
             full = page.evaluate("fetch('/api/v1/media?sort=newest&filter=all').then(r => r.json()).then(d => d.items.map(i => i.id))")
             assert len(full) == N_MEDIA
 
-            # Scroll to the end with the wheel: all cards render in order.
-            for _ in range(80):
-                if page.locator("#mediaGrid .media-card").count() >= N_MEDIA:
+            # Scroll through the library: every item is reachable in order while
+            # only a bounded number of cards remains in the DOM.
+            seen = {}
+            for _ in range(160):
+                rendered = page.locator("#mediaGrid .media-card[data-media-id]").evaluate_all(
+                    "els => els.map(e => [Number(e.getAttribute('data-index')), e.getAttribute('data-media-id')])"
+                )
+                assert 0 < len(rendered) < 120, len(rendered)
+                for index, mid in rendered:
+                    seen[index] = mid
+                if len(seen) == N_MEDIA:
                     break
                 page.mouse.move(700, 500)
-                page.mouse.wheel(0, 4000)
-                page.wait_for_timeout(120)
-            rendered = page.locator("#mediaGrid .media-card").evaluate_all("els => els.map(e => e.getAttribute('data-media-id'))")
-            assert rendered == full
+                page.mouse.wheel(0, 700)
+                page.wait_for_timeout(60)
+            assert [seen[i] for i in sorted(seen)] == full
 
-            # Ctrl+A selects every matching item.
+            # Ctrl+A selects every matching item, including those outside the rendered window.
             page.keyboard.press("Control+a")
-            assert _wait(page, lambda: page.locator("#mediaGrid .media-card.selected").count() == N_MEDIA)
+            assert _wait(page, lambda: page.evaluate("""() => {
+              const cards = [...document.querySelectorAll('#mediaGrid .media-card[data-media-id]')];
+              return cards.length > 0 && cards.every(c => c.classList.contains('selected'));
+            }"""))
+            page.evaluate("window.scrollTo(0, 0)")
+            page.wait_for_selector('#mediaGrid .media-card[data-index="0"].selected')
             page.keyboard.press("Escape")
 
             # Filter by kind keeps working with paging.

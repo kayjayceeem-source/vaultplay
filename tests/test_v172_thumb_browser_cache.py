@@ -136,7 +136,8 @@ def test_browser_account_switch_does_not_request_or_render_previous_thumbnails(t
           return !!img && img.complete && img.naturalWidth > 0;
         }"""
         page.wait_for_function(loaded, arg=aid, timeout=10000)
-        a_url = page.locator(f'#mediaGrid [data-media-id="{aid}"] img').first.get_attribute("src")
+        a_img = page.locator(f'#mediaGrid [data-media-id="{aid}"] img').first
+        a_url = a_img.get_attribute("data-thumb-src") or a_img.get_attribute("src")
         assert "/thumb/account/" in a_url
 
         # Reloading as the same account reuses the browser cache.
@@ -163,7 +164,8 @@ def test_browser_account_switch_does_not_request_or_render_previous_thumbnails(t
 
         assert not [u for u in requests if aid in u], requests
         assert page.evaluate(MEDIA_ATTRS_FOR, [aid]) == []
-        b_url = page.locator(f'#mediaGrid [data-media-id="{bid}"] img').first.get_attribute("src")
+        b_img = page.locator(f'#mediaGrid [data-media-id="{bid}"] img').first
+        b_url = b_img.get_attribute("data-thumb-src") or b_img.get_attribute("src")
         assert "/thumb/account/" in b_url and b_url != a_url
 
         # Even a direct request by B for A's exact URL is rejected, not served from cache.

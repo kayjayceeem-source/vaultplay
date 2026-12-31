@@ -106,15 +106,20 @@ def test_clicking_kind_filter_with_paged_library(tmp_path: Path):
             assert _wait(page, lambda: page.locator("#viewCount").inner_text().strip() == f"{len(expected)}개")
             assert any("paged=1" in u and "kinds=photo" in u for u in media_calls), media_calls
             page.keyboard.press("Escape")
-            for _ in range(40):
-                shown = page.locator("#mediaGrid .media-card").evaluate_all("els => els.map(e => e.getAttribute('data-media-id'))")
-                if shown == expected:
+            seen = {}
+            for _ in range(100):
+                shown = page.locator("#mediaGrid .media-card").evaluate_all(
+                    "els => els.map(e => [Number(e.getAttribute('data-index')), e.getAttribute('data-media-id')])"
+                )
+                assert len(shown) < 120, len(shown)
+                seen.update(shown)
+                actual = [seen[i] for i in sorted(seen)]
+                if actual == expected:
                     break
                 page.mouse.move(700, 500)
-                page.mouse.wheel(0, 3000)
-                page.wait_for_timeout(120)
-            shown = page.locator("#mediaGrid .media-card").evaluate_all("els => els.map(e => e.getAttribute('data-media-id'))")
-            assert shown == expected
+                page.mouse.wheel(0, 700)
+                page.wait_for_timeout(60)
+            assert [seen[i] for i in sorted(seen)] == expected
             browser.close()
     finally:
         srv.should_exit = True
