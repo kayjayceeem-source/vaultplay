@@ -788,8 +788,11 @@ class DownloadWorker:
             if opts.get("use_cookies") and self.master_key is not None:
                 from .config import make_private_tempdir
                 cookie_dir = make_private_tempdir(self.settings, prefix="kp-bck-")
+                # Argument order is (settings, master_key, owner_id, tmpdir), same as
+                # the single-download path. Swapping key and owner made batch listing
+                # look up a cookie file that does not exist.
                 cookie_path = materialize_user_cookies(
-                    self.settings, owner_id, self.master_key, cookie_dir
+                    self.settings, self.master_key, owner_id, cookie_dir
                 )
             if self._batch_expander is not None:
                 batch_title, raw_entries = self._batch_expander(source_url, opts)
