@@ -85,7 +85,6 @@ def _extract_options(payload: DownloadCreateRequest | DownloadBatchRequest) -> d
         "sub_langs": payload.sub_langs,
         "embed_metadata": payload.embed_metadata,
         "sponsorblock": payload.sponsorblock,
-        "use_cookies": payload.use_cookies,
         "smart_pacing": payload.smart_pacing,
         "extra_flags": payload.extra_flags,
     }
@@ -453,7 +452,6 @@ def create_download_preset(
         "sub_langs": payload.sub_langs,
         "embed_metadata": payload.embed_metadata,
         "sponsorblock": payload.sponsorblock,
-        "use_cookies": payload.use_cookies,
         "smart_pacing": payload.smart_pacing,
         "extra_flags": payload.extra_flags,
     }

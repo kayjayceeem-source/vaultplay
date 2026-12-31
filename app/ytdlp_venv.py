@@ -56,7 +56,7 @@ def select_base_python(requested: str | Path | None = None) -> str:
         if _usable(requested):
             return str(requested)
         raise UnsafeInterpreterError(
-            "시스템 Python이 아니어서 yt-dlp 가상환경을 만들 수 없습니다."
+            "시스템 Python이 아니어서 다운로드 엔진 환경을 만들 수 없습니다."
         )
 
     base = getattr(sys, "base_executable", None) or getattr(sys, "_base_executable", None)
@@ -65,7 +65,7 @@ def select_base_python(requested: str | Path | None = None) -> str:
         if _usable(candidate):
             return str(candidate)
     raise UnsafeInterpreterError(
-        "시스템 Python을 찾을 수 없어 yt-dlp 업데이트를 중단했습니다."
+        "시스템 Python을 찾을 수 없어 다운로드 엔진 업데이트를 중단했습니다."
     )
 
 
@@ -108,7 +108,7 @@ def _trace_symlinks(path: Path) -> list[Path]:
         if candidate.is_symlink():
             links += 1
             if links > 40:
-                raise ProtectedVenvError(f"yt-dlp 경로의 심볼릭 링크가 너무 많거나 순환합니다: {path}")
+                raise ProtectedVenvError(f"다운로드 엔진 경로의 심볼릭 링크가 너무 많거나 순환합니다: {path}")
             target = Path(os.readlink(candidate))
             if target.is_absolute():
                 current = Path(target.anchor)
@@ -142,7 +142,7 @@ def ensure_update_allowed(settings: Any, python_path: Path) -> None:
             _trace_symlinks(Path(python_path)),
         ]
     except (OSError, RuntimeError) as exc:
-        raise ProtectedVenvError(f"yt-dlp 경로를 확인할 수 없어 업데이트를 중단했습니다: {python_path}") from exc
+        raise ProtectedVenvError(f"다운로드 엔진 경로를 확인할 수 없어 업데이트를 중단했습니다: {python_path}") from exc
 
     app_root = Path(os.path.realpath(APP_ROOT))
     db_path = Path(os.path.realpath(settings.db_path))
@@ -157,7 +157,7 @@ def ensure_update_allowed(settings: Any, python_path: Path) -> None:
         )
         if not is_production:
             raise ProtectedVenvError(
-                f"운영 인스턴스가 아니므로 운영 yt-dlp 가상환경을 만들거나 업데이트할 수 없습니다: "
+                f"운영 인스턴스가 아니므로 운영 다운로드 엔진 환경을 만들거나 업데이트할 수 없습니다: "
                 f"{python_path} (보호된 설치 폴더: {install}). "
                 "VAULTPLAY_YTDLP_PYTHON을 이 인스턴스 전용 경로로 지정하세요."
             )
@@ -199,7 +199,7 @@ def venv_update_lock(python_path: Path):
             try:
                 msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
             except OSError as exc:
-                raise UpdateInProgressError("이미 yt-dlp 업데이트가 진행 중입니다.") from exc
+                raise UpdateInProgressError("이미 다운로드 엔진 업데이트가 진행 중입니다.") from exc
             try:
                 yield
             finally:
@@ -212,7 +212,7 @@ def venv_update_lock(python_path: Path):
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
-            raise UpdateInProgressError("이미 yt-dlp 업데이트가 진행 중입니다.") from exc
+            raise UpdateInProgressError("이미 다운로드 엔진 업데이트가 진행 중입니다.") from exc
         yield
     finally:
         os.close(fd)
@@ -269,7 +269,7 @@ def check_existing_venv(python_path: Path) -> None:
 
     if incomplete or any(is_unsafe_interpreter(p) for p in dependencies):
         raise UnsafeInterpreterError(
-            "기존 yt-dlp 가상환경이 홈 또는 임시 폴더의 Python을 사용합니다."
+            "기존 다운로드 엔진 환경이 홈 또는 임시 폴더의 Python을 사용합니다."
         )
 
 

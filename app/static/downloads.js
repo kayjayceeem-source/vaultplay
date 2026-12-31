@@ -65,6 +65,9 @@
       }
       return false;
     }
+    if (raw.indexOf("인스타 로그인 쿠키가 필요해요") !== -1) {
+      return raw;
+    }
     if (has("다운로드 도구를 실행할 수 없어요")) {
       return "다운로드 도구를 실행할 수 없어요 (관리자 확인 필요)";
     }
@@ -176,7 +179,6 @@
     var tabEmbedMeta = document.getElementById("dlTabEmbedMeta");
     var tabSponsorblock = document.getElementById("dlTabSponsorblock");
     var tabSmartPacing = document.getElementById("dlTabSmartPacing");
-    var tabUseCookies = document.getElementById("dlTabUseCookies");
     var tabCookiesInput = document.getElementById("dlTabCookiesInput");
     var tabCookiesUploadBtn = document.getElementById("dlTabCookiesUploadBtn");
     var tabCookiesDeleteBtn = document.getElementById("dlTabCookiesDeleteBtn");
@@ -598,7 +600,6 @@
         window.VP_API.uploadDownloadCookies(file)
           .then(function (st) {
             renderCookiesStatus(st);
-            if (tabUseCookies) tabUseCookies.checked = true;
             showToast("cookies.txt가 LFME2로 암호화 저장되었습니다.");
           })
           .catch(function (err) {
@@ -614,7 +615,6 @@
         window.VP_API.deleteDownloadCookies()
           .then(function () {
             renderCookiesStatus({ has_cookies: false });
-            if (tabUseCookies) tabUseCookies.checked = false;
             showToast("저장된 쿠키를 삭제했습니다.");
           })
           .catch(function (err) { showToast(err.message || "쿠키 삭제 실패", true); });
@@ -824,7 +824,6 @@
         embed_metadata: tabEmbedMeta ? !!tabEmbedMeta.checked : true,
         sponsorblock: tabSponsorblock ? tabSponsorblock.value : "none",
         smart_pacing: tabSmartPacing ? !!tabSmartPacing.checked : true,
-        use_cookies: !!(tabUseCookies && tabUseCookies.checked),
         extra_flags: tabExtraFlags ? tabExtraFlags.value.trim() : "",
       };
 

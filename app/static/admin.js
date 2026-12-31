@@ -611,7 +611,7 @@
         window.VP_API.patchAdminSettings({ ytdlp_auto_update: next }).then(function (res) {
           if (ytdlpStatus) ytdlpStatus.auto_update = Boolean(res.ytdlp_auto_update);
           renderYtdlp();
-          if (opts.onToast) opts.onToast(next ? "yt-dlp 유휴 자동 업데이트를 켰습니다." : "yt-dlp 자동 업데이트를 껐습니다.");
+          if (opts.onToast) opts.onToast(next ? "다운로드 엔진 유휴 자동 업데이트를 켰습니다." : "다운로드 엔진 자동 업데이트를 껐습니다.");
         }).catch(function (err) {
           if (opts.onToast) opts.onToast(err.message || "설정 변경 실패", true);
         });
@@ -625,7 +625,7 @@
         window.VP_API.updateAdminYtdlp().then(function (res) {
           if (res && res.ok) {
             var msg = res.updated
-              ? ("yt-dlp를 " + res.current_version + " 버전으로 업데이트했습니다.")
+              ? ("다운로드 엔진을 " + res.current_version + " 버전으로 업데이트했습니다.")
               : ("이미 최신 버전(" + (res.current_version || "") + ")입니다.");
             if (opts.onToast) opts.onToast(msg);
           } else {

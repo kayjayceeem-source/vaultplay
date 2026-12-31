@@ -246,6 +246,24 @@ CREATE TABLE IF NOT EXISTS download_batches (
     updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS instagram_media_sources (
+    owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    post_code TEXT NOT NULL,
+    media_id TEXT NOT NULL DEFAULT '',
+    media_item_id TEXT REFERENCES media_items(id) ON DELETE CASCADE,
+    PRIMARY KEY (owner_id, post_code, media_id)
+);
+CREATE INDEX IF NOT EXISTS idx_instagram_media_sources_media
+    ON instagram_media_sources(media_item_id);
+
+CREATE TABLE IF NOT EXISTS instagram_profile_syncs (
+    owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    username TEXT NOT NULL,
+    section TEXT NOT NULL,
+    completed_at TEXT NOT NULL,
+    PRIMARY KEY (owner_id, username, section)
+);
+
 CREATE TABLE IF NOT EXISTS download_jobs (
     id TEXT PRIMARY KEY,
     owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -995,3 +1013,7 @@ def init_db(db_path: Path) -> None:
         from .upload_collections import backfill_uploads_collection_once
 
         backfill_uploads_collection_once(con)
+
+        from .instagram_dedupe import backfill_instagram_media_sources
+
+        backfill_instagram_media_sources(con)

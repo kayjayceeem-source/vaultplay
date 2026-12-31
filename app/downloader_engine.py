@@ -28,6 +28,7 @@ from .config import Settings, auto_worker_defaults, make_private_tempdir
 
 _AUTO_WORKERS = auto_worker_defaults()
 from .db import db_conn
+from .engine_packages import gallery_dl_ok, gallery_dl_version, install_args, restore_gallery_dl  # installs "yt-dlp[default]" and gallery-dl
 from .downloader_options import (
     HEIGHT_BY_PRESET,
     VALID_AUDIO_BITRATES,
@@ -407,11 +408,11 @@ def smoke_check_ytdlp(python_path: Path, timeout: int = 15) -> tuple[bool, str, 
             output = (v_proc.stderr or "") + chr(10) + (v_proc.stdout or "")
             if is_tool_process_failure(v_proc.returncode, output):
                 return False, "", str(tool_unavailable("smoke", f"exit={v_proc.returncode}"))
-            err = (v_proc.stderr or v_proc.stdout or "yt-dlp --version 실패").strip()[:200]
+            err = (v_proc.stderr or v_proc.stdout or "다운로드 엔진 버전 확인 실패").strip()[:200]
             return False, "", err
         version = (v_proc.stdout or "").strip().splitlines()[0].strip() if (v_proc.stdout or "").strip() else ""
         if not version:
-            return False, "", "yt-dlp 버전 출력이 비어 있습니다."
+            return False, "", "다운로드 엔진 버전 출력이 비어 있습니다."
 
         # Parse the real hardened argv through the guard (v1.1.0.1): "--version" exits
         # before option parsing, and checking only "--ignore-config --no-exec" missed the
@@ -429,14 +430,14 @@ def smoke_check_ytdlp(python_path: Path, timeout: int = 15) -> tuple[bool, str, 
             )
             cmd = cmd[: cmd.index("--")] + ["--help"]
             if "--proto" in cmd:
-                return False, version, "yt-dlp가 지원하지 않는 --proto 플래그가 포함되어 있습니다."
+                return False, version, "다운로드 엔진이 지원하지 않는 옵션이 포함되어 있습니다."
             h_proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
             if h_proc.returncode != 0:
                 err = (h_proc.stderr or h_proc.stdout or "CLI 플래그 점검 실패").strip()[:200]
                 return False, version, err
         return True, version, ""
     except subprocess.TimeoutExpired:
-        return False, "", "yt-dlp 점검 시간이 초과되었습니다."
+        return False, "", "다운로드 엔진 점검 시간이 초과되었습니다."
     except OSError as exc:
         return False, "", str(tool_unavailable("smoke", type(exc).__name__))
 
@@ -486,7 +487,7 @@ class YtdlpEngineManager:
             msg = (proc.stderr or proc.stdout or f"pip exit {proc.returncode}").strip()
             return False, sanitize_ingest_error(msg)[:240]
         except subprocess.TimeoutExpired:
-            return False, "yt-dlp 업데이트 시간이 초과되었습니다."
+            return False, "다운로드 엔진 업데이트 시간이 초과되었습니다."
         except OSError as exc:
             return False, sanitize_ingest_error(str(exc))[:240]
 
@@ -505,7 +506,7 @@ class YtdlpEngineManager:
     ) -> dict[str, Any]:
         """Upgrade yt-dlp with verify-before-activate and automatic rollback on failure."""
         if not self._update_lock.acquire(blocking=False):
-            raise HTTPException(status_code=409, detail="이미 yt-dlp 업데이트가 진행 중입니다.")
+            raise HTTPException(status_code=409, detail="이미 다운로드 엔진 업데이트가 진행 중입니다.")
 
         self._updating = True
         process_locks = ExitStack()
@@ -538,7 +539,7 @@ class YtdlpEngineManager:
                     "current_version": None,
                     "updated": False,
                     "rolled_back": False,
-                    "error": "전용 yt-dlp 가상환경이 설정되지 않아 앱 본체 보호를 위해 업데이트를 건너뛰었습니다.",
+                    "error": "전용 다운로드 엔진 환경이 설정되지 않아 앱 본체 보호를 위해 업데이트를 건너뛰었습니다.",
                     "last_checked_at": now,
                     "last_update_status": "blocked: isolated venv required",
                 }
@@ -556,6 +557,7 @@ class YtdlpEngineManager:
                 return self._blocked_interpreter(str(exc))
 
             prev_ok, prev_version, _ = checker(py_path)
+            prev_gallery = gallery_dl_version(py_path)
 
             # Strategy A: atomic staged-venv swap when upgrading a real isolated venv directory.
             venv_dir = py_path.parent.parent if py_path.parent.name == "bin" else None
@@ -576,9 +578,12 @@ class YtdlpEngineManager:
                     check_existing_venv(py_path)
                 except UnsafeInterpreterError as exc:
                     return self._blocked_interpreter(str(exc))
-            up_ok, up_err = runner(py_path, ["install", "--upgrade", "--quiet", "yt-dlp[default]"])
+            up_ok, up_err = runner(py_path, install_args())
             if up_ok:
                 verify_ok, new_version, verify_err = checker(py_path)
+                if verify_ok and smoke_checker is None and not gallery_dl_ok(py_path):
+                    verify_ok = False
+                    verify_err = "목록 도구를 실행할 수 없습니다."
                 if verify_ok:
                     changed = bool(new_version and new_version != prev_version)
                     status_msg = f"updated:{new_version}" if changed else f"up_to_date:{new_version}"
@@ -608,6 +613,7 @@ class YtdlpEngineManager:
                 if rb_ok:
                     rb_check_ok, rb_ver, _ = checker(py_path)
                     if rb_check_ok:
+                        restore_gallery_dl(runner, py_path, prev_gallery)
                         rolled_back = True
                         restored_version = rb_ver or prev_version
 
@@ -665,7 +671,7 @@ class YtdlpEngineManager:
                 return None
 
             staged_py = staging_dir / "bin" / "python"
-            up_ok, up_err = self._run_pip(staged_py, ["install", "--upgrade", "--quiet", "yt-dlp[default]"])
+            up_ok, up_err = self._run_pip(staged_py, install_args())
             if not up_ok:
                 shutil.rmtree(staging_dir, ignore_errors=True)
                 status_msg = f"kept:{prev_version}" if prev_ok else "failed"
@@ -682,6 +688,9 @@ class YtdlpEngineManager:
                 }
 
             verify_ok, new_version, verify_err = checker(staged_py)
+            if verify_ok and checker is smoke_check_ytdlp and not gallery_dl_ok(staged_py):
+                verify_ok = False
+                verify_err = "목록 도구를 실행할 수 없습니다."
             if not verify_ok:
                 shutil.rmtree(staging_dir, ignore_errors=True)
                 status_msg = f"kept:{prev_version}" if prev_ok else "failed"
@@ -711,6 +720,9 @@ class YtdlpEngineManager:
             # Verify the relocated entry points before discarding the previous venv.
             try:
                 final_ok, final_version, final_err = checker(venv_dir / "bin" / "python")
+                if final_ok and checker is smoke_check_ytdlp and not gallery_dl_ok(venv_dir / "bin" / "python"):
+                    final_ok = False
+                    final_err = "목록 도구를 실행할 수 없습니다."
                 if final_ok:
                     for name in ("pip", "yt-dlp"):
                         script = venv_dir / "bin" / name
@@ -812,6 +824,12 @@ def canonical_download_url(url: str, allow_playlist: bool = False) -> str:
             return f"youtube:{video_id}"
         if list_id:
             return f"youtube:list:{list_id}"
+    if host in ("instagram.com", "www.instagram.com"):
+        from .instagram_listing import instagram_shortcode
+
+        code = instagram_shortcode(raw)
+        if code:
+            return f"instagram:{code}"
     kept = sorted(
         (k, v)
         for k, vals in query.items()

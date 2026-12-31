@@ -202,7 +202,14 @@ def expand_collection_url(
     if is_tool_process_failure(proc.returncode, err.decode("utf-8", errors="replace")):
         raise tool_unavailable("batch", f"exit={proc.returncode}")
     if proc.returncode != 0 or not out:
-        raise RuntimeError("채널/재생목록에서 영상 목록을 가져오지 못했습니다.")
+        from .cookie_pick import looks_like_auth_error
+
+        error = RuntimeError("채널/재생목록에서 영상 목록을 가져오지 못했습니다.")
+        # Keep raw tool output out of the user-facing message, but remember
+        # whether stored cookies should be tried.
+        stderr = err.decode("utf-8", errors="replace")
+        error.cookies_may_help = looks_like_auth_error(stderr)
+        raise error
 
     try:
         data = json.loads(out.decode("utf-8", errors="replace"))
