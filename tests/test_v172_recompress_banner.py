@@ -242,7 +242,7 @@ def test_every_compression_entry_stays_dismissed_after_reload(tmp_path: Path, en
 
         with page.expect_response(lambda r: r.url.endswith("/api/media/bloated-edits"), timeout=8000) as reloaded:
             page.reload(wait_until="networkidle")
-        assert reloaded.value.json()["count"] == 0
+        assert _api_json(page, srv.base, "/api/media/bloated-edits")["count"] == 0
         page.wait_for_function("() => document.getElementById('bloatedEditsBanner').hidden")
 
         # The server must also refuse to process these items again from the banner.
@@ -266,7 +266,7 @@ def test_every_compression_entry_stays_dismissed_after_reload(tmp_path: Path, en
             conn.execute("UPDATE media_items SET parent_media_id = ? WHERE id = ?", (pid, fid))
         with page.expect_response(lambda r: r.url.endswith("/api/media/bloated-edits"), timeout=8000) as reloaded:
             page.reload(wait_until="networkidle")
-        assert [i["id"] for i in reloaded.value.json()["items"]] == [fid]
+        assert [i["id"] for i in _api_json(page, srv.base, "/api/media/bloated-edits")["items"]] == [fid]
         banner.wait_for(state="visible", timeout=8000)
         assert "편집본 1개" in page.locator("#bloatedEditsText").inner_text()
         browser.close()
