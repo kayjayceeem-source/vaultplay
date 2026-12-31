@@ -164,6 +164,9 @@ def ensure_event_schema(con: sqlite3.Connection) -> None:
     add("user_disable", "AFTER UPDATE OF is_active ON users",
         emit("NEW.id", "_session_revoked"), "NEW.is_active = 0")
 
+    for sql in triggers:
+        con.execute(sql)
+
     con.execute(
         "CREATE TABLE IF NOT EXISTS user_event_meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL)"
     )

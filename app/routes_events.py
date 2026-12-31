@@ -2,10 +2,7 @@
 from __future__ import annotations
 
 import asyncio
-import ctypes
 import json
-import os
-import struct
 import threading
 from pathlib import Path
 from typing import Any
@@ -22,13 +19,6 @@ PAGE_SIZE = 200
 
 _hubs: dict[str, "EventHub"] = {}
 _hubs_lock = threading.Lock()
-
-_IN_MODIFY = 0x00000002
-_IN_CLOSE_WRITE = 0x00000008
-_IN_MOVED_TO = 0x00000080
-_IN_CREATE = 0x00000100
-_IN_Q_OVERFLOW = 0x00004000
-
 
 def _key(db_path: Path) -> str:
     return str(Path(db_path).resolve())
@@ -58,7 +48,6 @@ class EventHub:
         sub = Subscriber(loop)
         if not self.subscribers:
             self.loop = loop
-            self._start_watcher()
             with _hubs_lock:
                 _hubs[_key(self.db_path)] = self
         self.subscribers.add(sub)
@@ -67,60 +56,9 @@ class EventHub:
     def unsubscribe(self, sub: "Subscriber") -> None:
         self.subscribers.discard(sub)
         if not self.subscribers:
-            self._stop_watcher()
             with _hubs_lock:
                 if _hubs.get(_key(self.db_path)) is self:
                     _hubs.pop(_key(self.db_path), None)
-
-    def _start_watcher(self) -> None:
-        # Linux inotify also sees writes made by tools or other local processes.
-        try:
-            libc = ctypes.CDLL(None, use_errno=True)
-            fd = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
-            if fd < 0:
-                return
-            mask = _IN_MODIFY | _IN_CLOSE_WRITE | _IN_MOVED_TO | _IN_CREATE
-            wd = libc.inotify_add_watch(fd, os.fsencode(self.db_path.resolve().parent), mask)
-            if wd < 0:
-                os.close(fd)
-                return
-            self.fd = fd
-            assert self.loop is not None
-            self.loop.add_reader(fd, self._read_watcher)
-        except (AttributeError, OSError):
-            self.fd = None
-
-    def _read_watcher(self) -> None:
-        if self.fd is None:
-            return
-        try:
-            data = os.read(self.fd, 65536)
-        except BlockingIOError:
-            return
-        except OSError:
-            return
-        names = {self.db_path.name, self.db_path.name + "-wal", self.db_path.name + "-journal"}
-        offset = 0
-        changed = False
-        while offset + 16 <= len(data):
-            _wd, mask, _cookie, size = struct.unpack_from("iIII", data, offset)
-            offset += 16
-            name = data[offset:offset + size].split(b"\0", 1)[0]
-            offset += size
-            if mask & _IN_Q_OVERFLOW or os.fsdecode(name) in names:
-                changed = True
-        if changed:
-            self.wake()
-
-    def _stop_watcher(self) -> None:
-        if self.fd is not None:
-            try:
-                if self.loop is not None:
-                    self.loop.remove_reader(self.fd)
-                os.close(self.fd)
-            except OSError:
-                pass
-            self.fd = None
 
     def wake(self, close: bool = False) -> None:
         for sub in list(self.subscribers):
