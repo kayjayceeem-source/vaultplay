@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 from typing import Any, Optional
 
 SORT_DATE = "COALESCE(NULLIF(m.taken_at, ''), m.ingested_at)"
@@ -63,8 +64,21 @@ def decode_cursor(cursor: str, sort_id: str, key_count: int) -> tuple[list[Any],
     try:
         padded = cursor + "=" * (-len(cursor) % 4)
         payload = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8"))
-        values = list(payload["k"])
+        values = payload["k"]
+        if not isinstance(values, list):
+            raise ValueError("Invalid cursor key")
+        for value in values:
+            if value is None or isinstance(value, str):
+                if isinstance(value, str):
+                    value.encode("utf-8")
+                continue
+            if type(value) is int and -(2 ** 63) <= value < 2 ** 63:
+                continue
+            if type(value) is float and math.isfinite(value):
+                continue
+            raise ValueError("Invalid cursor key")
         last_id = str(payload["id"])
+        last_id.encode("utf-8")
     except Exception as exc:  # noqa: BLE001 - any malformed cursor is a client error
         raise ValueError("Invalid cursor") from exc
     if payload.get("s") != sort_id or len(values) != key_count:
