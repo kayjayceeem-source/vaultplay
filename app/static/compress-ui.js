@@ -262,7 +262,7 @@
     if (runBtn) runBtn.addEventListener("click", runCompress);
     if (cancelBtn) cancelBtn.addEventListener("click", closeModal);
     if (bloatedBtn) bloatedBtn.addEventListener("click", compressBloatedEdits);
-    setTimeout(refreshBloatedBanner, 800);
+    // The signed-in app loads this banner in enterApp(); no delayed duplicate request.
   }
 
   if (document.readyState === "loading") {

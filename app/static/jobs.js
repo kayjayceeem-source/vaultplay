@@ -194,9 +194,9 @@
         });
         studioJobs = fresh;
         renderView();
-        // Poll only while a Studio export is still running and the 작업 tab is visible.
+        // Legacy fallback only; the unified stream replaces this timer.
         var jobsView = document.getElementById("jobsView");
-        if (anyActive && jobsView && !jobsView.hidden) {
+        if (!(window.VP_EVENTS && window.VP_EVENTS.isEnabled()) && anyActive && jobsView && !jobsView.hidden) {
           setTimeout(function () {
             if (owner === draftsUserId && jobsView && !jobsView.hidden) syncStudioJobs();
           }, 1500);
@@ -490,7 +490,37 @@
       renderView();
     }
 
+    if (window.VP_EVENTS) {
+      window.VP_EVENTS.subscribe(function (ev) {
+        if (draftsUserId === null || String(ev.user_id) !== String(draftsUserId)) return;
+        if (ev.kind === "edit") {
+          if (ev.type === "background_job_removed") {
+            editJobs.delete(ev.entity_id);
+            renderTray();
+            renderView();
+          } else if (ev.job) {
+            upsertEditJob(ev.job);
+          }
+        } else if (ev.kind === "studio") {
+          var key = "studio-" + ev.entity_id;
+          if (ev.job) studioJobs.set(key, normalizeStudioJob(ev.job));
+          else studioJobs.delete(key);
+          renderView();
+        }
+      });
+      window.VP_EVENTS.onConnection(function (connected, reset) {
+        if (reset && draftsUserId !== null) {
+          syncEditJobs();
+          syncStudioJobs();
+        }
+      });
+    }
+
     function ensureSse() {
+      if (window.VP_EVENTS && window.VP_EVENTS.isEnabled()) {
+        if (sse) { sse.close(); sse = null; }
+        return;
+      }
       var hasAct = false;
       editJobs.forEach(function (j) { if (isActive(j.status)) hasAct = true; });
       if (!hasAct) {

@@ -486,12 +486,21 @@ def db_conn(db_path: Path) -> Iterator[sqlite3.Connection]:
     con = open_connection(db_path)
     try:
         yield con
+        changed = con.total_changes
         con.commit()
+        if changed:
+            _notify_events(db_path)
     except Exception:
         con.rollback()
         raise
     finally:
         con.close()
+
+
+def _notify_events(db_path: Path) -> None:
+    from .routes_events import notify_commit
+
+    notify_commit(db_path)
 
 
 def is_locked_error(exc: BaseException) -> bool:
@@ -543,7 +552,10 @@ def db_write_conn(db_path: Path, *, attempts: int = 5) -> Iterator[sqlite3.Conne
     con = db_write_retry(_begin, attempts=attempts)
     try:
         yield con
+        changed = con.total_changes
         con.commit()
+        if changed:
+            _notify_events(db_path)
     except BaseException:
         try:
             con.rollback()
@@ -1103,3 +1115,7 @@ def init_db(db_path: Path) -> None:
         from .instagram_dedupe import backfill_instagram_media_sources
 
         backfill_instagram_media_sources(con)
+
+        from .event_store import ensure_event_schema
+
+        ensure_event_schema(con)

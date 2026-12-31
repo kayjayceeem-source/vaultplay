@@ -107,12 +107,15 @@
     return ["done", "failed", "canceled", "skipped", "removed"].indexOf(status) !== -1;
   }
 
-  function statusLabel(job) {
+  // The cooldown is local to createDownloader(); callers pass it in. Referencing
+  // that local here threw ReferenceError for sleeping jobs, leaving only the
+  // queue count visible.
+  function statusLabel(job, cooldownSec) {
     if (job.status === "queued") return "대기 중";
     if (job.status === "paused") return "일시정지";
     if (job.status === "sleeping") {
       var remSec = sleepRemaining(job);
-      if (!remSec && ytCooldownSec > 0) remSec = Math.ceil(ytCooldownSec);
+      if (!remSec && cooldownSec > 0) remSec = Math.ceil(cooldownSec);
       if (remSec > 0) return "YouTube 요청 제한 — " + countdownText(remSec) + " 후 자동으로 다시 시도";
       return "YouTube 요청 제한 — 곧 자동으로 다시 시도";
     }
@@ -1118,7 +1121,7 @@
       if (job._retried && job.status === "failed") return "다시 실패";
       if (job.status === "skipped") return "이미 보관함에 있음";
       if (job.status === "removed") return "목록에서 삭제됨";
-      var label = statusLabel(job);
+      var label = statusLabel(job, ytCooldownSec);
       if (job.status === "downloading") {
         label += " · " + Math.max(0, Math.min(100, Math.round(job.progress_pct || 0))) + "%";
       }
@@ -1619,6 +1622,10 @@
       return reason;
     }
 
+    function pushEnabled() {
+      return !!(window.VP_EVENTS && window.VP_EVENTS.isEnabled());
+    }
+
     function startRetryPolling() {
       clearTimeout(retryPollTimer);
       retryPollTimer = 0;
@@ -1627,7 +1634,7 @@
         finishRetry();
         return;
       }
-      if (document.hidden) return;
+      if (pushEnabled() || document.hidden) return;
       retryPollTimer = window.setTimeout(pollRetries, 700);
     }
 
@@ -1660,7 +1667,7 @@
           retryConnectionError(false);
           renderAll();
           syncBadgesAndTaskbar();
-          if (changedTerminal) refresh();
+          if (changedTerminal && !pushEnabled()) refresh();
         })
         .catch(function () {
           if (session === retrySession) retryConnectionError(true);
@@ -1674,7 +1681,7 @@
           if (retrySubmitting) return;
           if (retryOperationActive()) {
             clearTimeout(retryPollTimer);
-            if (!document.hidden) retryPollTimer = window.setTimeout(pollRetries, 1000);
+            if (!pushEnabled() && !document.hidden) retryPollTimer = window.setTimeout(pollRetries, 1000);
           } else {
             finishRetry();
           }
@@ -1776,6 +1783,7 @@
     }
 
     document.addEventListener("visibilitychange", function () {
+      if (pushEnabled()) return;
       if (!document.hidden && userKey !== "anon") {
         if (retryOperationActive() && !retrySubmitting) pollRetries();
         if (counts.active > 0 || activityOpen) refresh();
@@ -1797,26 +1805,72 @@
         });
     }
 
-    function loadBatchPage(batchId) {
+    function getBatchState(batchId) {
+      var key = String(batchId);
+      if (!expandedBatches[key]) {
+        expandedBatches[key] = { open: false, status: "all", page: 1, data: null };
+      }
+      return expandedBatches[key];
+    }
+
+    function loadBatchPage(batchId, force) {
       var st = expandedBatches[batchId];
       if (!st || !st.open) return;
+      if (st.loading && !force) return;
       var limit = 50;
       var offset = Math.max(0, (st.page - 1) * limit);
       var token = (st.requestToken || 0) + 1;
       var session = retrySession;
       st.requestToken = token;
       st.loading = true;
-      window.VP_API.listDownloadBatchJobs(batchId, {
-        status: st.status || "all",
-        limit: limit,
-        offset: offset,
-      }).then(function (data) {
-        if (session !== retrySession || st.requestToken !== token) return;
-        st.data = data;
+      st.error = "";
+      st.pendingDeltas = [];
+
+      function current() {
+        return session === retrySession && st.requestToken === token && expandedBatches[batchId] === st;
+      }
+      var timer = setTimeout(function () {
+        if (!current()) return;
+        st.requestToken++;
+        st.loading = false;
+        st.error = "하위 영상 목록을 불러오는 데 시간이 너무 오래 걸립니다.";
         renderBatches();
+      }, 20000);
+
+      Promise.resolve().then(function () {
+        return window.VP_API.listDownloadBatchJobs(batchId, {
+          status: st.status || "all",
+          limit: limit,
+          offset: offset,
+        });
+      }).then(function (data) {
+        if (!current()) return;
+        if (!data || !Array.isArray(data.items)) throw new Error("Invalid batch response");
+        var children = data.items.slice();
+        var total = Number(data.total) || 0;
+        (st.pendingDeltas || []).forEach(function (ev) {
+          var job = ev.job;
+          var index = children.findIndex(function (j) { return String(j.id) === String(ev.entity_id); });
+          var filter = st.status || "all";
+          var matches = !!job && (filter === "all" ||
+            (filter === "active" && ["queued","paused","sleeping","downloading","ingesting"].indexOf(job.status) !== -1) ||
+            job.status === filter);
+          if (index >= 0 && matches) children[index] = job;
+          else if (index >= 0) { children.splice(index, 1); total = Math.max(0, total - 1); }
+          else if (matches && st.page === 1 && children.length < limit) { children.push(job); total++; }
+        });
+        st.pendingDeltas = [];
+        st.data = Object.assign({}, data, { items: children, total: total });
+        st.error = "";
       }).catch(function () {
+        if (!current()) return;
+        st.error = "하위 영상 목록을 불러오지 못했습니다.";
       }).finally(function () {
-        if (st.requestToken === token) st.loading = false;
+        clearTimeout(timer);
+        if (current()) {
+          st.loading = false;
+          renderBatches();
+        }
       });
     }
 
@@ -1840,15 +1894,22 @@
       }
       batchSection.hidden = false;
       if (batchCountEl) batchCountEl.textContent = String(batchGroups.length);
-      batchListEl.textContent = "";
+      var existingCards = new Map();
+      Array.prototype.forEach.call(batchListEl.children, function (node) {
+        if (node.hasAttribute("data-batch-id")) existingCards.set(node.getAttribute("data-batch-id"), node);
+      });
+      var orderedCards = [];
 
       batchGroups.forEach(function (b) {
+        if (!b) return;
+        if (b.id === undefined || b.id === null || b.id === "") b.id = b.batch_id;
+        if (b.id === undefined || b.id === null || b.id === "") return;
+        b.id = String(b.id);
         var card = document.createElement("div");
         card.className = "dl-batch-card" + (b.status === "expanding" ? " is-expanding" : "");
         card.setAttribute("data-batch-id", b.id);
 
-        var st = expandedBatches[b.id] || { open: false, status: "all", page: 1, data: null };
-        expandedBatches[b.id] = st;
+        var st = getBatchState(b.id);
 
         var head = document.createElement("div");
         head.className = "dl-batch-head";
@@ -1862,7 +1923,7 @@
         titleWrap.className = "dl-batch-title-wrap";
         var titleEl = document.createElement("div");
         titleEl.className = "dl-batch-title";
-        titleEl.textContent = (st.open ? "▾ " : "▸ ") + (b.title || b.source_url);
+        titleEl.textContent = (st.open ? "▾ " : "▸ ") + (b.title || b.source_url || "다운로드 그룹");
         titleEl.title = b.source_url || "";
         var metaEl = document.createElement("div");
         metaEl.className = "dl-batch-meta";
@@ -1880,11 +1941,13 @@
         titleWrap.appendChild(titleEl);
         titleWrap.appendChild(metaEl);
         toggleBtn.appendChild(titleWrap);
-        toggleBtn.addEventListener("click", function () {
-          st.open = !st.open;
-          if (st.open) loadBatchPage(b.id);
-          renderBatches();
-        });
+        var toggleLabel = document.createElement("span");
+        toggleLabel.className = "dl-batch-toggle-label";
+        toggleLabel.textContent = (st.open ? "접기" : "펼치기") + " (" + (Number(b.total) || 0) + "개)";
+        titleWrap.appendChild(toggleLabel);
+        toggleBtn.setAttribute("data-testid", "dl-batch-toggle-" + b.id);
+        toggleBtn.setAttribute("aria-controls", "dl-batch-body-" + b.id);
+        // Clicks are handled by the persistent list container below.
         head.appendChild(toggleBtn);
 
         var acts = document.createElement("div");
@@ -1958,6 +2021,8 @@
         if (st.open) {
           var body = document.createElement("div");
           body.className = "dl-batch-body";
+          body.id = "dl-batch-body-" + b.id;
+          body.setAttribute("aria-busy", st.loading ? "true" : "false");
 
           var filterRow = document.createElement("div");
           filterRow.className = "dl-batch-filters";
@@ -1974,7 +2039,8 @@
             fb.addEventListener("click", function () {
               st.status = f.key;
               st.page = 1;
-              loadBatchPage(b.id);
+              st.data = null;
+              loadBatchPage(b.id, true);
               renderBatches();
             });
             filterRow.appendChild(fb);
@@ -1985,15 +2051,36 @@
           listWrap.className = "dl-batch-items";
           var pageData = st.data;
           var items = (pageData && Array.isArray(pageData.items)) ? pageData.items : [];
+          if (st.error) {
+            var errorRow = document.createElement("div");
+            errorRow.className = "dl-batch-empty";
+            errorRow.setAttribute("role", "alert");
+            errorRow.textContent = st.error + " ";
+            var again = document.createElement("button");
+            again.type = "button";
+            again.className = "uk-btn uk-btn-xs uk-btn-secondary";
+            again.setAttribute("data-testid", "dl-batch-load-retry");
+            again.textContent = "다시 불러오기";
+            again.addEventListener("click", function () {
+              loadBatchPage(b.id, true);
+              renderBatches();
+            });
+            errorRow.appendChild(again);
+            listWrap.appendChild(errorRow);
+          }
           if (!pageData) {
-            var ld = document.createElement("div");
-            ld.className = "dl-batch-empty";
-            ld.textContent = "하위 영상 목록 불러오는 중...";
-            listWrap.appendChild(ld);
+            if (!st.error) {
+              var ld = document.createElement("div");
+              ld.className = "dl-batch-empty";
+              ld.textContent = "하위 영상 목록 불러오는 중...";
+              listWrap.appendChild(ld);
+            }
           } else if (!items.length) {
             var em = document.createElement("div");
             em.className = "dl-batch-empty";
-            em.textContent = "해당 상태의 항목이 없습니다.";
+            em.textContent = b.status === "expanding"
+              ? "하위 영상 목록을 준비하는 중입니다."
+              : "해당 상태의 항목이 없습니다.";
             listWrap.appendChild(em);
           } else {
             filterRetryDuplicates(items, "batch").forEach(function (job) {
@@ -2012,7 +2099,7 @@
             prevB.className = "uk-btn uk-btn-ghost uk-btn-xs";
             prevB.textContent = "이전 50개";
             prevB.disabled = st.page <= 1;
-            prevB.addEventListener("click", function () { st.page = Math.max(1, st.page - 1); loadBatchPage(b.id); });
+            prevB.addEventListener("click", function () { st.page = Math.max(1, st.page - 1); loadBatchPage(b.id, true); renderBatches(); });
             var infoS = document.createElement("span");
             infoS.className = "dl-page-info";
             infoS.textContent = st.page + " / " + totalPages + " 페이지 (총 " + totalItems + "개)";
@@ -2021,7 +2108,7 @@
             nextB.className = "uk-btn uk-btn-ghost uk-btn-xs";
             nextB.textContent = "다음 50개";
             nextB.disabled = st.page >= totalPages;
-            nextB.addEventListener("click", function () { st.page = Math.min(totalPages, st.page + 1); loadBatchPage(b.id); });
+            nextB.addEventListener("click", function () { st.page = Math.min(totalPages, st.page + 1); loadBatchPage(b.id, true); renderBatches(); });
             nav.appendChild(prevB);
             nav.appendChild(infoS);
             nav.appendChild(nextB);
@@ -2030,9 +2117,126 @@
           card.appendChild(body);
         }
 
-        batchListEl.appendChild(card);
+        var oldCard = existingCards.get(b.id);
+        existingCards.delete(b.id);
+        var signature = card.outerHTML;
+        if (oldCard) {
+          oldCard.className = card.className;
+          if (oldCard._batchSignature !== signature) {
+            // Keep the same toggle element (and its focus) across updates.
+            var oldToggle = oldCard.querySelector(".dl-batch-toggle");
+            var newToggle = card.querySelector(".dl-batch-toggle");
+            if (oldToggle && newToggle) {
+              oldToggle.setAttribute("aria-expanded", newToggle.getAttribute("aria-expanded"));
+              // Browser clicks require the same target for pointer down and up.
+              // Preserve the inner label nodes while updating their text.
+              var oldWrap = oldToggle.firstElementChild;
+              var newWrap = newToggle.firstElementChild;
+              if (oldWrap && newWrap && oldWrap.children.length === newWrap.children.length) {
+                Array.prototype.forEach.call(newWrap.children, function (next, index) {
+                  var previous = oldWrap.children[index];
+                  if (previous.textContent !== next.textContent) previous.textContent = next.textContent;
+                  if (previous.title !== next.title) previous.title = next.title;
+                });
+              } else {
+                while (oldToggle.firstChild) oldToggle.removeChild(oldToggle.firstChild);
+                while (newToggle.firstChild) oldToggle.appendChild(newToggle.firstChild);
+              }
+            }
+            var previousItems = oldCard.querySelector(".dl-batch-items");
+            var nextItems = card.querySelector(".dl-batch-items");
+            var scrollTop = previousItems ? previousItems.scrollTop : 0;
+            if (previousItems && nextItems) {
+              var previousRows = new Map();
+              Array.prototype.forEach.call(previousItems.children, function (row) {
+                var id = row.getAttribute("data-download-id");
+                if (id) previousRows.set(id, row);
+              });
+              Array.prototype.slice.call(nextItems.children).forEach(function (row) {
+                var id = row.getAttribute("data-download-id");
+                var previous = id ? previousRows.get(id) : null;
+                if (previous && previous._batchRowSignature === row.outerHTML) {
+                  nextItems.replaceChild(previous, row);
+                } else {
+                  row._batchRowSignature = row.outerHTML;
+                }
+              });
+            } else if (nextItems) {
+              Array.prototype.forEach.call(nextItems.children, function (row) {
+                row._batchRowSignature = row.outerHTML;
+              });
+            }
+
+            var retryPanelHere = oldCard.querySelector(":scope > .uk-retry-panel");
+            var freshChildren = Array.prototype.slice.call(card.childNodes);
+            var oldChildren = Array.prototype.slice.call(oldCard.childNodes);
+            // Reuse unchanged top-level sections; always reuse the head containing the toggle.
+            var oldHead = oldCard.querySelector(":scope > .dl-batch-head");
+            freshChildren.forEach(function (child, index) {
+              var previous = oldHead;
+              if (child.classList && child.classList.contains("dl-batch-head") && oldHead) {
+                var oldActions = oldHead.querySelector(".dl-batch-acts");
+                var newActions = child.querySelector(".dl-batch-acts");
+                if (oldActions && newActions && oldActions.outerHTML !== newActions.outerHTML) {
+                  oldHead.replaceChild(newActions, oldActions);
+                }
+                freshChildren[index] = oldHead;
+              } else if (child.id && child.classList.contains("dl-batch-body")) {
+                var oldBody = oldCard.querySelector(":scope > .dl-batch-body");
+                if (oldBody) {
+                  oldBody.setAttribute("aria-busy", child.getAttribute("aria-busy"));
+                  while (oldBody.firstChild) oldBody.removeChild(oldBody.firstChild);
+                  while (child.firstChild) oldBody.appendChild(child.firstChild);
+                  freshChildren[index] = oldBody;
+                }
+              }
+            });
+            if (retryPanelHere) freshChildren.splice(1, 0, retryPanelHere);
+            freshChildren.forEach(function (child, index) {
+              var at = oldCard.childNodes[index] || null;
+              if (at !== child) oldCard.insertBefore(child, at);
+            });
+            while (oldCard.childNodes.length > freshChildren.length) {
+              oldCard.removeChild(oldCard.lastChild);
+            }
+            if (nextItems) nextItems.scrollTop = scrollTop;
+            oldCard._batchSignature = signature;
+          }
+          orderedCards.push(oldCard);
+        } else {
+          card._batchSignature = signature;
+          var initialRows = card.querySelectorAll(".dl-batch-items > [data-download-id]");
+          Array.prototype.forEach.call(initialRows, function (row) {
+            row._batchRowSignature = row.outerHTML;
+          });
+          orderedCards.push(card);
+        }
+      });
+
+      existingCards.forEach(function (node) { node.remove(); });
+      orderedCards.forEach(function (node, index) {
+        var at = batchListEl.childNodes[index] || null;
+        if (at !== node) batchListEl.insertBefore(node, at);
       });
       renderRetryPanel();
+    }
+
+    // One listener survives every patch, filter change and push update.
+    if (batchListEl) {
+      batchListEl.addEventListener("click", function (ev) {
+        var toggle = ev.target.closest ? ev.target.closest(".dl-batch-toggle") : null;
+        if (!toggle || !batchListEl.contains(toggle)) return;
+        var card = toggle.closest("[data-batch-id]");
+        if (!card) return;
+        var id = card.getAttribute("data-batch-id");
+        var st = getBatchState(id);
+        st.open = !st.open;
+        if (st.open && (!st.data || st.error || st.stale)) {
+          st.stale = false;
+          loadBatchPage(id, true);
+        }
+        renderBatches();
+      });
     }
 
     function isPendingHidden(j) {
@@ -2084,16 +2288,29 @@
         } else {
           queueSection.hidden = false;
           if (queueCountEl) queueCountEl.textContent = String(queuedJobs.length);
-          queueListEl.textContent = "";
-          queuedJobs.forEach(function (job, idx) {
+          var oldQueue = new Map();
+          Array.prototype.forEach.call(queueListEl.children, function (node) {
+            var key = node.getAttribute("data-download-id");
+            if (key) oldQueue.set(key, node);
+          });
+          var nextQueue = queuedJobs.map(function (job, idx) {
+            var signature = JSON.stringify(displayRetryJob(job)) + ":" + idx + ":" + ytCooldownSec + ":" + retrySubmitting;
+            var previous = oldQueue.get(String(job.id));
+            if (previous && previous._queueSignature === signature) return previous;
             var row = buildJobRow(job);
             row.setAttribute("data-queue-pos", String(idx + 1));
             var badge = document.createElement("span");
             badge.className = "dl-queue-pos-badge";
             badge.textContent = "#" + (idx + 1);
             row.insertBefore(badge, row.firstChild);
-            queueListEl.appendChild(row);
+            row._queueSignature = signature;
+            return row;
           });
+          nextQueue.forEach(function (row, idx) {
+            var at = queueListEl.childNodes[idx] || null;
+            if (at !== row) queueListEl.insertBefore(row, at);
+          });
+          while (queueListEl.childNodes.length > nextQueue.length) queueListEl.removeChild(queueListEl.lastChild);
         }
       }
 
@@ -2116,7 +2333,7 @@
         var pct = Math.max(2, Math.min(100, Math.round(job.progress_pct || 0)));
         var subText = [
           job.format_label || job.preset,
-          statusLabel(job),
+          statusLabel(job, ytCooldownSec),
           job.status === "downloading" ? (pct + "%") : "",
           job.speed_text,
           job.eta_text ? ("ETA " + job.eta_text) : "",
@@ -2175,7 +2392,7 @@
       var pct = Math.max(0, Math.min(100, Math.round(job.progress_pct || 0)));
       meta.textContent = [
         job.format_label || job.preset,
-        statusLabel(job),
+        statusLabel(job, ytCooldownSec),
         job.status === "downloading" ? (pct + "%") : "",
         job.speed_text,
         job.eta_text ? ("ETA " + job.eta_text) : "",
@@ -2303,7 +2520,7 @@
         phUse.setAttribute("href", isAudio ? "#i-music" : "#i-download");
         phSvg.appendChild(phUse);
         var phSpan = document.createElement("span");
-        phSpan.textContent = isAudio ? (job.format_label || "MP3") : statusLabel(job);
+        phSpan.textContent = isAudio ? (job.format_label || "MP3") : statusLabel(job, ytCooldownSec);
         ph.appendChild(phSvg);
         ph.appendChild(phSpan);
         thumbWrap.appendChild(ph);
@@ -2311,7 +2528,7 @@
 
       var pill = document.createElement("span");
       pill.className = "dl-thumb-badge";
-      pill.textContent = job.format_label || statusLabel(job);
+      pill.textContent = job.format_label || statusLabel(job, ytCooldownSec);
       thumbWrap.appendChild(pill);
       card.appendChild(thumbWrap);
 
@@ -2450,9 +2667,185 @@
       if (open) pollActiveOnly();
     }
 
+    var downloadJournal = [];
+    var downloadJournalSeq = 0;
+    var pendingDownloadPulls = 0;
+
+    function patchList(list, id, job) {
+      var out = list.slice();
+      var idx = out.findIndex(function (j) { return String(j.id) === String(id); });
+      if (!job) {
+        if (idx >= 0) out.splice(idx, 1);
+      } else if (idx >= 0) {
+        out[idx] = job;
+      } else {
+        out.unshift(job);
+      }
+      return out;
+    }
+
+    function applyDownloadDelta(ev) {
+      if (ev.type === "download_batch_changed") {
+        batchGroups = batchGroups.filter(function (b) { return String(b.id) !== String(ev.entity_id); });
+        if (ev.batch) {
+          // Preserve the existing position when updating a known group.
+          batchGroups.unshift(ev.batch);
+        }
+        if (ev.batch) {
+          batchGroups.sort(function (a, b) { return String(b.created_at || "").localeCompare(String(a.created_at || "")); });
+        }
+        batchGroups = batchGroups.slice(0, 50);
+        return;
+      }
+      if (ev.type !== "download_changed" && ev.type !== "download_removed") return;
+      var id = String(ev.entity_id);
+      var job = ev.job || null;
+      var active = !!job && ["queued", "paused", "sleeping", "downloading", "ingesting"].indexOf(job.status) !== -1;
+      var historical = !!job && ["done", "failed", "canceled"].indexOf(job.status) !== -1;
+
+      activeJobs = patchList(activeJobs, id, active && !job.batch_id ? job : null);
+      var rank = { downloading: 0, ingesting: 1, queued: 2, sleeping: 3, paused: 4 };
+      activeJobs.sort(function (a, b) {
+        var d = (rank[a.status] === undefined ? 4 : rank[a.status]) - (rank[b.status] === undefined ? 4 : rank[b.status]);
+        return d || (Number(b.queue_priority || 0) - Number(a.queue_priority || 0)) ||
+          String(a.created_at || "").localeCompare(String(b.created_at || ""));
+      });
+
+      var knownHistory = historyJobs.some(function (j) { return String(j.id) === id; });
+      if (historical && !job.batch_id && (currentPage === 1 || knownHistory)) {
+        historyJobs = patchList(historyJobs, id, job);
+        knownDoneIds[id] = job.status === "done" ? true : knownDoneIds[id];
+        if (currentPage === 1 && historyJobs.length > pageSize) historyJobs = historyJobs.slice(0, pageSize);
+      } else if (knownHistory) {
+        historyJobs = patchList(historyJobs, id, null);
+      }
+
+      if (activityOpen) activityJobs = patchList(activityJobs, id, job);
+
+      if (ev.counts) counts = Object.assign({}, counts, ev.counts);
+      if (typeof ev.all_paused === "boolean") allPaused = ev.all_paused;
+      if (ev.yt_cooldown_remaining_sec !== undefined) ytCooldownSec = Number(ev.yt_cooldown_remaining_sec) || 0;
+
+      var bid = ev.batch_id ? String(ev.batch_id) : "";
+      if (bid) {
+        var bi = batchGroups.findIndex(function (b) { return String(b.id) === bid; });
+        if (ev.batch) {
+          if (bi >= 0) batchGroups[bi] = ev.batch;
+          else batchGroups.unshift(ev.batch);
+        } else if (bi >= 0) {
+          batchGroups.splice(bi, 1);
+        }
+        var bs = expandedBatches[bid];
+        if (bs) {
+          if (bs.data && Array.isArray(bs.data.items)) {
+            var children = bs.data.items.slice();
+            var ci = children.findIndex(function (j) { return String(j.id) === id; });
+            var filter = bs.status || "all";
+            var matches = !!job && (
+              filter === "all" ||
+              (filter === "active" && active) ||
+              (filter === "failed" && job.status === "failed") ||
+              (filter === "done" && job.status === "done")
+            );
+            var changedCount = false;
+            if (ci >= 0 && matches) children[ci] = job;
+            else if (ci >= 0 && !matches) {
+              children.splice(ci, 1);
+              changedCount = true;
+            } else if (ci < 0 && matches && bs.page === 1 && children.length < 50) {
+              children.push(job);
+              changedCount = true;
+            }
+            bs.data = Object.assign({}, bs.data, { items: children });
+            if (changedCount) {
+              var deltaCount = ci >= 0 ? -1 : 1;
+              bs.data.total = Math.max(0, Number(bs.data.total || 0) + deltaCount);
+            }
+            if (bs.loading) bs.pendingDeltas = (bs.pendingDeltas || []).concat([ev]);
+          } else {
+            bs.stale = true;
+            if (bs.loading) bs.pendingDeltas = (bs.pendingDeltas || []).concat([ev]);
+          }
+        }
+      }
+
+      var retry = retryIndex[id];
+      if (retry && !retry.pending && String(retry.current.id) === id) {
+        retry.current = job || Object.assign({}, retry.current, { status: "removed" });
+        retryPanelError = false;
+      }
+    }
+
+    function renderDownloadDelta(ev) {
+      renderPauseAllButton();
+      renderActiveJobs();
+      renderHistory(false);
+      if (retryIndex[ev.entity_id] && !retryOperationActive()) finishRetry();
+      syncBadgesAndTaskbar();
+      if (popOpen) renderQuickRecent();
+    }
+
+    function syncActivityHistory() {
+      if (!activityOpen) return;
+      // The activity snapshot already contains the history rows requested by the user.
+      historyJobs = activityJobs.filter(function (j) {
+        return !j.batch_id && ["done", "failed", "canceled"].indexOf(j.status) !== -1;
+      }).slice(0, pageSize);
+      renderHistory(false);
+    }
+
+    function pullDownloads(params) {
+      var start = downloadJournalSeq;
+      var session = retrySession;
+      pendingDownloadPulls++;
+      return window.VP_API.listDownloads(params).finally(function () {
+        pendingDownloadPulls--;
+      }).then(function (data) {
+        if (session === retrySession && downloadJournalSeq > start) {
+          // Run after the caller has stored the pulled response.
+          setTimeout(function () {
+            if (session !== retrySession || !pushEnabled()) return;
+            var replay = downloadJournal.filter(function (entry) { return entry.seq > start; });
+            replay.forEach(function (entry) { applyDownloadDelta(entry.ev); });
+            if (replay.length) renderDownloadDelta(replay[replay.length - 1].ev);
+          }, 0);
+        }
+        return data;
+      }).finally(function () {
+        setTimeout(function () {
+          if (!pendingDownloadPulls) downloadJournal = [];
+        }, 0);
+      });
+    }
+
+    if (window.VP_EVENTS) {
+      window.VP_EVENTS.subscribe(function (ev) {
+        if (ev.type !== "download_changed" && ev.type !== "download_removed" && ev.type !== "download_batch_changed") return;
+        if (pendingDownloadPulls) {
+          downloadJournal.push({ seq: ++downloadJournalSeq, ev: ev });
+          if (downloadJournal.length > 500) downloadJournal.shift();
+        }
+        applyDownloadDelta(ev);
+        if (ev.type === "download_batch_changed") {
+          renderActiveJobs();
+          syncBadgesAndTaskbar();
+        } else {
+          // Progress-only updates reuse existing rows in renderActiveJobs.
+          renderDownloadDelta(ev);
+        }
+      });
+      window.VP_EVENTS.onConnection(function (isConnected, reset) {
+        if (reset) refresh();
+        schedulePoll();
+      });
+    }
+
     function schedulePoll() {
       clearTimeout(pollTimer);
       pollTimer = 0;
+      // Connected and disconnected operation both use VP_EVENTS.
+      // The central stream owns the only fallback timer.
+      if (pushEnabled()) return;
       if (document.hidden) return;
       var hasExpanding = batchGroups.some(function (b) { return b.status === "expanding"; });
       if (counts.active > 0 || hasExpanding || retryOperationActive() || activityOpen) {
@@ -2480,12 +2873,12 @@
       var prevActive = counts.active;
       var generation = listGeneration;
       var request = activityOpen
-        ? window.VP_API.listDownloads({ status: "all", limit: 100, offset: 0, group_batches: false }).then(function (data) {
+        ? pullDownloads({ status: "all", limit: 100, offset: 0, group_batches: false }).then(function (data) {
             data = Object.assign({}, data);
             data.activitySnapshot = true;
             return data;
           })
-        : window.VP_API.listDownloads({ status: "active", limit: 50, offset: 0, group_batches: true });
+        : pullDownloads({ status: "active", limit: 50, offset: 0, group_batches: true });
       return request
         .then(function (data) {
           if (generation !== listGeneration) {
@@ -2516,11 +2909,18 @@
           if (popOpen) renderQuickRecent();
 
           syncTrackedDownloads();
-          if (counts.completed > prevCompleted || (prevActive > 0 && counts.active < prevActive)) {
-            onMediaAdded();
-            refreshHistory();
+          // Only a newly completed download adds media to the Library. A drop in the
+          // active count also happens when a job fails or is canceled, and reloading
+          // the Library then aborted the list request that was still loading.
+          if (counts.completed > prevCompleted) {
+            if (!pushEnabled()) onMediaAdded();
+            if (!pushEnabled()) refreshHistory();
+            else syncActivityHistory();
+          } else if (prevActive > 0 && counts.active < prevActive) {
+            if (!pushEnabled()) refreshHistory();
+            else syncActivityHistory();
           }
-          refreshExpandedActiveBatches(prevActive > 0 && counts.active === 0);
+          if (!pushEnabled()) refreshExpandedActiveBatches(prevActive > 0 && counts.active === 0);
           schedulePoll();
         })
         .catch(function () {
@@ -2541,7 +2941,7 @@
     function refreshHistory() {
       var offset = Math.max(0, (currentPage - 1) * pageSize);
       var generation = listGeneration;
-      return window.VP_API.listDownloads({ status: "history", limit: pageSize, offset: offset, group_batches: true })
+      return pullDownloads({ status: "history", limit: pageSize, offset: offset, group_batches: true })
         .then(function (data) {
           if (generation !== listGeneration) return;
           historyJobs = Array.isArray(data && data.items) ? data.items : [];
@@ -2561,7 +2961,7 @@
           renderHistory(false);
           syncBadgesAndTaskbar();
           if (popOpen) renderQuickRecent();
-          if (newlyDone) onMediaAdded();
+          if (newlyDone && !pushEnabled()) onMediaAdded();
         })
         .catch(function () {});
     }
@@ -2569,8 +2969,8 @@
     function refresh() {
       var generation = listGeneration;
       return Promise.all([
-        window.VP_API.listDownloads({ status: "active", limit: 50, offset: 0, group_batches: true }),
-        window.VP_API.listDownloads({ status: "history", limit: pageSize, offset: Math.max(0, (currentPage - 1) * pageSize), group_batches: true }),
+        pullDownloads({ status: "active", limit: 50, offset: 0, group_batches: true }),
+        pullDownloads({ status: "history", limit: pageSize, offset: Math.max(0, (currentPage - 1) * pageSize), group_batches: true }),
       ]).then(function (res) {
         if (generation !== listGeneration) {
           schedulePoll();
@@ -2639,6 +3039,7 @@
     }
 
     function clearSession() {
+      downloadJournal = [];
       resetRetries();
       activityOpen = false;
       activityJobs = [];

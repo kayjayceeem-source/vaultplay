@@ -3749,10 +3749,30 @@
           openProjectsListView();
           if (window.VP_TASKBAR && window.VP_TASKBAR.refresh) window.VP_TASKBAR.refresh();
           if (!jid) return;
-          for (var poll = 0; poll < 600; poll++) {
-            await new Promise(function (r) { setTimeout(r, 1000); });
+          for (var poll = 0; poll < 600 || (window.VP_EVENTS && window.VP_EVENTS.isEnabled()); poll++) {
+            var j;
+            if (window.VP_EVENTS && window.VP_EVENTS.isEnabled()) {
+              var known = window.VP_EVENTS.latestStudioJob(jid);
+              if (poll === 0) {
+                // One initial read closes the gap if the export finished before subscribing.
+                j = known || await window.VP_API.getStudioJob(jid);
+                var newer = window.VP_EVENTS.latestStudioJob(jid);
+                if (newer && j && ["queued", "running"].indexOf(j.status) !== -1) j = newer;
+              } else {
+                j = await window.VP_EVENTS.waitForJob("studio", jid, 1000);
+                if (!j) j = await window.VP_API.getStudioJob(jid);
+              }
+              var pushedStatus = j && j.status;
+              if (pushedStatus === "done" || pushedStatus === "completed") {
+                // Fetch the completed job's full result once.
+                j = await window.VP_API.getStudioJob(jid);
+              }
+            } else {
+              await new Promise(function (r) { setTimeout(r, 1000); });
+              if (window.VP_API.getSessionGen && window.VP_API.getSessionGen() !== bgGen) return;
+              j = await window.VP_API.getStudioJob(jid);
+            }
             if (window.VP_API.getSessionGen && window.VP_API.getSessionGen() !== bgGen) return;
-            var j = await window.VP_API.getStudioJob(jid);
             var stVal = j && (j.status || (j.job && j.job.status));
             var pctVal = j && typeof j.progress === "number" ? j.progress : 0;
             if (pidForJob) {
@@ -3930,13 +3950,35 @@
             finished = true;
             finishError(st.error);
           } else {
-            setTimeout(poll, 450);
+            scheduleStudioPoll();
           }
         }).catch(function (err) {
           // Stale poll errors from a previous session must not toast after logout.
           if (window.VP_API.getSessionGen && window.VP_API.getSessionGen() !== startGen) return;
           finishError(err && err.message);
         });
+      }
+      function scheduleStudioPoll() {
+        if (window.VP_EVENTS && window.VP_EVENTS.isEnabled()) {
+          if (window.VP_API.getSessionGen && window.VP_API.getSessionGen() !== startGen) return;
+          var cached = window.VP_EVENTS.latestStudioJob(jobId);
+          if (cached && ["done", "failed", "canceled", "error"].indexOf(cached.status) !== -1) {
+            poll();
+            return;
+          }
+          window.VP_EVENTS.waitForJob("studio", jobId, 450).then(function (pushed) {
+            if (window.VP_API.getSessionGen && window.VP_API.getSessionGen() !== startGen) return;
+            if (pushed && ["done", "failed", "canceled", "error"].indexOf(pushed.status) === -1) {
+              pfill.style.width = Math.max(10, Math.min(100, Number(pushed.progress) || 10)) + "%";
+              scheduleStudioPoll();
+            } else {
+              // One pull for the completed result (preview/download URLs), or fallback.
+              poll();
+            }
+          });
+        } else {
+          setTimeout(poll, 450);
+        }
       }
       setTimeout(poll, 350);
     }).catch(function (err) {

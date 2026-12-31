@@ -564,6 +564,7 @@
         window.VP_MEDIA_CACHE.evict(item.sourceMediaId);
       }
       showToast("편집 작업이 완료되었습니다");
+      if (window.VP_EVENTS && window.VP_EVENTS.isConnected()) return;
       markMediaCacheDirty();
       if (state.view === "library" || state.view === "edited" || openedCollection()) {
         refreshGridPartial();
@@ -1998,6 +1999,7 @@
     var useDateGroup = state.view === "library" && !state.similarSource && (curSort === "newest" || curSort === "oldest");
     window.VP_VIEWS.renderMediaGrid(grid, state.items, {
       partial: !!opts.partial,
+      changedIds: opts.changedIds || [],
       groupByDate: useDateGroup,
       selectedIds: state.selectedIds,
       onAnchorSelect: function (idx) { state.lastSelectedIdx = idx; },
@@ -2131,8 +2133,13 @@
     return promise;
   }
 
+  // True while the Library list request started by loadMediaView is pending.
+  var mediaListInFlight = false;
+  var MEDIA_LIST_TIMEOUT_MS = 20000;
+
   function cancelMediaLoad() {
     mediaLoadSeq++;
+    mediaListInFlight = false;
     if (mediaLoadAbort) {
       mediaLoadAbort.abort();
       mediaLoadAbort = null;
@@ -2477,14 +2484,24 @@
     cancelMediaLoad();
     var seq = mediaLoadSeq;
     var loadSession = captureUserSession();
+    var pushStart = pushedMediaSeq;
     var controller = typeof AbortController === "function" ? new AbortController() : null;
     mediaLoadAbort = controller;
+    mediaListInFlight = true;
+    // A list request that never answers must not leave the grid dimmed forever.
+    var timedOut = false;
+    var timeoutId = controller ? setTimeout(function () {
+      timedOut = true;
+      controller.abort();
+    }, MEDIA_LIST_TIMEOUT_MS) : 0;
 
     var paged = state.view === "library" || state.view === "edited" || (state.view === "collections" && !!openedCollection());
     var reqParams = paged ? pagedParams(params) : params;
     return window.VP_API.listMedia(reqParams, controller ? { signal: controller.signal } : undefined).then(function (res) {
+      clearTimeout(timeoutId);
+      if (seq === mediaLoadSeq) mediaListInFlight = false;
       if (seq !== mediaLoadSeq || !loadSession()) return;
-      var items = res.items || [];
+      var items = replayPushedMedia(res.items || [], state.view, params, pushStart);
       var similarItems = res.similar_items || [];
       if (paged) rememberPage(res, cacheKey);
       else mediaPage = { key: "", cursor: null, hasMore: false, total: null, dateCounts: null, loading: null };
@@ -2507,10 +2524,221 @@
       setMediaLoading(false);
     }).catch(function (err) {
       // Only the newest request may clear the loading state; a newer request owns it.
+      clearTimeout(timeoutId);
       if (seq !== mediaLoadSeq) return;
+      mediaListInFlight = false;
       setMediaLoading(false);
+      if (timedOut && loadSession()) {
+        showToast("목록을 불러오지 못했습니다. 다시 시도해 주세요", true);
+        return;
+      }
       if (!loadSession() || (err && err.name === "AbortError")) return;
       showToast(err.message || "목록을 불러오지 못했습니다", true);
+    });
+  }
+
+  // ===== Push deltas: patch only the affected media, collection and people state. =====
+  var pushedMedia = [];
+  var pushedMediaSeq = 0;
+  var pushRenderPending = false;
+  var pushChangedCards = new Set();
+
+  function pushedList(list, view, params, ev) {
+    list = Array.isArray(list) ? list : [];
+    var id = String(ev.entity_id);
+    var index = list.findIndex(function (m) { return String(m.id) === id; });
+    var item = ev.item || null;
+    if (ev.type === "media_removed") item = null;
+
+    var visible = !!item;
+    if (view === "trash") {
+      visible = !!item && !!item.deleted_at;
+    } else if (item) {
+      visible = !item.deleted_at;
+      params = params || {};
+      if (visible && (view === "edited" || params.filter === "edited")) {
+        visible = !!(item.parent_media_id || item.edited_at);
+      }
+      if (visible && params.collection_id) {
+        visible = (item.collection_ids || []).map(String).indexOf(String(params.collection_id)) !== -1;
+      }
+      if (visible) {
+        var split = function (v) { return v ? String(v).split(",") : []; };
+        var filters = {
+          kinds: split(params.kinds),
+          orientations: split(params.orientations),
+          qualities: split(params.qualities),
+          states: split(params.states),
+          date_from: params.date_from || "",
+          date_to: params.date_to || "",
+          min_duration: params.min_duration === undefined ? "" : params.min_duration,
+          max_duration: params.max_duration === undefined ? "" : params.max_duration,
+          min_size_mb: params.min_size_mb === undefined ? "" : params.min_size_mb,
+          max_size_mb: params.max_size_mb === undefined ? "" : params.max_size_mb,
+          camera: params.camera || "",
+          tag: params.tag || "",
+        };
+        visible = applyClientFilters([item], filters).length > 0;
+      }
+      if (visible && index < 0) {
+        if (params.person_ids) visible = false;
+        if (params.q) {
+          var hay = [item.title, item.channel, item.description, item.source_name]
+            .concat(item.tags || []).join(" ").toLowerCase();
+          visible = String(params.q).toLowerCase().split(/\s+/).every(function (word) {
+            return !word || hay.indexOf(word) !== -1;
+          });
+        }
+      }
+    }
+
+    if (!visible && index < 0) return list;
+    var out = list.slice();
+    if (!visible) {
+      out.splice(index, 1);
+      return out;
+    }
+    if (index >= 0) out[index] = Object.assign({}, out[index], item);
+    else out.unshift(item);
+    var sort = (params && params.sort) || "newest";
+    // Default library order is newest first, unlike sortClientItems' default.
+    if (sort === "newest") {
+      out.sort(function (a, b) { return String(b.taken_at || b.ingested_at || "").localeCompare(String(a.taken_at || a.ingested_at || "")); });
+      return out;
+    }
+    return sortClientItems(out, sort);
+  }
+
+  function mediaDeltaFromCollection(ev) {
+    if (!ev.media) return null;
+    return { type: "media_updated", entity_id: ev.media.id, item: ev.media };
+  }
+
+  function flushPushRender() {
+    pushRenderPending = false;
+    if (!state.user) return;
+    var changed = Array.from(pushChangedCards);
+    pushChangedCards.clear();
+    if (state.view === "trash") {
+      renderTrashGrid();
+      return;
+    }
+    if (!isMediaListView() || (state.view === "collections" && !openedCollection())) return;
+    if (mediaListInFlight) return;
+    var grid = activeMediaGrid();
+    var wasLoading = grid && grid.getAttribute("aria-busy") === "true";
+    renderCurrentMediaGrid({ partial: true, changedIds: changed });
+    if (wasLoading) grid.setAttribute("aria-busy", "true");
+  }
+
+  function applyPushedMedia(ev, render) {
+    if (!state.user) return;
+    var id = String(ev.entity_id);
+    if (render !== false) {
+      pushedMedia.push({seq: ++pushedMediaSeq, ev: ev});
+      if (pushedMedia.length > 500) pushedMedia.shift();
+    }
+
+    Object.keys(mediaViewCache).forEach(function (key) {
+      var splitAt = key.indexOf("::");
+      if (splitAt < 0) return;
+      try {
+        var view = key.slice(0, splitAt);
+        var params = JSON.parse(key.slice(splitAt + 2));
+        var entry = mediaViewCache[key];
+        entry.items = pushedList(entry.items, view, params, ev);
+        entry.sig = computeItemsSignature(entry.items);
+      } catch (_e) {
+        delete mediaViewCache[key];
+      }
+    });
+
+    if (state.view === "trash") {
+      state.trashItems = pushedList(state.trashItems || [], "trash", {sort: state.sort}, ev);
+    } else if (isMediaListView()) {
+      if (state.similarSource && state.view === "library") {
+        if (ev.type === "media_removed" || ev.type === "media_trashed") {
+          state.items = state.items.filter(function (m) { return String(m.id) !== id; });
+        } else if (ev.item) {
+          state.items = state.items.map(function (m) {
+            return String(m.id) === id ? Object.assign({}, m, ev.item) : m;
+          });
+        }
+      } else {
+        state.items = pushedList(state.items, state.view, buildMediaQueryParams(), ev);
+      }
+      lastRenderedSignature = computeItemsSignature(state.items);
+    } else {
+      // Keep dormant library state consistent for the next visit.
+      state.items = (state.items || []).filter(function (m) {
+        return !(String(m.id) === id && (ev.type === "media_removed" || ev.type === "media_trashed"));
+      });
+    }
+    state.similarItems = (state.similarItems || []).filter(function (m) {
+      return !(String(m.id) === id && (ev.type === "media_removed" || ev.type === "media_trashed"));
+    });
+    if (ev.type === "media_removed" || ev.type === "media_trashed") {
+      if (state.view !== "trash") state.selectedIds.delete(id);
+    }
+    if (window.VP_MEDIA_CACHE && window.VP_MEDIA_CACHE.evict &&
+        (ev.type === "media_updated" || ev.type === "media_removed" || ev.type === "media_trashed")) {
+      window.VP_MEDIA_CACHE.evict(id);
+    }
+    pushChangedCards.add(id);
+    if (!pushRenderPending) {
+      pushRenderPending = true;
+      queueMicrotask(flushPushRender);
+    }
+  }
+
+  function replayPushedMedia(items, view, params, since) {
+    pushedMedia.forEach(function (entry) {
+      if (entry.seq > since) items = pushedList(items, view, params, entry.ev);
+    });
+    return items;
+  }
+
+  function applyPushedCollection(ev) {
+    var id = String(ev.entity_id);
+    var list = (state.collections || []).slice();
+    var idx = list.findIndex(function (c) { return String(c.id) === id; });
+    if (!ev.collection) {
+      if (idx >= 0) list.splice(idx, 1);
+    } else if (idx >= 0) {
+      list[idx] = Object.assign({}, list[idx], ev.collection);
+    } else {
+      list.push(ev.collection);
+    }
+    state.collections = list;
+    renderSidebarCollections();
+    refreshCollectionsOverviewIfVisible();
+    if (downloader) downloader.syncCollections(list);
+    var media = mediaDeltaFromCollection(ev);
+    if (media) applyPushedMedia(media);
+  }
+
+  if (window.VP_EVENTS) {
+    window.VP_EVENTS.subscribe(function (ev) {
+      if (!state.user || String(state.user.id) !== String(ev.user_id)) return;
+      if (ev.type.indexOf("media_") === 0) {
+        applyPushedMedia(ev);
+      } else if (ev.type === "collection_changed") {
+        applyPushedCollection(ev);
+      } else if (ev.type === "storage_changed") {
+        state.user.used_bytes = ev.used_bytes;
+        state.user.effective_quota_bytes = ev.effective_quota_bytes;
+        renderSidebarQuota();
+
+      }
+    });
+    window.VP_EVENTS.onConnection(function (isConnected, reset) {
+      if (!reset || !state.user) return;
+      // Only when the retained event log can no longer bridge the disconnect.
+      markMediaCacheDirty();
+      if (isMediaListView()) loadMediaView({force: true});
+      else if (state.view === "trash") loadTrashView();
+      refreshSidebarCollections();
+      refreshUserQuota();
     });
   }
 
@@ -3807,11 +4035,19 @@
     if (state.view !== "library" && !(state.view === "collections" && col)) return Promise.resolve();
     if (state.similarSource && state.view === "library") return Promise.resolve();
     markMediaCacheDirty();
+    // A Library list request that is still loading owns the grid. Aborting it here
+    // left the grid empty or dimmed (is-loading) until this refresh finished, and a
+    // newer refresh could drop this refresh's result too. Let that request finish;
+    // it already reads the latest data.
+    if (mediaListInFlight) {
+      return Promise.resolve();
+    }
     var params = buildMediaQueryParams();
     var cacheKey = state.view + "::" + JSON.stringify(params);
     cancelMediaLoad();
     var pSeq = mediaLoadSeq;
     var refreshSession = captureUserSession();
+    var pushStart = pushedMediaSeq;
     var downloadUpdate = !!(opts && typeof opts === "object" && opts.downloadUpdate);
     var wantCount = Math.max(MEDIA_PAGE_SIZE, (state.items || []).length);
     var acc = [];
@@ -3838,7 +4074,7 @@
     };
     var promise = fetchPages(null).then(function (res) {
       if (pSeq !== mediaLoadSeq || !refreshSession()) return;
-      var items = (res && res.items) || [];
+      var items = replayPushedMedia((res && res.items) || [], state.view, params, pushStart);
       if (mergedPage) mediaPage = mergedPage;
       else rememberPage(res, cacheKey);
       scheduleMediaPrefetch();
@@ -3892,6 +4128,7 @@
   }
 
   function refreshAfterUploads() {
+    if (window.VP_EVENTS && window.VP_EVENTS.isConnected()) return;
     refreshUserQuota();
     refreshSidebarCollections().then(function () {
       if (state.view === "collections" && !state.activeCollection) {
@@ -4094,6 +4331,9 @@
   // Wipe every trace of the signed-in user's edit sessions from this browser tab.
   function clearUserScopedState() {
     userSessionGen++;
+    if (window.VP_EVENTS) window.VP_EVENTS.stop();
+    pushedMedia = [];
+    pushChangedCards.clear();
     collectionsLoadedOnce = false;
     if (window.VP_VIEWS && window.VP_VIEWS.clearUploadingCards) {
       window.VP_VIEWS.clearUploadingCards(mediaGrid);
@@ -4192,6 +4432,8 @@
     state.user = user || null;
     var uid = user && user.id !== undefined ? user.id : null;
     if (window.VP_API && window.VP_API.setThumbAccount) window.VP_API.setThumbAccount(uid);
+    // The auth response captured this cursor before any initial view was pulled.
+    if (window.VP_EVENTS) window.VP_EVENTS.start(uid, user && user.event_cursor);
     announceSessionChange("login", uid);
     hydrateStudioDraftFromServer();
     jobsMgr.bindUser(uid);

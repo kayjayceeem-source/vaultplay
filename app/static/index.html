@@ -231,7 +231,7 @@
             <span>링크 가져오기</span>
           </button>
           <button id="activityBtn" type="button" class="uk-btn uk-btn-ghost uk-btn-sm uk-activity-btn" aria-label="작업 활동" title="작업 활동" aria-haspopup="dialog" aria-expanded="false" aria-controls="activityPopover" data-testid="activity-open">
-            <span class="uk-activity-icon" aria-hidden="true"><svg><use href="#i-download"/></svg></span>
+            <span class="uk-activity-icon" aria-hidden="true"><svg class="uk-activity-ring" viewBox="0 0 36 36" width="30" height="30" focusable="false"><circle class="uk-activity-ring-track" cx="18" cy="18" r="15"/><circle id="activityRingArc" class="uk-activity-ring-arc" cx="18" cy="18" r="15" pathLength="100" stroke-dasharray="100 100" stroke-dashoffset="75" transform="rotate(-90 18 18)"/></svg><svg><use href="#i-download"/></svg></span>
             <span id="activityCount" class="uk-activity-count" hidden>0</span>
             <span id="activityFailureDot" class="uk-activity-dot" hidden></span>
           </button>
@@ -1635,6 +1635,7 @@
 
   <script defer src="/static/ui-entrypoints.js"></script>
   <script defer src="/static/api.js"></script>
+  <script defer src="/static/events.js"></script>
   <script defer src="/static/shutter.js"></script>
   <script defer src="/static/gallery-zoom.js"></script>
   <script defer src="/static/ui-kit/ui-kit.js"></script>
