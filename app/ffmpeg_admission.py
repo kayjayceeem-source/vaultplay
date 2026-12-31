@@ -60,7 +60,7 @@ class PriorityPermits:
 
     def try_acquire(self) -> bool:
         with self._cond:
-            if self._in_use >= max(1, self._limit_fn()) or self._interactive_waiting > 0:
+            if self._in_use >= max(0, self._limit_fn()) or self._interactive_waiting > 0:
                 return False
             self._in_use += 1
             self.peak = max(self.peak, self._in_use)
@@ -140,7 +140,7 @@ def nvenc_to_cpu(argv: list[str]) -> list[str]:
     while i < len(argv):
         part = argv[i]
         if part in NVENC_ENCODERS:
-            out.extend(["-c:v", NVENC_ENCODERS[part], "-preset", "veryfast"])
+            out.extend([NVENC_ENCODERS[part], "-preset", "veryfast"])
             i += 1
             continue
         if part == "-gpu":
