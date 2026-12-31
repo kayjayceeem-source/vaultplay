@@ -33,11 +33,13 @@ from .preview_hd import preview_cache_paths, resolve_preview_variant
 from .proxy import proxy_asset_id
 from .visual_features import cosine as cosine_similarity, load_visual_features
 from .thumb_cache import ThumbLRUCache, detect_image_mime, maybe_transcode_webp
+from .thumb_urls import THUMB_CACHE_CONTROL, media_thumb_url
 from .naming import MAX_NAME_LEN, build_content_disposition, sanitize_export_filename, validate_display_name
 from .zipstream import sanitize_zip_filename
 
 router = APIRouter(prefix="/api", tags=["media"])
 
+from . import media_paging
 from .routes_media_helpers import (  # noqa: F401 - public re-exports
     NO_STORE_HEADERS,
     _RANGE_RE,
@@ -116,6 +118,9 @@ def list_media(
     filter: str = Query(default="all"),
     trashed: bool = Query(default=False),
     sort: str = Query(default="newest"),
+    paged: bool = Query(default=False),
+    limit: Optional[int] = Query(default=None, ge=1, le=500),
+    cursor: Optional[str] = Query(default=None, max_length=1024),
     user: AuthenticatedUser = Depends(require_user),
 ) -> dict:
     db_path: Path = request.app.state.settings.db_path
@@ -354,23 +359,64 @@ def list_media(
     }
     if sort not in order_map:
         raise HTTPException(status_code=422, detail=f"Invalid sort value: {sort}")
-    if collection_id and sort == "newest":
+    collection_order = bool(collection_id and sort == "newest")
+    if collection_order:
         order_sql = "ci.position ASC, ci.added_at ASC"
     else:
         order_sql = order_map[sort]
 
+    # v1.7.2 first load: paged=1 (or a cursor) returns one keyset page.
+    paging = bool(paged or cursor)
+    page_limit = media_paging.clamp_limit(limit)
+    keys = media_paging.sort_keys(sort, collection_order)
+    sort_id = media_paging.sort_id_for(sort, collection_order)
+    page_where = ""
+    page_params: list[Any] = []
+    if paging and cursor:
+        try:
+            values, last_id = media_paging.decode_cursor(cursor, sort_id, len(keys) - 1)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        clause, page_params = media_paging.keyset_where(keys, values, last_id)
+        page_where = " AND " + clause
+    if paging:
+        order_sql = media_paging.order_by_sql(keys)
+
+    key_select = (", " + media_paging.select_key_sql(keys)) if paging else ""
     sql = (
-        "SELECT m.*, mp.title AS parent_title, wp.position_sec, wp.updated_at AS progress_updated_at "
-        "FROM media_items m "
+        "SELECT m.*, mp.title AS parent_title, wp.position_sec, wp.updated_at AS progress_updated_at"
+        + key_select
+        + " FROM media_items m "
         + " ".join(joins)
         + " WHERE "
         + " AND ".join(where)
+        + page_where
         + f" ORDER BY {order_sql}"
+        + (f" LIMIT {page_limit + 1}" if paging else "")
+    )
+    count_sql = (
+        "SELECT COUNT(*) FROM media_items m "
+        + " ".join(joins)
+        + " WHERE "
+        + " AND ".join(where)
     )
 
     similar_items: list[dict[str, Any]] = []
     with db_conn(db_path) as con:
-        rows = con.execute(sql, join_params + params).fetchall()
+        rows = con.execute(sql, join_params + params + page_params).fetchall()
+        matched_total: Optional[int] = None
+        next_cursor: Optional[str] = None
+        date_counts: Optional[dict[str, int]] = None
+        if paging:
+            date_counts = _local_day_counts(
+                con, joins, join_params, where, params, tz_offset_min
+            )
+        if paging:
+            has_more = len(rows) > page_limit
+            rows = rows[:page_limit]
+            if has_more and rows:
+                next_cursor = media_paging.encode_cursor(sort_id, rows[-1], len(keys) - 1)
+            matched_total = int(con.execute(count_sql, join_params + params).fetchone()[0])
         mids = [str(r["id"]) for r in rows]
         tags_map = _load_tags_map(con, mids)
         col_map = _load_collections_map(con, mids)
@@ -409,13 +455,63 @@ def list_media(
         )
 
     response.headers.update(NO_STORE_HEADERS)
-    return {
+    result = {
         "items": items,
         "similar_items": similar_items,
         "total": len(items),
         "trash_count": trash_count,
         "edited_count": edited_count,
     }
+    if paging:
+        # total stays the number of items in this response for old readers;
+        # matched_total is every item matching the filters.
+        result["matched_total"] = matched_total
+        result["next_cursor"] = next_cursor
+        result["has_more"] = next_cursor is not None
+        result["date_counts"] = date_counts
+    return result
+
+def _local_day_counts(
+    con: Any,
+    joins: list[str],
+    join_params: list[Any],
+    where: list[str],
+    params: list[Any],
+    tz_offset_min: Optional[int],
+) -> dict[str, int]:
+    """Count matching items per local calendar day, like the grid date headers.
+
+    Aware timestamps (ending in Z or an offset) move by the browser offset
+    (JS getTimezoneOffset: minutes behind UTC). Naive values keep their date.
+    """
+    from datetime import datetime, timedelta, timezone
+
+    sql = (
+        "SELECT COALESCE(NULLIF(m.taken_at, ''), m.ingested_at, m.created_at) AS d "
+        "FROM media_items m " + " ".join(joins) + " WHERE " + " AND ".join(where)
+    )
+    shift = timedelta(minutes=-(tz_offset_min or 0))
+    counts: dict[str, int] = {}
+    for (raw,) in con.execute(sql, join_params + params).fetchall():
+        text = str(raw or "").strip()
+        key = "0000-00-00"
+        if text:
+            aware = text.endswith(("Z", "z")) or (
+                len(text) >= 6 and text[-6] in "+-" and text[-3] == ":"
+            ) or (len(text) >= 5 and text[-5] in "+-" and text[-4:].isdigit())
+            if aware:
+                try:
+                    dt = datetime.fromisoformat(text.replace("Z", "+00:00").replace("z", "+00:00"))
+                    if dt.tzinfo is None:
+                        dt = dt.replace(tzinfo=timezone.utc)
+                    key = (dt.astimezone(timezone.utc) + shift).date().isoformat()
+                except ValueError:
+                    key = text[:10]
+            else:
+                key = text[:10]
+        counts[key] = counts.get(key, 0) + 1
+    return counts
+
 
 
 MAX_EXCLUDE_IDS = 100
@@ -1118,10 +1214,37 @@ def get_thumb(
     r: Optional[str] = Query(default=None, max_length=80),
     user: AuthenticatedUser = Depends(require_user),
 ) -> Response:
+    """Legacy unscoped thumbnail URL. Never stored by the browser."""
+    return _thumb_response(media_id, request, user, v if v is not None else r, scoped=False)
+
+
+@router.get("/media/{media_id}/thumb/account/{account_id}")
+@router.get("/media/{media_id}/thumb/account/{account_id}/{version}")
+def get_account_thumb(
+    media_id: str,
+    account_id: int,
+    request: Request,
+    version: Optional[str] = None,
+    user: AuthenticatedUser = Depends(require_user),
+) -> Response:
+    """Thumbnail URL bound to one account and one thumbnail version."""
+    if account_id != int(user.id):
+        raise HTTPException(status_code=404, detail="미디어를 찾을 수 없습니다.")
+    return _thumb_response(media_id, request, user, version, scoped=version is not None)
+
+
+def _thumb_response(
+    media_id: str,
+    request: Request,
+    user: AuthenticatedUser,
+    ver: Optional[str],
+    *,
+    scoped: bool,
+) -> Response:
     """Decrypted poster with owner-verified LRU cache and optional WebP transcoding.
 
-    Versioned URLs (?v=thumb asset id, with legacy ?r= fallback) receive
-    private immutable caching. Always verifies DB ownership before cache reads.
+    Only account-scoped URLs naming the current thumbnail are browser-cacheable.
+    Always verifies DB ownership before cache reads.
     """
     import hashlib
 
@@ -1129,17 +1252,15 @@ def get_thumb(
     row = _fetch_media_assets(settings.db_path, media_id, user.id)
     owner_id = int(row["owner_id"])
     thumb_aid = str(row["thumb_asset_id"])
-    ver = v if v is not None else r
     accept = request.headers.get("accept", "").lower()
     wants_webp = "image/webp" in accept
     fmt = "webp" if wants_webp else "orig"
     etag_suffix = "w" if wants_webp else "j"
 
     etag = '"' + hashlib.sha256(f"{media_id}:{thumb_aid}:{etag_suffix}".encode()).hexdigest()[:32] + '"'
-    # v1.6.3 privacy: never let the browser keep decrypted thumbnails on disk.
-    # A shared browser profile is used by several accounts, and a stored copy
-    # could be shown to the next account without the server re-checking ownership.
-    cache = "private, no-store"
+    # v1.7.2: the browser may cache account-scoped, current-version thumbnails only.
+    # Logout and login clear the browser cache so another account cannot reuse them.
+    cache = THUMB_CACHE_CONTROL if scoped and ver == thumb_aid else "private, no-store"
     cache_headers = {"Cache-Control": cache, "ETag": etag, "Vary": "Cookie, Accept"}
     inm = request.headers.get("if-none-match", "")
     if inm and _if_none_match_matches(inm, etag):
@@ -1275,7 +1396,7 @@ def list_history(
     with db_conn(db_path) as con:
         rows = con.execute(
             "SELECT h.id, h.media_id, h.watched_at, h.position_sec, "
-            "       m.title, m.channel, m.duration_sec "
+            "       m.title, m.channel, m.duration_sec, m.thumb_asset_id "
             "FROM watch_history h "
             "JOIN media_items m ON m.id = h.media_id "
             "WHERE h.user_id = ? AND m.deleted_at IS NULL "
@@ -1291,7 +1412,7 @@ def list_history(
             "duration_sec": float(r["duration_sec"]),
             "position_sec": float(r["position_sec"]),
             "watched_at": str(r["watched_at"]),
-            "thumb_url": f"/api/media/{r['media_id']}/thumb",
+            "thumb_url": media_thumb_url(user.id, r["media_id"], r["thumb_asset_id"]),
         }
         for r in rows
     ]

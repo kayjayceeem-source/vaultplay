@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import uuid
-from typing import Any
+from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
@@ -11,7 +12,9 @@ from pydantic import BaseModel, ConfigDict, Field
 from .ai_search import get_ai_settings
 from .auth import AuthenticatedUser, require_user, require_destructive_confirm, utc_now_iso
 from .routes_media import NO_STORE_HEADERS
-from .db import db_conn
+from .db import db_conn, db_write_conn
+from .thumb_urls import THUMB_CACHE_CONTROL
+from .people_counts import refresh_people_list_counts
 from .face_engine import (
     PeopleMergeError,
     cleanup_orphan_people,
@@ -64,6 +67,8 @@ def list_people(
     response: Response,
     include_hidden: bool = Query(default=False),
     include_all: bool = Query(default=False),
+    limit: Optional[int] = Query(default=None, ge=1, le=2000),
+    offset: int = Query(default=0, ge=0),
     user: AuthenticatedUser = Depends(require_user),
 ) -> dict[str, Any]:
     _require_unlocked(request)
@@ -71,16 +76,17 @@ def list_people(
     ai_cfg = get_ai_settings(db_path, user.id)
     min_faces = int(ai_cfg["face_min_faces"])
 
+    # v1.7.2: read persisted counts; only dirty/missing people are recounted.
+    with db_write_conn(db_path) as con:
+        refresh_people_list_counts(con, user.id)
     with db_conn(db_path) as con:
         rows = con.execute(
             "SELECT p.id, p.name, p.cover_face_id, p.is_hidden, p.is_favorite, p.birthday, p.updated_at, "
-            "       COUNT(DISTINCT CASE WHEN m.deleted_at IS NULL THEN f.media_id END) AS media_count, "
-            "       COUNT(CASE WHEN m.deleted_at IS NULL THEN f.id END) AS face_count "
+            "       COALESCE(c.media_count, 0) AS media_count, "
+            "       COALESCE(c.face_count, 0) AS face_count "
             "FROM people p "
-            "LEFT JOIN media_faces f ON f.person_id = p.id AND f.owner_id = p.owner_id "
-            "LEFT JOIN media_items m ON m.id = f.media_id AND m.owner_id = p.owner_id "
+            "LEFT JOIN people_list_counts c ON c.person_id = p.id "
             "WHERE p.owner_id = ? "
-            "GROUP BY p.id "
             "ORDER BY p.is_favorite DESC, media_count DESC, p.updated_at DESC",
             (user.id,),
         ).fetchall()
@@ -114,7 +120,7 @@ def list_people(
             "birthday": str(r["birthday"]) if r["birthday"] else None,
             "media_count": mc,
             "face_count": fc,
-            "thumbnail_url": f"/api/people/{r['id']}/thumbnail",
+            "thumbnail_url": f"/api/people/{r['id']}/thumbnail/account/{int(user.id)}",
         }
         if name:
             named.append(item)
@@ -136,9 +142,26 @@ def list_people(
     )
 
     response.headers.update(NO_STORE_HEADERS)
+    page_info: dict[str, Any] = {}
+    if limit is not None:
+        # v1.7.2: optional page over the visible list in display order
+        # (named people first, then unnamed). Without limit the full lists return.
+        combined = named + unnamed
+        page = combined[offset:offset + limit]
+        page_ids = {p["id"] for p in page}
+        page_info = {
+            "named_total": len(named),
+            "unnamed_total": len(unnamed),
+            "offset": offset,
+            "limit": limit,
+            "has_more": offset + limit < len(combined),
+        }
+        named = [p for p in named if p["id"] in page_ids]
+        unnamed = [p for p in unnamed if p["id"] in page_ids]
     return {
         "named": named,
         "unnamed": unnamed,
+        **page_info,
         "top_people": top_people,
         "hidden_count": hidden_count,
         "merge_suggestions": suggestions,
@@ -187,7 +210,7 @@ def get_person_detail(
             (person_id, user.id, user.id, limit, offset),
         ).fetchall()
         face_rows = con.execute(
-            "SELECT f.id, f.media_id, f.score FROM media_faces f "
+            "SELECT f.id, f.media_id, f.score, f.thumb_asset_id FROM media_faces f "
             "JOIN media_items m ON m.id = f.media_id "
             "WHERE f.person_id = ? AND f.owner_id = ? AND m.owner_id = ? AND m.deleted_at IS NULL "
             "ORDER BY f.score DESC LIMIT 24",
@@ -204,14 +227,17 @@ def get_person_detail(
             "is_favorite": bool(person["is_favorite"]),
             "birthday": str(person["birthday"]) if person["birthday"] else None,
             "media_count": total,
-            "thumbnail_url": f"/api/people/{person['id']}/thumbnail",
+            "thumbnail_url": f"/api/people/{person['id']}/thumbnail/account/{int(user.id)}",
         },
         "faces": [
             {
                 "id": str(fr["id"]),
                 "media_id": str(fr["media_id"]),
                 "score": float(fr["score"]),
-                "thumbnail_url": f"/api/faces/{fr['id']}/thumbnail",
+                "thumbnail_url": (
+                        f"/api/faces/{fr['id']}/thumbnail/account/{int(user.id)}/{fr['thumb_asset_id']}"
+                        if fr["thumb_asset_id"] else f"/api/faces/{fr['id']}/thumbnail/account/{int(user.id)}"
+                    ),
             }
             for fr in face_rows
         ],
@@ -392,6 +418,12 @@ def get_face_thumbnail(
     request: Request,
     user: AuthenticatedUser = Depends(require_user),
 ) -> Response:
+    return _face_thumbnail_response(face_id, request, user, None)
+
+
+def _face_thumbnail_response(
+    face_id: str, request: Request, user: AuthenticatedUser, version: Optional[str]
+) -> Response:
     _require_unlocked(request)
     settings = request.app.state.settings
     master_key = request.app.state.master_key
@@ -404,10 +436,46 @@ def get_face_thumbnail(
         ).fetchone()
     if f is None or not f["thumb_asset_id"]:
         raise HTTPException(status_code=404, detail="얼굴 썸네일을 찾을 수 없습니다.")
-    data = read_encrypted_face_crop(settings.vault_dir, master_key, user.id, str(f["thumb_asset_id"]))
+    asset = str(f["thumb_asset_id"])
+    data = read_encrypted_face_crop(settings.vault_dir, master_key, user.id, asset)
     if data is None:
         raise HTTPException(status_code=404, detail="얼굴 썸네일을 복호화할 수 없습니다.")
-    return Response(content=data, media_type="image/jpeg", headers=NO_STORE_HEADERS)
+    headers = dict(NO_STORE_HEADERS)
+    if version is not None and version == asset:
+        etag = hashlib.sha256(f"{user.id}:{face_id}:{asset}".encode()).hexdigest()[:32]
+        headers = {"Cache-Control": THUMB_CACHE_CONTROL, "ETag": '"' + etag + '"', "Vary": "Cookie"}
+    return Response(content=data, media_type="image/jpeg", headers=headers)
+
+
+@router.get("/people/{person_id}/thumbnail/account/{account_id}")
+@router.get("/v1/people/{person_id}/thumbnail/account/{account_id}")
+def get_account_person_thumbnail(
+    person_id: str,
+    account_id: int,
+    request: Request,
+    user: AuthenticatedUser = Depends(require_user),
+) -> Response:
+    # A person's cover can change when media is trashed or faces are reassigned.
+    # This URL has no version, so it stays no-store while keeping accounts distinct.
+    if account_id != int(user.id):
+        raise HTTPException(status_code=404, detail="인물을 찾을 수 없습니다.")
+    return get_person_thumbnail(person_id=person_id, request=request, user=user)
+
+
+@router.get("/faces/{face_id}/thumbnail/account/{account_id}")
+@router.get("/v1/faces/{face_id}/thumbnail/account/{account_id}")
+@router.get("/faces/{face_id}/thumbnail/account/{account_id}/{version}")
+@router.get("/v1/faces/{face_id}/thumbnail/account/{account_id}/{version}")
+def get_account_face_thumbnail(
+    face_id: str,
+    account_id: int,
+    request: Request,
+    version: Optional[str] = None,
+    user: AuthenticatedUser = Depends(require_user),
+) -> Response:
+    if account_id != int(user.id):
+        raise HTTPException(status_code=404, detail="얼굴 썸네일을 찾을 수 없습니다.")
+    return _face_thumbnail_response(face_id, request, user, version)
 
 
 @router.patch("/faces/{face_id}")

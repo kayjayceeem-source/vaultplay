@@ -18,6 +18,7 @@ from .auth import (
 )
 from .config import APP_NAME
 from .db import db_conn
+from .thumb_urls import CLEAR_BROWSER_CACHE
 from .quotas import get_effective_quota_bytes, get_user_used_bytes
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
@@ -58,6 +59,8 @@ def login(payload: LoginRequest, request: Request, response: Response) -> dict:
         secure=request_cookie_secure(request),
     )
     response.headers["Cache-Control"] = "private, no-store"
+    # A new login may follow an expired session or another account in a different tab.
+    response.headers["Clear-Site-Data"] = CLEAR_BROWSER_CACHE
     return {
         "app_name": APP_NAME,
         "user": _user_payload(settings.db_path, user_id, username, is_admin),
@@ -82,6 +85,7 @@ def logout(
         warmup.clear_user(user.id)
     clear_session_cookies(response)
     response.headers["Cache-Control"] = "private, no-store"
+    response.headers["Clear-Site-Data"] = CLEAR_BROWSER_CACHE
     return {"ok": True}
 
 

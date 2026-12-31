@@ -1112,6 +1112,7 @@
   }
 
   function decorateStudioPickerCards() {
+    if (window.VP_LIBRARY_VIRTUAL) window.VP_LIBRARY_VIRTUAL.setDecorator(decorateStudioPickerCards);
     var cards = document.querySelectorAll(".media-card[data-media-id]");
     cards.forEach(function (card) {
       var badge = card.querySelector(".studio-picker-badge");
@@ -1497,7 +1498,7 @@
     mediaViewCache[cacheKey] = { items: state.items.slice(), sig: sig, fetchedAt: Date.now() };
     lastRenderedCacheKey = cacheKey;
     lastRenderedSignature = sig;
-    viewCount.textContent = state.items.length + "개";
+    viewCount.textContent = libraryTotalCount() + "개";
     if (libraryEmpty && state.view !== "collections") libraryEmpty.hidden = state.items.length > 0;
   }
 
@@ -1515,6 +1516,7 @@
     var favStates = (state.filters && state.filters.states) || [];
     if (!item.favorite && favStates.indexOf("favorite") >= 0 && isMediaListView()) {
       state.items = state.items.filter(function (m) { return m.id !== item.id; });
+      if (mediaPage.total !== null && mediaPage.total > 0) mediaPage.total -= 1;
       markMediaCacheDirty();
       renderCurrentMediaGrid({ partial: true });
     }
@@ -1540,6 +1542,9 @@
     });
     var idSet = new Set(ids);
     state.items = state.items.filter(function (m) { return !idSet.has(m.id); });
+    if (state.view !== "trash" && mediaPage.total !== null) {
+      mediaPage.total = Math.max(state.items.length, mediaPage.total - ids.length);
+    }
     if (window.VP_VIEWS && window.VP_VIEWS.removeCardsFromGrid) {
       window.VP_VIEWS.removeCardsFromGrid(activeMediaGrid(), ids);
     } else {
@@ -1956,7 +1961,7 @@
     if (typeof setMediaLoading === "function") setMediaLoading(false);
     var grid = state.view === "collections" ? collectionMediaGrid : mediaGrid;
     var empty = state.view === "collections" ? collectionsEmpty : libraryEmpty;
-    viewCount.textContent = state.items.length + "개";
+    viewCount.textContent = libraryTotalCount() + "개";
     if (empty) {
       empty.hidden = state.items.length > 0;
       if (state.items.length === 0 && state.view === "library" && state.search && state.search.trim()) {
@@ -2003,6 +2008,9 @@
       onAddToStudioExisting: function (item, anchor) { openStudioTargetPopover(anchor, [item]); },
       onToggleFavorite: optimisticToggleFavorite,
       onCardMenu: openMediaCardMenu,
+      dateCounts: mediaPage.key ? mediaPage.dateCounts : null,
+      hasMoreRemote: !!mediaPage.hasMore,
+      onNeedMore: function () { loadNextMediaPage(); },
     });
     if (studioPicker) decorateStudioPickerCards();
   }
@@ -2054,6 +2062,7 @@
     var gen = userSessionGen;
     var prevItems = state.items.slice();
     state.items = state.items.filter(function (m) { return m.id !== item.id; });
+    if (mediaPage.total !== null) mediaPage.total = Math.max(state.items.length, mediaPage.total - 1);
     if (window.VP_VIEWS && window.VP_VIEWS.removeCardsFromGrid) {
       window.VP_VIEWS.removeCardsFromGrid(activeMediaGrid(), [item.id]);
     } else {
@@ -2110,6 +2119,17 @@
   // one, and a slow stale response can never overwrite the latest list.
   var mediaLoadSeq = 0;
   var mediaLoadAbort = null;
+  var mediaActiveRequest = null;
+
+  function trackMediaRequest(promise, cacheKey, seq) {
+    var entry = { promise: Promise.resolve(promise), key: cacheKey, seq: seq, session: captureUserSession() };
+    mediaActiveRequest = entry;
+    function done() {
+      if (mediaActiveRequest === entry) mediaActiveRequest = null;
+    }
+    entry.promise.then(done, done);
+    return promise;
+  }
 
   function cancelMediaLoad() {
     mediaLoadSeq++;
@@ -2296,7 +2316,103 @@
     }
   }
 
+
+  // ===== v1.7.2 first load: paged library list =====
+  // The first paint asks for one page (MEDIA_PAGE_SIZE). Later pages follow
+  // next_cursor when the grid scroll sentinel reaches the loaded end, or when a
+  // feature needs the whole list (select all, collection ZIP, Shorts, audio list).
+  var MEDIA_PAGE_SIZE = 120;
+  var mediaPage = { key: "", cursor: null, hasMore: false, total: null, dateCounts: null, loading: null };
+
+  function pagedParams(params) {
+    var p = Object.assign({}, params, { paged: 1, limit: MEDIA_PAGE_SIZE, tz_offset_min: new Date().getTimezoneOffset() });
+    return p;
+  }
+
+  function rememberPage(res, key) {
+    mediaPage.key = key;
+    mediaPage.cursor = res && res.next_cursor ? res.next_cursor : null;
+    mediaPage.hasMore = !!(res && res.next_cursor);
+    mediaPage.total = res && typeof res.matched_total === "number" ? res.matched_total : null;
+    mediaPage.dateCounts = res && res.date_counts ? res.date_counts : null;
+    mediaPage.loading = null;
+  }
+
+  function libraryTotalCount() {
+    if (state.similarSource && state.view === "library") return state.items.length;
+    if (mediaPage.total !== null && mediaPage.total !== undefined) return Math.max(mediaPage.total, state.items.length);
+    return state.items.length;
+  }
+
+
+  // After the first page is painted, fetch the remaining pages one by one while
+  // the browser is idle. Whole-list features then see the same list as before,
+  // and the requests stay behind the first paint and visible thumbnails.
+  var mediaPrefetchTimer = null;
+  function scheduleMediaPrefetch() {
+    if (mediaPrefetchTimer) {
+      if (window.cancelIdleCallback) window.cancelIdleCallback(mediaPrefetchTimer);
+      else clearTimeout(mediaPrefetchTimer);
+      mediaPrefetchTimer = null;
+    }
+    if (!mediaPage.hasMore) return;
+    var run = function () {
+      mediaPrefetchTimer = null;
+      if (!mediaPage.hasMore) return;
+      loadNextMediaPage().then(function (ok) { if (ok) scheduleMediaPrefetch(); });
+    };
+    mediaPrefetchTimer = window.requestIdleCallback
+      ? window.requestIdleCallback(run, { timeout: 1500 })
+      : setTimeout(run, 200);
+  }
+
+  function loadNextMediaPage() {
+    if (!mediaPage.hasMore || !mediaPage.cursor) return Promise.resolve(false);
+    if (mediaPage.loading) return mediaPage.loading;
+    var key = mediaPage.key;
+    var params = pagedParams(buildMediaQueryParams());
+    params.cursor = mediaPage.cursor;
+    var seq = mediaLoadSeq;
+    var session = captureUserSession();
+    mediaPage.loading = window.VP_API.listMedia(params).then(function (res) {
+      mediaPage.loading = null;
+      if (seq !== mediaLoadSeq || key !== mediaPage.key || !session()) return false;
+      var more = (res && res.items) || [];
+      var seen = new Set(state.items.map(function (m) { return m.id; }));
+      more.forEach(function (m) { if (m && !seen.has(m.id)) state.items.push(m); });
+      mediaPage.cursor = res && res.next_cursor ? res.next_cursor : null;
+      mediaPage.hasMore = !!(res && res.next_cursor);
+      if (res && res.date_counts) mediaPage.dateCounts = res.date_counts;
+      var cached = mediaViewCache[key];
+      if (cached) {
+        cached.items = state.items.slice();
+        cached.page = { cursor: mediaPage.cursor, hasMore: mediaPage.hasMore, total: mediaPage.total, dateCounts: mediaPage.dateCounts };
+      }
+      renderCurrentMediaGrid({ partial: true });
+      return true;
+    }).catch(function () {
+      mediaPage.loading = null;
+      return false;
+    });
+    return mediaPage.loading;
+  }
+
+  function ensureAllMediaLoaded() {
+    if (!mediaPage.hasMore) return Promise.resolve();
+    return loadNextMediaPage().then(function () { return ensureAllMediaLoaded(); });
+  }
+
   function loadMediaView(opts) {
+    var before = mediaLoadSeq;
+    var promise = startMediaViewLoad(opts);
+    if (promise && mediaLoadSeq !== before) {
+      var key = state.view + "::" + JSON.stringify(buildMediaQueryParams());
+      return trackMediaRequest(promise, key, mediaLoadSeq);
+    }
+    return promise;
+  }
+
+  function startMediaViewLoad(opts) {
     opts = opts || {};
     setMediaLoading(true);
     if (state.similarSource && state.view === "library") {
@@ -2338,13 +2454,18 @@
     if (cached && !opts.force) {
       cancelMediaLoad();
       state.items = cached.items;
+      if (cached.page) {
+        mediaPage = { key: cacheKey, cursor: cached.page.cursor, hasMore: cached.page.hasMore, total: cached.page.total, dateCounts: cached.page.dateCounts, loading: null };
+      } else {
+        mediaPage = { key: "", cursor: null, hasMore: false, total: null, dateCounts: null, loading: null };
+      }
       state.similarItems = cached.similarItems || [];
       if (lastRenderedCacheKey !== cacheKey || lastRenderedSignature !== cached.sig || !mediaGrid.children.length) {
         renderCurrentMediaGrid();
         lastRenderedCacheKey = cacheKey;
         lastRenderedSignature = cached.sig;
       } else {
-        viewCount.textContent = state.items.length + "개";
+        viewCount.textContent = libraryTotalCount() + "개";
         if (libraryEmpty) libraryEmpty.hidden = state.items.length > 0;
       }
       if (Date.now() - cached.fetchedAt < MEDIA_CACHE_FRESH_MS) {
@@ -2359,13 +2480,19 @@
     var controller = typeof AbortController === "function" ? new AbortController() : null;
     mediaLoadAbort = controller;
 
-    return window.VP_API.listMedia(params, controller ? { signal: controller.signal } : undefined).then(function (res) {
+    var paged = state.view === "library" || state.view === "edited" || (state.view === "collections" && !!openedCollection());
+    var reqParams = paged ? pagedParams(params) : params;
+    return window.VP_API.listMedia(reqParams, controller ? { signal: controller.signal } : undefined).then(function (res) {
       if (seq !== mediaLoadSeq || !loadSession()) return;
       var items = res.items || [];
       var similarItems = res.similar_items || [];
+      if (paged) rememberPage(res, cacheKey);
+      else mediaPage = { key: "", cursor: null, hasMore: false, total: null, dateCounts: null, loading: null };
+      scheduleMediaPrefetch();
       var sig = computeItemsSignature(items) + "::sim:" + computeItemsSignature(similarItems);
       mediaCacheDirty = false;
-      mediaViewCache[cacheKey] = { items: items, similarItems: similarItems, sig: sig, fetchedAt: Date.now() };
+      mediaViewCache[cacheKey] = { items: items, similarItems: similarItems, sig: sig, fetchedAt: Date.now(),
+        page: paged ? { cursor: mediaPage.cursor, hasMore: mediaPage.hasMore, total: mediaPage.total, dateCounts: mediaPage.dateCounts } : null };
       var changed = lastRenderedCacheKey !== cacheKey || lastRenderedSignature !== sig || !mediaGrid.children.length;
       state.items = items;
       state.similarItems = similarItems;
@@ -2374,7 +2501,7 @@
         lastRenderedCacheKey = cacheKey;
         lastRenderedSignature = sig;
       } else {
-        viewCount.textContent = state.items.length + "개";
+        viewCount.textContent = libraryTotalCount() + "개";
         if (libraryEmpty) libraryEmpty.hidden = state.items.length > 0;
       }
       setMediaLoading(false);
@@ -2784,6 +2911,15 @@
     collectionZipBtn.addEventListener("click", function () {
       var ids = (state.items || []).map(function (m) { return m.id; });
       if (!ids.length) { showToast("컬렉션이 비어 있습니다", true); return; }
+      if (mediaPage.hasMore) {
+        ensureAllMediaLoaded().then(function () {
+          var allIds = (state.items || []).map(function (m) { return m.id; });
+          window.VP_API.downloadZip({ media_ids: allIds }).catch(function (err) {
+            showToast((err && err.message) || "다운로드 실패", true);
+          });
+        });
+        return;
+      }
       window.VP_API.downloadZip({ media_ids: ids }).catch(function (err) {
         showToast((err && err.message) || "다운로드 실패", true);
       });
@@ -3051,12 +3187,7 @@
       });
     },
     onMediaAdded: function () {
-      markMediaCacheDirty();
-      refreshUserQuota();
-      refreshSidebarCollections().then(refreshCollectionsOverviewIfVisible);
-      if (state.view === "library" || openedCollection()) {
-        refreshGridPartial();
-      }
+      queueDownloadMediaRefresh();
     },
     onTaskbarSync: function (jobs, counts) {
       taskbar.setDownloadJobs(jobs, counts);
@@ -3244,7 +3375,13 @@
       viewCount.textContent = "";
       if (shortsCtrl) {
         if (state.items && state.items.length) {
-          shortsCtrl.open(state.items);
+          if (mediaPage.hasMore) {
+            ensureAllMediaLoaded().then(function () {
+              if (state.view === "shorts") shortsCtrl.open(state.items);
+            });
+          } else {
+            shortsCtrl.open(state.items);
+          }
         } else {
           var shortsSession = captureUserSession();
           window.VP_API.listMedia({ limit: 500 }).then(function (res) {
@@ -3273,6 +3410,18 @@
       var list = state.view === "trash" ? (state.trashItems || []) : (state.items || []);
       if (!list.length) return;
       ev.preventDefault();
+      if (state.view !== "trash" && mediaPage.hasMore) {
+        // v1.7.2: select every matching item, including pages not loaded yet.
+        var selectView = state.view;
+        ensureAllMediaLoaded().then(function () {
+          if (state.view !== selectView) return;
+          (state.items || []).forEach(function (it) { if (it && it.id) state.selectedIds.add(it.id); });
+          syncBulkBar();
+          var gg = openedCollection() ? collectionMediaGrid : mediaGrid;
+          if (gg) gg.querySelectorAll(".media-card[data-media-id]").forEach(function (n) { n.classList.add("selected"); });
+        });
+        return;
+      }
       list.forEach(function (it) { if (it && it.id) state.selectedIds.add(it.id); });
       syncBulkBar();  // F102: syncSelectionUi never existed, so the bulk bar stayed hidden after Ctrl+A
       if (state.view === "trash") {
@@ -3627,7 +3776,33 @@
     }, UPLOAD_REFRESH_MS);
   }
 
-  function refreshGridPartial() {
+  // Keep previously loaded later pages when a download only adds items to the
+  // first page. If the result cannot be verified, use the full refresh instead.
+  function mergeDownloadFirstPage(res, cacheKey) {
+    var first = (res && res.items) || [];
+    if (!res || !res.next_cursor) return null;
+    if (lastRenderedCacheKey !== cacheKey || mediaPage.key !== cacheKey) return null;
+    if (!first.length || !state.items || !state.items.length) return null;
+    var lastId = first[first.length - 1].id;
+    var index = state.items.findIndex(function (it) { return it && it.id === lastId; });
+    if (index < 0) return null;
+    var seen = new Set(first.map(function (it) { return it.id; }));
+    var merged = first.slice();
+    for (var i = index + 1; i < state.items.length; i++) {
+      var item = state.items[i];
+      if (item && !seen.has(item.id)) {
+        merged.push(item);
+        seen.add(item.id);
+      }
+    }
+    // Every added item must be accounted for by the refreshed first page.
+    // This also preserves a partially prefetched list and its next cursor.
+    if (typeof res.matched_total !== "number" || typeof mediaPage.total !== "number") return null;
+    if (merged.length !== state.items.length + res.matched_total - mediaPage.total) return null;
+    return merged;
+  }
+
+  function refreshGridPartial(opts) {
     var col = openedCollection();
     if (state.view !== "library" && !(state.view === "collections" && col)) return Promise.resolve();
     if (state.similarSource && state.view === "library") return Promise.resolve();
@@ -3637,17 +3812,83 @@
     cancelMediaLoad();
     var pSeq = mediaLoadSeq;
     var refreshSession = captureUserSession();
-    return window.VP_API.listMedia(params).then(function (res) {
+    var downloadUpdate = !!(opts && typeof opts === "object" && opts.downloadUpdate);
+    var wantCount = Math.max(MEDIA_PAGE_SIZE, (state.items || []).length);
+    var acc = [];
+    var mergedPage = null;
+    var fetchPages = function (cursor) {
+      var pp = pagedParams(params);
+      if (cursor) pp.cursor = cursor;
+      return window.VP_API.listMedia(pp).then(function (res) {
+        if (pSeq !== mediaLoadSeq || !refreshSession()) return res;
+        acc = acc.concat((res && res.items) || []);
+        if (downloadUpdate && !cursor) {
+          var merged = mergeDownloadFirstPage(res, cacheKey);
+          if (merged) {
+            mergedPage = {
+              key: mediaPage.key, cursor: mediaPage.cursor, hasMore: mediaPage.hasMore,
+              total: res.matched_total, dateCounts: res.date_counts || null, loading: null
+            };
+            return Object.assign({}, res, { items: merged });
+          }
+        }
+        if (res && res.next_cursor && acc.length < wantCount) return fetchPages(res.next_cursor);
+        return Object.assign({}, res, { items: acc });
+      });
+    };
+    var promise = fetchPages(null).then(function (res) {
       if (pSeq !== mediaLoadSeq || !refreshSession()) return;
       var items = (res && res.items) || [];
+      if (mergedPage) mediaPage = mergedPage;
+      else rememberPage(res, cacheKey);
+      scheduleMediaPrefetch();
       var sig = computeItemsSignature(items);
       mediaCacheDirty = false;
-      mediaViewCache[cacheKey] = { items: items, sig: sig, fetchedAt: Date.now() };
+      mediaViewCache[cacheKey] = { items: items, sig: sig, fetchedAt: Date.now(),
+        page: { cursor: mediaPage.cursor, hasMore: mediaPage.hasMore, total: mediaPage.total, dateCounts: mediaPage.dateCounts } };
       state.items = items;
       renderCurrentMediaGrid({ partial: true });
       lastRenderedCacheKey = cacheKey;
       lastRenderedSignature = sig;
     }).catch(function () {});
+    return trackMediaRequest(promise, cacheKey, pSeq);
+  }
+
+  // Download completions are coalesced. They never cancel a Library request
+  // that is already loading; one trailing refresh brings in the newer items.
+  var DOWNLOAD_REFRESH_MS = 1000;
+  var downloadRefresh = null;
+  var downloadRefreshLast = 0;
+
+  function queueDownloadMediaRefresh() {
+    markMediaCacheDirty();
+    if (downloadRefresh && downloadRefresh.session()) return;
+    if (downloadRefresh) clearTimeout(downloadRefresh.timer);
+    var pending = { session: captureUserSession(), timer: 0 };
+    downloadRefresh = pending;
+
+    function run() {
+      if (downloadRefresh !== pending) return;
+      if (!pending.session()) {
+        downloadRefresh = null;
+        return;
+      }
+      var active = mediaActiveRequest;
+      if (active && active.seq === mediaLoadSeq && active.session()) {
+        active.promise.then(run, run);
+        return;
+      }
+      downloadRefresh = null;
+      downloadRefreshLast = Date.now();
+      refreshUserQuota();
+      refreshSidebarCollections().then(refreshCollectionsOverviewIfVisible);
+      if (state.view === "library" || openedCollection()) {
+        refreshGridPartial({ downloadUpdate: true });
+      }
+    }
+
+    var delay = Math.max(100, DOWNLOAD_REFRESH_MS - (Date.now() - downloadRefreshLast));
+    pending.timer = setTimeout(run, delay);
   }
 
   function refreshAfterUploads() {
@@ -3871,6 +4112,7 @@
     if (duplicatesCtrl) duplicatesCtrl.close(); // v1.5.1 review L3: drop previous user's duplicate list on logout / 401
     if (window.VP_VIEWS.clearHoverPreviews) window.VP_VIEWS.clearHoverPreviews();
     if (window.VP_MEDIA_CACHE && window.VP_MEDIA_CACHE.clear) window.VP_MEDIA_CACHE.clear();
+    if (window.VP_API && window.VP_API.setThumbAccount) window.VP_API.setThumbAccount(null);
     clearFreshSavedMedia();
     if (shortsCtrl) shortsCtrl.clearSession();
     quickLook.clearSession();
@@ -3949,6 +4191,7 @@
     clearRenderedMediaFromDom();
     state.user = user || null;
     var uid = user && user.id !== undefined ? user.id : null;
+    if (window.VP_API && window.VP_API.setThumbAccount) window.VP_API.setThumbAccount(uid);
     announceSessionChange("login", uid);
     hydrateStudioDraftFromServer();
     jobsMgr.bindUser(uid);

@@ -20,6 +20,7 @@ from .ingest import asset_path
 from .media_timeline_cache import validate_media_id_strict
 from .naming import build_content_disposition, sanitize_export_filename
 from .proxy import proxy_asset_id
+from .thumb_urls import media_thumb_url
 from .visual_features import cosine as cosine_similarity, load_visual_features
 
 _RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
@@ -195,7 +196,10 @@ def _serialize_media(
         "progress_updated_at": row["progress_updated_at"],
         "tags": tags,
         "collection_ids": collection_ids,
-        "thumb_url": f"/api/media/{mid}/thumb" if row["thumb_asset_id"] else None,
+        "thumb_url": (
+            media_thumb_url(row["owner_id"] if "owner_id" in row.keys() else None, mid, row["thumb_asset_id"])
+            if row["thumb_asset_id"] else None
+        ),
         # Changes whenever the poster is replaced, so cached thumbnails bust.
         "thumb_rev": str(row["thumb_asset_id"]),
         "preview_url": f"/api/media/{mid}/preview" if row["preview_asset_id"] else None,
@@ -384,7 +388,10 @@ def _load_media_faces_info(db_path: Path, owner_id: int, media_id: str) -> list[
                 "bbox_w": float(r["bbox_w"]),
                 "bbox_h": float(r["bbox_h"]),
                 "score": float(r["score"]),
-                "thumbnail_url": f"/api/faces/{r['id']}/thumbnail" if r["thumb_asset_id"] else None,
+                "thumbnail_url": (
+                    f"/api/faces/{r['id']}/thumbnail/account/{int(owner_id)}/{r['thumb_asset_id']}"
+                    if r["thumb_asset_id"] else None
+                ),
             }
             for r in rows
         ]

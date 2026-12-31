@@ -147,6 +147,7 @@ def main(argv: list[str] | None = None) -> int:
         )
     logger.info("VaultPlay listening on http://%s:%s (cookie Secure=%s)", host, port, mode)
     app = create_app(settings=settings)
+    app.state.separate_ingest = True
     # The app decides HTTPS itself (loopback proxy X-Forwarded-Proto only).
     # uvicorn's proxy header handling would rewrite scheme/client first and,
     # with FORWARDED_ALLOW_IPS=* in the environment, trust any LAN client.

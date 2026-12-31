@@ -76,6 +76,7 @@
 
   function layoutGrid(grid) {
     applyColsToGrid(grid);
+    if (grid && window.VP_LIBRARY_VIRTUAL) window.VP_LIBRARY_VIRTUAL.refresh(grid);
   }
 
   // All size controls reflect one shared, per-user value.
@@ -113,7 +114,7 @@
   function layoutAll() {
     if (window.UIKit && window.UIKit.refreshMediaGridSize) window.UIKit.refreshMediaGridSize();
     GRIDS.forEach(function (id) {
-      applyColsToGrid(document.getElementById(id));
+      layoutGrid(document.getElementById(id));
     });
     syncSizeControls();
   }

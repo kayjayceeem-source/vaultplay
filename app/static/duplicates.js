@@ -257,7 +257,7 @@
 
             var thumb = document.createElement("img");
             thumb.className = "kp-dup-thumb";
-            thumb.src = it.thumbnail_url || ("/api/media/" + encodeURIComponent(it.id) + "/thumb");
+            thumb.src = it.thumbnail_url || window.VP_API.fallbackThumbUrl("media", it.id);
             thumb.alt = it.title || it.source_name || "";
             itemCard.appendChild(thumb);
 

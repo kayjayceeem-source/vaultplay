@@ -2,6 +2,7 @@
 
 
 from __future__ import annotations
+from .thumb_urls import media_thumb_url
 from .ffmpeg_bin import ffmpeg_bin, ffprobe_bin, nvenc_gpu_args
 
 import asyncio
@@ -727,7 +728,7 @@ def extract_and_replace_poster(
     return {
         "ok": True,
         "media_id": media_id,
-        "thumb_url": f"/api/media/{media_id}/thumb",
+        "thumb_url": media_thumb_url(owner_id, media_id, new_thumb_aid),
     }
 
 

@@ -104,32 +104,32 @@ def test_thumb_v_param_r_fallback_webp_etag_and_owner_isolation(vp_env, tmp_path
     thumb_rev = meta["thumb_rev"]
     assert thumb_rev
 
-    # 1. ?v=<thumb_rev> with Accept: image/webp -> immutable + image/webp + Vary: Cookie, Accept
-    r_webp = client.get(f"/api/media/{media_id}/thumb?v={thumb_rev}", headers={"Accept": "image/webp,*/*"})
+    # 1. Account-scoped URL with Accept: image/webp -> private cache + image/webp + Vary: Cookie, Accept
+    r_webp = client.get(f"/api/media/{media_id}/thumb/account/{uid}/{thumb_rev}", headers={"Accept": "image/webp,*/*"})
     assert r_webp.status_code == 200
     assert r_webp.headers["content-type"] == "image/webp"
-    assert r_webp.headers["cache-control"] == "private, no-store"  # v1.6.3 privacy
+    assert r_webp.headers["cache-control"] == "private, max-age=86400, stale-while-revalidate=2592000"  # v1.7.2 account-scoped cache
     assert "Accept" in r_webp.headers["vary"]
     assert "Cookie" in r_webp.headers["vary"]
     etag_w = r_webp.headers["etag"]
 
-    # 2. Legacy ?r=<thumb_rev> fallback also gets immutable
-    r_legacy = client.get(f"/api/media/{media_id}/thumb?r={thumb_rev}", headers={"Accept": "image/jpeg"})
+    # 2. Account-scoped URL for a JPEG client also gets private caching
+    r_legacy = client.get(f"/api/media/{media_id}/thumb/account/{uid}/{thumb_rev}", headers={"Accept": "image/jpeg"})
     assert r_legacy.status_code == 200
     assert r_legacy.headers["content-type"] == "image/jpeg"
-    assert r_legacy.headers["cache-control"] == "private, no-store"  # v1.6.3 privacy
+    assert r_legacy.headers["cache-control"] == "private, max-age=86400, stale-while-revalidate=2592000"  # v1.7.2 account-scoped cache
     etag_j = r_legacy.headers["etag"]
     assert etag_w != etag_j
     assert len(r_webp.content) < len(r_legacy.content)
 
     # 3. 304 ETag matching for both formats
     r_304w = client.get(
-        f"/api/media/{media_id}/thumb?v={thumb_rev}",
+        f"/api/media/{media_id}/thumb/account/{uid}/{thumb_rev}",
         headers={"Accept": "image/webp", "If-None-Match": etag_w},
     )
     assert r_304w.status_code == 304
     r_304j = client.get(
-        f"/api/media/{media_id}/thumb?v={thumb_rev}",
+        f"/api/media/{media_id}/thumb/account/{uid}/{thumb_rev}",
         headers={"Accept": "image/jpeg", "If-None-Match": etag_j},
     )
     assert r_304j.status_code == 304

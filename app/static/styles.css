@@ -6682,3 +6682,18 @@ html[data-theme="light"] .ed-drag-time-badge { background: rgba(37, 99, 235, 0.1
 .shorts-notes-badge[hidden] { display: none; }
 .shorts-notes-drawer { position: absolute; top: 66px; right: 18px; bottom: 14px; z-index: 22; }
 #shortsStage > .ql-drawer-backdrop { position: absolute; inset: 0; z-index: 21; }
+
+/* v1.7.2: windowed Library. Spacers preserve the height of offscreen rows. */
+#mediaGrid.kp-virtual { overflow-anchor: none; }
+#mediaGrid.kp-virtual::after { content: none; }
+#mediaGrid.kp-virtual > .kp-virtual-spacer {
+  flex: 0 0 100%;
+  width: 100%;
+  pointer-events: none;
+}
+#mediaGrid.kp-virtual > .kp-virtual-end {
+  flex-grow: 999999;
+  min-width: 20%;
+  pointer-events: none;
+}
+#mediaGrid.kp-virtual > .media-card { content-visibility: visible; }
