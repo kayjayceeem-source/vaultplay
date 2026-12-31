@@ -251,3 +251,14 @@ def test_background_global_unit_is_still_bounded_after_release(monkeypatch):
         t.join(5)
     assert second_entered.is_set()
     assert ctl.global_budget.in_use == 0
+
+
+def test_ram_reservation_expires_and_never_blocks_forever(monkeypatch):
+    gb = 1024 ** 3
+    monkeypatch.setattr(ac, "read_mem_bytes", lambda: (int(0.6 * 16 * gb), 16 * gb))
+    ctl = AdaptiveController()
+    # Admit far more jobs than RAM/need over several sample windows.
+    for i in range(400):
+        assert ctl.admit("preview") is None, f"admission {i} blocked by stale RAM reservation"
+        if i % 20 == 19:
+            time.sleep(ac.ADMISSION_SAMPLE_TTL_SEC + 0.05)

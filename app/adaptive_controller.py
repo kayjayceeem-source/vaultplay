@@ -909,6 +909,10 @@ class AdaptiveController:
         opened, fd_limit = read_fd_usage()
         cache = self._admission_samples
         if avail is not None and total:
+            # Refresh the RAM sample through the cache so reservations made since
+            # the last reading expire after the sample TTL. Without this refresh the
+            # RAM reservation only grew and eventually blocked every job forever.
+            cache.get("ram", lambda: None)
             # Jobs admitted since the last reading have not shown up in MemAvailable yet.
             avail = max(0, avail - cache.reserved("ram"))
             if avail / total < SEVERE_RAM_AVAILABLE_RATIO:
