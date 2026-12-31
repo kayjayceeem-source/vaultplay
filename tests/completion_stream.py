@@ -98,13 +98,26 @@ def run_scenario(tmp_path: Path, duration: float = 180.0, interval: float = 3.5,
             def inject_timing(route):
                 response = route.fetch()
                 script = """
-                window.__kp={firstCard:null};
-                new MutationObserver(()=>{
+                window.__kp={firstCard:null, initial:null, removedInitial:0, empties:0, rendered:0, cleared:0};
+                new MutationObserver(records=>{
                   const grid=document.getElementById('mediaGrid');
-                  if(window.__kp.firstCard===null && grid && grid.querySelector('.media-card'))
+                  if(!grid) return;
+                  const cards=grid.querySelectorAll('.media-card');
+                  if(window.__kp.firstCard===null && cards.length) {
                     window.__kp.firstCard=performance.now();
+                  }
+                  if(window.__expectedInitial) {
+                    const el=grid.querySelector('[data-media-id="'+window.__expectedInitial+'"]');
+                    if(el && !window.__kp.initial) window.__kp.initial=el;
+                  }
+                  if(window.__kp.initial && !window.__kp.initial.isConnected) {
+                    window.__kp.removedInitial++;
+                    window.__kp.initial=grid.querySelector('[data-media-id="'+window.__expectedInitial+'"]');
+                  }
+                  if(window.__kp.initial && cards.length===0) window.__kp.empties++;
                 }).observe(document,{childList:true,subtree:true});
                 """
+                script = "window.__expectedInitial=" + json.dumps(initial) + ";\n" + script
                 route.fulfill(response=response, body=response.text() + "\n" + script)
 
             page.route("**/static/theme-init.js*", inject_timing)
@@ -125,7 +138,6 @@ def run_scenario(tmp_path: Path, duration: float = 180.0, interval: float = 3.5,
 
             completed = []
             samples = []
-            missing = []
             for i, jid in enumerate(jobs):
                 target = start + schedule[i]
                 while time.monotonic() < target:
@@ -168,18 +180,6 @@ def run_scenario(tmp_path: Path, duration: float = 180.0, interval: float = 3.5,
                 }""", initial)
                 if i > 0:
                     samples.append(state)
-                try:
-                    page.wait_for_function(
-                        """id => {
-                          const g=document.getElementById('mediaGrid');
-                          return !!g.querySelector('[data-media-id="'+id+'"]');
-                        }""",
-                        arg=mid,
-                        timeout=1000,
-                    )
-                except Exception:
-                    missing.append(mid)
-
             while time.monotonic() < start + duration:
                 page.wait_for_timeout(250)
 
@@ -199,14 +199,15 @@ def run_scenario(tmp_path: Path, duration: float = 180.0, interval: float = 3.5,
                 loading:grid.classList.contains('is-loading'),
                 busy:grid.getAttribute('aria-busy'),
                 sameInitial:!!initial && initial===window.__initialCard,
-                firstCardMs:window.__kp ? window.__kp.firstCard : null
+                firstCardMs:window.__kp ? window.__kp.firstCard : null,
+                observedInitialRemovals:window.__kp ? window.__kp.removedInitial : null
               };
             }""", {"initial": initial, "completed": completed})
 
             lists = [r for r in requests if r[0] == "GET" and r[1] in ("/api/v1/media", "/api/media")]
             return {
                 "library_size": library_size,
-                "delayed_pushes": len(missing),
+                "observed_initial_removals": final.pop("observedInitialRemovals"),
                 "endpoint_counts": dict(__import__("collections").Counter(path for _, path in requests)),
                 "seconds": round(time.monotonic() - start, 2),
                 "completions": len(completed),

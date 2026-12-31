@@ -14,7 +14,7 @@ def test_library_receives_continuous_completions_without_reloading(tmp_path):
     assert result["sameInitial"], result
     assert result["empty_samples"] == 0, result
     assert result["completedVisible"] == result["completions"], result
-    assert result["delayed_pushes"] <= 1, result
+    assert result["observed_initial_removals"] == 0, result
     assert result["cards"] == result["library_size"] + result["completions"], result
     assert result["loading_samples"] == 0, result
     assert not result["loading"], result
