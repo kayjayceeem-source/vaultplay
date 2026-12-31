@@ -256,6 +256,14 @@ CREATE TABLE IF NOT EXISTS instagram_media_sources (
 CREATE INDEX IF NOT EXISTS idx_instagram_media_sources_media
     ON instagram_media_sources(media_item_id);
 
+CREATE TABLE IF NOT EXISTS instagram_profile_syncs (
+    owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    username TEXT NOT NULL,
+    section TEXT NOT NULL,
+    completed_at TEXT NOT NULL,
+    PRIMARY KEY (owner_id, username, section)
+);
+
 CREATE TABLE IF NOT EXISTS download_jobs (
     id TEXT PRIMARY KEY,
     owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,

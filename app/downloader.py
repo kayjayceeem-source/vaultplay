@@ -785,7 +785,13 @@ class DownloadWorker:
         cookie_path: Path | None = None
         cookie_dir: Path | None = None
         try:
-            if opts.get("use_cookies") and self.master_key is not None:
+            from .instagram_listing import parse_instagram_profile
+
+            # Instagram profile listing needs the stored login cookies.
+            # Use them when the file exists, even if the per-download checkbox is off.
+            instagram_profile = parse_instagram_profile(source_url)
+            want_cookies = bool(opts.get("use_cookies")) or instagram_profile is not None
+            if want_cookies and self.master_key is not None:
                 from .config import make_private_tempdir
                 cookie_dir = Path(make_private_tempdir(self.settings, prefix="kp-bck-"))
                 # Argument order is (settings, master_key, owner_id, tmpdir), same as
@@ -794,9 +800,7 @@ class DownloadWorker:
                 cookie_path = materialize_user_cookies(
                     self.settings, self.master_key, owner_id, cookie_dir
                 )
-            from .instagram_listing import parse_instagram_profile
-
-            if self._batch_expander is None and parse_instagram_profile(source_url) is not None:
+            if self._batch_expander is None and instagram_profile is not None:
                 from .instagram_batch import expand_instagram_batch
 
                 expand_instagram_batch(
@@ -2309,10 +2313,16 @@ self, owner_id: int, job_id: str) -> bool:
                 if cur.rowcount == 0 or self._is_paused(job_id) or self._is_canceled(job_id):
                     return
 
-                if options.get("use_cookies"):
+                from .instagram_listing import is_instagram_url, filter_instagram_cookies
+
+                instagram_job = is_instagram_url(url)
+                if (options.get("use_cookies") or instagram_job) and self.master_key is not None:
                     cookies_path = materialize_user_cookies(
                         self.settings, self.master_key, owner_id, job_tmpdir
                     )
+                    if cookies_path is not None and instagram_job:
+                        cookies_path.write_bytes(filter_instagram_cookies(cookies_path.read_bytes()))
+                        cookies_path.chmod(0o600)
                     if cookies_path is not None:
                         with self._lock:
                             self._cookie_paths[job_id] = cookies_path

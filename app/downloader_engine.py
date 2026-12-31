@@ -28,6 +28,7 @@ from .config import Settings, auto_worker_defaults, make_private_tempdir
 
 _AUTO_WORKERS = auto_worker_defaults()
 from .db import db_conn
+from .engine_packages import gallery_dl_ok, gallery_dl_version, install_args, restore_gallery_dl  # installs "yt-dlp[default]" and gallery-dl
 from .downloader_options import (
     HEIGHT_BY_PRESET,
     VALID_AUDIO_BITRATES,
@@ -556,6 +557,7 @@ class YtdlpEngineManager:
                 return self._blocked_interpreter(str(exc))
 
             prev_ok, prev_version, _ = checker(py_path)
+            prev_gallery = gallery_dl_version(py_path)
 
             # Strategy A: atomic staged-venv swap when upgrading a real isolated venv directory.
             venv_dir = py_path.parent.parent if py_path.parent.name == "bin" else None
@@ -576,9 +578,12 @@ class YtdlpEngineManager:
                     check_existing_venv(py_path)
                 except UnsafeInterpreterError as exc:
                     return self._blocked_interpreter(str(exc))
-            up_ok, up_err = runner(py_path, ["install", "--upgrade", "--quiet", "yt-dlp[default]"])
+            up_ok, up_err = runner(py_path, install_args())
             if up_ok:
                 verify_ok, new_version, verify_err = checker(py_path)
+                if verify_ok and smoke_checker is None and not gallery_dl_ok(py_path):
+                    verify_ok = False
+                    verify_err = "목록 도구를 실행할 수 없습니다."
                 if verify_ok:
                     changed = bool(new_version and new_version != prev_version)
                     status_msg = f"updated:{new_version}" if changed else f"up_to_date:{new_version}"
@@ -608,6 +613,7 @@ class YtdlpEngineManager:
                 if rb_ok:
                     rb_check_ok, rb_ver, _ = checker(py_path)
                     if rb_check_ok:
+                        restore_gallery_dl(runner, py_path, prev_gallery)
                         rolled_back = True
                         restored_version = rb_ver or prev_version
 
@@ -665,7 +671,7 @@ class YtdlpEngineManager:
                 return None
 
             staged_py = staging_dir / "bin" / "python"
-            up_ok, up_err = self._run_pip(staged_py, ["install", "--upgrade", "--quiet", "yt-dlp[default]"])
+            up_ok, up_err = self._run_pip(staged_py, install_args())
             if not up_ok:
                 shutil.rmtree(staging_dir, ignore_errors=True)
                 status_msg = f"kept:{prev_version}" if prev_ok else "failed"
@@ -682,6 +688,9 @@ class YtdlpEngineManager:
                 }
 
             verify_ok, new_version, verify_err = checker(staged_py)
+            if verify_ok and checker is smoke_check_ytdlp and not gallery_dl_ok(staged_py):
+                verify_ok = False
+                verify_err = "목록 도구를 실행할 수 없습니다."
             if not verify_ok:
                 shutil.rmtree(staging_dir, ignore_errors=True)
                 status_msg = f"kept:{prev_version}" if prev_ok else "failed"
@@ -711,6 +720,9 @@ class YtdlpEngineManager:
             # Verify the relocated entry points before discarding the previous venv.
             try:
                 final_ok, final_version, final_err = checker(venv_dir / "bin" / "python")
+                if final_ok and checker is smoke_check_ytdlp and not gallery_dl_ok(venv_dir / "bin" / "python"):
+                    final_ok = False
+                    final_err = "목록 도구를 실행할 수 없습니다."
                 if final_ok:
                     for name in ("pip", "yt-dlp"):
                         script = venv_dir / "bin" / name

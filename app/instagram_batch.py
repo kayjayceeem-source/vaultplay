@@ -140,6 +140,26 @@ def _insert_chunk(
     return inserted
 
 
+
+def _sync_completed(worker: Any, owner_id: int, username: str, section: str) -> bool:
+    with db_conn(worker.settings.db_path) as con:
+        row = con.execute(
+            "SELECT 1 FROM instagram_profile_syncs WHERE owner_id = ? AND username = ? AND section = ?",
+            (int(owner_id), username, section),
+        ).fetchone()
+    return row is not None
+
+
+def _mark_sync_completed(worker: Any, owner_id: int, username: str, section: str) -> None:
+    with db_write_conn(worker.settings.db_path) as con:
+        con.execute(
+            "INSERT INTO instagram_profile_syncs (owner_id, username, section, completed_at) "
+            "VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(owner_id, username, section) DO UPDATE SET completed_at = excluded.completed_at",
+            (int(owner_id), username, section, utc_now_iso()),
+        )
+
+
 def expand_instagram_batch(
     worker: Any,
     batch_id: str,
@@ -160,7 +180,7 @@ def expand_instagram_batch(
         _fail_batch(worker, batch_id, owner_id, ERROR_MESSAGES.get(reason, ERROR_MESSAGES["rate_limit"]), keep_children=False)
         return
 
-    if not opts.get("use_cookies") or cookie_path is None:
+    if cookie_path is None:
         _fail_batch(worker, batch_id, owner_id, ERROR_MESSAGES["cookies_required"], keep_children=False)
         return
 
@@ -200,6 +220,12 @@ def expand_instagram_batch(
                 return
             held = True
             buffer: list[dict[str, str]] = []
+            allow_early_stop = _sync_completed(worker, owner_id, profile["username"], section)
+            consecutive_known = 0
+            stop_section = False
+            section_finished = False
+            with db_conn(worker.settings.db_path) as con:
+                known_now = known_instagram_codes(con, owner_id)
 
             def flush() -> None:
                 nonlocal inserted_total, buffer
@@ -220,6 +246,8 @@ def expand_instagram_batch(
             def on_chunk() -> str:
                 nonlocal held
                 flush()
+                if stop_section:
+                    return "stop"
                 if held:
                     GATE.release()
                     held = False
@@ -238,6 +266,9 @@ def expand_instagram_batch(
                     cancelled=cancelled,
                     on_chunk=on_chunk,
                 ):
+                    if record.get("type") == "done":
+                        section_finished = not bool(record.get("stopped"))
+                        continue
                     if record.get("type") != "item":
                         continue
                     code = str(record.get("code") or "")
@@ -247,6 +278,13 @@ def expand_instagram_batch(
                         continue
                     seen.add(code)
                     listed += 1
+                    if allow_early_stop and not record.get("pinned"):
+                        if code in known_now:
+                            consecutive_known += 1
+                            if consecutive_known >= CHUNK_SIZE:
+                                stop_section = True
+                        else:
+                            consecutive_known = 0
                     buffer.append({
                         "url": canonical_post_url(code),
                         "title": code,
@@ -257,6 +295,8 @@ def expand_instagram_batch(
                     if listed >= 5000:
                         break
                 flush()
+                if section_finished and not stop_section and not cancelled():
+                    _mark_sync_completed(worker, owner_id, profile["username"], section)
             finally:
                 if held:
                     GATE.release()

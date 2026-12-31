@@ -5,6 +5,7 @@ gallery-dl lists post shortcodes. Each video is still downloaded later by yt-dlp
 from __future__ import annotations
 
 import json
+import selectors
 import os
 import re
 import signal
@@ -26,12 +27,12 @@ MAX_LISTING_ITEMS = 5000
 CHUNK_SIZE = 12
 
 ERROR_MESSAGES = {
-    "cookies_required": "인스타그램 프로필 전체를 받으려면 쿠키를 올리고 \"내 암호화 cookies.txt 사용\"을 선택해 주세요.",
+    "cookies_required": "인스타 로그인 쿠키가 필요해요. 쿠키 파일을 올려 주세요.",
     "login": "인스타그램 로그인이 만료되었습니다. 브라우저에서 쿠키를 다시 내보내 올려 주세요.",
     "challenge": "인스타그램에서 계정 확인을 요구합니다. 브라우저에서 확인한 뒤 다시 시도해 주세요.",
     "rate_limit": "인스타그램 요청 제한으로 인스타그램 다운로드를 잠시 멈췄습니다.",
     "not_found": "프로필을 찾을 수 없거나 접근 권한이 없습니다. 쿠키를 확인해 주세요.",
-    "tool": "인스타그램 프로필 다운로드 도구가 없습니다. 관리자가 다운로드 도구를 업데이트해야 합니다.",
+    "tool": "인스타그램 목록을 불러올 준비가 아직 안 됐어요. 관리자 화면에서 다운로드 도구를 업데이트해 주세요.",
     "unknown": "인스타그램 프로필 목록을 불러오지 못했습니다.",
 }
 
@@ -171,8 +172,7 @@ def iter_listing_process(
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         stdin=subprocess.PIPE,
-        text=True,
-        bufsize=1,
+        text=False,
         start_new_session=True,
         shell=False,
         env=env,
@@ -180,14 +180,47 @@ def iter_listing_process(
     assert proc.stdout is not None
     saw_error: dict[str, Any] | None = None
     saw_done = False
+    pending = b""
+    stdout_fd = proc.stdout.fileno()
     try:
         while True:
             if cancelled is not None and cancelled():
                 _stop_process(proc)
                 return
-            line = proc.stdout.readline()
-            if line == "":
-                break
+            # Read raw bytes. A text wrapper can hide later lines in its buffer,
+            # and select() would then wait until the idle timeout while the child
+            # waits for "continue" on stdin.
+            if b"\n" not in pending:
+                ready = selectors.DefaultSelector()
+                ready.register(stdout_fd, selectors.EVENT_READ)
+                try:
+                    if not ready.select(idle_timeout):
+                        _stop_process(proc)
+                        raise InstagramListingError("unknown", "인스타그램 목록을 불러오는 데 시간이 너무 오래 걸려 중단했습니다.")
+                finally:
+                    ready.close()
+                chunk = os.read(stdout_fd, 65536)
+                if not chunk:
+                    if not pending:
+                        break
+                    line = pending.decode("utf-8", errors="replace")
+                    pending = b""
+                    record = parse_listing_line(line)
+                    if record is not None:
+                        kind = record.get("type")
+                        if kind == "error":
+                            saw_error = record
+                        elif kind == "done":
+                            saw_done = True
+                            yield record
+                        else:
+                            yield record
+                    break
+                pending += chunk
+                if b"\n" not in pending:
+                    continue
+            raw_line, pending = pending.split(b"\n", 1)
+            line = raw_line.decode("utf-8", errors="replace")
             record = parse_listing_line(line)
             if record is None:
                 continue
@@ -197,19 +230,21 @@ def iter_listing_process(
                 continue
             if kind == "done":
                 saw_done = True
+                yield record
                 continue
             yield record
             if kind == "chunk":
                 decision = "continue" if on_chunk is None else on_chunk()
                 if proc.stdin is not None:
-                    proc.stdin.write(decision + "\n")
+                    proc.stdin.write((decision + "\n").encode("utf-8"))
                     proc.stdin.flush()
                 if decision == "stop":
                     return
         code = proc.wait(timeout=5)
         stderr = ""
         if proc.stderr is not None:
-            stderr = proc.stderr.read() or ""
+            stderr_raw = proc.stderr.read() or b""
+        stderr = stderr_raw.decode("utf-8", errors="replace") if isinstance(stderr_raw, bytes) else stderr_raw
         if saw_error is not None:
             category = str(saw_error.get("category") or "unknown")
             raise InstagramListingError(category)
@@ -253,3 +288,11 @@ def listing_env(work_dir: Path) -> dict[str, str]:
         env[key] = str(work_dir)
     env["PYTHONUNBUFFERED"] = "1"
     return env
+
+
+def is_instagram_url(url: str) -> bool:
+    try:
+        host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    except ValueError:
+        return False
+    return host in ("instagram.com", "www.instagram.com")
