@@ -296,4 +296,48 @@
     max-width: calc(100vw - 20px) !important;
     max-height: calc(100dvh - 32px) !important;
   }
+
+  /* Hide desktop right-edge date scrubber on mobile so cards & chips stay clean */
+  #timelineScrubber,
+  .timeline-scrubber {
+    display: none !important;
+  }
+
+  /* Prevent topbar overlap/clipping on 360-430px phones */
+  .topbar {
+    flex-wrap: nowrap;
+    gap: 6px;
+  }
+  .topbar .search-cluster {
+    flex: 1 1 0;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .topbar .search-pill {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+  .topbar .sort-select,
+  .topbar #sortSelect {
+    display: none;
+  }
+  .topbar-actions {
+    flex: 0 0 auto;
+    gap: 6px;
+  }
+  .topbar-actions .uk-btn span,
+  #quickDlTriggerBtn span,
+  #uploadBtn span {
+    display: none;
+  }
+  .topbar-actions .uk-btn,
+  #uploadBtn {
+    padding: 0 !important;
+    width: 44px;
+    min-width: 44px;
+    justify-content: center;
+  }
+
 }

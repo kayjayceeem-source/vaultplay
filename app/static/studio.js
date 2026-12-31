@@ -3667,8 +3667,14 @@
     if (!file) return Promise.resolve(null);
     var fd = new FormData();
     fd.append("file", file, file.name || "overlay.png");
+    var hdrs = {};
+    if (window.VP_API && typeof window.VP_API.getCsrfToken === "function") {
+      var tok = window.VP_API.getCsrfToken();
+      if (tok) hdrs["X-CSRF-Token"] = tok;
+    }
     return fetch("/api/v1/studio/overlays/png", {
       method: "POST",
+      headers: hdrs,
       body: fd,
       credentials: "same-origin",
     }).then(function (r) {
@@ -5012,9 +5018,25 @@
         subOv.hidden = true;
         nleRefs.subtitleEl = subOv;
         frame.appendChild(subOv);
+        stage.appendChild(frame);
         applyClipTransformLive(activeVisual, frame);
         renderOverlayStageLayer(frame);
-        stage.appendChild(frame);
+        if (window.VP_STUDIO_BOX) {
+          var syncBothLayers = function () {
+            if (!frame.isConnected) return;
+            var ovL = frame.querySelector(".st-overlay-stage-layer");
+            var blL = frame.querySelector(".st-timed-blur-preview-layer");
+            if (ovL) window.VP_STUDIO_BOX.syncLayerToContentRect(ovL, frame);
+            if (blL) window.VP_STUDIO_BOX.syncLayerToContentRect(blL, frame);
+          };
+          if (typeof ResizeObserver === "function") {
+            var ro = new ResizeObserver(syncBothLayers);
+            ro.observe(frame);
+          }
+          frame.querySelectorAll("video").forEach(function (v) {
+            v.addEventListener("loadedmetadata", syncBothLayers, { once: true });
+          });
+        }
       } else {
         var emp = document.createElement("div");
         emp.className = "st-stage-empty";

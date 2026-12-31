@@ -66,7 +66,23 @@
 
   /** Align an overlay layer element directly over the rendered video content rect. */
   function syncLayerToContentRect(layerEl, frameEl) {
-    if (!layerEl || !frameEl) return getVideoContentRect(frameEl);
+    if (!layerEl || !frameEl) return { left: 0, top: 0, width: 1, height: 1, clientLeft: 0, clientTop: 0 };
+    var fr = frameEl.getBoundingClientRect();
+    if (!frameEl.isConnected || fr.width < 2 || fr.height < 2) {
+      layerEl.style.left = "0px";
+      layerEl.style.top = "0px";
+      layerEl.style.width = "100%";
+      layerEl.style.height = "100%";
+      layerEl.style.right = "auto";
+      layerEl.style.bottom = "auto";
+      requestAnimationFrame(function () {
+        if (layerEl.isConnected && frameEl.isConnected) {
+          var fr2 = frameEl.getBoundingClientRect();
+          if (fr2.width >= 2 && fr2.height >= 2) syncLayerToContentRect(layerEl, frameEl);
+        }
+      });
+      return { left: 0, top: 0, width: Math.max(1, fr.width), height: Math.max(1, fr.height), clientLeft: fr.left, clientTop: fr.top };
+    }
     var rect = getVideoContentRect(frameEl);
     layerEl.style.left = rect.left.toFixed(2) + "px";
     layerEl.style.top = rect.top.toFixed(2) + "px";

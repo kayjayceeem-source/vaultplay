@@ -860,6 +860,8 @@ def test_all_ui_entrypoints_real_click_and_coverage_gate(tmp_path: Path) -> None
         page.set_viewport_size({"width": 390, "height": 844})
         page.wait_for_timeout(120)
         try_click("btn-mobilemenu", wait_ms=100)
+        for m_tid in ("mobile-nav-downloads", "mobile-nav-people", "mobile-nav-shorts", "mobile-nav-more", "mobile-nav-library"):
+            try_click(m_tid, wait_ms=100)
         page.set_viewport_size({"width": 1440, "height": 900})
         page.wait_for_timeout(120)
 
