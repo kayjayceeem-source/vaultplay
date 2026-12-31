@@ -1,7 +1,7 @@
 """Plug-and-replace yt-dlp download engine, SSRF guard, smart YouTube pacing, and verify-before-activate updater.
 
 All yt-dlp interaction lives behind this module. yt-dlp always runs in an isolated
-subprocess (preferring /opt/vaultplay/ytdlp-venv/bin/python) with shell=False.
+subprocess (preferring ytdlp-venv in this installation) with shell=False.
 If yt-dlp is missing or broken, KeepPlay starts and runs normally; only downloads
 report a clean unavailable error.
 """
@@ -108,7 +108,8 @@ from .downloader_engine import (  # noqa: F401 - public re-exports
 )
 
 
-DEFAULT_ISOLATED_YTDLP_PYTHON = Path("/opt/vaultplay/ytdlp-venv/bin/python")
+# Each installation owns its downloader; copies elsewhere must never touch live.
+DEFAULT_ISOLATED_YTDLP_PYTHON = Path(__file__).resolve().parents[1] / "ytdlp-venv" / "bin" / "python"
 DOWNLOAD_COLLECTION_NAME = "다운로드"
 
 SETTING_DL_MAX_GLOBAL = "download_max_concurrent_global"
@@ -190,8 +191,17 @@ def resolve_ytdlp_python(settings: Settings) -> tuple[Path, bool]:
     if settings.ytdlp_python is not None:
         candidate = settings.ytdlp_python
         return candidate, is_other_venv(candidate)
-    if DEFAULT_ISOLATED_YTDLP_PYTHON.exists():
-        return DEFAULT_ISOLATED_YTDLP_PYTHON, is_other_venv(DEFAULT_ISOLATED_YTDLP_PYTHON)
+    candidate = DEFAULT_ISOLATED_YTDLP_PYTHON
+    # Report a broken dedicated venv as such; only fall back when there is none.
+    for path in (candidate, candidate.parent.parent):
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            # Execution will report the access failure as a download-tool error.
+            pass
+        return candidate, is_other_venv(candidate)
     return Path(sys.executable), False
 
 

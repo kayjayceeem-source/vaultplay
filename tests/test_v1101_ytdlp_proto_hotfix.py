@@ -36,8 +36,6 @@ def _python_with_ytdlp() -> str | None:
     candidates = [
         sys.executable,
         os.environ.get("VAULTPLAY_YTDLP_PYTHON", ""),
-        "/opt/vaultplay/ytdlp-venv/bin/python",
-        "/opt/vaultplay/ytdlp-venv/Scripts/python.exe",
     ]
     for cand in candidates:
         if not cand or not Path(cand).exists():

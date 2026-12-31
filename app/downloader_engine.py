@@ -49,6 +49,7 @@ from .quotas import (
     set_app_setting,
 )
 from .ytdlp_guard import is_forbidden_ip as _guard_is_forbidden_ip
+from .ytdlp_venv import UnsafeInterpreterError, check_existing_venv, relocate_venv, select_base_python
 
 logger = logging.getLogger("vaultplay.downloader")
 
@@ -516,6 +517,12 @@ class YtdlpEngineManager:
                     "last_update_status": "blocked: isolated venv required",
                 }
 
+            try:
+                if pip_runner is None:
+                    select_base_python()
+            except UnsafeInterpreterError as exc:
+                return self._blocked_interpreter(str(exc))
+
             prev_ok, prev_version, _ = checker(py_path)
 
             # Strategy A: atomic staged-venv swap when upgrading a real isolated venv directory.
@@ -532,6 +539,11 @@ class YtdlpEngineManager:
                     return staged
 
             # Strategy B: in-place upgrade in isolated venv + smoke check + automatic rollback.
+            if pip_runner is None:
+                try:
+                    check_existing_venv(py_path)
+                except UnsafeInterpreterError as exc:
+                    return self._blocked_interpreter(str(exc))
             up_ok, up_err = runner(py_path, ["install", "--upgrade", "--quiet", "yt-dlp[default]"])
             if up_ok:
                 verify_ok, new_version, verify_err = checker(py_path)
@@ -583,6 +595,21 @@ class YtdlpEngineManager:
             self._updating = False
             self._update_lock.release()
 
+    def _blocked_interpreter(self, error: str) -> dict[str, Any]:
+        status = "blocked: unsafe base interpreter"
+        logger.warning("yt-dlp update blocked: unsafe base interpreter")
+        now = self._record_check(status)
+        return {
+            "ok": False,
+            "previous_version": None,
+            "current_version": None,
+            "updated": False,
+            "rolled_back": False,
+            "error": error,
+            "last_checked_at": now,
+            "last_update_status": status,
+        }
+
     def _update_via_staged_venv(
         self,
         venv_dir: Path,
@@ -595,7 +622,7 @@ class YtdlpEngineManager:
         backup_dir = venv_dir.parent / f"{venv_dir.name}.prev-{uuid.uuid4().hex[:8]}"
         try:
             mk = subprocess.run(
-                [sys.executable, "-m", "venv", str(staging_dir)],
+                [select_base_python(), "-m", "venv", str(staging_dir)],
                 capture_output=True,
                 text=True,
                 timeout=90,
@@ -637,6 +664,9 @@ class YtdlpEngineManager:
                     "last_update_status": status_msg,
                 }
 
+            # Scripts embed absolute paths; fix them before activating the new venv.
+            relocate_venv(staging_dir, venv_dir)
+
             # Atomic directory swap: live -> backup, staging -> live, delete backup.
             os.rename(venv_dir, backup_dir)
             try:
@@ -644,6 +674,44 @@ class YtdlpEngineManager:
             except OSError:
                 os.rename(backup_dir, venv_dir)
                 raise
+
+            # Verify the relocated entry points before discarding the previous venv.
+            try:
+                final_ok, final_version, final_err = checker(venv_dir / "bin" / "python")
+                if final_ok:
+                    for name in ("pip", "yt-dlp"):
+                        script = venv_dir / "bin" / name
+                        if script.exists():
+                            probe = subprocess.run(
+                                [str(script), "--version"],
+                                capture_output=True,
+                                text=True,
+                                timeout=15,
+                            )
+                            if probe.returncode != 0:
+                                final_ok = False
+                                final_err = f"{name} 실행 파일을 확인할 수 없습니다."
+                                break
+            except Exception as exc:
+                final_ok, final_version, final_err = False, "", type(exc).__name__
+
+            if not final_ok:
+                os.rename(venv_dir, staging_dir)
+                os.rename(backup_dir, venv_dir)
+                shutil.rmtree(staging_dir, ignore_errors=True)
+                status_msg = f"kept:{prev_version}" if prev_ok else "failed"
+                now = self._record_check(status_msg)
+                return {
+                    "ok": False,
+                    "previous_version": prev_version or None,
+                    "current_version": prev_version or None,
+                    "updated": False,
+                    "rolled_back": bool(prev_ok),
+                    "error": f"이동 후 검증 실패 (기존 버전 복원): {final_err}",
+                    "last_checked_at": now,
+                    "last_update_status": status_msg,
+                }
+            new_version = final_version or new_version
             shutil.rmtree(backup_dir, ignore_errors=True)
 
             changed = bool(new_version and new_version != prev_version)

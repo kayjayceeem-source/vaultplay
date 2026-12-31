@@ -669,7 +669,6 @@ def _ytdlp_python_for_tests() -> str | None:
         sys.executable,
         os.environ.get("VAULTPLAY_YTDLP_PYTHON", ""),
         "/tmp/kp-ytdlp-box/bin/python",
-        "/opt/vaultplay/ytdlp-venv/bin/python",
     ]
     for cand in candidates:
         if cand and Path(cand).exists():
