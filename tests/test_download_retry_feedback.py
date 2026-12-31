@@ -312,6 +312,16 @@ def test_six_download_retries_show_immediate_progress_and_result(tmp_path, monke
             page.unroute(endpoint)
 
             status_polls = []
+            page.evaluate("""() => {
+              window.__pushedRetries = [];
+              window.VP_EVENTS.subscribe(ev => {
+                if (ev.type === 'download_changed' && ev.job) {
+                  window.__pushedRetries.push({
+                    id: String(ev.job.id), status: ev.job.status, progress: ev.job.progress_pct
+                  });
+                }
+              });
+            }""")
             page.on("request", lambda r: status_polls.append(r.url) if r.url.endswith("/api/downloads/retry-status") else None)
             env.proceed.set()
             page.wait_for_function("""() => [...document.querySelectorAll('.uk-dl-waiting')]
@@ -329,6 +339,10 @@ def test_six_download_retries_show_immediate_progress_and_result(tmp_path, monke
             page.wait_for_function("""() => [...document.querySelectorAll('.dl-job-row')]
                 .some(r => r.dataset.downloadStatus === 'downloading' && r.textContent.includes('받는 중 · 42%'))""",
                 timeout=15000)
+            assert page.evaluate("""() => window.__pushedRetries.some(
+              ev => ev.status === 'downloading' && ev.progress === 42
+            )""")
+            assert status_polls == [], status_polls
             if not batch:
                 capture(page, "after-progress.png")
                 page.evaluate("() => document.documentElement.setAttribute('data-theme','dark')")
@@ -350,7 +364,15 @@ def test_six_download_retries_show_immediate_progress_and_result(tmp_path, monke
             assert sum("다시 실패" in t for t in texts) == 2, texts
             assert sum("완료" in t and "다시 실패" not in t for t in texts) == 4, texts
             assert page.evaluate("() => window.__sameDocument === true")
-            assert status_polls
+            assert status_polls == [], status_polls
+            pushed = page.evaluate("() => window.__pushedRetries")
+            latest = {ev["id"]: ev["status"] for ev in pushed}
+            with db_conn(env.db) as con:
+                for jid, status in latest.items():
+                    row = con.execute("SELECT status FROM download_jobs WHERE id=?", (jid,)).fetchone()
+                    assert row and row["status"] == status, (jid, status)
+            assert sum(status == "done" for status in latest.values()) == 4, latest
+            assert sum(status == "failed" for status in latest.values()) == 2, latest
             if not batch:
                 page.locator("#dlDoneSection").scroll_into_view_if_needed()
                 capture(page, "after-final.png")

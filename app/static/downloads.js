@@ -1072,6 +1072,8 @@
     var retryRecords = [];
     var retryGroup = [];
     var retrySubmitting = false;
+    // SSE can announce a retry before the HTTP response maps it to the original row.
+    var retrySubmission = null;
     var retrySubmitKey = "";
     var retrySession = 0;
     var retryPollTimer = 0;
@@ -1104,6 +1106,20 @@
         if (String(jobs[i].id) === String(id)) return jobs[i];
       }
       return null;
+    }
+
+    function recordRetrySubmissionEvent(ev) {
+      var sub = retrySubmission;
+      if (!sub || (ev.type !== "download_changed" && ev.type !== "download_removed")) return;
+      var id = String(ev.entity_id);
+      sub.events.set(id, ev);
+      if (ev.job && !sub.known.has(id) && sub.urls.has(String(ev.job.url || ""))) {
+        sub.unlinked.add(id);
+      }
+    }
+
+    function awaitingRetryResponse(job) {
+      return !!(retrySubmission && job && retrySubmission.unlinked.has(String(job.id)));
     }
 
     function displayRetryJob(job) {
@@ -1148,6 +1164,7 @@
       if (!retryRecords.length) return jobs;
       var seen = new Set();
       return jobs.filter(function (job) {
+        if (awaitingRetryResponse(job)) return false;
         var rec = retryIndex[job.id];
         if (!rec) return true;
         var anchored = anchorVisible(rec);
@@ -1502,6 +1519,18 @@
         }
       }
 
+      var known = new Set();
+      knownDownloadJobs().forEach(function (job) { if (job && job.id) known.add(String(job.id)); });
+      var urls = new Set();
+      if (action.kind !== "batch") {
+        optimistic.forEach(function (rec) {
+          if (rec.current.url) urls.add(String(rec.current.url));
+          rec.ids.forEach(function (id) { known.add(String(id)); });
+        });
+      }
+      var submission = { events: new Map(), known: known, urls: urls, unlinked: new Set() };
+      retrySubmission = submission;
+
       var requestAccepted = false;
       return Promise.resolve()
         .then(action.request)
@@ -1565,6 +1594,19 @@
             if (matched.indexOf(rec) === -1) restoreRecord(rec);
           });
           retryGroup = retained.concat(accepted.filter(function (rec) { return retained.indexOf(rec) === -1; }));
+          // The HTTP response may be a snapshot taken before newer pushed progress.
+          accepted.forEach(function (rec) {
+            var ev = submission.events.get(String(rec.current.id));
+            if (!ev || rec.pending) return;
+            if (!ev.job) {
+              rec.current = Object.assign({}, rec.current, { status: "removed" });
+            } else {
+              var pushed = String(ev.job.updated_at || "");
+              var returned = String(rec.current.updated_at || "");
+              if (!pushed || !returned || pushed >= returned) rec.current = ev.job;
+            }
+          });
+          retrySubmission = null;
           retrySubmitting = false;
           retrySubmitKey = "";
 
@@ -1592,6 +1634,7 @@
         })
         .catch(function (err) {
           if (session !== retrySession) return;
+          retrySubmission = null;
           if (requestAccepted) {
             // A rendering error after acceptance must not pretend the server rejected the retry.
             throw err;
@@ -1737,6 +1780,7 @@
 
     function resetRetries() {
       retrySession++;
+      retrySubmission = null;
       clearTimeout(retryPollTimer);
       clearInterval(countdownTimer);
       retryPollTimer = 0;
@@ -2630,7 +2674,7 @@
       var combined = [];
       var combinedSeen = new Set();
       function addCombined(job) {
-        if (!job || !job.id) return;
+        if (!job || !job.id || awaitingRetryResponse(job)) return;
         var current = displayRetryJob(job);
         if (retryIndex[job.id]) {
           var rec = retryIndex[job.id];
@@ -2821,6 +2865,7 @@
     if (window.VP_EVENTS) {
       window.VP_EVENTS.subscribe(function (ev) {
         if (ev.type !== "download_changed" && ev.type !== "download_removed" && ev.type !== "download_batch_changed") return;
+        recordRetrySubmissionEvent(ev);
         if (pendingDownloadPulls) {
           downloadJournal.push({ seq: ++downloadJournalSeq, ev: ev });
           if (downloadJournal.length > 500) downloadJournal.shift();
