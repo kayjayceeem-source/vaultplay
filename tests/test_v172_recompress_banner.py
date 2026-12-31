@@ -8,6 +8,9 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+import pytest
+
+from app.compress import estimate_compression_row
 from app.db import db_conn, db_write_conn
 from test_v161_d_features import _make_high_bitrate_video, _make_tiny_compressed_video
 from test_v161_d_behavior_extra import _Server, _launch, _login_upload, _api_json
@@ -96,7 +99,7 @@ def test_bloated_banner_returns_after_the_edit_copy_changes(tmp_path: Path):
         assert c.post("/api/media/bloated-edits/compress", headers={"X-Confirm-Destructive": "1"}).json()["replaced"] == 1
         assert c.get("/api/media/bloated-edits").json()["count"] == 0
 
-        # Simulate a later re-edit that stores a new bloated file: point at the parent's asset? No:
+        # Simulate a later re-edit that stores a new bloated file.
         # Point the marker at an older asset id so it no longer matches the current file.
         with db_write_conn(srv.app.state.settings.db_path) as conn:
             conn.execute(
@@ -166,10 +169,6 @@ def test_bloated_banner_trimmed_copy_of_long_parent_is_not_reoffered(tmp_path: P
         # The compressed trim is still above the parent-scaled limit; only the marker hides it.
         assert after_size > before["items"][0]["expected_max_bytes"], (after_size, before["items"][0])
         assert c.get("/api/media/bloated-edits").json()["count"] == 0
-
-import pytest
-from app.compress import estimate_compression_row
-
 
 @pytest.mark.parametrize("entry", ["banner", "single-copy", "bulk-copy", "bulk-overwrite"])
 def test_every_compression_entry_stays_dismissed_after_reload(tmp_path: Path, entry: str):
