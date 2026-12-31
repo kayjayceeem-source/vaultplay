@@ -4,10 +4,18 @@ from __future__ import annotations
 
 from typing import Any, Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from .color_blur import reject_bool
+from .studio_overlay_assets import (
+    MAX_OVERLAY_PNG_BYTES,
+    OverlayAssetError,
+    delete_user_overlay_png,
+    list_user_overlay_pngs,
+    resolve_user_overlay_png,
+    save_user_overlay_png,
+)
 from .studio_render import MAX_STUDIO_DIM, MAX_STUDIO_PIXELS, estimate_studio_export_bytes
 
 from .auth import AuthenticatedUser, require_user
@@ -549,3 +557,78 @@ def api_studio_estimate_size(
         quality=payload.quality,
         has_audio=payload.has_audio,
     )
+
+
+@router.post("/api/v1/studio/overlays/png", status_code=201)
+async def upload_studio_overlay_png(
+    request: Request,
+    response: Response,
+    file: UploadFile = File(...),
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict[str, Any]:
+    """Upload a transparent PNG for Studio image overlays (per-user, validated)."""
+    if getattr(request.app.state, "vault_locked", False):
+        raise HTTPException(status_code=503, detail="보관함이 잠겨 있습니다.")
+    raw = await file.read(MAX_OVERLAY_PNG_BYTES + 1)
+    if len(raw) > MAX_OVERLAY_PNG_BYTES:
+        raise HTTPException(status_code=413, detail="PNG 파일 크기는 최대 10MB까지 지원합니다.")
+    try:
+        info = save_user_overlay_png(
+            request.app.state.settings.vault_dir,
+            user.id,
+            raw,
+            filename=file.filename or "overlay.png",
+        )
+    except OverlayAssetError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    response.headers.update(NO_STORE_HEADERS)
+    return info
+
+
+@router.get("/api/v1/studio/overlays/png")
+def list_studio_overlay_pngs(
+    request: Request,
+    response: Response,
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict[str, Any]:
+    """List the current user's uploaded PNG overlay assets."""
+    items = list_user_overlay_pngs(request.app.state.settings.vault_dir, user.id)
+    response.headers.update(NO_STORE_HEADERS)
+    return {"items": items}
+
+
+@router.get("/api/v1/studio/overlays/png/{asset_id}")
+def get_studio_overlay_png(
+    asset_id: str,
+    request: Request,
+    user: AuthenticatedUser = Depends(require_user),
+) -> FileResponse:
+    """Serve a user's own PNG overlay asset (never accessible to other users)."""
+    try:
+        path = resolve_user_overlay_png(request.app.state.settings.vault_dir, user.id, asset_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return FileResponse(
+        path=str(path),
+        media_type="image/png",
+        headers={
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, max-age=3600",
+        },
+    )
+
+
+@router.delete("/api/v1/studio/overlays/png/{asset_id}")
+def remove_studio_overlay_png(
+    asset_id: str,
+    request: Request,
+    response: Response,
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict[str, Any]:
+    """Delete a user's own PNG overlay asset."""
+    try:
+        delete_user_overlay_png(request.app.state.settings.vault_dir, user.id, asset_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    response.headers.update(NO_STORE_HEADERS)
+    return {"ok": True}

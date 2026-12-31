@@ -426,10 +426,13 @@ def render_studio_project(
                 color=str(ov.get("color") or "#ffffff"),
                 opacity=float(ov.get("opacity") if ov.get("opacity") is not None else 1.0),
             )
+            z_idx = int(ov.get("z_index") or 0)
             inputs.extend(["-i", str(ov_png)])
             overlay_entries.append({
                 "kind": "text",
                 "idx": input_idx,
+                "order": ov_i,
+                "z_index": z_idx,
                 "start": st_sec,
                 "end": en_sec,
                 "x": ox,
@@ -441,14 +444,22 @@ def render_studio_project(
             ov_path = Path(str(ov["path"]))
             if not ov_path.is_file():
                 continue
+            z_idx = int(ov.get("z_index") or 0)
+            ow = float(ov["w"]) if ov.get("w") is not None else None
+            oh = float(ov["h"]) if ov.get("h") is not None else None
             inputs.extend(["-i", str(ov_path)])
             overlay_entries.append({
                 "kind": "image",
                 "idx": input_idx,
+                "order": ov_i,
+                "z_index": z_idx,
                 "start": st_sec,
                 "end": en_sec,
                 "x": ox,
                 "y": oy,
+                "w": max(0.02, min(1.0, ow)) if ow is not None else None,
+                "h": max(0.02, min(1.0, oh)) if oh is not None else None,
+                "keep_aspect": bool(ov.get("keep_aspect", True)),
                 "scale": oscale,
                 "opacity": max(0.05, min(1.0, float(ov.get("opacity") if ov.get("opacity") is not None else 1.0))),
             })
@@ -586,8 +597,12 @@ def render_studio_project(
 
     total_dur = cur_len
 
-    # 5b. Composite timeline Overlay Layers (text & image) over the joined video stream
-    for ov_k, oe in enumerate(overlay_entries):
+    # 5b. Composite timeline Overlay Layers (text & image) in ascending z_index order
+    ordered_overlays = sorted(
+        overlay_entries,
+        key=lambda e: (int(e.get("z_index", 0)), int(e.get("order", 0))),
+    )
+    for ov_k, oe in enumerate(ordered_overlays):
         oi = oe["idx"]
         st_s = max(0.0, min(total_dur, float(oe["start"])))
         en_s = max(st_s + 0.05, min(total_dur + 0.05, float(oe["end"])))
@@ -598,17 +613,31 @@ def render_studio_project(
                 f"enable='between(t,{st_s:.3f},{en_s:.3f})',fps={fps},format=yuv420p,settb=AVTB{nv}"
             )
         else:
-            # Image overlay scaled to percentage of canvas width, centered at (x*W, y*H)
-            target_w = _even(max(32, min(W, int(round(W * 0.28 * float(oe["scale"]))))))
-            ox_px = int(round(float(oe["x"]) * W))
-            oy_px = int(round(float(oe["y"]) * H))
             img_op = max(0.05, min(1.0, float(oe.get("opacity", 1.0))))
             op_filter = f",colorchannelmixer=aa={img_op:.3f}" if img_op < 0.999 else ""
-            graph.append(f"[{oi}:v]scale={target_w}:-2:force_original_aspect_ratio=decrease,format=rgba{op_filter}[ovimg_{ov_k}]")
-            graph.append(
-                f"{cur_v}[ovimg_{ov_k}]overlay=x='{ox_px}-w/2':y='{oy_px}-h/2':format=auto:eof_action=repeat:"
-                f"enable='between(t,{st_s:.3f},{en_s:.3f})',fps={fps},format=yuv420p,settb=AVTB{nv}"
-            )
+            if oe.get("w") is not None and oe.get("h") is not None:
+                # Box model: center (x, y) and normalized (w, h) matching stage preview
+                tw = max(2, min(W, int(round(float(oe["w"]) * W))))
+                th = max(2, min(H, int(round(float(oe["h"]) * H))))
+                ox_px = int(round((float(oe["x"]) - float(oe["w"]) / 2.0) * W))
+                oy_px = int(round((float(oe["y"]) - float(oe["h"]) / 2.0) * H))
+                ox_px = max(-tw + 2, min(W - 2, ox_px))
+                oy_px = max(-th + 2, min(H - 2, oy_px))
+                graph.append(f"[{oi}:v]format=rgba,scale={tw}:{th}:flags=lanczos{op_filter}[ovimg_{ov_k}]")
+                graph.append(
+                    f"{cur_v}[ovimg_{ov_k}]overlay=x={ox_px}:y={oy_px}:format=auto:eof_action=repeat:"
+                    f"enable='between(t,{st_s:.3f},{en_s:.3f})',fps={fps},format=yuv420p,settb=AVTB{nv}"
+                )
+            else:
+                # Legacy scale model: percentage of canvas width, centered at (x*W, y*H)
+                target_w = _even(max(32, min(W, int(round(W * 0.28 * float(oe["scale"]))))))
+                ox_px = int(round(float(oe["x"]) * W))
+                oy_px = int(round(float(oe["y"]) * H))
+                graph.append(f"[{oi}:v]format=rgba,scale={target_w}:-2:force_original_aspect_ratio=decrease{op_filter}[ovimg_{ov_k}]")
+                graph.append(
+                    f"{cur_v}[ovimg_{ov_k}]overlay=x='{ox_px}-w/2':y='{oy_px}-h/2':format=auto:eof_action=repeat:"
+                    f"enable='between(t,{st_s:.3f},{en_s:.3f})',fps={fps},format=yuv420p,settb=AVTB{nv}"
+                )
         cur_v = nv
 
     # 6. BGM track normalization, sequential join, fade in/out, and optional auto-ducking
