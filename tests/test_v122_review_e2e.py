@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import base64
 import io
+import time
 
 from PIL import Image
+from playwright.sync_api import TimeoutError as PlaywrightTimeout
 
 from tests.test_v122_photo_edit_smart_paste import v122_page  # noqa: F401
 from tests.test_v122_review_fixes import _marker_photo, _red_pixels
@@ -194,21 +196,51 @@ def test_e2e_m1_infinite_scroll_after_smart_paste_partial_refresh(v122_page) -> 
           window.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
         }"""
     )
-    page.wait_for_timeout(2500)
-    assert page.locator("#mediaGrid .media-grid-sentinel").count() == 1
+    page.wait_for_function("""() => {
+        const first = document.querySelector('#mediaGrid .media-card');
+        return first && first.textContent.includes('pasted');
+    }""", timeout=15000)
+    assert page.locator("#mediaGrid.kp-virtual").count() == 1
+    ids_js = """() => [...document.querySelectorAll('#mediaGrid .media-card')]
+        .map(e => e.getAttribute('data-media-id'))"""
+    media = page.evaluate("""async () => {
+        const out = [];
+        let cursor = null;
+        do {
+            const q = new URLSearchParams({limit: '500'});
+            if (cursor) q.set('cursor', cursor);
+            const r = await fetch('/api/media?' + q, {credentials: 'same-origin'});
+            const data = await r.json();
+            out.push(...(data.items || data.media || []));
+            cursor = data.next_cursor || null;
+        } while (cursor);
+        return out.map(m => String(m.id));
+    }""")
+    expected = set(media)
+    assert len(expected) >= 151, len(expected)
 
-    for _ in range(30):
-        page.mouse.wheel(0, 4000)
-        page.wait_for_timeout(250)
-        if page.locator("#mediaGrid .media-grid-sentinel").count() == 0:
-            break
-    cards = page.evaluate("() => document.querySelectorAll('#mediaGrid .media-card').length")
-    total = page.evaluate(
-        """async () => {
-          const list = await fetch('/api/media?limit=500', { credentials: 'same-origin' }).then((r) => r.json());
-          return (list.items || list.media || []).length;
-        }"""
-    )
-    assert total >= 151, total
-    assert cards == total, (cards, total)
+    seen = set(page.evaluate(ids_js))
+    initial = set(seen)
+    assert len(initial) < len(expected)
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline and not expected.issubset(seen):
+        before = page.evaluate("() => [window.scrollY, [...document.querySelectorAll('#mediaGrid .media-card')].map(e => e.getAttribute('data-media-id')).join(',')]")
+        page.mouse.move(800, 600)
+        page.mouse.wheel(0, 700)
+        try:
+            page.wait_for_function("""old => window.scrollY !== old[0] ||
+                [...document.querySelectorAll('#mediaGrid .media-card')]
+                  .map(e => e.getAttribute('data-media-id')).join(',') !== old[1]
+            """, arg=before, timeout=1500)
+        except PlaywrightTimeout:
+            pass
+        # Wait for the virtual renderer to process the scroll event.
+        page.evaluate("""() => new Promise(resolve =>
+            requestAnimationFrame(() => requestAnimationFrame(resolve)))""")
+        visible = page.evaluate(ids_js)
+        assert len(visible) == len(set(visible)), visible
+        assert len(visible) < len(expected), "virtual list should keep only a window of cards"
+        seen.update(visible)
+
+    assert seen == expected, {"missing": sorted(expected - seen), "unexpected": sorted(seen - expected)}
     assert not errors, errors
