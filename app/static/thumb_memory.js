@@ -6,7 +6,7 @@
 
   var lowMemory = typeof navigator !== "undefined" && navigator.deviceMemory && navigator.deviceMemory <= 4;
   var MAX_BYTES = (lowMemory ? 16 : 32) * 1024 * 1024;
-  var MAX_ITEMS = lowMemory ? 150 : 300;
+  var MAX_ITEMS = lowMemory ? 600 : 1200;
   var THUMB = /^\/api\/media\/([^/?]+)\/thumb\/account\/([^/?]+)\/[^/?]+(?:\?.*)?$/;
 
   var account = null;
