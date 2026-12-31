@@ -142,14 +142,11 @@ def test_paged_library_and_windowed_people_in_browser(tmp_path: Path):
             page.wait_for_timeout(800)
             page.keyboard.press("ArrowRight")
             page.wait_for_timeout(800)
-            shown = page.evaluate(
-                "(() => { const el = document.querySelector('#quickLookOverlay [data-media-id], #quickLookOverlay [data-current-media-id]');"
-                " return el ? (el.getAttribute('data-media-id') || el.getAttribute('data-current-media-id')) : null; })()"
-            )
-            ids_seen = page.evaluate(
-                "(next) => document.getElementById('quickLookOverlay').innerHTML.includes(next)", full[120]
-            )
-            assert shown == full[120] or ids_seen, (shown, full[120])
+            def overlay_has(mid):
+                return page.evaluate("(id) => document.getElementById('quickLookOverlay').outerHTML.includes(id)", mid)
+            assert _wait(page, lambda: overlay_has(full[120])), "QuickView next did not cross the page boundary"
+            page.keyboard.press("ArrowLeft")
+            assert _wait(page, lambda: overlay_has(full[119])), "QuickView prev did not return across the page boundary"
             page.keyboard.press("Escape")
 
             # People: only visible cards are in the DOM, counts and summary are complete.
@@ -157,7 +154,7 @@ def test_paged_library_and_windowed_people_in_browser(tmp_path: Path):
             page.wait_for_selector("#peopleNamedGrid .kp-person-card", timeout=15000)
             page.wait_for_timeout(800)
             named_dom = page.locator("#peopleNamedGrid .kp-person-card").count()
-            assert 0 < named_dom < N_PEOPLE // 2, named_dom
+            assert 0 < named_dom <= 80, named_dom
             summary = page.locator("#peopleUnnamedSection summary").inner_text()
             assert str(N_PEOPLE // 2) in summary, summary
             page.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)")

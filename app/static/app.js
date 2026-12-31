@@ -1511,6 +1511,7 @@
     var favStates = (state.filters && state.filters.states) || [];
     if (!item.favorite && favStates.indexOf("favorite") >= 0 && isMediaListView()) {
       state.items = state.items.filter(function (m) { return m.id !== item.id; });
+      if (mediaPage.total !== null && mediaPage.total > 0) mediaPage.total -= 1;
       markMediaCacheDirty();
       renderCurrentMediaGrid({ partial: true });
     }
@@ -1536,6 +1537,9 @@
     });
     var idSet = new Set(ids);
     state.items = state.items.filter(function (m) { return !idSet.has(m.id); });
+    if (state.view !== "trash" && mediaPage.total !== null) {
+      mediaPage.total = Math.max(state.items.length, mediaPage.total - ids.length);
+    }
     if (window.VP_VIEWS && window.VP_VIEWS.removeCardsFromGrid) {
       window.VP_VIEWS.removeCardsFromGrid(activeMediaGrid(), ids);
     } else {
@@ -2053,6 +2057,7 @@
     var gen = userSessionGen;
     var prevItems = state.items.slice();
     state.items = state.items.filter(function (m) { return m.id !== item.id; });
+    if (mediaPage.total !== null) mediaPage.total = Math.max(state.items.length, mediaPage.total - 1);
     if (window.VP_VIEWS && window.VP_VIEWS.removeCardsFromGrid) {
       window.VP_VIEWS.removeCardsFromGrid(activeMediaGrid(), [item.id]);
     } else {

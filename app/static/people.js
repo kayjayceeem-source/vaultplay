@@ -572,6 +572,7 @@
     // v1.7.2: render only the people near the viewport. Spacers above and below
     // keep the scroll height and card positions the same as rendering everyone.
     var PEOPLE_OVERSCAN_ROWS = 3;
+    var PEOPLE_MIN_CARDS = 60;
     var peopleWindows = new Map(); // grid -> { list, start, end, cols, rowH, raf }
 
     function gridColumns(grid) {
@@ -610,6 +611,11 @@
         if (end <= start) end = Math.min(list.length, start + cols);
       } else {
         end = Math.min(list.length, cols * 8);
+      }
+      // Keep at least PEOPLE_MIN_CARDS in the DOM so the window never looks sparse.
+      if (end - start < PEOPLE_MIN_CARDS) {
+        end = Math.min(list.length, start + PEOPLE_MIN_CARDS);
+        if (end - start < PEOPLE_MIN_CARDS) start = Math.max(0, end - PEOPLE_MIN_CARDS);
       }
       if (!force && w.start === start && w.end === end && w.cols === cols && grid.childNodes.length) return;
       var frag = document.createDocumentFragment();
