@@ -108,6 +108,39 @@ def _collect_ssh_resources(ssh_host: str) -> dict[str, Any]:
         return {"host": ssh_host, "ok": False, "error": str(exc)}
 
 
+def _load_ytdlp_checker():
+    import importlib.util
+
+    path = REPO_ROOT / "deploy" / "check_ytdlp.py"
+    spec = importlib.util.spec_from_file_location("keepplay_check_ytdlp", path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"Cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def check_service_ytdlp(ssh_host: str = "", service: str = "vaultplay.service") -> StepResult:
+    started = time.perf_counter()
+    checker = _load_ytdlp_checker()
+    try:
+        detail = checker.run_remote(ssh_host, service) if ssh_host else checker.run_local(service)
+        passed, error = True, ""
+    except Exception as exc:
+        detail, passed, error = "", False, str(exc)
+        print(f"FAIL yt-dlp: {error}", file=sys.stderr, flush=True)
+    return StepResult(
+        name="yt-dlp 서비스 실행 확인",
+        passed=passed,
+        duration_sec=round(time.perf_counter() - started, 3),
+        clicks=0,
+        keys=0,
+        screenshot="",
+        checks={"detail": detail} if passed else {},
+        error=error,
+    )
+
+
 def _make_sample_video(path: Path, width: int = 360, height: int = 640, duration: int = 3, freq: int = 440) -> Path:
     subprocess.run(
         [
@@ -182,7 +215,7 @@ def _start_mock_server(tmp_dir: Path):
     return f"http://127.0.0.1:{port}", srv, th
 
 
-def run_check(base_url: str, username: str, password: str, out_dir: Path, ssh_host: str = "", sample_url: str = "") -> dict[str, Any]:
+def run_check(base_url: str, username: str, password: str, out_dir: Path, ssh_host: str = "", sample_url: str = "", initial_steps: list[StepResult] | None = None) -> dict[str, Any]:
     out_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     out_dir.chmod(0o700)
     ss_dir = out_dir / "screenshots"
@@ -191,7 +224,7 @@ def run_check(base_url: str, username: str, password: str, out_dir: Path, ssh_ho
 
     created_media_ids: list[str] = []
     created_collection_ids: list[str] = []
-    steps: list[StepResult] = []
+    steps: list[StepResult] = list(initial_steps or [])
     console_errors_all: list[str] = []
     failed_requests_all: list[str] = []
 
@@ -1059,9 +1092,16 @@ def main() -> int:
     ap.add_argument("--mock", action="store_true", help="Run against an isolated temporary mock server")
     ap.add_argument("--out-dir", default="/tmp/kp-live-check", help="Output directory for JSON, Markdown, screenshots")
     ap.add_argument("--ssh-host", default=os.environ.get("KP_LIVE_SSH_HOST", ""), help="Optional read-only SSH host for CPU/RAM/GPU snapshot")
+    ap.add_argument("--service", default="vaultplay.service", help="systemd service used by the post-deploy yt-dlp check")
+    ap.add_argument("--ytdlp-only", action="store_true", help="Only check yt-dlp under the service user and sandbox")
     args = ap.parse_args()
 
     out_dir = Path(args.out_dir)
+    if args.ytdlp_only:
+        step = check_service_ytdlp(args.ssh_host, args.service)
+        if step.passed:
+            print(f"PASS yt-dlp: {step.checks['detail']}")
+        return 0 if step.passed else 1
     if args.mock:
         with tempfile.TemporaryDirectory(prefix="kp-mock-srv-") as td:
             base, srv, th = _start_mock_server(Path(td))
@@ -1077,7 +1117,23 @@ def main() -> int:
         if not base or not pw:
             print("ERROR: KP_LIVE_BASE and KEEPPLAY_TEST_PASSWORD env vars are required.", file=sys.stderr)
             return 2
-        rep = run_check(base, user, pw, out_dir, ssh_host=args.ssh_host, sample_url=os.environ.get("KP_LIVE_SAMPLE_URL", ""))
+        tool_step = check_service_ytdlp(args.ssh_host, args.service)
+        if not tool_step.passed:
+            out_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+            report = {"base_url": base, "all_passed": False, "steps": [asdict(tool_step)]}
+            (out_dir / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+            (out_dir / "summary_ko.md").write_text(
+                "# KeepPlay 라이브 자동 점검 요약 (FAIL)" + chr(10) + chr(10)
+                + "yt-dlp 서비스 실행 확인 실패: " + tool_step.error + chr(10),
+                encoding="utf-8",
+            )
+            print(f"LiveCheck FAIL -> {out_dir}/summary_ko.md", file=sys.stderr)
+            return 1
+        rep = run_check(
+            base, user, pw, out_dir, ssh_host=args.ssh_host,
+            sample_url=os.environ.get("KP_LIVE_SAMPLE_URL", ""),
+            initial_steps=[tool_step],
+        )
 
     print(f"LiveCheck {'PASS' if rep['all_passed'] else 'FAIL'} in {rep['total_duration_sec']}s -> {out_dir}/summary_ko.md")
     return 0 if rep["all_passed"] else 1

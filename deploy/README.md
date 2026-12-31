@@ -83,6 +83,14 @@ sudo systemctl enable --now vaultplay
 curl -s http://127.0.0.1:8095/healthz
 ```
 
+### 배포 후 yt-dlp 확인
+
+배포할 때마다 서버에서 다음 명령을 실행합니다. 실패하면 배포 완료로 처리하지 않습니다.
+
+    python3 /opt/vaultplay/deploy/check_ytdlp.py
+
+자세한 경로 규칙과 원격 실행 방법은 ../docs/YTDLP_OPERATIONS.md를 참고하세요.
+
 ## 6. Cloudflare Tunnel + Access
 
 `vault.kayjaycee.fyi`와 `metube.kayjaycee.fyi` **둘 다** Cloudflare Access(Kaycee 본인만 허용)가 **필수**입니다. Access 없이 터널 트래픽을 연결하지 않습니다.
