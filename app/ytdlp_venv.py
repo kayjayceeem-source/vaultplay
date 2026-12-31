@@ -238,14 +238,36 @@ def check_existing_venv(python_path: Path) -> None:
             dependencies.append(value.strip())
 
     current = python_path
+    venv_bin = python_path.parent
+    inside_venv = True
+    incomplete = False
     for _ in range(40):
         if not current.is_symlink():
             break
         target = Path(os.readlink(current))
         current = target if target.is_absolute() else current.parent / target
-        dependencies.append(str(current))
 
-    if any(is_unsafe_interpreter(p) for p in dependencies):
+        # Python's default venv layout is bin/python -> bin/python3 -> /usr/bin/python3.
+        # Follow only aliases within this same venv; the remaining chain and its
+        # final target must still satisfy the system Python allow-list.
+        same_bin = current.parent == venv_bin or (
+            target.is_absolute()
+            and current.parent == Path(os.path.realpath(venv_bin))
+        )
+        if (
+            inside_venv
+            and same_bin
+            and current.is_absolute()
+            and ".." not in current.parts
+            and current.is_symlink()
+        ):
+            continue
+        inside_venv = False
+        dependencies.append(str(current))
+    else:
+        incomplete = current.is_symlink()
+
+    if incomplete or any(is_unsafe_interpreter(p) for p in dependencies):
         raise UnsafeInterpreterError(
             "기존 yt-dlp 가상환경이 홈 또는 임시 폴더의 Python을 사용합니다."
         )
