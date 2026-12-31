@@ -931,7 +931,12 @@ class AdaptiveController:
             split = split_by_queue_depth(max(1, res_budget), members)
             for j, n in split.items():
                 if members[j] > 0:
-                    targets[j] = max(1, min(targets[j], n)) if n else 1
+                    limited = max(1, min(targets[j], n)) if n else 1
+                    # Like TCP AIMD, restore slots after UI congestion clears,
+                    # even when the remaining running jobs are below the limit.
+                    if gradient < 1.0 and limited < targets[j] and limited < self.ceilings[j]:
+                        self._backed_off.add(j)
+                    targets[j] = limited
 
         for job, gate in self.gates.items():
             n = max(FLOOR_SLOTS, targets[job])

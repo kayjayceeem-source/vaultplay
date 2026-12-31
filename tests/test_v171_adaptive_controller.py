@@ -1,4 +1,6 @@
 import threading
+
+import pytest
 """v1.7.1: pure tests for the adaptive concurrency controller (no sleeps)."""
 
 from app.adaptive_controller import (
@@ -244,9 +246,12 @@ def test_admission_reuses_expensive_samples_and_accounts_for_new_jobs(monkeypatc
     assert calls["ffmpeg"] == 1
 
 
-def test_controller_recovers_hardware_slots_after_real_pressure():
+def test_controller_recovers_hardware_slots_after_real_pressure(monkeypatch):
+    from app import adaptive_controller as ac
     from app.adaptive_controller import AdaptiveController
 
+    # This test supplies its own signals; ignore latency left by earlier tests.
+    monkeypatch.setattr(ac, "UI_LATENCY", ac.UiLatencyWindow())
     ctl = AdaptiveController()
     gate = ctl.gates["proxy"]
     start = gate.limit
@@ -259,3 +264,27 @@ def test_controller_recovers_hardware_slots_after_real_pressure():
         assert gate.limit == start
     finally:
         gate._in_use = 0
+
+
+@pytest.mark.parametrize("preceding_pressure", [False, True])
+def test_controller_recovers_hardware_slots_after_ui_slowdown(monkeypatch, preceding_pressure):
+    from app import adaptive_controller as ac
+
+    monkeypatch.setattr(ac, "UI_LATENCY", ac.UiLatencyWindow())
+    ctl = ac.AdaptiveController()
+    gate = ctl.gates["proxy"]
+    start = gate.limit
+    gate._in_use = 1
+
+    if preceding_pressure:
+        ctl.step(sig(ram_available_ratio=0.05))
+    ac.UI_LATENCY.record(50)
+    ac.UI_LATENCY.record(280)
+    ctl.step(sig())
+    assert gate.limit < start
+    assert ctl.last_gradient < 1
+
+    monkeypatch.setattr(ac, "UI_LATENCY", ac.UiLatencyWindow())
+    for _ in range(10):
+        ctl.step(sig())
+    assert gate.limit == start
