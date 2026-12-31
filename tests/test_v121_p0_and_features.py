@@ -315,7 +315,7 @@ def test_projects_rename_filters_and_similar_user_isolation(v121_env):
     assert match[0]["title"] == "완성 프로젝트"
     assert match[0]["clip_count"] == 1
     assert match[0]["duration_sec"] == 1.5
-    assert match[0]["thumb_url"] == f"/api/media/{m1}/thumb"
+    assert match[0]["thumb_url"].startswith(f"/api/media/{m1}/thumb/account/")
 
 
 def test_db_open_connection_and_3115_media_query_speed(tmp_path: Path):

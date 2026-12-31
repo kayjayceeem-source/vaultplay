@@ -109,6 +109,7 @@
   }
   function thumbnailOf(item) {
     if (item.thumb_url) return item.thumb_url + (item.thumb_rev ? "?v=" + encodeURIComponent(item.thumb_rev) : "");
+    if (window.VP_API && window.VP_API.fallbackThumbUrl) return window.VP_API.fallbackThumbUrl("media", item.id);
     return "/api/media/" + encodeURIComponent(item.id) + "/thumb";
   }
   function safeUrl(url) {

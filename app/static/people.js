@@ -190,7 +190,7 @@
       btn.type = "button";
       btn.className = "kp-merge-face-btn";
       btn.setAttribute("aria-label", personLabel(name) + " 크게 비교하기");
-      btn.appendChild(createAvatarImg("/api/people/" + encodeURIComponent(personId) + "/thumbnail", personLabel(name), cls));
+      btn.appendChild(createAvatarImg(window.VP_API.fallbackThumbUrl("people", personId), personLabel(name), cls));
       btn.addEventListener("click", function (ev) {
         ev.stopPropagation();
         onOpen();
@@ -325,7 +325,7 @@
       var side = document.createElement("section");
       side.className = "kp-compare-side";
 
-      var portrait = createAvatarImg("/api/people/" + encodeURIComponent(personId) + "/thumbnail", personLabel(fallbackName), "kp-compare-portrait");
+      var portrait = createAvatarImg(window.VP_API.fallbackThumbUrl("people", personId), personLabel(fallbackName), "kp-compare-portrait");
       side.appendChild(portrait);
 
       var nameEl = document.createElement("div");
@@ -868,7 +868,7 @@
       if (detailWrap) detailWrap.hidden = false;
       var p = data.person;
       if (detailAvatar) {
-        detailAvatar.src = p.thumbnail_url + "?t=" + Date.now();
+        detailAvatar.src = p.thumbnail_url + (p.thumbnail_url.indexOf("?") === -1 ? "?" : "&") + "t=" + Date.now();
         detailAvatar.alt = p.name || "인물";
       }
       if (detailNameEl) detailNameEl.textContent = p.name || "이름 없는 인물";

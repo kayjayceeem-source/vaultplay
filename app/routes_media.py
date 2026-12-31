@@ -33,6 +33,7 @@ from .preview_hd import preview_cache_paths, resolve_preview_variant
 from .proxy import proxy_asset_id
 from .visual_features import cosine as cosine_similarity, load_visual_features
 from .thumb_cache import ThumbLRUCache, detect_image_mime, maybe_transcode_webp
+from .thumb_urls import THUMB_CACHE_CONTROL, media_thumb_url
 from .naming import MAX_NAME_LEN, build_content_disposition, sanitize_export_filename, validate_display_name
 from .zipstream import sanitize_zip_filename
 
@@ -1213,10 +1214,37 @@ def get_thumb(
     r: Optional[str] = Query(default=None, max_length=80),
     user: AuthenticatedUser = Depends(require_user),
 ) -> Response:
+    """Legacy unscoped thumbnail URL. Never stored by the browser."""
+    return _thumb_response(media_id, request, user, v if v is not None else r, scoped=False)
+
+
+@router.get("/media/{media_id}/thumb/account/{account_id}")
+@router.get("/media/{media_id}/thumb/account/{account_id}/{version}")
+def get_account_thumb(
+    media_id: str,
+    account_id: int,
+    request: Request,
+    version: Optional[str] = None,
+    user: AuthenticatedUser = Depends(require_user),
+) -> Response:
+    """Thumbnail URL bound to one account and one thumbnail version."""
+    if account_id != int(user.id):
+        raise HTTPException(status_code=404, detail="미디어를 찾을 수 없습니다.")
+    return _thumb_response(media_id, request, user, version, scoped=version is not None)
+
+
+def _thumb_response(
+    media_id: str,
+    request: Request,
+    user: AuthenticatedUser,
+    ver: Optional[str],
+    *,
+    scoped: bool,
+) -> Response:
     """Decrypted poster with owner-verified LRU cache and optional WebP transcoding.
 
-    Versioned URLs (?v=thumb asset id, with legacy ?r= fallback) receive
-    private immutable caching. Always verifies DB ownership before cache reads.
+    Only account-scoped URLs naming the current thumbnail are browser-cacheable.
+    Always verifies DB ownership before cache reads.
     """
     import hashlib
 
@@ -1224,17 +1252,15 @@ def get_thumb(
     row = _fetch_media_assets(settings.db_path, media_id, user.id)
     owner_id = int(row["owner_id"])
     thumb_aid = str(row["thumb_asset_id"])
-    ver = v if v is not None else r
     accept = request.headers.get("accept", "").lower()
     wants_webp = "image/webp" in accept
     fmt = "webp" if wants_webp else "orig"
     etag_suffix = "w" if wants_webp else "j"
 
     etag = '"' + hashlib.sha256(f"{media_id}:{thumb_aid}:{etag_suffix}".encode()).hexdigest()[:32] + '"'
-    # v1.6.3 privacy: never let the browser keep decrypted thumbnails on disk.
-    # A shared browser profile is used by several accounts, and a stored copy
-    # could be shown to the next account without the server re-checking ownership.
-    cache = "private, no-store"
+    # v1.7.2: the browser may cache account-scoped, current-version thumbnails only.
+    # Logout and login clear the browser cache so another account cannot reuse them.
+    cache = THUMB_CACHE_CONTROL if scoped and ver == thumb_aid else "private, no-store"
     cache_headers = {"Cache-Control": cache, "ETag": etag, "Vary": "Cookie, Accept"}
     inm = request.headers.get("if-none-match", "")
     if inm and _if_none_match_matches(inm, etag):
@@ -1370,7 +1396,7 @@ def list_history(
     with db_conn(db_path) as con:
         rows = con.execute(
             "SELECT h.id, h.media_id, h.watched_at, h.position_sec, "
-            "       m.title, m.channel, m.duration_sec "
+            "       m.title, m.channel, m.duration_sec, m.thumb_asset_id "
             "FROM watch_history h "
             "JOIN media_items m ON m.id = h.media_id "
             "WHERE h.user_id = ? AND m.deleted_at IS NULL "
@@ -1386,7 +1412,7 @@ def list_history(
             "duration_sec": float(r["duration_sec"]),
             "position_sec": float(r["position_sec"]),
             "watched_at": str(r["watched_at"]),
-            "thumb_url": f"/api/media/{r['media_id']}/thumb",
+            "thumb_url": media_thumb_url(user.id, r["media_id"], r["thumb_asset_id"]),
         }
         for r in rows
     ]

@@ -2294,7 +2294,7 @@
         img.loading = "lazy";
         img.decoding = "async";
         img.alt = "";
-        img.src = "/api/media/" + encodeURIComponent(mid) + "/thumb";
+        img.src = window.VP_API.fallbackThumbUrl("media", mid);
         thumbWrap.appendChild(img);
       } else {
         var ph = document.createElement("div");

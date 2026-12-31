@@ -4013,6 +4013,7 @@
     if (duplicatesCtrl) duplicatesCtrl.close(); // v1.5.1 review L3: drop previous user's duplicate list on logout / 401
     if (window.VP_VIEWS.clearHoverPreviews) window.VP_VIEWS.clearHoverPreviews();
     if (window.VP_MEDIA_CACHE && window.VP_MEDIA_CACHE.clear) window.VP_MEDIA_CACHE.clear();
+    if (window.VP_API && window.VP_API.setThumbAccount) window.VP_API.setThumbAccount(null);
     clearFreshSavedMedia();
     if (shortsCtrl) shortsCtrl.clearSession();
     quickLook.clearSession();
@@ -4091,6 +4092,7 @@
     clearRenderedMediaFromDom();
     state.user = user || null;
     var uid = user && user.id !== undefined ? user.id : null;
+    if (window.VP_API && window.VP_API.setThumbAccount) window.VP_API.setThumbAccount(uid);
     announceSessionChange("login", uid);
     hydrateStudioDraftFromServer();
     jobsMgr.bindUser(uid);

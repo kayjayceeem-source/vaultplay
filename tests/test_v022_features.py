@@ -230,9 +230,9 @@ def test_thumbnail_cache_headers_and_304(vp_env, tmp_path: Path) -> None:
     login_client(client)
     with db_conn(settings.db_path) as con:
         rev = con.execute("SELECT thumb_asset_id FROM media_items WHERE id=?", (mid,)).fetchone()[0]
-    r = client.get(f"/api/media/{mid}/thumb?v={rev}")
+    r = client.get(f"/api/media/{mid}/thumb/account/{vp_env['user_id']}/{rev}")
     assert r.status_code == 200
-    assert r.headers["cache-control"] == "private, no-store"  # v1.6.3 privacy: thumbnails are never stored
+    assert r.headers["cache-control"] == "private, max-age=86400, stale-while-revalidate=2592000"
     r2 = client.get(f"/api/media/{mid}/thumb")
     assert r2.headers["cache-control"] == "private, no-store"
     etag = r2.headers["etag"]

@@ -1545,7 +1545,9 @@
       transition: "cut",
       transition_duration: 0.6,
       subtitle: { text: "", position: "bottom", size: "medium" },
-      thumb_url: it.thumb_url || ("/api/media/" + encodeURIComponent(it.id) + "/thumb"),
+      thumb_url: it.thumb_url || ((window.VP_API && window.VP_API.fallbackThumbUrl)
+          ? window.VP_API.fallbackThumbUrl("media", it.id)
+          : ("/api/media/" + encodeURIComponent(it.id) + "/thumb")),
       stream_url: it.stream_url || ("/api/media/" + encodeURIComponent(it.id) + "/stream"),
       thumb_rev: it.thumb_rev || "",
       width: it.width || 0,
@@ -2949,7 +2951,9 @@
       kind: "image",
       media_id: item.id,
       title: item.title || "이미지",
-      thumb_url: item.thumb_url || ("/api/media/" + encodeURIComponent(item.id) + "/thumb"),
+      thumb_url: item.thumb_url || ((window.VP_API && window.VP_API.fallbackThumbUrl)
+          ? window.VP_API.fallbackThumbUrl("media", item.id)
+          : ("/api/media/" + encodeURIComponent(item.id) + "/thumb")),
       stream_url: item.stream_url || ("/api/media/" + encodeURIComponent(item.id) + "/stream"),
       start_sec: Number(st.toFixed(2)),
       end_sec: Number(en.toFixed(2)),

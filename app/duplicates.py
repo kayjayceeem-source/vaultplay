@@ -9,6 +9,8 @@ from typing import Any
 
 import numpy as np
 
+from .thumb_urls import media_thumb_url
+
 # Matches trailing bracketed video ID in filename stem, e.g. "My Video [dQw4w9WgXcQ].mp4" or "clip [7312345678901234567].mp4"
 _BRACKET_ID_RE = re.compile(r"\[([A-Za-z0-9_-]{8,20})\]\s*$")
 _NORM_SPACE_RE = re.compile(r"\s+")
@@ -149,7 +151,7 @@ def find_owner_duplicates(con: Any, owner_id: int) -> dict[str, Any]:
     oid = int(owner_id)
     rows = con.execute(
         "SELECT id, title, source_name, source_sha256, mime_type, width, height, duration_sec, "
-        "       plain_size, codec, created_at "
+        "       plain_size, codec, created_at, thumb_asset_id "
         "FROM media_items "
         "WHERE owner_id = ? AND deleted_at IS NULL "
         "ORDER BY created_at ASC",
@@ -185,6 +187,7 @@ def find_owner_duplicates(con: Any, owner_id: int) -> dict[str, Any]:
             "file_size": int(r["plain_size"] or 0),
             "codec": str(r["codec"] or ""),
             "created_at": str(r["created_at"] or ""),
+            "thumb_asset_id": r["thumb_asset_id"],
             "video_id": extract_bracket_video_id(r["source_name"]),
             "norm_title": _normalize_title(r["title"], r["source_name"]),
         }
@@ -294,7 +297,7 @@ def find_owner_duplicates(con: Any, owner_id: int) -> dict[str, Any]:
                 "codec": it["codec"],
                 "created_at": it["created_at"],
                 "match_reason": reason,
-                "thumbnail_url": f"/api/media/{it['id']}/thumb",
+                "thumbnail_url": media_thumb_url(oid, it["id"], it["thumb_asset_id"]),
             })
 
         keep_id = _recommend_keep(group_items)

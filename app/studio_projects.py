@@ -19,6 +19,7 @@ from typing import Any, Optional
 
 from .auth import utc_now_iso
 from .db import db_conn
+from .thumb_urls import media_thumb_url
 
 MAX_PROJECT_JSON_BYTES = 200 * 1024
 MAX_PROJECTS_PER_USER = 30
@@ -315,7 +316,14 @@ def list_projects(db_path: Path, user_id: int) -> list[dict[str, Any]]:
         if st_data and isinstance(st_data.get("clips"), list) and st_data["clips"]:
             c0 = st_data["clips"][0]
             if isinstance(c0, dict) and c0.get("media_id"):
-                first_thumb = f"/api/media/{c0['media_id']}/thumb"
+                first_media_id = str(c0["media_id"])
+                found = con.execute(
+                    "SELECT thumb_asset_id FROM media_items WHERE id = ? AND owner_id = ?",
+                    (first_media_id, user_id),
+                ).fetchone()
+                first_thumb = media_thumb_url(
+                    user_id, first_media_id, found["thumb_asset_id"] if found else None
+                )
         item["thumb_url"] = first_thumb
         item["latest_job"] = latest_by_pid.get(str(r["id"]))
         out.append(item)

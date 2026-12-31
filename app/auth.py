@@ -360,11 +360,19 @@ def session_token_hashes_in_cookies(request: Request) -> list[str]:
     return hashes
 
 
+def _unauthorized(request: Request, detail: str) -> HTTPException:
+    # Session checks and logout end the browser session: drop cached thumbnails.
+    headers = None
+    if request.url.path in ("/api/auth/me", "/api/auth/logout"):
+        headers = {"Clear-Site-Data": '"cache"'}
+    return HTTPException(status_code=401, detail=detail, headers=headers)
+
+
 def require_user(request: Request) -> AuthenticatedUser:
     """FastAPI dependency enforcing valid session cookie and CSRF header."""
     raw_token = read_session_token(request)
     if not raw_token:
-        raise HTTPException(status_code=401, detail="로그인이 필요합니다.")
+        raise _unauthorized(request, "로그인이 필요합니다.")
 
     db_path: Path = request.app.state.settings.db_path
     token_hash = hash_token(raw_token)
@@ -380,13 +388,13 @@ def require_user(request: Request) -> AuthenticatedUser:
             (token_hash,),
         ).fetchone()
         if row is None:
-            raise HTTPException(status_code=401, detail="세션이 유효하지 않습니다.")
+            raise _unauthorized(request, "세션이 유효하지 않습니다.")
         if str(row["expires_at"]) <= now_iso:
             con.execute("DELETE FROM sessions WHERE token_hash = ?", (token_hash,))
-            raise HTTPException(status_code=401, detail="세션이 만료되었습니다.")
+            raise _unauthorized(request, "세션이 만료되었습니다.")
         if not bool(row["is_active"]):
             con.execute("DELETE FROM sessions WHERE token_hash = ?", (token_hash,))
-            raise HTTPException(status_code=401, detail="비활성화된 계정입니다.")
+            raise _unauthorized(request, "비활성화된 계정입니다.")
 
     user = AuthenticatedUser(
         id=int(row["user_id"]),

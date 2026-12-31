@@ -3,6 +3,20 @@
   "use strict";
 
   let csrfToken = "";
+  let thumbAccount = null;
+
+  function setThumbAccount(uid) {
+    thumbAccount = uid === undefined || uid === null ? null : String(uid);
+  }
+
+  // Fallback URLs built by the browser still separate accounts. Without a
+  // thumbnail version the server returns them as no-store.
+  function fallbackThumbUrl(kind, id) {
+    const suffix = kind === "media" ? "/thumb" : "/thumbnail";
+    const base = "/api/" + kind + "/" + encodeURIComponent(id) + suffix;
+    return thumbAccount === null ? base : base + "/account/" + encodeURIComponent(thumbAccount);
+  }
+
   let onUnauthorized = null;
   let sessionGen = 0;
 
@@ -192,6 +206,8 @@
         body: { username: username, password: password },
       });
     },
+    setThumbAccount: setThumbAccount,
+    fallbackThumbUrl: fallbackThumbUrl,
     logout: function () {
       return request("/api/auth/logout", { method: "POST" });
     },

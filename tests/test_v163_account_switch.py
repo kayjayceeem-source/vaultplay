@@ -297,9 +297,12 @@ def test_server_denies_other_owner_media_bytes_and_thumbnails_are_not_stored(tmp
         assert thumb.status_code == 200
         cc = thumb.headers.get("cache-control", "")
         assert "no-store" in cc and "private" in cc, cc
+        scoped = a.get(a.get(f"/api/media/{aid}").json()["thumb_url"])
+        assert scoped.status_code == 200
+        assert scoped.headers["cache-control"] == "private, max-age=86400, stale-while-revalidate=2592000"
         lb = b.post("/api/auth/login", json={"username": "userb", "password": "PasswordB123!"})
         assert lb.status_code == 200
-        for path in (f"/api/media/{aid}/thumb", f"/api/media/{aid}/preview", f"/api/media/{aid}/stream",
+        for path in (str(scoped.request.url), f"/api/media/{aid}/thumb", f"/api/media/{aid}/preview", f"/api/media/{aid}/stream",
                      f"/api/media/{aid}/download"):
             rb = b.get(path)
             assert rb.status_code in (403, 404), (path, rb.status_code)
