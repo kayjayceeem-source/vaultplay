@@ -202,22 +202,31 @@
     function getVideoRenderBounds() {
       var vpRect = el.videoViewport.getBoundingClientRect();
       var media = ctx.getCurrentMedia();
+      var st = ctx.getEditState();
+      var rot = ctx.isVideoEditing() ? (((st.rotate || 0) % 360) + 360) % 360 : 0;
+      if (window.VP_STUDIO_BOX && typeof window.VP_STUDIO_BOX.getVideoContentRect === "function") {
+        var r = window.VP_STUDIO_BOX.getVideoContentRect(el.videoViewport, {
+          rotate: rot,
+          mediaWidth: (media && media.width) || 16,
+          mediaHeight: (media && media.height) || 9,
+        });
+        return {
+          vpW: vpRect.width,
+          vpH: vpRect.height,
+          offsetX: r.left,
+          offsetY: r.top,
+          width: Math.max(48, r.width),
+          height: Math.max(48, r.height),
+        };
+      }
       var vw = el.videoEl.videoWidth || (media && media.width) || 16;
       var vh = el.videoEl.videoHeight || (media && media.height) || 9;
-      var st = ctx.getEditState();
-      var rot = ctx.isVideoEditing() ? ((st.rotate % 360) + 360) % 360 : 0;
       var effW = (rot === 90 || rot === 270) ? vh : vw;
       var effH = (rot === 90 || rot === 270) ? vw : vh;
       var vr = effW / Math.max(1, effH);
       var pr = vpRect.width / Math.max(1, vpRect.height);
-      var rw, rh;
-      if (vr > pr) {
-        rw = vpRect.width;
-        rh = rw / vr;
-      } else {
-        rh = vpRect.height;
-        rw = rh * vr;
-      }
+      var rw = vr > pr ? vpRect.width : vpRect.height * vr;
+      var rh = vr > pr ? rw / vr : vpRect.height;
       return {
         vpW: vpRect.width,
         vpH: vpRect.height,
@@ -227,6 +236,23 @@
         height: Math.max(48, rh),
       };
     }
+
+    // Keep crop overlay & handles synced on viewport resize or metadata load (DPR/resize/rotate safe)
+    if (typeof ResizeObserver !== "undefined" && el.videoViewport) {
+      var cropRo = new ResizeObserver(function () {
+        if (ctx.isCropActive()) {
+          videoLastCropKey = "";
+          renderCropBox();
+        }
+      });
+      cropRo.observe(el.videoViewport);
+    }
+    window.addEventListener("resize", function () {
+      if (ctx.isCropActive()) {
+        videoLastCropKey = "";
+        renderCropBox();
+      }
+    });
 
     function refitLockedCrop() {
       var st = ctx.getEditState();

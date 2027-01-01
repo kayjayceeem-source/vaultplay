@@ -26,6 +26,7 @@ from app.auth import create_user
 from app.config import Settings
 from app.crypto import encrypt_file, generate_master_key
 from app.db import db_conn, init_db
+from app.ingest import asset_path
 from app.main import create_app
 
 CHROME_BIN = "/usr/bin/google-chrome"
@@ -66,7 +67,8 @@ def live_server(tmp_path_factory):
     # Synthetic landscape video (640x360) + portrait short (360x640) + thumb
     vid_raw = root / "syn_land.mp4"
     short_raw = root / "syn_short.mp4"
-    thumb_raw = root / "syn.jpg"
+    thumb_raw = root / "syn_land.jpg"
+    short_thumb_raw = root / "syn_short.jpg"
     subprocess.run([
         "ffmpeg", "-y", "-f", "lavfi", "-i", "testsrc=duration=4:size=640x360:rate=24",
         "-f", "lavfi", "-i", "sine=frequency=440:duration=4",
@@ -79,13 +81,17 @@ def live_server(tmp_path_factory):
     ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     subprocess.run(["ffmpeg", "-y", "-i", str(vid_raw), "-vframes", "1", str(thumb_raw)],
                    check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.run(["ffmpeg", "-y", "-i", str(short_raw), "-vframes", "1", str(short_thumb_raw)],
+                   check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     vid_aid = uuid.uuid4().hex
     short_aid = uuid.uuid4().hex
     thm_aid = uuid.uuid4().hex
-    encrypt_file(vid_raw, vault_dir / f"{vid_aid}.vpe", key, uid, vid_aid)
-    encrypt_file(short_raw, vault_dir / f"{short_aid}.vpe", key, uid, short_aid)
-    encrypt_file(thumb_raw, vault_dir / f"{thm_aid}.vpe", key, uid, thm_aid)
+    sthm_aid = uuid.uuid4().hex
+    encrypt_file(vid_raw, asset_path(vault_dir, vid_aid), key, uid, vid_aid)
+    encrypt_file(short_raw, asset_path(vault_dir, short_aid), key, uid, short_aid)
+    encrypt_file(thumb_raw, asset_path(vault_dir, thm_aid), key, uid, thm_aid)
+    encrypt_file(short_thumb_raw, asset_path(vault_dir, sthm_aid), key, uid, sthm_aid)
 
     vid_mid = uuid.uuid4().hex
     with db_conn(db_path) as con:
@@ -102,7 +108,7 @@ def live_server(tmp_path_factory):
                 "INSERT INTO media_items (id, owner_id, title, mime_type, width, height, duration_sec, plain_size, "
                 "video_asset_id, thumb_asset_id, preview_asset_id, created_at, ingested_at, taken_at) "
                 "VALUES (?, ?, ?, 'video/mp4', 360, 640, 4.0, ?, ?, ?, ?, ?, ?, ?)",
-                (smid, uid, f"Synthetic Short {k+1}", short_raw.stat().st_size, short_aid, thm_aid, short_aid, ts, ts, ts),
+                (smid, uid, f"Synthetic Short {k+1}", short_raw.stat().st_size, short_aid, sthm_aid, short_aid, ts, ts, ts),
             )
 
     settings = Settings(
@@ -250,12 +256,12 @@ def test_studio_blur_box_and_multiple_png_overlays_interaction(live_server):
         assert after_resize_bb["width"] > after_drag_bb["width"] + 15, f"Blur box did not resize W: {after_drag_bb} -> {after_resize_bb}"
         assert after_resize_bb["height"] > after_drag_bb["height"] + 10, f"Blur box did not resize H: {after_drag_bb} -> {after_resize_bb}"
 
-        # Keyboard nudge
+        # Keyboard nudge (Left, since drag+resize moved near right edge of portrait video)
         blur_box.focus()
-        page.keyboard.press("ArrowRight")
+        page.keyboard.press("ArrowLeft")
         page.wait_for_timeout(100)
         after_nudge_bb = blur_box.bounding_box()
-        assert after_nudge_bb["x"] > after_resize_bb["x"], "Keyboard ArrowRight did not nudge blur box"
+        assert after_nudge_bb["x"] < after_resize_bb["x"], "Keyboard ArrowLeft did not nudge blur box"
 
         # 2. Upload 2 transparent PNG overlays via real UI
         for png_path in (png1, png2):
@@ -266,6 +272,10 @@ def test_studio_blur_box_and_multiple_png_overlays_interaction(live_server):
 
         img_boxes = page.locator('[data-testid="studio-image-overlay-box"]')
         assert img_boxes.count() == 2, f"Expected 2 image overlay boxes, got {img_boxes.count()}"
+
+        # Close overlay popover so pointer events hit the stage overlay box directly
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(150)
 
         # Drag second image overlay and resize via SE handle
         ov2 = img_boxes.nth(1)
@@ -345,4 +355,171 @@ def test_mobile_layout_touch_targets_and_navigation(live_server):
         page.screenshot(path=str(SCREENSHOT_DIR / "mobile_studio_390x844_after.png"))
 
         ctx.close()
+        browser.close()
+
+
+def test_v173_mobile_library_polish_and_zoom_lock(live_server):
+    """STEP 1a + 1e: Real thumbnails, uniform 3-col phone grid, visible topbar icons, no shell zoom."""
+    SCREENSHOT_DIR.mkdir(parents=True, exist_ok=True)
+    with sync_playwright() as p:
+        browser = p.chromium.launch(executable_path=CHROME_BIN)
+        ctx = browser.new_context(
+            viewport={"width": 390, "height": 844},
+            device_scale_factor=3,
+            is_mobile=True,
+            has_touch=True,
+        )
+        page = ctx.new_page()
+        _login_page(page, live_server["url"])
+        page.wait_for_timeout(500)
+
+        # 1a: Every visible thumbnail image actually loaded (no broken image icons)
+        thumbs = page.evaluate("""() => {
+            const imgs = Array.from(document.querySelectorAll('.media-card img.media-thumb-img'));
+            return imgs.map(i => ({ complete: i.complete, nw: i.naturalWidth, nh: i.naturalHeight }));
+        }""")
+        assert len(thumbs) >= 4
+        for t in thumbs:
+            assert t["complete"] and t["nw"] > 0 and t["nh"] > 0, f"Broken thumb: {t}"
+
+        # 1a: Uniform 3-col responsive grid on phone (cards on same row, equal width)
+        cards = page.evaluate("""() => {
+            return Array.from(document.querySelectorAll('.media-card')).slice(0, 4).map(c => {
+                const r = c.getBoundingClientRect();
+                return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) };
+            });
+        }""")
+        assert len(cards) >= 3
+        assert abs(cards[0]["y"] - cards[1]["y"]) <= 4, f"Cards not side-by-side in grid: {cards}"
+        assert abs(cards[0]["w"] - cards[1]["w"]) <= 4, f"Inconsistent card widths: {cards}"
+        assert 90 <= cards[0]["w"] <= 140, f"Expected ~3-col card width on 390px phone, got {cards}"
+
+        # 1a: Activity button has visible icon (no empty circle)
+        act = page.evaluate("""() => {
+            const ico = document.querySelector('#activityBtn .uk-activity-icon');
+            if (!ico) return null;
+            const cs = getComputedStyle(ico);
+            const r = ico.getBoundingClientRect();
+            return { display: cs.display, w: Math.round(r.width), h: Math.round(r.height) };
+        }""")
+        assert act and act["display"] != "none" and act["w"] >= 16 and act["h"] >= 16, f"Empty activity btn: {act}"
+
+        # 1e: Log-freely mobile shell zoom lock (viewport meta + 16px input + scale=1 after focus & dbltap)
+        meta = page.evaluate("""() => {
+            const m = document.querySelector('meta[name="viewport"]');
+            const inp = document.querySelector('#searchInput');
+            return {
+                content: m ? m.getAttribute('content') : '',
+                inputFs: inp ? parseFloat(getComputedStyle(inp).fontSize) : 0,
+                touchAction: getComputedStyle(document.body).touchAction,
+            };
+        }""")
+        assert "maximum-scale=1" in meta["content"] and "viewport-fit=cover" in meta["content"]
+        assert meta["inputFs"] >= 16.0, f"Input font-size < 16px risks iOS auto-zoom: {meta}"
+        assert "manipulation" in meta["touchAction"]
+
+        page.screenshot(path=str(SCREENSHOT_DIR / "mobile_library_390x844_after.png"))
+
+        page.tap("#searchInput")
+        page.wait_for_timeout(150)
+        scale_after = page.evaluate("() => window.visualViewport ? window.visualViewport.scale : 1")
+        assert abs(scale_after - 1.0) < 0.02, f"Shell zoomed on input focus: {scale_after}"
+        ctx.close()
+        browser.close()
+
+
+def test_v173_studio_sidebar_autocollapse_and_960x540(live_server):
+    """STEP 1b: Studio at 1280x600 & 960x540 auto-collapses sidebar, renders real video frame, no clipped tracks/zoom."""
+    SCREENSHOT_DIR.mkdir(parents=True, exist_ok=True)
+    with sync_playwright() as p:
+        browser = p.chromium.launch(executable_path=CHROME_BIN)
+        for vw, vh, tag in [(1280, 600, "1280x600"), (960, 540, "960x540")]:
+            ctx = browser.new_context(viewport={"width": vw, "height": vh})
+            page = ctx.new_page()
+            _login_page(page, live_server["url"])
+            _open_studio_with_clip(page)
+            page.wait_for_timeout(600)
+
+            info = page.evaluate("""() => {
+                const shell = document.getElementById('appShell');
+                const vid = document.querySelector('.st-preview-video.is-active') || document.querySelector('.st-preview-video');
+                const stage = document.querySelector('.st-nle-stage');
+                const tl = document.querySelector('.st-nle-timeline');
+                const tb = document.querySelector('.st-nle-toolbar');
+                const zoom = document.querySelector('.st-nle-zoom');
+                const ovLbl = document.querySelector('.st-nle-h-row.overlay');
+                const tlRect = tl ? tl.getBoundingClientRect() : null;
+                const ovRect = ovLbl ? ovLbl.getBoundingClientRect() : null;
+                return {
+                    sidebarCollapsed: !!(shell && shell.classList.contains('sidebar-collapsed')),
+                    videoReady: vid ? vid.readyState : 0,
+                    videoW: vid ? vid.videoWidth : 0,
+                    stageH: stage ? Math.round(stage.getBoundingClientRect().height) : 0,
+                    vpH: window.innerHeight,
+                    toolbarScrollable: tb ? (tb.scrollWidth >= tb.clientWidth) : false,
+                    zoomPresent: !!zoom,
+                    ovVisible: !!(ovRect && tlRect && ovRect.height >= 20 && ovRect.bottom <= tlRect.bottom + 2),
+                };
+            }""")
+            assert info["sidebarCollapsed"], f"Sidebar should auto-collapse at {tag}: {info}"
+            assert info["videoReady"] >= 2 and info["videoW"] > 0, f"Video frame not decoded at {tag}: {info}"
+            assert info["stageH"] >= info["vpH"] * 0.44, f"Stage too small at {tag}: {info}"
+            assert info["ovVisible"], f"Overlay track label clipped at {tag}: {info}"
+            page.screenshot(path=str(SCREENSHOT_DIR / f"studio_{tag}_after.png"))
+            ctx.close()
+        browser.close()
+
+
+def test_v173_video_crop_handles_aligned_across_dpr_resize_rotate(live_server):
+    """STEP 1d: QuickLook video crop handles sit on exact crop rectangle corners (<=1.5px) across DPR/resize/rotate."""
+    with sync_playwright() as p:
+        browser = p.chromium.launch(executable_path=CHROME_BIN)
+        for vw, vh, dpr in [(1280, 720, 1), (1280, 720, 2), (1024, 600, 1.5)]:
+            ctx = browser.new_context(viewport={"width": vw, "height": vh}, device_scale_factor=dpr)
+            page = ctx.new_page()
+            _login_page(page, live_server["url"])
+            # Open first video in QuickLook
+            page.locator(".media-card").first.click()
+            page.wait_for_selector("#quickLookOverlay:not([hidden])", timeout=10000)
+            page.wait_for_timeout(400)
+            # Enter video edit mode and toggle crop
+            edit_btn = page.locator("#qlEnterEditBtn, [data-testid='ql-video-edit']").first
+            edit_btn.click()
+            page.wait_for_selector("#quickLookOverlay.editing-mode", timeout=10000)
+            page.wait_for_timeout(300)
+            crop_btn = page.locator("#edToolCrop, [data-testid='btn-edtoolcrop']").first
+            crop_btn.click()
+            page.wait_for_selector("#edCropOverlay:not([hidden])", timeout=10000)
+            page.wait_for_timeout(250)
+
+            def check_handles(label: str):
+                diffs = page.evaluate("""() => {
+                    const box = document.getElementById('edCropBox').getBoundingClientRect();
+                    const out = {};
+                    for (const h of ['nw', 'ne', 'sw', 'se']) {
+                        const el = document.querySelector('#edCropBox .crop-h.' + h);
+                        const r = el.getBoundingClientRect();
+                        const cx = r.left + r.width / 2;
+                        const cy = r.top + r.height / 2;
+                        const tx = (h === 'nw' || h === 'sw') ? box.left : box.right;
+                        const ty = (h === 'nw' || h === 'ne') ? box.top : box.bottom;
+                        out[h] = { dx: Math.abs(cx - tx), dy: Math.abs(cy - ty) };
+                    }
+                    return out;
+                }""")
+                for h, d in diffs.items():
+                    assert d["dx"] <= 1.5 and d["dy"] <= 1.5, f"{label} ({vw}x{vh}@{dpr}) handle {h} off corner: {d}"
+
+            check_handles("initial")
+            # Window resize
+            page.set_viewport_size({"width": vw - 140, "height": vh - 80})
+            page.wait_for_timeout(300)
+            check_handles("after-resize")
+            # Rotate 90 degrees
+            rot_btn = page.locator("#edToolRotate, [data-testid='btn-edtoolrotate']").first
+            if rot_btn.count() > 0:
+                rot_btn.click()
+                page.wait_for_timeout(300)
+                check_handles("after-rotate")
+            ctx.close()
         browser.close()

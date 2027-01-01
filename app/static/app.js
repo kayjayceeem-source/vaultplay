@@ -3531,12 +3531,26 @@
       if (isAct) btn.setAttribute("aria-current", "page");
       else btn.removeAttribute("aria-current");
     });
-    document.querySelectorAll(".mobile-bottom-nav .mobile-nav-item[data-view]").forEach(function (btn) {
-      var isAct = btn.getAttribute("data-view") === nextView;
-      btn.classList.toggle("active", isAct);
-      if (isAct) btn.setAttribute("aria-current", "page");
-      else btn.removeAttribute("aria-current");
-    });
+    if (window.innerWidth <= 768 && mobileBottomNavBtns.length) {
+      for (var mi = 0; mi < mobileBottomNavBtns.length; mi++) {
+        var mbtn = mobileBottomNavBtns[mi];
+        var isAct = mbtn.getAttribute("data-view") === nextView;
+        mbtn.classList.toggle("active", isAct);
+        if (isAct) mbtn.setAttribute("aria-current", "page");
+        else mbtn.removeAttribute("aria-current");
+      }
+    }
+
+    // v1.7.3: Auto-collapse left sidebar in Studio below 1400px width (without overwriting user pref)
+    if (nextView === "studio") {
+      if (window.innerWidth > 768 && window.innerWidth < 1400 && !appShell.classList.contains("sidebar-collapsed")) {
+        studioAutoCollapsedSidebar = true;
+        appShell.classList.add("sidebar-collapsed");
+      }
+    } else if (studioAutoCollapsedSidebar) {
+      studioAutoCollapsedSidebar = false;
+      appShell.classList.remove("sidebar-collapsed");
+    }
 
     appShell.classList.toggle("studio-mode", nextView === "studio");
     libraryView.hidden = !(nextView === "library" || nextView === "edited");
@@ -3675,10 +3689,21 @@
       switchView(btn.getAttribute("data-view"));
     });
   });
-  document.querySelectorAll(".mobile-bottom-nav .mobile-nav-item[data-view]").forEach(function (btn) {
+  var studioAutoCollapsedSidebar = false;
+  var mobileBottomNavBtns = Array.prototype.slice.call(
+    document.querySelectorAll(".mobile-bottom-nav .mobile-nav-item[data-view]")
+  );
+  mobileBottomNavBtns.forEach(function (btn) {
     btn.addEventListener("click", function () {
       switchView(btn.getAttribute("data-view"));
     });
+  });
+  // v1.7.3: Log-freely mobile shell zoom guard (prevent iOS Safari pinch/gesture zoom on shell)
+  ["gesturestart", "gesturechange", "gestureend"].forEach(function (evName) {
+    document.addEventListener(evName, function (ev) {
+      if (ev.target && ev.target.closest && ev.target.closest(".ql-photo-stage")) return;
+      ev.preventDefault();
+    }, { passive: false });
   });
   var mobileMoreBtn = document.getElementById("mobileMoreBtn");
   if (mobileMoreBtn) {

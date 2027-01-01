@@ -2143,8 +2143,8 @@
 
 /* v1.2.0: Studio Viewport Fit Guarantee (zero page scroll on 1280x720 .. 1920x1080) */
 .studio-view:not([hidden]) {
-  height: calc(100dvh - var(--topbar-h, 58px));
-  max-height: calc(100dvh - var(--topbar-h, 58px));
+  height: 100dvh;
+  max-height: 100dvh;
   padding: 10px 18px 12px;
   overflow: hidden;
   display: flex;
@@ -3710,10 +3710,10 @@ html[data-theme="light"] .studio-view .st-primary-btn:disabled {
   --st-topbar-h: clamp(36px, 5.4dvh, 48px);
   --st-transport-h: clamp(28px, 4.2dvh, 36px);
   --st-toolbar-h: clamp(34px, 5.2dvh, 44px);
-  --st-lane-video: clamp(38px, 6.4dvh, 62px);
-  --st-lane-audio: clamp(26px, 4.2dvh, 40px);
+  --st-lane-video: clamp(34px, 6.0dvh, 60px);
+  --st-lane-audio: clamp(24px, 4.0dvh, 38px);
   --st-lane-sub: clamp(24px, 3.6dvh, 32px);
-  --st-timeline-max-h: clamp(96px, 26dvh, 240px);
+  --st-timeline-max-h: clamp(128px, 32dvh, 260px);
 }
 
 .studio-view .st-topbar {
@@ -3761,13 +3761,14 @@ html[data-theme="light"] .studio-view .st-primary-btn:disabled {
 }
 
 .studio-view .st-nle-preview-wrap {
-  flex: 1 1 62%;
-  min-height: clamp(210px, 50dvh, 72dvh);
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .studio-view .st-nle-stage {
   flex: 1 1 0;
-  min-height: clamp(180px, 44dvh, 68dvh);
+  min-height: 150px;
   max-height: none;
 }
 
@@ -3871,8 +3872,51 @@ html[data-theme="light"] .studio-view .st-primary-btn:disabled {
   height: var(--st-toolbar-h);
   min-height: var(--st-toolbar-h);
   padding: 0 12px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  flex-wrap: nowrap;
+  gap: 6px;
   overflow-x: auto;
+  overflow-y: hidden;
   scrollbar-width: thin;
+}
+.studio-view .st-nle-tb-group {
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+  gap: 5px;
+}
+.studio-view .st-nle-tb-group:last-child {
+  margin-left: auto;
+  padding-right: 4px;
+}
+.studio-view .st-nle-zoom {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+.studio-view .st-nle-zoom input {
+  width: 68px;
+}
+@media (max-width: 1280px) {
+  .studio-view .st-nle-tb-btn {
+    padding: 0 8px;
+    font-size: 11.5px;
+  }
+}
+@media (max-height: 640px) {
+  .studio-view:not([hidden]) {
+    --st-topbar-h: 36px;
+    --st-transport-h: 30px;
+    --st-toolbar-h: 36px;
+    --st-lane-video: 34px;
+    --st-lane-audio: 24px;
+    --st-lane-sub: 24px;
+    --st-timeline-max-h: 204px;
+  }
+  .studio-view .st-nle-h-ruler,
+  .studio-view .st-nle-ruler {
+    height: 22px;
+  }
 }
 
 .studio-view .st-nle-tb-btn {
@@ -4087,3 +4131,30 @@ html[data-theme="light"] .st-tl-toggle-btn {
 }
 .st-ov-mini-btn:hover { background: rgba(255, 255, 255, 0.18); }
 .st-ov-mini-btn.danger { color: #fca5a5; }
+
+/* v1.7.3: Desktop Studio hides global .topbar, so use full 100dvh! */
+@media (min-width: 769px) {
+  .app-shell.studio-mode .studio-view:not([hidden]) {
+    height: 100dvh !important;
+    max-height: 100dvh !important;
+  }
+}
+
+@media (max-height: 560px) {
+  .studio-view:not([hidden]) {
+    --st-topbar-h: 32px;
+    --st-transport-h: 26px;
+    --st-toolbar-h: 32px;
+    --st-lane-video: 28px;
+    --st-lane-audio: 20px;
+    --st-lane-sub: 20px;
+  }
+  .studio-view .st-nle-timeline {
+    min-height: 0 !important;
+    max-height: 114px !important;
+  }
+  .studio-view .st-topbar {
+    padding: 2px 10px !important;
+    min-height: 32px !important;
+  }
+}

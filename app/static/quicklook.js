@@ -1252,12 +1252,14 @@
       }, { passive: false });
 
       viewportEl.addEventListener("dblclick", function (e) {
+        if (isVideoVp && isPhoneViewport()) return;
         if (!isEnabled()) return;
         if (zoom.scale > 1.05) resetZoom();
         else zoomAtPoint(viewportEl, getTarget(), 2.2, e.clientX, e.clientY, getExtra());
       });
 
       viewportEl.addEventListener("pointerdown", function (e) {
+        if (isVideoVp && isPhoneViewport()) return;
         if (!isEnabled() || zoom.scale <= 1.02) return;
         if (e.target.closest && e.target.closest(".ed-crop-box, .crop-h")) return;
         zoom.dragging = true;

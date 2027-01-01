@@ -1480,13 +1480,24 @@ html.sidebar-collapsed-init .sidebar {
 .crop-h.sw { bottom: -6px; left: -6px; cursor: nesw-resize; }
 .crop-h.se { bottom: -6px; right: -6px; cursor: nwse-resize; }
 
-/* v1.6.2: a fresh video crop covers the whole frame, so outside handles sat under
-   the title pill and bottom controls and could not be grabbed. Keep them inside. */
-#edCropBox .crop-h.nw { top: 0; left: 0; }
-#edCropBox .crop-h.ne { top: 0; right: 0; }
-/* The edit dock overlaps the bottom of a full-frame crop, so lift the bottom handles above it. */
-#edCropBox .crop-h.sw { bottom: 60px; left: 0; }
-#edCropBox .crop-h.se { bottom: 60px; right: 0; }
+/* v1.7.3: Frame video viewport cleanly between top bar and bottom edit dock when editing,
+   so all 4 corner handles sit directly on the exact crop rectangle corners without overlap. */
+.ql-overlay.editing-mode .ql-video-stage .ql-viewport {
+  top: 52px;
+  bottom: 112px;
+}
+#edCropBox .crop-h {
+  box-sizing: border-box;
+}
+#edCropBox .crop-h::after {
+  content: "";
+  position: absolute;
+  inset: -10px;
+}
+#edCropBox .crop-h.nw { top: -6px; left: -6px; }
+#edCropBox .crop-h.ne { top: -6px; right: -6px; }
+#edCropBox .crop-h.sw { bottom: -6px; left: -6px; }
+#edCropBox .crop-h.se { bottom: -6px; right: -6px; }
 
 /* v1.6.2: light-theme placeholder contrast >= 4.5:1 on the search pill. */
 html:not([data-theme="dark"]) .search-pill input::placeholder { color: #5a616d; opacity: 1; }

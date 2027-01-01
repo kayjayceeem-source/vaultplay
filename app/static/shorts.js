@@ -554,8 +554,11 @@
         if (controls && (controls.dialogOpen() || controls.externalOverlayOpen())) return;
         var tgt = ev.target;
         if (tgt && tgt.closest && tgt.closest("button, input, textarea, select, [role='slider']")) return;
+        var sx = ev.touches[0].clientX;
+        // Leave 32px edge margins free for iOS Safari / Android browser back-swipe navigation
+        if (sx < 32 || sx > (window.innerWidth - 32)) return;
         touchStartY = ev.touches[0].clientY;
-        touchStartX = ev.touches[0].clientX;
+        touchStartX = sx;
         touchStartTs = Date.now();
         touchActive = true;
       }, { passive: true });
@@ -565,9 +568,9 @@
         var dy = ev.changedTouches[0].clientY - touchStartY;
         var dx = ev.changedTouches[0].clientX - touchStartX;
         var dt = Math.max(1, Date.now() - touchStartTs);
-        // Require primarily vertical swipe (>=48px or fast flick >=28px in <250ms)
-        if (Math.abs(dy) < 28 || Math.abs(dy) < Math.abs(dx) * 1.2) return;
-        if (Math.abs(dy) < 48 && dt > 250) return;
+        // Require clear vertical swipe (>=50px or fast flick >=34px in <220ms) so horizontal nav never conflicts
+        if (Math.abs(dy) < 34 || Math.abs(dy) < Math.abs(dx) * 1.5) return;
+        if (Math.abs(dy) < 50 && dt > 220) return;
         var now = Date.now();
         if (now < wheelLockUntil) return;
         wheelLockUntil = now + 260;

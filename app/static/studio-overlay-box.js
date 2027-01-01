@@ -17,10 +17,11 @@
    * accounting for object-fit: contain letterboxing/pillarboxing under any
    * viewport size, CSS scaling, or devicePixelRatio.
    */
-  function getVideoContentRect(frameEl) {
+  function getVideoContentRect(frameEl, opts) {
     var fr = frameEl.getBoundingClientRect();
     var fw = fr.width || 1;
     var fh = fr.height || 1;
+    var o = opts || {};
 
     var natW = 0;
     var natH = 0;
@@ -28,12 +29,21 @@
     if (activeVid && activeVid.videoWidth > 0 && activeVid.videoHeight > 0) {
       natW = activeVid.videoWidth;
       natH = activeVid.videoHeight;
+    } else if (o.mediaWidth > 0 && o.mediaHeight > 0) {
+      natW = Number(o.mediaWidth);
+      natH = Number(o.mediaHeight);
     } else {
-      var photo = frameEl.querySelector("img.st-preview-photo");
+      var photo = frameEl.querySelector("img.st-preview-photo") || frameEl.querySelector("img");
       if (photo && photo.naturalWidth > 0 && photo.naturalHeight > 0) {
         natW = photo.naturalWidth;
         natH = photo.naturalHeight;
       }
+    }
+    var rot = (((Number(o.rotate) || 0) % 360) + 360) % 360;
+    if ((rot === 90 || rot === 270) && natW > 0 && natH > 0) {
+      var tmp = natW;
+      natW = natH;
+      natH = tmp;
     }
 
     if (natW <= 0 || natH <= 0) {
