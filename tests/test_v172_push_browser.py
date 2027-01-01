@@ -191,6 +191,44 @@ def test_pushed_downloads_jobs_and_people(ui):
     page.wait_for_function("() => document.getElementById('jobsView').innerText.includes('Initial card 실패') || Array.from(document.querySelectorAll('#jobsView *')).some(e => e.children.length < 8 && e.textContent.includes('Initial card') && e.textContent.includes('실패') && e.textContent.length < 150)")
 
 
+def test_job_pushed_during_list_sync_is_not_overwritten_by_stale_list(ui):
+    """A list request that started before a job was pushed must not erase that job."""
+    from playwright.sync_api import expect
+
+    page, sql, owner = ui["page"], ui["sql"], ui["owner"]
+    held = []
+
+    def hold_old_snapshot(route):
+        if held:
+            route.continue_()
+            return
+        response = route.fetch()  # snapshot taken before the job exists
+        held.append((route, response))
+
+    page.route("**/api/v1/jobs/edit", hold_old_snapshot)
+    page.click('.sidebar .nav-item[data-view="jobs"]')
+    for _ in range(100):
+        if held:
+            break
+        page.wait_for_timeout(50)
+    assert held, "jobs view did not request the edit job list"
+
+    sql("""INSERT INTO edit_jobs(id,owner_id,source_media_id,save_mode,status,progress,created_at,updated_at)
+           VALUES ('edit-race',?,?,'copy','running',37,datetime('now'),datetime('now'))""",
+        (owner, ui["initial"]))
+    jobs = page.locator("#jobsView")
+    expect(jobs).to_contain_text("37")
+
+    route, response = held[0]
+    with page.expect_response("**/api/v1/jobs/edit"):
+        route.fulfill(response=response)
+    # Wait until the browser has processed the released list response.
+    page.wait_for_load_state("networkidle")
+    page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+    expect(jobs).to_contain_text("37")
+    assert "작업 내역이 없습니다" not in jobs.inner_text()
+
+
 def test_disconnect_fallback_and_cursor_reconnect(ui):
     from playwright.sync_api import expect
 

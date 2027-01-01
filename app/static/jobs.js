@@ -177,12 +177,42 @@
       };
     }
 
+    // Changes received while a list request is in flight are newer than its snapshot,
+    // so they are reapplied over the returned list, by job id.
+    var editSyncChanges = new Set();
+    var studioSyncChanges = new Set();
+
+    function recordSyncChange(pending, jobs, id) {
+      pending.forEach(function (changes) {
+        changes.set(id, jobs.has(id) ? { item: jobs.get(id) } : null);
+      });
+    }
+
+    function applySyncChanges(fresh, changes) {
+      changes.forEach(function (change, id) {
+        if (change) fresh.set(id, change.item);
+        else fresh.delete(id);
+      });
+      return fresh;
+    }
+
+    function trackSync(pending, request, apply) {
+      var changes = new Map();
+      pending.add(changes);
+      return request.then(function (data) {
+        pending.delete(changes);
+        apply(data, changes);
+      }).catch(function () {}).then(function () {
+        pending.delete(changes);
+      });
+    }
+
     // Persisted Editing Studio export history (survives server restarts).
     function syncStudioJobs() {
       if (!window.VP_API.listStudioJobs || draftsUserId === null) return Promise.resolve();
       var seq = ++studioSyncSeq;
       var owner = draftsUserId;
-      return window.VP_API.listStudioJobs().then(function (data) {
+      return trackSync(studioSyncChanges, window.VP_API.listStudioJobs(), function (data, changes) {
         if (seq !== studioSyncSeq || owner !== draftsUserId || draftsUserId === null) return;
         var fresh = new Map();
         var anyActive = false;
@@ -192,7 +222,8 @@
           if (isActive(item.status)) anyActive = true;
           fresh.set(item.id, item);
         });
-        studioJobs = fresh;
+        studioJobs = applySyncChanges(fresh, changes);
+        anyActive = Array.from(studioJobs.values()).some(function (item) { return isActive(item.status); });
         renderView();
         // Legacy fallback only; the unified stream replaces this timer.
         var jobsView = document.getElementById("jobsView");
@@ -201,7 +232,7 @@
             if (owner === draftsUserId && jobsView && !jobsView.hidden) syncStudioJobs();
           }, 1500);
         }
-      }).catch(function () {});
+      });
     }
 
     function allJobs() {
@@ -483,6 +514,7 @@
       var prev = editJobs.get(raw.id);
       var item = normalizeEditJob(raw);
       editJobs.set(raw.id, item);
+      recordSyncChange(editSyncChanges, editJobs, raw.id);
       if (prev && isActive(prev.status) && item.status === "done") {
         if (typeof hooks.onJobDone === "function") hooks.onJobDone(item);
       }
@@ -496,6 +528,7 @@
         if (ev.kind === "edit") {
           if (ev.type === "background_job_removed") {
             editJobs.delete(ev.entity_id);
+            recordSyncChange(editSyncChanges, editJobs, ev.entity_id);
             renderTray();
             renderView();
           } else if (ev.job) {
@@ -505,6 +538,7 @@
           var key = "studio-" + ev.entity_id;
           if (ev.job) studioJobs.set(key, normalizeStudioJob(ev.job));
           else studioJobs.delete(key);
+          recordSyncChange(studioSyncChanges, studioJobs, key);
           renderView();
         }
       });
@@ -565,7 +599,7 @@
     function syncEditJobs() {
       var seq = ++syncSeq;
       var owner = draftsUserId;
-      return window.VP_API.listEditJobs(50).then(function (data) {
+      return trackSync(editSyncChanges, window.VP_API.listEditJobs(50), function (data, changes) {
         if (seq !== syncSeq || owner !== draftsUserId || draftsUserId === null) return;
         var fresh = new Map();
         (data.items || []).forEach(function (raw) {
@@ -577,11 +611,11 @@
             if (typeof hooks.onJobDone === "function") hooks.onJobDone(item);
           }
         });
-        editJobs = fresh;
+        editJobs = applySyncChanges(fresh, changes);
         ensureSse();
         renderTray();
         renderView();
-      }).catch(function () {});
+      });
     }
 
     function isUploadSessionCurrent(gen, userId) {
@@ -612,6 +646,7 @@
     }
 
     function bindJobsUser(userId) {
+      syncSeq++; // discard list responses for the state before this user binding
       var nextUserId = (userId === null || userId === undefined) ? null : String(userId);
       if (nextUserId !== activeUploadUserId) resetUploadSession();
       activeUploadUserId = nextUserId;
