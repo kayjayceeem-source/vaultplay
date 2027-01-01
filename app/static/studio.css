@@ -4158,3 +4158,33 @@ html[data-theme="light"] .st-tl-toggle-btn {
     min-height: 32px !important;
   }
 }
+
+/* v1.7.3: Studio Emoji Sticker Grid & Cover-Fill Reposition Cursor */
+.st-emoji-grid {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 5px;
+  margin-top: 6px;
+}
+.st-emoji-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 36px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.06);
+  cursor: pointer;
+  padding: 0;
+  transition: background 0.12s ease, transform 0.1s ease;
+}
+.st-emoji-btn:hover {
+  background: rgba(255, 255, 255, 0.18);
+  transform: scale(1.06);
+}
+.st-stage-frame.fill-cover {
+  cursor: grab;
+}
+.st-stage-frame.fill-cover:active {
+  cursor: grabbing;
+}
