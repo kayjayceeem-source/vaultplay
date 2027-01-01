@@ -325,7 +325,7 @@ def test_six_download_retries_show_immediate_progress_and_result(tmp_path, monke
             page.on("request", lambda r: status_polls.append(r.url) if r.url.endswith("/api/downloads/retry-status") else None)
             env.proceed.set()
             page.wait_for_function("""() => [...document.querySelectorAll('.uk-dl-waiting')]
-                .some(e => /YouTube가 잠시 막았어요, 약 [0-9]+초 뒤 다시 시도/.test(e.textContent))""", timeout=10000)
+                .some(e => /YouTube가 잠시 막았어요, 약 (?:[0-9]+분 )?[0-9]+초 뒤 다시 시도/.test(e.textContent))""", timeout=10000)
             countdown = page.locator(".uk-dl-waiting").first.inner_text()
             page.wait_for_function("""old => {
                 const e = document.querySelector('.uk-dl-waiting');

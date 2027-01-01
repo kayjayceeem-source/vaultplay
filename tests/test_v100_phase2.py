@@ -362,7 +362,7 @@ def test_smart_youtube_pacing_and_429_backoff(tmp_path: Path):
     try:
         worker.set_runner(_fail_429)
         j1 = worker.enqueue(owner_id=uid, url="https://www.youtube.com/watch?v=rate1", preset="mp3")
-        assert "429" in wait_sleeping(j1)["error_message"]
+        assert "YouTube가 잠시 막았어요" in wait_sleeping(j1)["error_message"]
         assert 55.0 <= worker.get_youtube_cooldown_remaining() <= 60.0
 
         # Immediate second YT job during cooldown is blocked cleanly without calling runner
@@ -373,7 +373,7 @@ def test_smart_youtube_pacing_and_429_backoff(tmp_path: Path):
         j2 = worker.enqueue(owner_id=uid, url="https://www.youtube.com/watch?v=rate2", preset="mp3")
         blocked = wait_sleeping(j2)
         assert called["n"] == 0
-        assert "잠시 휴식" in blocked["error_message"]
+        assert "YouTube가 잠시 막았어요" in blocked["error_message"]
 
         # Advance mock clock past 60s -> next 429 bumps cooldown to 180s
         clock["t"] += 61.0

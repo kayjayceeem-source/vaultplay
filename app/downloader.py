@@ -2612,7 +2612,11 @@ self, owner_id: int, job_id: str) -> bool:
 
                 if url_info.get("is_youtube"):
                     self._yt_pace.note_completion()
-                    self._clear_youtube_rate_limit()
+                    # Another download may have hit a limit while this one was already running.
+                    # Its completion must not erase that limit or strand the sleeping jobs.
+                    if self._yt_clock.is_limited() and self._yt_clock.is_probe(job_id):
+                        self._clear_youtube_rate_limit()
+                        self._wake_remaining_sleeping()
                 elif instagram_held:
                     from .instagram_limits import GATE
                     GATE.note_success()

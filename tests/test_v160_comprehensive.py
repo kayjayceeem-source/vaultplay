@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 
 from app.db import db_conn
+from app.downloader_options import detect_url_kind
 from app.editor_ffmpeg import (
     CropRect,
     EditParams,
@@ -18,14 +19,14 @@ from app.editor_ffmpeg import (
 
 # ===== 1. YouTube Cooldown Canary Promotion + F123 + API fields =====
 
-def test_youtube_cooldown_resume_and_prioritize_promote_canary(vp_env, caplog):
+def test_youtube_cooldown_resume_and_prioritize_promote_canary(vp_env):
     app, client, settings = vp_env["app"], vp_env["client"], vp_env["settings"]
     uid = vp_env["user_id"]
     _lr = vp_env["client"].post("/api/auth/login", json={"username": vp_env["username"], "password": vp_env["password"]})
     assert _lr.status_code == 200
     _csrf = {"X-CSRF-Token": _lr.json()["csrf_token"]}
     worker = app.state.download_worker
-    worker._yt_cooldown_until = worker._now_fn() + 120.0
+    worker._yt_clock.note_limit("http_429", retry_after=120.0)
 
     with db_conn(settings.db_path) as con:
         for jid, url in [
@@ -34,7 +35,7 @@ def test_youtube_cooldown_resume_and_prioritize_promote_canary(vp_env, caplog):
         ]:
             con.execute(
                 "INSERT INTO download_jobs (id, owner_id, url, preset, options_json, status, progress_pct, wake_at, pause_reason, created_at, updated_at) "
-                "VALUES (?, ?, ?, 'best', '{}', 'sleeping', 0, '2099-01-01T00:00:00Z', '429 rate limit', '2026-12-28T00:00:00Z', '2026-12-28T00:00:00Z')",
+                "VALUES (?, ?, ?, 'best', '{}', 'sleeping', 0, '2099-01-01T00:00:00Z', 'auto_rate_limit', '2026-12-28T00:00:00Z', '2026-12-28T00:00:00Z')",
                 (jid, uid, url),
             )
 
@@ -48,17 +49,37 @@ def test_youtube_cooldown_resume_and_prioritize_promote_canary(vp_env, caplog):
     worker._schedule_job = lambda *a, **kw: scheduled.append(a[0])
     worker._ensure_dispatch_thread = lambda: None
 
-    with caplog.at_level(logging.INFO):
-        worker.resume_job(uid, "job_res")
-        assert worker._canary_job_id == "job_res"
-        assert "job_res" in scheduled
+    calls = []
 
-        worker.prioritize_job(uid, "job_prio")
-        assert worker._canary_job_id == "job_prio"
-        pend = worker._pending_by_user.get(uid, [])
-        assert pend and pend[0][0] == "job_prio"
+    def runner(*, job_id, **_kw):
+        calls.append(job_id)
+        raise RuntimeError("ERROR: Private video")
 
-    assert any("canary promoted" in rec.message for rec in caplog.records)
+    worker.set_runner(runner)
+    worker.set_url_resolver(lambda host, port, **_kw: [(2, 1, 6, "", ("93.184.216.34", port))])
+    worker.resume_job(uid, "job_res")
+    assert "job_res" in scheduled
+
+    worker.prioritize_job(uid, "job_prio")
+    pend = worker._pending_by_user.get(uid, [])
+    assert pend and pend[0][0] == "job_prio"
+
+    # Manual resume and prioritization queue the jobs, but neither may contact YouTube early.
+    assert worker.get_youtube_cooldown_remaining() > 100
+    for jid, url in [
+        ("job_res", "https://www.youtube.com/watch?v=aaaaaaaaaaa"),
+        ("job_prio", "https://www.youtube.com/watch?v=bbbbbbbbbbb"),
+    ]:
+        worker._run_job(jid, uid, url, "best", {}, None, detect_url_kind(url))
+    assert calls == []
+    with db_conn(settings.db_path) as con:
+        states = dict(con.execute("SELECT id, status FROM download_jobs").fetchall())
+    assert states == {"job_res": "sleeping", "job_prio": "sleeping"}
+
+    worker._yt_clock.probe_at = worker._now_fn()
+    assert worker.wake_due_canary() == "job_prio"
+    assert worker._canary_job_id == "job_prio"
+    assert worker.wake_due_canary() is None
 
 
 # ===== 2. Shorts Crop Bitrate Cap + Trim-Only Lossless Stream Copy =====

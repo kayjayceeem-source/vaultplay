@@ -855,6 +855,9 @@ def test_w5_batch_30_downloads_429_pause_resume_complete(tmp_path: Path, monkeyp
         # Keep the real 429 -> sleep -> canary recovery path, but shorten production delays.
         worker = srv.app.state.download_worker
         monkeypatch.setattr("app.downloader.SLEEP_TIME_SCALE", 0.03)
+        # The worker copied the time scale when it was created.
+        monkeypatch.setattr(worker._yt_clock, "_scale", 0.03)
+        monkeypatch.setattr(worker._yt_pace, "_scale", 0.03)
         monkeypatch.setattr(worker, "_cooldown_schedule", (1.0, 2.0, 3.0))
         monkeypatch.setattr("app.downloader.BULK_DISPATCH_JITTER_SEC", (0.0, 0.0))
 
