@@ -469,3 +469,10 @@
     justify-content: flex-end;
   }
 }
+
+/* v1.7.3 hands-on: phone viewer controls sit fully above the bottom navigation (they overlapped it by ~5px). */
+@media (max-width: 768px) {
+  #quickLookSheet .ql-bottom-center {
+    bottom: calc(var(--mobile-nav-h, 58px) + env(safe-area-inset-bottom, 0px) + 8px);
+  }
+}
