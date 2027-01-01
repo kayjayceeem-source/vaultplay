@@ -15,14 +15,14 @@ STATIC = ROOT / "app" / "static"
 
 
 def test_v150_version_and_unique_patch_notes(vp_env):
-    assert (ROOT / "VERSION").read_text(encoding="utf-8").strip() == "1.7.3"
-    assert __version__ == "1.7.3"
+    assert (ROOT / "VERSION").read_text(encoding="utf-8").strip() == "1.8.0"
+    assert __version__ == "1.8.0"
     versions = [n["version"] for n in PATCH_NOTES]
-    assert versions[0] == "1.7.3"
+    assert versions[0] == "1.8.0"
     assert "1.4.0" in versions
     assert len(versions) == len(set(versions)), "Patch note versions must be unique"
     h = vp_env["client"].get("/healthz").json()
-    assert h == {"ok": True, "version": "1.7.3"}
+    assert h == {"ok": True, "version": "1.8.0"}
 
 
 def test_v150_ui_kit_single_source_of_truth_and_zero_legacy_buttons():
