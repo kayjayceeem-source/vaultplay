@@ -161,18 +161,14 @@
     uploadBlob(new Blob([text], { type: "text/plain" }), "cookies.txt");
   }, true);
 
-  document.addEventListener("kp-cookies-changed", function () {
+  document.addEventListener("kp-cookies-changed", function (ev) {
     var status = document.getElementById("dlTabCookiesStatus");
-    if (!status || !window.VP_API || !window.VP_API.getDownloadCookies) return;
-    window.VP_API.getDownloadCookies().then(function (st) {
-      var del = document.getElementById("dlTabCookiesDeleteBtn");
-      if (st && st.has_cookies) {
-        var sites = Array.isArray(st.sites) ? st.sites : [];
-        status.textContent = sites.length ? sites.map(function (s) { return s.site; }).join(", ") + " 쿠키 저장됨" : "암호화 보관 중";
-        status.classList.add("is-ready");
-        if (del) del.hidden = false;
-      }
-    }).catch(function () {});
+    var st = ev.detail;
+    if (!status || !st || !st.has_cookies) return;
+    status.textContent = savedMessage(st);
+    status.classList.add("is-ready");
+    var del = document.getElementById("dlTabCookiesDeleteBtn");
+    if (del) del.hidden = false;
   });
 
   window.KP_COOKIE_DROP = { looksLikeNetscapeCookies: looksLikeNetscapeCookies };
