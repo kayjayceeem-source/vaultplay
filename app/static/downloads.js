@@ -3229,6 +3229,10 @@
       renderAll: function () { renderActiveJobs(); renderHistory(true); syncBadgesAndTaskbar(); },
       clearSession: clearSession,
       closePopover: closePopover,
+      submitTabWhenReady: function (isCurrent) {
+        if (tabStartBtn) tabStartBtn.disabled = false;
+        if (isCurrent()) submitFromTab();
+      },
       openQuickPopover: function (isCurrent) {
         if (isCurrent() && !popOpen) openPopover();
       },

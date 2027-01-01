@@ -3445,6 +3445,27 @@
     });
   }
 
+  // The Downloads view is also visible before its lazy module binds the submit button.
+  var earlyDownloadSubmitBtn = document.getElementById("dlTabStartBtn");
+  if (earlyDownloadSubmitBtn && downloader && earlyQuickDownloadBtn) {
+    var downloadSubmitPending = false;
+    earlyDownloadSubmitBtn.addEventListener("click", function () {
+      if (earlyQuickDownloadBtn.dataset.downloadsReady === "1" || downloadSubmitPending) return;
+      var current = captureUserSession();
+      downloadSubmitPending = true;
+      earlyDownloadSubmitBtn.disabled = true;
+      Promise.resolve(downloader.submitTabWhenReady(current))
+        .catch(function () {
+          earlyDownloadSubmitBtn.disabled = false;
+          showToast("다운로드 화면을 불러오지 못했습니다. 다시 시도해 주세요.", true);
+        })
+        .finally(function () {
+          downloadSubmitPending = false;
+          if (!current()) earlyDownloadSubmitBtn.disabled = false;
+        });
+    });
+  }
+
   var adminPanel = window.VP_ADMIN ? window.VP_ADMIN.createAdminPanel({
     getUser: function () { return state.user; },
     onToast: showToast,

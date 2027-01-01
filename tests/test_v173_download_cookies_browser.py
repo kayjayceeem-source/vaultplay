@@ -141,6 +141,39 @@ def test_quick_download_click_before_downloads_load_opens_when_ready(env):
     expect(popup).to_be_visible()
 
 
+def test_download_submitted_before_downloads_load_starts_once_ready(env):
+    page = env.page
+    urls = [env.dl.add(), env.dl.add()]
+    held = []
+    holding = True
+
+    def hold(route):
+        if holding:
+            held.append(route)
+        else:
+            route.continue_()
+
+    page.route("**/static/downloads.js*", hold)
+    page.reload(wait_until="domcontentloaded")
+    page.locator("#appShell").wait_for(state="visible", timeout=15000)
+    env.open_downloads()
+    page.locator("#dlTabUrl").fill("\n".join(urls))
+    page.locator('[data-testid="download-submit"]').click()
+    for _ in range(100):
+        if held:
+            break
+        page.wait_for_timeout(50)
+    assert held
+    assert env.jobs() == []
+
+    holding = False
+    for route in held:
+        route.continue_()
+    env.wait_status(urls, "done")
+    assert len(env.jobs()) == 2
+    assert db_rows(env.srv, "SELECT COUNT(*) AS n FROM download_jobs")[0]["n"] == 2
+
+
 @pytest.mark.parametrize("location", ["#mediaGrid", "#studioView", "#downloadsView"])
 def test_cookie_file_dropped_anywhere_is_detected_by_content(env, location, caplog):
     page = env.page
