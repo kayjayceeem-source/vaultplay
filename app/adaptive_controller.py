@@ -1204,6 +1204,7 @@ def _step_step(self, targets):
         else set()
     )
     per_resource = budget_total / max(1, len(active_resources))
+    n = 0
     for res in active_resources:
         members = {j: self.gates[j].depth for j in self.gates if JOB_RESOURCE[j] == res}
         res_budget = min(sum(targets[j] for j in members if members[j] > 0), int(round(per_resource)) or 1)

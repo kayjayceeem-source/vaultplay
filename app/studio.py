@@ -723,6 +723,7 @@ class StudioWorker:
         finally:
             thumb_jpg.unlink(missing_ok=True)
         size_bytes = src.stat().st_size
+        sha_hex = _sha256_file(src)
         try:
             cols, row, tags, sha_hex = _save_preview_locked_part(duration, meta, new_id, new_thumb_aid, new_vid_aid, owner_id, self, size_bytes, src, thumb_size, title)
         except sqlite3.IntegrityError:
