@@ -104,7 +104,7 @@
     border: none;
     background: transparent;
     color: var(--fg-muted, #64748b);
-    font-size: 10.5px;
+    font-size: 12px;
     font-weight: 600;
     cursor: pointer;
     padding: 4px 2px;
@@ -179,7 +179,7 @@
     border-radius: 8px;
   }
   .media-grid .media-title {
-    font-size: 11.5px;
+    font-size: 12px;
     line-height: 1.25;
   }
   .uk-media-grid {
@@ -395,4 +395,77 @@
     justify-content: center;
   }
 
+}
+
+
+/* v1.7.3 hands-on fixes (phone) */
+@media (max-width: 768px) {
+  /* Viewer title must end before the right-side action buttons. */
+  .ql-top-left {
+    right: auto;
+    max-width: calc(100% - 6 * 44px - 5 * 8px - 32px);
+  }
+  .ql-top-left .glass-pill {
+    max-width: 100%;
+    min-width: 0;
+  }
+  .ql-top-left .ql-title {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  /* Horizontal swipes belong to the viewer (next/previous item). */
+  .ql-photo-stage,
+  .ql-video-stage,
+  .ql-photo-stage .ql-viewport,
+  .ql-video-stage .ql-viewport {
+    touch-action: pan-y pinch-zoom;
+  }
+}
+
+/* v1.7.3 hands-on: phone Studio bottom toolbar wraps whole buttons (no clipped controls). */
+@media (max-width: 768px) {
+  .studio-view .st-nle-toolbar {
+    flex-wrap: wrap;
+    overflow-x: visible;
+    overflow-y: visible;
+    height: auto;
+  }
+  .studio-view .st-topbar,
+  .studio-view .st-topbar-left,
+  .studio-view .st-topbar-right {
+    flex-wrap: wrap;
+    overflow: visible;
+  }
+}
+
+/* v1.7.3 hands-on: phone viewer bottom controls stay inside the sheet (wrap instead of clipping). */
+@media (max-width: 768px) {
+  .ql-bottom-center .ql-video-controls {
+    width: auto;
+    max-width: calc(100vw - 16px);
+    flex-wrap: wrap;
+    justify-content: center;
+    overflow: visible;
+    row-gap: 4px;
+  }
+  .ql-bottom-center {
+    max-width: calc(100vw - 16px);
+  }
+}
+
+/* v1.7.3 hands-on: phone viewer top action bar fits inside the sheet (원본 was cut at the left edge). */
+@media (max-width: 768px) {
+  #quickLookSheet .ql-top-right {
+    right: 8px;
+    max-width: calc(100% - 16px);
+  }
+  #quickLookSheet .ql-top-right .ql-action-bar {
+    padding-left: 2px;
+    padding-right: 2px;
+    gap: 0;
+    max-width: 100%;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
 }

@@ -3744,6 +3744,58 @@
       }
       return true;
     }
+    // Phone viewer: a horizontal one-finger swipe goes to the next/previous item.
+    // Swipe left = next, swipe right = previous (photo-app convention).
+    // Skipped while zoomed in (a drag pans the zoomed image), with 2+ fingers (pinch),
+    // in edit modes, and when the touch starts on a control.
+    function stepViewerItem(dir) {
+      if (mode === "photo") {
+        if (photoItems.length > 1) {
+          resetPhotoEditState();
+          photoIdx = (photoIdx + dir + photoItems.length) % photoItems.length;
+          renderPhoto();
+          return true;
+        }
+        return false;
+      }
+      if (mode === "video") return stepLibraryMedia(dir);
+      return false;
+    }
+    function bindViewerSwipe(stageEl) {
+      if (!stageEl) return;
+      var sx = 0, sy = 0, st = 0, active = false;
+      stageEl.addEventListener("touchstart", function (ev) {
+        active = false;
+        if (window.innerWidth > 768) return;
+        if (!ev.touches || ev.touches.length !== 1) return;
+        if (mode !== "photo" && mode !== "video") return;
+        if (zoom && zoom.scale > 1.02) return;
+        var tgt = ev.target;
+        if (tgt && tgt.closest && tgt.closest("button, input, textarea, select, a, [role='slider'], .ql-bottom-center, .ql-video-controls")) return;
+        sx = ev.touches[0].clientX;
+        sy = ev.touches[0].clientY;
+        st = Date.now();
+        active = true;
+      }, { passive: true });
+      stageEl.addEventListener("touchmove", function (ev) {
+        if (ev.touches && ev.touches.length > 1) active = false;
+      }, { passive: true });
+      stageEl.addEventListener("touchend", function (ev) {
+        if (!active || !ev.changedTouches || !ev.changedTouches.length) return;
+        active = false;
+        if (zoom && zoom.scale > 1.02) return;
+        var dx = ev.changedTouches[0].clientX - sx;
+        var dy = ev.changedTouches[0].clientY - sy;
+        var dt = Math.max(1, Date.now() - st);
+        if (Math.abs(dx) < Math.abs(dy) * 1.5) return;
+        if (Math.abs(dx) < 50 && !(Math.abs(dx) >= 30 && dt < 250)) return;
+        stepViewerItem(dx < 0 ? 1 : -1);
+      }, { passive: true });
+      stageEl.addEventListener("touchcancel", function () { active = false; }, { passive: true });
+    }
+    bindViewerSwipe(document.getElementById("qlPhotoStage"));
+    bindViewerSwipe(document.getElementById("qlVideoStage"));
+
     if (qlVideoPrev) qlVideoPrev.addEventListener("click", function (ev) { ev.stopPropagation(); stepLibraryMedia(-1); });
     if (qlVideoNext) qlVideoNext.addEventListener("click", function (ev) { ev.stopPropagation(); stepLibraryMedia(1); });
     var qlVideoZoomReset = document.getElementById("qlVideoZoomReset");

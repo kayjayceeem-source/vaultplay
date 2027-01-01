@@ -4742,6 +4742,8 @@
     var activeVisual = (hitNow && hitNow.clip) || selV || project.clips[0] || null;
 
     // 1. Compact 1-Row Studio Topbar
+    // A portaled project menu from the previous render must not stay on <body>.
+    document.querySelectorAll("body > #stProjectMoreMenu").forEach(function (m) { m.remove(); });
     var topbar = document.createElement("div");
     topbar.className = "st-topbar";
 
@@ -4909,17 +4911,40 @@
     moreMenu.appendChild(delProjBtn);
     function closeMoreMenu() {
       moreMenu.hidden = true;
+      if (moreMenu.parentNode === document.body) moreWrap.appendChild(moreMenu);
       moreBtn.setAttribute("aria-expanded", "false");
       delArmed = false;
       delProjBtn.textContent = "프로젝트 삭제";
       delProjBtn.classList.remove("armed");
     }
+    // The top bar clips overflow (overflow-x:auto and backdrop-filter), so the open
+    // menu moves to <body> and is placed with position:fixed under its button.
+    function placeMoreMenu() {
+      var r = moreBtn.getBoundingClientRect();
+      moreMenu.style.position = "fixed";
+      moreMenu.style.right = "auto";
+      moreMenu.style.top = Math.round(r.bottom + 6) + "px";
+      var w = moreMenu.offsetWidth || 168;
+      var left = Math.max(8, Math.min(r.right - w, window.innerWidth - w - 8));
+      moreMenu.style.left = Math.round(left) + "px";
+    }
+    function closeMoreMenuToWrap() {
+      closeMoreMenu();
+      if (moreMenu.parentNode !== moreWrap) moreWrap.appendChild(moreMenu);
+    }
     moreBtn.addEventListener("click", function (ev) {
       ev.stopPropagation();
       var open = moreMenu.hidden;
-      closeMoreMenu();
-      moreMenu.hidden = !open;
+      closeMoreMenuToWrap();
+      if (open) {
+        document.body.appendChild(moreMenu);
+        moreMenu.hidden = false;
+        placeMoreMenu();
+      }
       moreBtn.setAttribute("aria-expanded", open ? "true" : "false");
+    });
+    window.addEventListener("resize", function () {
+      if (!moreMenu.hidden && moreMenu.parentNode === document.body) placeMoreMenu();
     });
     if (window._stMoreMenuDetach) {
       try { window._stMoreMenuDetach(); } catch (_e) {}
@@ -7046,6 +7071,85 @@
 
     bar.appendChild(right);
     shell.appendChild(bar);
+
+    document.querySelectorAll("body > #stToolbarMoreMenu").forEach(function (m) { m.remove(); });
+    // Narrow desktop: keep the bottom toolbar on one row (preview keeps its height).
+    // Buttons that do not fit move, whole, into a "⋯ 더보기" menu instead of being clipped.
+    (function fitToolbarIntoMenu() {
+      var moreBtn = document.createElement("button");
+      moreBtn.type = "button";
+      moreBtn.id = "stToolbarMoreBtn";
+      moreBtn.className = "st-nle-tb-btn";
+      moreBtn.textContent = "⋯ 더보기";
+      moreBtn.title = "더보기";
+      moreBtn.setAttribute("aria-label", "도구 더보기");
+      moreBtn.setAttribute("aria-haspopup", "menu");
+      moreBtn.setAttribute("aria-expanded", "false");
+      moreBtn.hidden = true;
+      var menu = document.createElement("div");
+      menu.className = "st-toolbar-more-menu";
+      menu.id = "stToolbarMoreMenu";
+      menu.setAttribute("role", "menu");
+      menu.hidden = true;
+      document.body.appendChild(menu);
+      bar.appendChild(moreBtn);
+      var home = [];
+      [left, right].forEach(function (group) {
+        Array.prototype.forEach.call(group.children, function (child) {
+          home.push({ el: child, parent: group });
+        });
+      });
+      function closeMenu() {
+        menu.hidden = true;
+        moreBtn.setAttribute("aria-expanded", "false");
+      }
+      function restore() {
+        home.forEach(function (h) { h.parent.appendChild(h.el); });
+      }
+      function placeMenu() {
+        var r = moreBtn.getBoundingClientRect();
+        menu.style.position = "fixed";
+        var w = menu.offsetWidth || 220;
+        var h = menu.offsetHeight || 120;
+        menu.style.left = Math.round(Math.max(8, Math.min(r.right - w, window.innerWidth - w - 8))) + "px";
+        menu.style.top = Math.round(Math.max(8, r.top - h - 6)) + "px";
+      }
+      moreBtn.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        if (!menu.hidden) { closeMenu(); return; }
+        menu.hidden = false;
+        placeMenu();
+        moreBtn.setAttribute("aria-expanded", "true");
+      });
+      menu.addEventListener("click", function () { setTimeout(closeMenu, 0); });
+      if (window.UIKit && window.UIKit.bindDismissable) {
+        window.UIKit.bindDismissable(menu, moreBtn, function () { return !menu.hidden; }, closeMenu);
+      }
+      var fitting = false;
+      function fit() {
+        if (fitting || !bar.isConnected) return;
+        fitting = true;
+        try {
+          closeMenu();
+          restore();
+          moreBtn.hidden = true;
+          var desktop = window.innerWidth > 768;
+          bar.classList.toggle("st-toolbar-one-row", desktop);
+          if (!desktop) return;
+          if (bar.scrollWidth <= bar.clientWidth + 1) return;
+          moreBtn.hidden = false;
+          // Move whole items from the end (right group first) until the row fits.
+          for (var i = home.length - 1; i >= 0 && bar.scrollWidth > bar.clientWidth + 1; i--) {
+            menu.insertBefore(home[i].el, menu.firstChild);
+          }
+        } finally {
+          fitting = false;
+        }
+      }
+      if (window.ResizeObserver) new ResizeObserver(function () { fit(); }).observe(bar);
+      window.addEventListener("resize", fit);
+      requestAnimationFrame(fit);
+    })();
     containerEl.appendChild(shell);
 
     // Non-blocking warm-up for loaded clips

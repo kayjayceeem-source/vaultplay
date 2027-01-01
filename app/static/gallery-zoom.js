@@ -72,6 +72,11 @@
     grid.style.setProperty("--mobile-grid-cols", String(mobileCols));
     grid.setAttribute("data-grid-cols", String(cols));
     var rowH = Math.round(Math.max(150, Math.min(350, 400 - cols * 30)));
+    // Large screens (e.g. 4K TV at 100% scaling): thumbnails grow with the viewport
+    // instead of staying desktop-sized. The density slider still sets the base size.
+    if (window.innerWidth >= 2200) {
+      rowH = Math.round(rowH * Math.min(1.7, window.innerWidth / 1920));
+    }
     grid.style.setProperty("--justified-row-h", rowH + "px");
     grid.classList.toggle("compact-clean", cols >= 6);
   }
