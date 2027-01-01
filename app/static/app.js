@@ -3551,11 +3551,16 @@
     }
 
     // v1.7.3: Auto-collapse left sidebar in Studio below 1400px width (instant, zero 220ms transition lag)
-    if (nextView === "studio") {
+    function collapseSidebarForStudio() {
       if (window.innerWidth > 768 && window.innerWidth < 1400 && !appShell.classList.contains("sidebar-collapsed")) {
         studioAutoCollapsedSidebar = true;
         appShell.classList.add("studio-sidebar-instant", "sidebar-collapsed");
         requestAnimationFrame(function () { appShell.classList.remove("studio-sidebar-instant"); });
+      }
+    }
+    if (nextView === "studio") {
+      if (window.VP_STUDIO || studioLoadPromise || !studioView) {
+        collapseSidebarForStudio();
       }
     } else if (studioAutoCollapsedSidebar) {
       studioAutoCollapsedSidebar = false;
@@ -3613,6 +3618,7 @@
                 resolve(null);
                 return;
               }
+              collapseSidebarForStudio();
               ensureStudioLoaded().then(resolve, reject);
             }
             // A hidden tab may suspend animation frames; do not leave Studio waiting.
