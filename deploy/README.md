@@ -111,3 +111,11 @@ stat -c '%a %n' /mnt/vault-nvme/vaultplay/db /mnt/vault-nvme/vaultplay/db/vaultp
 # db 디렉터리 700, vaultplay.db 600 이어야 함
 systemctl show vaultplay -p ProtectHome -p UMask
 ```
+
+## 배포 전 백업
+
+배포 스크립트는 서비스를 멈춘 뒤 `deploy/predeploy_backup.py`를 사용합니다.
+
+1. 백업 상위 폴더가 root 소유이면 `prepare_with_sudo(backup)`로 0700 폴더를 만듭니다.
+2. `create_backup(LIVE, DB, backup)`은 앱, `ytdlp-venv`, DB와 WAL 파일을 복사합니다. 백업 폴더는 0700, DB 파일은 0600입니다. 환경 설정 파일, 키, 인증서, credstore 파일은 제외하지만 엔진 가상환경의 패키지 인증서는 유지합니다.
+3. 롤백에서 `rsync --delete`를 쓸 때는 `rollback_excludes(LIVE)`를 함께 전달해야 서버에 남아 있는 비밀값이 삭제되지 않습니다.
