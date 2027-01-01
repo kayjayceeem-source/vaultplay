@@ -1244,7 +1244,10 @@
     }
 
     function bindWheelZoom(viewportEl, getTarget, getExtra, isEnabled) {
+      var isVideoVp = !!(viewportEl && viewportEl.closest && viewportEl.closest(".ql-video-stage"));
+      var isPhoneViewport = function () { return window.innerWidth <= 768; };
       viewportEl.addEventListener("wheel", function (e) {
+        if (isVideoVp && isPhoneViewport()) return;
         if (!isEnabled() || e.ctrlKey || e.metaKey) return;
         e.preventDefault();
         var factor = e.deltaY < 0 ? 1.16 : (1 / 1.16);
