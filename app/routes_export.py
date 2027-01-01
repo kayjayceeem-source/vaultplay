@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from python_multipart import MultipartParser
+from python_multipart.exceptions import FormParserError
 from python_multipart.multipart import parse_options_header
 
 from .auth import AuthenticatedUser, require_user
@@ -286,18 +287,21 @@ async def _stream_multipart_file(request: Request, sink: _MultipartFileSink) -> 
     boundary = params.get(b"boundary")
     if media_type != b"multipart/form-data" or not boundary:
         raise _UploadRejected("multipart/form-data 형식의 업로드가 필요합니다.")
-    parser = MultipartParser(
-        boundary,
-        callbacks={
-            "on_part_begin": sink.on_part_begin,
-            "on_header_field": sink.on_header_field,
-            "on_header_value": sink.on_header_value,
-            "on_header_end": sink.on_header_end,
-            "on_headers_finished": sink.on_headers_finished,
-            "on_part_data": sink.on_part_data,
-            "on_part_end": sink.on_part_end,
-        },
-    )
+    try:
+        parser = MultipartParser(
+            boundary,
+            callbacks={
+                "on_part_begin": sink.on_part_begin,
+                "on_header_field": sink.on_header_field,
+                "on_header_value": sink.on_header_value,
+                "on_header_end": sink.on_header_end,
+                "on_headers_finished": sink.on_headers_finished,
+                "on_part_data": sink.on_part_data,
+                "on_part_end": sink.on_part_end,
+            },
+        )
+    except FormParserError as exc:
+        raise _UploadRejected("업로드 본문을 해석할 수 없습니다.") from exc
     try:
         async for chunk in request.stream():
             if chunk:
