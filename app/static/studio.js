@@ -3095,12 +3095,15 @@
       clipPathStr = "inset(" + top.toFixed(2) + "% " + right.toFixed(2) + "% " + bottom.toFixed(2) + "% " + left.toFixed(2) + "%)";
     }
     mediaEls.forEach(function (mediaEl) {
-      mediaEl.style.objectFit = isCover ? "cover" : "contain";
-      mediaEl.style.objectPosition = isCover ? (Math.round(fx * 100) + "% " + Math.round(fy * 100) + "%") : "50% 50%";
-      mediaEl.style.transform = tfStr;
+      var fit = isCover ? "cover" : "contain";
+      var position = isCover ? (Math.round(fx * 100) + "% " + Math.round(fy * 100) + "%") : "50% 50%";
+      if (mediaEl.style.objectFit !== fit) mediaEl.style.objectFit = fit;
+      if (mediaEl.style.objectPosition !== position) mediaEl.style.objectPosition = position;
+      if (mediaEl.style.transform !== tfStr) mediaEl.style.transform = tfStr;
       mediaEl.style.clipPath = clipPathStr;
     });
-    if (!frameEl._kpCoverDragBound) {
+    // Cover-mode panning is initialized only when that mode is used.
+    if (isCover && !frameEl._kpCoverDragBound) {
       frameEl._kpCoverDragBound = true;
       var pan = null;
       frameEl.addEventListener("pointerdown", function (ev) {
@@ -3136,16 +3139,6 @@
       }
       frameEl.addEventListener("pointerup", endPan);
       frameEl.addEventListener("pointercancel", endPan);
-    }
-    return;
-    if (clip.crop && typeof clip.crop === "object") {
-      var top = (Number(clip.crop.y) || 0) * 100;
-      var left = (Number(clip.crop.x) || 0) * 100;
-      var right = Math.max(0, 100 - left - (Number(clip.crop.w) || 1) * 100);
-      var bottom = Math.max(0, 100 - top - (Number(clip.crop.h) || 1) * 100);
-      mediaEl.style.clipPath = "inset(" + top.toFixed(2) + "% " + right.toFixed(2) + "% " + bottom.toFixed(2) + "% " + left.toFixed(2) + "%)";
-    } else {
-      mediaEl.style.clipPath = "";
     }
   }
 

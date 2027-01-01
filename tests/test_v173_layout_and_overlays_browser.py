@@ -523,3 +523,67 @@ def test_v173_video_crop_handles_aligned_across_dpr_resize_rotate(live_server):
                 check_handles("after-rotate")
             ctx.close()
         browser.close()
+
+
+def test_v173_lazy_mobile_css_and_studio_assets(live_server):
+    with sync_playwright() as p:
+        browser = p.chromium.launch(executable_path=CHROME_BIN if Path(CHROME_BIN).exists() else None)
+        ctx = browser.new_context(viewport={"width": 1280, "height": 720})
+        page = ctx.new_page()
+        requests = []
+        errors = []
+        page.on("request", lambda req: requests.append(req.url))
+        page.on("pageerror", lambda err: errors.append(str(err)))
+
+        def seen(fragment):
+            return [url for url in requests if fragment in url]
+
+        _login_page(page, live_server["url"])
+        assert seen("/static/mobile.css") == []
+        assert seen("/static/studio.js") == []
+
+        # Delay the first dependency to verify that parallel downloads still execute in order.
+        def delay_wavesurfer(route):
+            response = route.fetch()
+            time.sleep(0.15)
+            route.fulfill(response=response)
+
+        page.route("**/static/vendor/wavesurfer/wavesurfer.min.js*", delay_wavesurfer)
+        page.click('[data-testid="nav-studio"]')
+        page.wait_for_function(
+            """() => window.VP_STUDIO && window.VP_STUDIO_BOX && window.VP_STUDIO_PICKER
+               && window.WaveSurfer && window.WaveSurfer.Regions"""
+        )
+        page.wait_for_selector("#stProjectsListView", timeout=10000)
+        assert seen("/static/stickers/emoji/") == []
+        assert seen("/api/studio/detect-silence") == []
+
+        page.click('[data-testid="nav-library"]')
+        page.set_viewport_size({"width": 390, "height": 844})
+        page.wait_for_selector("#mobileBottomNav", state="visible", timeout=10000)
+        assert len(seen("/static/mobile.css")) == 1
+        assert "?v=" in seen("/static/mobile.css")[0]
+        assert page.evaluate("""() => {
+          const links = [...document.querySelectorAll('link[rel="stylesheet"]')];
+          const index = name => links.findIndex(l => l.href.includes(name));
+          return index('/static/styles.css') < index('/static/mobile.css') &&
+                 index('/static/mobile.css') < index('/static/studio.css');
+        }""")
+
+        page.set_viewport_size({"width": 1280, "height": 720})
+        page.wait_for_selector("#mobileBottomNav", state="hidden", timeout=10000)
+        page.set_viewport_size({"width": 390, "height": 844})
+        page.wait_for_selector("#mobileBottomNav", state="visible", timeout=10000)
+        assert len(seen("/static/mobile.css")) == 1
+
+        # Initial phone load requests the stylesheet without waiting for a resize.
+        mobile = browser.new_context(viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True)
+        mobile_page = mobile.new_page()
+        with mobile_page.expect_response("**/static/mobile.css*") as response:
+            mobile_page.goto(live_server["url"], wait_until="domcontentloaded")
+        assert response.value.status == 200
+        mobile.close()
+
+        assert errors == []
+        ctx.close()
+        browser.close()
