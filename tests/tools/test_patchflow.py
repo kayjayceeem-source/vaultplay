@@ -195,7 +195,7 @@ def test_list_does_not_run_tests(mock_repo: Path):
 # ------------------------------------------------------------ make_patch
 
 def run_patch(root: Path, out: Path, *args: str, env: dict | None = None) -> subprocess.CompletedProcess:
-    return subprocess.run([PY, str(MAKE_PATCH), "--root", str(root), "--out", str(out), "--skip-gate", *args],
+    return subprocess.run([PY, str(MAKE_PATCH), "--root", str(root), "--out", str(out), "--skip-gate", "--confirm-skip-checks", *args],
                           capture_output=True, text=True, env=env)
 
 
@@ -300,7 +300,7 @@ def test_make_patch_missing_gate_tool_fails_clearly(mock_repo: Path, tmp_path: P
     empty.mkdir()
     git_dir = str(Path(shutil.which("git")).parent)
     env = dict(os.environ, PATH=os.pathsep.join([str(empty), git_dir]), PIP_AUDIT=str(empty / "pip-audit"))
-    r = subprocess.run([PY, str(MAKE_PATCH), "--root", str(mock_repo), "--out", str(tmp_path / "o"), "--skip-tests"],
+    r = subprocess.run([PY, str(MAKE_PATCH), "--root", str(mock_repo), "--out", str(tmp_path / "o"), "--skip-tests", "--confirm-skip-checks"],
                        capture_output=True, text=True, env=env)
     if Path("/tmp/audit-tools/gitleaks").exists() or shutil.which("gitleaks"):
         assert r.returncode != 0

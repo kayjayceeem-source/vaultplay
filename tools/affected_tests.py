@@ -36,7 +36,8 @@ ROOT = Path(__file__).resolve().parent.parent
 SOURCE_ROOTS = ("app",)
 ASSET_SUFFIXES = {".js", ".css", ".html", ".svg", ".png", ".jpg", ".webp", ".ico", ".woff", ".woff2", ".dat", ".json"}
 # Always run: cheap structural guards that any change can break.
-ALWAYS = ("tests/test_ratchets.py", "tests/test_layer_boundaries.py")
+ALWAYS = ("tests/test_ratchets.py", "tests/test_layer_boundaries.py",
+          "tests/test_security_v012.py", "tests/test_v18_backlog.py")  # L1: security regressions always run
 # Changes under these paths cannot be mapped to specific tests -> run everything.
 WIDE_PREFIXES = ("tests/conftest.py", "tests/fixtures/", "pytest.ini", "pyproject.toml", "setup.cfg",
                  "tox.ini", "requirements", "conftest.py")

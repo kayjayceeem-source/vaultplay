@@ -92,6 +92,9 @@ def validate_ignore_list(path: Path) -> list[str]:
             errors.append(f"line {n}: not a vulnerability id: {vid!r}")
         elif vid in ids:
             errors.append(f"line {n}: duplicate id {vid}")
+        elif len(parts) < 2 or not s.split('#', 1)[1].strip():
+            # N4: every exception needs a written reason, so stale ignores get re-checked.
+            errors.append(f"line {n}: {vid} has no reason comment (add '# why this is ignored')")
         else:
             ids.append(vid)
     if errors:
@@ -100,45 +103,60 @@ def validate_ignore_list(path: Path) -> list[str]:
 
 
 def find_gitleaks() -> str | None:
-    return shutil.which("gitleaks") or (
-        "/tmp/audit-tools/gitleaks" if Path("/tmp/audit-tools/gitleaks").exists() else None)
+    """L4: only $GITLEAKS or PATH. No fallback to a world-writable /tmp location."""
+    return os.environ.get("GITLEAKS") or shutil.which("gitleaks")
 
 
 def find_pip_audit() -> str | None:
     return os.environ.get("PIP_AUDIT") or shutil.which("pip-audit")
 
 
-def run_gitleaks(src_dir: Path) -> None:
+def _gitleaks(args: list[str], what: str) -> None:
     gl = find_gitleaks()
     if not gl:
-        raise StepError("gitleaks not found (PATH or /tmp/audit-tools/gitleaks); install it or use --skip-gate for tool tests only")
+        raise StepError("gitleaks not found ($GITLEAKS or PATH); install it or use --skip-gate for tool tests only")
     try:
-        r = subprocess.run([gl, "detect", "--no-git", "--source", str(src_dir), "--redact", "--exit-code", "1"],
-                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=False)
+        r = subprocess.run([gl, *args, "--redact", "--exit-code", "1"],
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=False)
     except OSError as e:
         raise StepError(f"gitleaks could not be started ({gl}): {e}")
     if r.returncode != 0:
-        raise StepError(f"gitleaks found potential secrets (exit {r.returncode}):\n{r.stdout[-2000:]}\n{r.stderr[-2000:]}")
-    log("gitleaks clean")
+        raise StepError(f"gitleaks found potential secrets in {what} (exit {r.returncode}):\n{r.stdout[-2000:]}\n{r.stderr[-2000:]}")
+
+
+def run_gitleaks(src_dir: Path) -> None:
+    """Scan the packaged tree (catches uncommitted content)."""
+    _gitleaks(["detect", "--no-git", "--source", str(src_dir)], "packaged tree")
+    log("gitleaks clean (packaged tree)")
+
+
+def run_gitleaks_history(root: Path, base: str | None) -> None:
+    """L4: scan git history. With --base REF, the commits REF..HEAD; otherwise every commit of HEAD."""
+    log_opts = f"{base}..HEAD" if base else "HEAD"
+    _gitleaks(["detect", "--source", str(root), f"--log-opts={log_opts}"], f"git history {log_opts}")
+    log(f"gitleaks clean (git history {log_opts})")
 
 
 def run_pip_audit(root: Path, ignore_ids: list[str]) -> None:
     audit = find_pip_audit()
     if not audit:
         raise StepError("pip-audit not found (PATH or $PIP_AUDIT); install it or use --skip-gate for tool tests only")
-    req = root / "requirements.txt"
-    if not req.exists():
+    reqs = [root / "requirements.txt"]
+    if not reqs[0].exists():
         raise StepError("requirements.txt missing")
-    args = [audit, "-r", str(req), "--progress-spinner", "off", "--desc", "off"]
-    for vid in ignore_ids:
-        args += ["--ignore-vuln", vid]
-    try:
-        r = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=False)
-    except OSError as e:
-        raise StepError(f"pip-audit could not be started ({audit}): {e}")
-    if r.returncode != 0:
-        raise StepError(f"pip-audit failed (exit {r.returncode}):\n{r.stdout[-3000:]}\n{r.stderr[-2000:]}")
-    log(f"pip-audit clean (ignored: {', '.join(ignore_ids) or 'none'})")
+    if (root / "requirements-ai.txt").exists():
+        reqs.append(root / "requirements-ai.txt")  # N4: optional AI extras are audited too
+    for req in reqs:
+        args = [audit, "-r", str(req), "--progress-spinner", "off", "--desc", "off"]
+        for vid in ignore_ids:
+            args += ["--ignore-vuln", vid]
+        try:
+            r = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=False)
+        except OSError as e:
+            raise StepError(f"pip-audit could not be started ({audit}): {e}")
+        if r.returncode != 0:
+            raise StepError(f"pip-audit failed for {req.name} (exit {r.returncode}):\n{r.stdout[-3000:]}\n{r.stderr[-2000:]}")
+        log(f"pip-audit clean for {req.name} (ignored: {', '.join(ignore_ids) or 'none'})")
 
 
 # ------------------------------------------------------------------ snapshot
@@ -258,8 +276,14 @@ def build(root: Path, out: Path, snap: dict, previous_manifest: Path | None) -> 
     if new_name:
         config["new_files"] = new_name
         config["new_files_sha256"] = sha256_file(out / new_name)
+        # M2: deploy.py reads the previous manifest next to the config, so ship a copy in --out.
+        prev_copy = out / previous_manifest.name
+        if prev_copy.resolve() != previous_manifest.resolve():
+            if prev_copy.exists():
+                raise StepError(f"--out already has a different file named {previous_manifest.name}")
+            shutil.copyfile(previous_manifest, prev_copy)
         config["previous_manifest"] = previous_manifest.name
-        config["previous_manifest_sha256"] = sha256_file(previous_manifest)
+        config["previous_manifest_sha256"] = sha256_file(prev_copy)
     config["systemd_dropin_note"] = (
         "v1.8 binds 127.0.0.1 by default. At deploy time, update or remove "
         "/etc/systemd/system/vaultplay.service.d/30-listen-lan.conf (drop --listen "
@@ -330,6 +354,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--browser", action="store_true", help="also run related browser tests")
     ap.add_argument("--skip-tests", action="store_true", help="skip related tests (packaging check only)")
     ap.add_argument("--skip-gate", action="store_true", help="TOOL TESTS ONLY: skip gitleaks and pip-audit")
+    ap.add_argument("--confirm-skip-checks", action="store_true",
+                    help="required together with --skip-gate or --skip-tests; the config then records the skip")
     a = ap.parse_args(argv)
     root = Path(a.root).resolve()
     out = Path(a.out).resolve()
@@ -338,6 +364,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if out == root or root in out.parents:
             raise StepError("--out must be outside the repository")
+        if (a.skip_gate or a.skip_tests) and not a.confirm_skip_checks:
+            # L1: fail closed. Skipping checks must be deliberate.
+            raise StepError("--skip-gate/--skip-tests refused without --confirm-skip-checks (tool tests only)")
         snap = snapshot(root)
         files = changed_since(root, a.base, snap)
         log(f"head={snap['head'][:12]} tree={snap['tree'][:12]} source={'commit' if snap['clean'] else 'working-tree'} changed={files or ['(none)']}")
@@ -356,6 +385,7 @@ def main(argv: list[str] | None = None) -> int:
                 run_gitleaks(stage)
             finally:
                 shutil.rmtree(stage, ignore_errors=True)
+            run_gitleaks_history(root, a.base)
             run_pip_audit(root, ids)
         timings["gates"] = time.perf_counter() - t
 
@@ -368,6 +398,13 @@ def main(argv: list[str] | None = None) -> int:
 
         t = time.perf_counter()
         config = build(root, out, snap, a.previous_manifest)
+        skipped = [name for name, on in (("gate", a.skip_gate), ("tests", a.skip_tests)) if on]
+        if skipped:
+            cfg_path = out / config["config"]
+            stored = json.loads(cfg_path.read_text(encoding="utf-8"))
+            stored["checks_skipped"] = skipped
+            cfg_path.write_text(json.dumps(stored, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+            log("!!! WARNING: checks skipped:", skipped, "- deploy.py will refuse this package")
         verify_outputs(out, config)
         timings["package"] = time.perf_counter() - t
     except StepError as e:
