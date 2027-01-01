@@ -336,10 +336,19 @@ def validate_cookies_bytes(raw: bytes) -> bytes:
     except UnicodeDecodeError as exc:
         raise ValueError("쿠키 파일은 UTF-8 텍스트 형식이어야 합니다.") from exc
 
-    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    def is_cookie(line: str) -> bool:
+        if line.startswith("#HttpOnly_"):
+            line = line[len("#HttpOnly_"):]
+        elif line.startswith("#"):
+            return False
+        parts = line.split("\t")
+        return len(parts) >= 7 and bool(parts[0].strip())
+
+    lines = [ln.strip() for ln in text.lstrip("\ufeff").splitlines() if ln.strip()]
     has_header = any(ln.startswith("#") and ("netscape http cookie file" in ln.lower() or "http cookie file" in ln.lower()) for ln in lines[:5])
-    has_entry = any(not ln.startswith("#") and ln.count("\t") >= 6 for ln in lines)
-    if not (has_header or has_entry):
+    if not any(is_cookie(ln) for ln in lines):
+        if has_header:
+            raise ValueError("파일에 저장된 쿠키가 없습니다. 쿠키가 포함된 cookies.txt를 다시 올려 주세요. 기존 쿠키는 그대로 유지됩니다.")
         raise ValueError("Netscape 형식의 cookies.txt 파일만 업로드할 수 있습니다.")
     return raw
 
