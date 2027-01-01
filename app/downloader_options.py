@@ -381,6 +381,73 @@ def get_user_cookies_status(settings: Settings, owner_id: int) -> dict[str, Any]
     return {"has_cookies": True, "size_bytes": int(st.st_size), "updated_at": updated}
 
 
+_COOKIE_SITE_LABELS = (
+    ("youtube.com", "YouTube"),
+    ("youtu.be", "YouTube"),
+    ("instagram.com", "Instagram"),
+    ("tiktok.com", "TikTok"),
+    ("twitter.com", "X"),
+    ("x.com", "X"),
+    ("facebook.com", "Facebook"),
+    ("reddit.com", "Reddit"),
+    ("twitch.tv", "Twitch"),
+    ("vimeo.com", "Vimeo"),
+)
+
+
+def summarize_cookie_sites(raw: bytes) -> list[dict[str, Any]]:
+    """Return which sites a Netscape cookies.txt covers and their expiry.
+
+    Only domain names and expiry times are read. Cookie names and values are
+    never returned or logged.
+    """
+    sites: dict[str, dict[str, Any]] = {}
+    text = raw.decode("utf-8", errors="replace")
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("#HttpOnly_"):
+            line = line[len("#HttpOnly_"):]
+        elif not line or line.startswith("#"):
+            continue
+        parts = line.split("\t")
+        if len(parts) < 7:
+            continue
+        domain = parts[0].strip().lower().lstrip(".")
+        try:
+            expiry = int(float(parts[4].strip() or 0))
+        except ValueError:
+            expiry = 0
+        label = None
+        for suffix, name in _COOKIE_SITE_LABELS:
+            if domain == suffix or domain.endswith("." + suffix):
+                label = name
+                break
+        if label is None:
+            label = domain
+        site = sites.setdefault(label, {"site": label, "count": 0, "expires_at": None, "session_only": True})
+        site["count"] += 1
+        if expiry > 0:
+            site["session_only"] = False
+            # The site stays usable while its longest-lived cookie is valid.
+            if site["expires_at"] is None or expiry > site["expires_at"]:
+                site["expires_at"] = expiry
+    return sorted(sites.values(), key=lambda s: s["site"])
+
+
+def cookies_status_with_sites(settings: Settings, master_key: bytes | None, owner_id: int) -> dict[str, Any]:
+    status = get_user_cookies_status(settings, owner_id)
+    status["sites"] = []
+    if not status.get("has_cookies") or master_key is None:
+        return status
+    src = user_cookies_path(settings, owner_id)
+    try:
+        plain = decrypt_all(src, master_key, owner_id, f"cookies-{owner_id}")
+    except (VaultCryptoError, OSError):
+        return status
+    status["sites"] = summarize_cookie_sites(plain)
+    return status
+
+
 def delete_user_cookies(settings: Settings, owner_id: int) -> bool:
     dst = user_cookies_path(settings, owner_id)
     existed = dst.exists()

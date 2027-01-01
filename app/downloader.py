@@ -390,8 +390,11 @@ class DownloadWorker:
         return self._yt_clock.remaining()
 
     def _record_youtube_rate_limit(self, kind: str = "http_429", retry_after: float | None = None) -> float:
+        was_limited = self._yt_clock.is_limited()
         delay = self._yt_clock.note_limit(kind, retry_after)
-        self._yt_pace.note_limit()
+        if not was_limited:
+            # Halve the hourly budget once per blocking episode, not on every failed probe.
+            self._yt_pace.note_limit()
         snap = self._yt_clock.snapshot()
         logger.info(
             "youtube limit kind=%s step=%s wait=%.1fs hourly_budget=%s",
