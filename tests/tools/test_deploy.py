@@ -386,7 +386,7 @@ def test_secret_left_out_of_backup_survives_rollback(env: Env):
     assert (env.live / "README.md").read_text() == OLD["README.md"]
     assert stat.S_IMODE(env.live.stat().st_mode) == root_mode
     assert (env.live / ".env").read_text() == "FAKE_SECRET=not-real\n"
-    backups = list((env.root / "opt/vaultplay-backups").iterdir())
+    backups = [b for b in (env.root / "opt/vaultplay-backups").iterdir() if b.name != ".kp-deploy.lock"]
     assert len(backups) == 1
     assert not (backups[0] / ".env").exists()
     assert stat.S_IMODE(backups[0].stat().st_mode) == 0o700

@@ -19,6 +19,7 @@ Defaults reproduce the production layout (/opt/vaultplay, systemd, sudo).
 from __future__ import annotations
 
 import argparse
+import fcntl
 import gzip
 import hashlib
 import importlib.util
@@ -106,6 +107,16 @@ def read_config(config_path: Path) -> tuple[dict, dict[str, bytes]]:
     return cfg, data
 
 
+def refuse_unchecked_package(cfg: dict, allow: bool) -> None:
+    """L1: a package built with skipped gates or tests is refused unless explicitly allowed."""
+    skipped = cfg.get("checks_skipped")
+    if not skipped:
+        return
+    if not allow:
+        raise DeployError(f"package was built with skipped checks {skipped}; refusing (use --allow-unchecked-package to override)")
+    log("!!! WARNING: deploying a package built with skipped checks:", skipped)
+
+
 def parse_manifest(b: bytes) -> list[tuple[str, str]]:
     out = []
     for line in b.decode("utf-8").splitlines():
@@ -172,6 +183,132 @@ def check_manifest_in(root: Path, entries: list[tuple[str, str]]) -> None:
             raise DeployError(f"manifest check failed: {name}")
 
 
+# ------------------------------------------------------------------ versions (L2)
+
+def version_key(v: str) -> tuple[int, ...]:
+    """Full numeric version as a tuple, padded to 4 parts: 13.0 -> (13, 0, 0, 0)."""
+    nums = []
+    for part in v.strip().split("."):
+        m = re.match(r"\d+", part)
+        if not m:
+            raise DeployError(f"unsupported version string: {v!r}")
+        nums.append(int(m.group(0)))
+    return tuple(nums + [0] * max(0, 4 - len(nums)))
+
+
+def pillow_upgrade_needed(old: str, target: str) -> bool:
+    """True only when target is strictly newer than old, comparing every version part."""
+    return version_key(old) < version_key(target)
+
+
+# ------------------------------------------------------------------ systemd drop-in (M2, I2)
+
+DROPIN_REL = "etc/systemd/system/vaultplay.service.d/30-listen-lan.conf"
+UNIT_REL = "etc/systemd/system/vaultplay.service"
+DROPIN_BACKUP_NAME = "kp-deploy-30-listen-lan.conf"
+TRUST_VAR = "VAULTPLAY_TRUST_CF_IP"
+
+
+def rewrite_dropin_loopback(text: str) -> str:
+    """Return the drop-in rewritten so the app binds 127.0.0.1 instead of all interfaces.
+
+    Only bind settings change: a bare `--listen` (all interfaces) gets the address
+    127.0.0.1, `--listen 0.0.0.0` / `--host 0.0.0.0` become 127.0.0.1, and
+    VAULTPLAY_BIND_HOST=0.0.0.0 becomes 127.0.0.1. Cookie and other lines stay."""
+    out = []
+    for line in text.splitlines(keepends=True):
+        if line.lstrip().startswith("ExecStart="):
+            line = re.sub(r"--listen(?=\s+--|\s*$)", "--listen 127.0.0.1", line)
+            line = re.sub(r"(--listen[=\s]+|--host[=\s]+)(0\.0\.0\.0|::)(?=\s|$)", r"\g<1>127.0.0.1", line)
+        line = re.sub(r"^(Environment=\"?VAULTPLAY_(?:BIND_HOST|LISTEN|HOST)=)(0\.0\.0\.0|::)", r"\g<1>127.0.0.1", line)
+        out.append(line)
+    body = "".join(out)
+    if body != text and "KeepPlay v1.8" not in body:
+        body = "# KeepPlay v1.8 deploy: rewritten to bind 127.0.0.1 only (was LAN listen).\n" + body
+    return body
+
+
+def dropin_binds_all_interfaces(text: str) -> bool:
+    for line in text.splitlines():
+        t = line.strip()
+        if t.startswith("ExecStart=") and re.search(
+                r"--listen\s*$|--listen[=\s]+(0\.0\.0\.0|::)(\s|$)|--host[=\s]+(0\.0\.0\.0|::)(\s|$)", t):
+            return True
+        if re.match(r"Environment=\"?VAULTPLAY_(BIND_HOST|LISTEN|HOST)=(0\.0\.0\.0|::)\"?$", t):
+            return True
+    return False
+
+
+def _environment_of_file(path: Path, trust):
+    """Track VAULTPLAY_TRUST_CF_IP through one unit or drop-in file."""
+    if not path.is_file():
+        return trust
+    for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = raw.strip()
+        if line.startswith("Environment="):
+            for token in re.findall(r'"[^"]*"|\S+', line[len("Environment="):]):
+                token = token.strip('"')
+                if token.startswith(TRUST_VAR + "="):
+                    trust = token.split("=", 1)[1].strip().lower() in ("1", "true", "yes", "on")
+        elif line.startswith("UnsetEnvironment="):
+            if TRUST_VAR in line[len("UnsetEnvironment="):].replace('"', "").split():
+                trust = False
+    return trust
+
+
+def trust_cf_ip_enabled(root: Path):
+    """Effective VAULTPLAY_TRUST_CF_IP from unit files under root, in systemd order.
+    None when no unit file is present (nothing to check)."""
+    unit = root / UNIT_REL
+    dropdir = root / Path(DROPIN_REL).parent
+    if not unit.is_file() and not dropdir.is_dir():
+        return None
+    trust = _environment_of_file(unit, None)
+    if dropdir.is_dir():
+        for conf in sorted(dropdir.glob("*.conf")):
+            trust = _environment_of_file(conf, trust)
+    return bool(trust)
+
+
+def removed_release_files(old_manifest, manifest) -> list[str]:
+    """M3: files the previous release installed that the new release no longer ships."""
+    new_names = {n for _, n in manifest}
+    return sorted(n for _, n in old_manifest if n not in new_names)
+
+
+def is_preserved(name: str, preserve) -> bool:
+    top = name.split("/", 1)[0]
+    return (top in preserve or top.startswith("ytdlp-venv.") or name in preserve
+            or top == ".env" or top.startswith(".env."))
+
+
+def remove_deleted_files(live: Path, names: list[str], preserve) -> list[str]:
+    """Delete release files removed since the previous release. Never touches preserved
+    paths, secrets, or anything reached through a symlinked parent directory."""
+    removed = []
+    live_real = live.resolve()
+    for name in names:
+        if not safe_member(name) or is_preserved(name, preserve):
+            continue
+        target = live / name
+        if not target.parent.resolve().is_relative_to(live_real):
+            raise DeployError(f"refusing to delete through a symlinked directory: {name}")
+        if target.is_symlink() or target.is_file():
+            target.unlink()
+            removed.append(name)
+    return removed
+
+
+def remove_deploy_temps(live: Path) -> int:
+    """Remove leftover install temp files (.kp-deploy-*.tmp) after an interrupted install."""
+    count = 0
+    for p in live.rglob(".kp-deploy-*.tmp"):
+        if p.is_file() and not p.is_symlink() and "ytdlp-venv" not in p.relative_to(live).parts:
+            p.unlink()
+            count += 1
+    return count
+
+
 # ------------------------------------------------------------------ main
 
 def main(argv=None) -> int:
@@ -187,6 +324,11 @@ def main(argv=None) -> int:
     ap.add_argument("--backup-helper-sha256", required=True)
     ap.add_argument("--from-version", required=True, help="VERSION expected on the installed app")
     ap.add_argument("--counts-helper", help="counts script run on the backup DB copy (optional)")
+    ap.add_argument("--counts-helper-sha256", help="expected sha256 of --counts-helper (required with it)")
+    ap.add_argument("--rollback", metavar="BACKUP_DIR",
+                    help="recover an interrupted deploy: restore BACKUP_DIR (a pre-v<VER>-* backup) and exit")
+    ap.add_argument("--allow-unchecked-package", action="store_true",
+                    help="deploy a package whose config records skipped gates/tests (loud warning)")
     ap.add_argument("--pillow-target", default=None, help="Pillow version to upgrade to (default: no Pillow change)")
     ap.add_argument("--pillow-wheel-sha", action="append", default=[], metavar="FILE=SHA256",
                     help="expected sha256 of a Pillow wheel (repeatable)")
@@ -204,7 +346,18 @@ def main(argv=None) -> int:
     LIVE = Path(a.live) if a.live else root / "opt/vaultplay"
     DB = Path(a.db) if a.db else root / "mnt/vault-nvme/vaultplay/db/vaultplay.db"
     BACKUP_ROOT = Path(a.backup_root) if a.backup_root else root / "opt/vaultplay-backups"
-    STATE = Path(a.state_dir) if a.state_dir else root / "tmp"
+    if a.state_dir:
+        STATE = Path(a.state_dir)
+        STATE.mkdir(parents=True, exist_ok=True)
+    else:
+        # L3: private 0700 state dir with an unpredictable name instead of fixed names in shared /tmp.
+        tmp_root = root / "tmp"
+        tmp_root.mkdir(parents=True, exist_ok=True)
+        STATE = Path(tempfile.mkdtemp(prefix="kp-deploy-state-", dir=tmp_root))
+    if STATE.is_symlink():
+        raise DeployError(f"state dir is a symlink: {STATE}")
+    os.chmod(STATE, 0o700)
+    log("state dir", STATE)
     WHEELS = Path(a.wheels) if a.wheels else root / "tmp/kp-wheels"
     FROM = a.from_version
     sudo = [] if a.no_sudo else ["sudo", "-n"]
@@ -217,7 +370,21 @@ def main(argv=None) -> int:
     predeploy_backup = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(predeploy_backup)
 
+    if a.counts_helper:
+        if not a.counts_helper_sha256:
+            raise DeployError("--counts-helper needs --counts-helper-sha256")
+        if sha256_bytes(Path(a.counts_helper).read_bytes()) != a.counts_helper_sha256:
+            raise DeployError("counts helper checksum mismatch")
+
     PRESERVE = ("ytdlp-venv", ".venv")
+
+    # I1: one deploy or recovery at a time. The lock lives in the backup root, not in shared /tmp.
+    BACKUP_ROOT.mkdir(parents=True, exist_ok=True)
+    lock_fd = os.open(BACKUP_ROOT / ".kp-deploy.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise DeployError("another deploy or rollback is running (lock held)")
 
     def svc(action):
         value = subprocess.run([a.systemctl, "show", "vaultplay", "-p", "TimeoutStopUSec", "--value"],
@@ -274,12 +441,84 @@ def main(argv=None) -> int:
         py = os.readlink(p / "bin" / "python3") if (p / "bin" / "python3").is_symlink() else "not-symlink"
         return {"mtime_ns": st.st_mtime_ns, "python3": py, "realpath": str(p.resolve())}
 
+    def write_system_file(dst: Path, content: bytes, mode: int) -> None:
+        """Replace a root-owned system file atomically (sudo unless --no-sudo)."""
+        fd, tmp_name = tempfile.mkstemp(prefix=".kp-deploy-dropin-", dir=STATE)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(content)
+        if a.no_sudo:
+            os.chmod(tmp_name, mode)
+            os.replace(tmp_name, dst)
+        else:
+            run(["sudo", "-n", "install", "-m", format(mode, "o"), tmp_name, str(dst)])
+            os.unlink(tmp_name)
+
+    def daemon_reload() -> None:
+        run([*sudo, a.systemctl if a.no_sudo else "/usr/bin/systemctl", "daemon-reload"])
+
+    def apply_loopback_dropin() -> None:
+        """M2: rewrite 30-listen-lan.conf to bind 127.0.0.1 and reload systemd. Service is stopped."""
+        nonlocal dropin_changed
+        if not dropin.is_file():
+            log("drop-in not present, bind stays as the unit file sets it:", dropin)
+            return
+        old = dropin.read_bytes()
+        new_text = rewrite_dropin_loopback(old.decode("utf-8"))
+        if dropin_binds_all_interfaces(new_text):
+            raise DeployError("drop-in still binds all interfaces after rewrite")
+        (backup / DROPIN_BACKUP_NAME).write_bytes(old)
+        if new_text.encode("utf-8") == old:
+            log("drop-in already binds loopback only")
+        else:
+            import stat as _stat
+            write_system_file(dropin, new_text.encode("utf-8"), _stat.S_IMODE(dropin.stat().st_mode))
+            dropin_changed = True
+            log("drop-in rewritten to bind 127.0.0.1:", dropin)
+        daemon_reload()
+        log("daemon-reload done")
+        check_trust_cf_ip("after drop-in rewrite")
+
+    def restore_dropin() -> None:
+        """Put back the drop-in saved in the backup, then reload systemd."""
+        nonlocal dropin_changed
+        saved = backup / DROPIN_BACKUP_NAME
+        if not dropin_changed or not saved.is_file():
+            return
+        import stat as _stat
+        mode = _stat.S_IMODE(dropin.stat().st_mode) if dropin.exists() else 0o644
+        write_system_file(dropin, saved.read_bytes(), mode)
+        daemon_reload()
+        dropin_changed = False
+        log("drop-in restored", dropin)
+
+    def check_trust_cf_ip(when: str) -> None:
+        """I2: behind the Cloudflare tunnel the per user+IP lockout needs VAULTPLAY_TRUST_CF_IP=1."""
+        state = trust_cf_ip_enabled(root)
+        if state is None:
+            log("VAULTPLAY_TRUST_CF_IP: no unit files under", root, "(not checked)")
+            return
+        if not state:
+            raise DeployError(f"VAULTPLAY_TRUST_CF_IP is not enabled {when}; tunnel clients would share 127.0.0.1")
+        log("VAULTPLAY_TRUST_CF_IP=1 confirmed", when)
+
+    def save_journal(**fields) -> None:
+        """I1: record what recovery needs in the backup dir, so --rollback can finish an interrupted deploy."""
+        path = backup / "kp-deploy-journal.json"
+        current = json.loads(path.read_text()) if path.exists() else {}
+        current.update(fields)
+        path.write_text(json.dumps(current, indent=2) + "\n")
+
+    if a.rollback:
+        return recover_interrupted(a, root, LIVE, BACKUP_ROOT, sudo, svc, stopped, health, predeploy_backup)
+
     stage = None
     backup = None
     dir_meta = []
     new_files: list[str] = []
     installed = False
     backup_ok = False
+    dropin_changed = False
+    dropin = root / DROPIN_REL
     pillow_changed = False
     pillow_wheels = None
     old_pillow = None
@@ -287,6 +526,7 @@ def main(argv=None) -> int:
     TO = None
     try:
         cfg, data = read_config(Path(a.config))
+        refuse_unchecked_package(cfg, a.allow_unchecked_package)
         TO = cfg["version"]
         log("config OK", "version", TO)
         manifest = parse_manifest(data["manifest"])
@@ -312,12 +552,12 @@ def main(argv=None) -> int:
             if (LIVE / name).exists() or (LIVE / name).is_symlink():
                 raise DeployError(f"new release file already exists on live: {name}")
 
+        check_trust_cf_ip("before deploy")
         dir_meta = record_dir_metadata(LIVE)
         if a.pillow_target:
             old_pillow = subprocess.run([app_py, "-c", "import importlib.metadata as m; print(m.version('pillow'))"],
                                         check=True, capture_output=True, text=True).stdout.strip()
-            if old_pillow != a.pillow_target and \
-                    tuple(int(x) for x in old_pillow.split(".")[:1]) < tuple(int(x) for x in a.pillow_target.split(".")[:1]):
+            if pillow_upgrade_needed(old_pillow, a.pillow_target):
                 target_wheels = list(WHEELS.glob(f"pillow-{a.pillow_target}-*.whl"))
                 old_wheels = list(WHEELS.glob("pillow-" + old_pillow + "-*.whl"))
                 if len(target_wheels) != 1 or len(old_wheels) != 1:
@@ -364,6 +604,10 @@ def main(argv=None) -> int:
             raise DeployError(f"backup database integrity check failed: {integrity}")
         log("backup database integrity: ok")
         backup_ok = True
+        save_journal(from_version=FROM, to_version=TO, new_files=new_files,
+                     pillow_changed=pillow_changed, old_pillow=old_pillow,
+                     dir_meta=[[str(pth), mode, at, mt] for pth, mode, at, mt in dir_meta],
+                     state="backup-done")
         if a.counts_helper:
             with open(STATE / "kp-deploy-pre-counts.json", "w") as fh:
                 run(["/usr/bin/python3", a.counts_helper, str(backup / "vaultplay.db")], stdout=fh)
@@ -380,15 +624,25 @@ def main(argv=None) -> int:
             if old.exists() and old.read_bytes() == content:
                 continue
             old.parent.mkdir(parents=True, exist_ok=True)
-            tmp = old.with_name(old.name + ".kp-deploy-tmp")
-            shutil.copyfile(new, tmp)
-            os.chmod(tmp, old.stat().st_mode & 0o777 if old.exists() else 0o664)
-            os.replace(tmp, old)
+            fd, tmp_name = tempfile.mkstemp(prefix=".kp-deploy-", suffix=".tmp", dir=old.parent)
+            os.close(fd)
+            tmp = Path(tmp_name)
+            try:
+                shutil.copyfile(new, tmp)
+                os.chmod(tmp, old.stat().st_mode & 0o777 if old.exists() else 0o664)
+                os.replace(tmp, old)
+            finally:
+                tmp.unlink(missing_ok=True)
+        gone = remove_deleted_files(LIVE, removed_release_files(old_manifest, manifest), PRESERVE)
+        log("removed files deleted since previous release:", len(gone), gone)
         check_manifest_in(LIVE, manifest)
-        shutil.copyfile(Path(a.config).resolve().parent / cfg["manifest"], STATE / "kp-deploy-installed-manifest.sha")
+        (STATE / "kp-deploy-installed-manifest.sha").write_bytes(data["manifest"])
         after_install = venv_state()
         if after_install != before_venv:
             raise DeployError(f"ytdlp-venv changed during install: {before_venv} -> {after_install}")
+
+        apply_loopback_dropin()
+        save_journal(dropin_changed=dropin_changed, state="installed")
 
         svc("start")
         log("started", health(TO, 120 if a.health_wait is None else a.health_wait))
@@ -414,6 +668,7 @@ def main(argv=None) -> int:
                      "--exclude=/vaultplay.db-wal", "--exclude=/vaultplay.db-shm",
                      "--exclude=/vaultplay.db-journal", "--exclude=/ytdlp-venv-freeze.txt",
                      "--exclude=/ytdlp-venv-state.json", "--exclude=/.venv", "--exclude=/ytdlp-venv.*",
+                     "--exclude=/kp-deploy-journal.json", "--exclude=/" + DROPIN_BACKUP_NAME,
                      *secret_excludes, str(backup) + "/", str(LIVE) + "/"])
                 if pillow_changed:
                     run([app_py, "-m", "pip", "install", "--no-index", "--no-deps", "--force-reinstall",
@@ -424,9 +679,11 @@ def main(argv=None) -> int:
                         (LIVE / nf).unlink()
                 restore_dir_metadata(dir_meta, LIVE)
                 check_manifest_in(LIVE, old_manifest)
+                restore_dropin()
                 svc("start")
                 log("ROLLBACK OK", health(FROM, 45 if a.health_wait is None else a.health_wait))
             else:
+                restore_dropin()
                 if pillow_changed:
                     run([app_py, "-m", "pip", "install", "--no-index", "--no-deps", "--force-reinstall",
                          "--find-links", pillow_wheels, "Pillow==" + old_pillow])
@@ -440,6 +697,73 @@ def main(argv=None) -> int:
     finally:
         if stage is not None:
             shutil.rmtree(stage, ignore_errors=True)
+
+
+def recover_interrupted(a, root: Path, live: Path, backup_root: Path, sudo, svc, stopped, health,
+                       predeploy_backup) -> int:
+    """I1: --rollback BACKUP_DIR. Finish an interrupted deploy by restoring the backup tree,
+    files the new release added, directory modes/times, and the saved systemd drop-in."""
+    backup = Path(a.rollback).resolve()
+    if backup.parent != backup_root.resolve() or not backup.name.startswith("pre-v"):
+        raise DeployError(f"--rollback must name a pre-v* backup directly inside {backup_root}")
+    cfg, data = read_config(Path(a.config))
+    old_manifest = parse_manifest(data["previous_manifest"])
+    journal_path = backup / "kp-deploy-journal.json"
+    journal = json.loads(journal_path.read_text()) if journal_path.is_file() else {}
+    if "new_files" in journal:
+        new_files = list(journal["new_files"])
+    elif "new_files" in data:
+        new_files = [l.strip() for l in data["new_files"].decode().splitlines() if l.strip()]
+    else:
+        prev = {n for _, n in old_manifest}
+        new_files = [n for _, n in parse_manifest(data["manifest"]) if n not in prev]
+    dropin = root / DROPIN_REL
+    saved_dropin = backup / DROPIN_BACKUP_NAME
+
+    svc("stop")
+    stopped()
+    log("recovery: stopped")
+    remove_deploy_temps(live)
+    secret_excludes = predeploy_backup.rollback_excludes(live)
+    engine_prefix = "--exclude=/ytdlp-venv/"
+    engine_excludes = ["--exclude=/" + x[len(engine_prefix):]
+                       for x in secret_excludes if x.startswith(engine_prefix)]
+    run([a.rsync, "-a", "--checksum", "--delete", *engine_excludes,
+         str(backup / "ytdlp-venv") + "/", str(live / "ytdlp-venv") + "/"])
+    run([a.rsync, "-a", "--checksum", "--exclude=/ytdlp-venv", "--exclude=/vaultplay.db",
+         "--exclude=/vaultplay.db-wal", "--exclude=/vaultplay.db-shm",
+         "--exclude=/vaultplay.db-journal", "--exclude=/ytdlp-venv-freeze.txt",
+         "--exclude=/ytdlp-venv-state.json", "--exclude=/.venv", "--exclude=/ytdlp-venv.*",
+         "--exclude=/kp-deploy-journal.json", "--exclude=/" + DROPIN_BACKUP_NAME,
+         *secret_excludes, str(backup) + "/", str(live) + "/"])
+    for nf in new_files:
+        target = live / nf
+        if safe_member(nf) and not (backup / nf).exists() and (target.is_file() or target.is_symlink()):
+            target.unlink()
+    if journal.get("dir_meta"):
+        restore_dir_metadata([(Path(pth), mode, at, mt) for pth, mode, at, mt in journal["dir_meta"]], live)
+    check_manifest_in(live, old_manifest)
+    if saved_dropin.is_file() and dropin.parent.is_dir():
+        import stat as _stat
+        mode = _stat.S_IMODE(dropin.stat().st_mode) if dropin.exists() else 0o644
+        if not dropin.exists() or dropin.read_bytes() != saved_dropin.read_bytes():
+            fd, tmp_name = tempfile.mkstemp(prefix=".kp-deploy-dropin-", dir=backup)
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(saved_dropin.read_bytes())
+            if a.no_sudo:
+                os.chmod(tmp_name, mode)
+                os.replace(tmp_name, dropin)
+            else:
+                run(["sudo", "-n", "install", "-m", format(mode, "o"), tmp_name, str(dropin)])
+                os.unlink(tmp_name)
+            log("recovery: drop-in restored", dropin)
+        run([*sudo, a.systemctl if a.no_sudo else "/usr/bin/systemctl", "daemon-reload"])
+    if journal.get("pillow_changed"):
+        log("recovery: Pillow was upgraded during the deploy; restore it with the old wheel if needed:",
+            journal.get("old_pillow"))
+    svc("start")
+    log("RECOVERY ROLLBACK OK", health(a.from_version, 45 if a.health_wait is None else a.health_wait))
+    return 0
 
 
 if __name__ == "__main__":
