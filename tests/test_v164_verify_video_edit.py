@@ -322,10 +322,21 @@ def test_d04_video_prev_next_follows_library_order(tmp_path: Path) -> None:
         page.locator(f'#mediaGrid [data-media-id="{start}"]').click()
         page.wait_for_selector("#quickLookOverlay", state="visible", timeout=8000)
 
+
         def current_src_id():
             return page.evaluate(
-                """() => { const v = document.querySelector('#quickLookOverlay video'); const s = (v && (v.currentSrc || v.src)) || '';
-                     const m = s.match(/media\\/([A-Za-z0-9_-]+)\\//); return m ? m[1] : s; }"""
+                r"""ids => {
+                     const v = document.querySelector('#quickLookOverlay video');
+                     const s = (v && (v.currentSrc || v.src)) || '';
+                     const m = s.match(/media\/([A-Za-z0-9_-]+)\//);
+                     if (m) return m[1];
+                     // A previously viewed video can play from the in-memory proxy cache.
+                     if (s.startsWith('blob:') && window.VP_MEDIA_CACHE) {
+                       return ids.find(id => window.VP_MEDIA_CACHE.getUrl(id) === s) || s;
+                     }
+                     return s;
+                   }""",
+                videos,
             )
 
         seen = [current_src_id()]
