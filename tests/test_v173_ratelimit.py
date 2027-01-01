@@ -97,6 +97,7 @@ def test_pace_is_uncapped_until_limit_and_learns_rate():
     pace.note_limit()
     assert pace.budget is None  # no observed rate: do not invent a cap
     for _ in range(300):
+        now[0] += 10
         pace.note_completion()
     pace.note_limit()
     assert pace.budget == 240
@@ -106,9 +107,35 @@ def test_pace_is_uncapped_until_limit_and_learns_rate():
     now[0] += 3599
     assert pace.budget == 240
     now[0] += 1
-    assert pace.budget == 264
-    now[0] += 9 * 3600
+    assert pace.budget == 300
+    now[0] += 3 * 3600
     assert pace.budget is None
+
+
+def test_short_burst_only_adds_minute_spacing():
+    now = [100.0]
+    pace = YoutubePace(lambda: now[0], rng=lambda a, b: a, wall_clock=lambda: now[0])
+    for _ in range(30):
+        now[0] += 1
+        pace.note_completion()
+    pace.note_limit()
+    assert pace.budget is None
+    assert pace.burst_per_minute == 24
+    pace.note_recovered()
+    assert pace.burst_per_minute == 24
+
+
+def test_hourly_budget_has_floor():
+    now = [100.0]
+    pace = YoutubePace(lambda: now[0], rng=lambda a, b: a, wall_clock=lambda: now[0])
+    for _ in range(300):
+        now[0] += 10
+        pace.note_completion()
+    pace.note_limit()
+    for _ in range(4):
+        pace.note_recovered()
+        pace.note_limit()
+    assert pace.budget == 200
 
 
 def test_global_probe_spacing_after_fix(iso):
@@ -214,15 +241,27 @@ def test_instagram_backoff_starts_at_60():
 def test_learned_pace_survives_success_and_restart(iso):
     w = DownloadWorker(iso["settings"], iso["key"], runner=lambda **kw: None)
     assert w._yt_pace.budget is None
-    for _ in range(100):
-        w._yt_pace.note_completion()
+    for i in range(100):
+        # Spread completions across the previous hour: an hourly pattern, not a burst.
+        w._yt_pace._completions.append(time.monotonic() - 30 + i * 0.3 - 3)
     w._record_youtube_rate_limit("http_429")
-    assert w._yt_pace.budget == 80
+    assert w._yt_pace.budget == 200
     w._record_youtube_rate_limit("http_429")  # same episode
-    assert w._yt_pace.budget == 80
+    assert w._yt_pace.budget == 200
     w._clear_youtube_rate_limit()
     assert not w._yt_clock.is_limited()
-    assert w._yt_pace.budget == 80
+    assert w._yt_pace.budget == 200
     restarted = DownloadWorker(iso["settings"], iso["key"], runner=lambda **kw: None)
-    assert restarted._yt_pace.budget in (79, 80)
+    assert restarted._yt_pace.budget == 200
     assert restarted._yt_pace.concurrency() == 2
+
+
+def test_burst_pace_survives_restart(iso):
+    w = DownloadWorker(iso["settings"], iso["key"], runner=lambda **kw: None)
+    for _ in range(20):
+        w._yt_pace.note_completion()
+    w._record_youtube_rate_limit("http_429")
+    assert w._yt_pace.budget is None
+    restarted = DownloadWorker(iso["settings"], iso["key"], runner=lambda **kw: None)
+    assert restarted._yt_pace.budget is None
+    assert restarted._yt_pace.burst_per_minute == 16

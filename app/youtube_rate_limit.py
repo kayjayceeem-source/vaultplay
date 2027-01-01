@@ -170,18 +170,19 @@ logger = logging.getLogger("vaultplay.downloader")
 
 PACE_GAP_SEC = (_env_float("KEEPPLAY_YT_GAP_MIN", 5.0), _env_float("KEEPPLAY_YT_GAP_MAX", 10.0))
 HOUR_SEC = 3600.0
+MINUTE_SEC = 60.0
 LEARN_RATIO = 0.8
-HOLD_HOURS = 1
-RAISE_RATIO = 0.10
-# The learned budget is 80% of the rate that hit a limit. At twice that budget
-# the old limit is well behind us, so remove the cap entirely.
+BUDGET_FLOOR = 200
+HOURLY_LIMIT_THRESHOLD = 250
+RAISE_RATIO = 0.25
+RAISE_EVERY_SEC = 3600.0
 UNCAP_RATIO = 2.0
 YOUTUBE_CONCURRENCY = 2
 SETTING_LEARNED_PACE = "youtube_learned_pace"
 
 
 class YoutubePace:
-    """Two YouTube downloads at a time; hourly budget exists only after a real limit."""
+    """Two YouTube downloads at a time. Limits are learned separately per minute and per hour."""
 
     def __init__(
         self,
@@ -206,6 +207,7 @@ class YoutubePace:
         self._bulk_gap = bulk_gap or (lambda: (1.0, 3.0))
         self._wall = wall_clock
         self._base_budget: float | None = None
+        self._base_burst: float | None = None  # downloads per minute
         self._limited_wall = 0.0
         self._load()
 
@@ -220,10 +222,15 @@ class YoutubePace:
                 raw = get_app_setting(con, SETTING_LEARNED_PACE, "")
                 data = json.loads(raw) if raw else {}
                 base = float(data.get("budget") or 0)
+                burst = float(data.get("burst") or 0)
                 limited_at = float(data.get("limited_at") or 0)
-                if base >= 1 and math.isfinite(base) and math.isfinite(limited_at):
-                    self._base_budget = base
-                    self._limited_wall = limited_at
+                if not all(math.isfinite(v) for v in (base, burst, limited_at)):
+                    return
+                if base >= 1:
+                    self._base_budget = max(float(BUDGET_FLOOR), base)
+                if burst >= 1:
+                    self._base_burst = burst
+                self._limited_wall = limited_at
         except Exception:
             logger.warning("could not load learned YouTube pace", exc_info=True)
 
@@ -235,6 +242,7 @@ class YoutubePace:
 
         data = {
             "budget": self._base_budget,
+            "burst": self._base_burst,
             "limited_at": self._limited_wall,
         }
         try:
@@ -243,22 +251,37 @@ class YoutubePace:
         except Exception:
             logger.warning("could not save learned YouTube pace", exc_info=True)
 
+    def _factor_locked(self) -> float:
+        elapsed = max(0.0, self._wall() - self._limited_wall)
+        steps = int(elapsed / max(RAISE_EVERY_SEC * self._scale, 1e-9))
+        factor = 1.0 + RAISE_RATIO * steps
+        if factor >= UNCAP_RATIO and (self._base_budget is not None or self._base_burst is not None):
+            self._base_budget = None
+            self._base_burst = None
+            self._save_locked()
+        return factor
+
     def _budget_locked(self) -> int | None:
+        factor = self._factor_locked()
         if self._base_budget is None:
             return None
-        elapsed_hours = max(0.0, self._wall() - self._limited_wall) / max(HOUR_SEC * self._scale, 1e-9)
-        steps = max(0, int(elapsed_hours) - HOLD_HOURS + 1)
-        grown = self._base_budget * (1.0 + RAISE_RATIO * steps)
-        if grown >= self._base_budget * UNCAP_RATIO:
-            self._base_budget = None
-            self._save_locked()
+        return max(BUDGET_FLOOR, int(self._base_budget * factor))
+
+    def _burst_locked(self) -> int | None:
+        factor = self._factor_locked()
+        if self._base_burst is None:
             return None
-        return max(1, int(grown))
+        return max(1, int(self._base_burst * factor))
 
     @property
     def budget(self) -> int | None:
         with self._cond:
             return self._budget_locked()
+
+    @property
+    def burst_per_minute(self) -> int | None:
+        with self._cond:
+            return self._burst_locked()
 
     def concurrency(self) -> int:
         return YOUTUBE_CONCURRENCY
@@ -271,22 +294,26 @@ class YoutubePace:
     def _wait_locked(self, now: float) -> float:
         self._prune(self._starts, now)
         budget = self._budget_locked()
+        burst = self._burst_locked()
         wait = 0.0
         if self._active >= self.concurrency():
             wait = max(wait, 0.5)
         if self._last_start > 0:
-            gap = self._next_gap
-            if budget is not None:
-                # Spread the learned hourly budget evenly instead of bursting.
-                gap = max(gap, HOUR_SEC * self._scale / budget)
-            wait = max(wait, self._last_start + gap - now)
-        if budget is not None and len(self._starts) >= budget:
-            # Enough starts in this window: wait for one to expire.
-            index = len(self._starts) - budget
-            wait = max(wait, self._starts[index] + HOUR_SEC * self._scale - now)
+            wait = max(wait, self._last_start + self._next_gap - now)
+        if burst is not None and len(self._starts) >= burst:
+            start = self._starts[-burst]
+            wait = max(wait, start + MINUTE_SEC * self._scale - now)
+        # The gap between starts spreads the hourly budget evenly. Downloads
+        # before the limit do not freeze the queue for the rest of that hour.
         return wait
 
-    def acquire(self, cancelled: Callable[[], bool], stop: threading.Event, *, bulk: bool = False) -> bool:
+    def acquire(
+        self,
+        cancelled: Callable[[], bool],
+        stop: threading.Event,
+        *,
+        bulk: bool = False,
+    ) -> bool:
         """Block until this YouTube job may start. False if cancelled or stopping."""
         with self._cond:
             while True:
@@ -297,13 +324,22 @@ class YoutubePace:
                     now = self._clock()
                     self._active += 1
                     self._last_start = now
-                    if self._budget_locked() is not None:
-                        self._next_gap = self._rng(*PACE_GAP_SEC) * self._scale
+                    budget = self._budget_locked()
+                    burst = self._burst_locked()
+                    if budget is not None:
+                        self._next_gap = max(
+                            self._rng(*PACE_GAP_SEC),
+                            HOUR_SEC / budget,
+                        ) * self._scale
+                    elif burst is not None:
+                        self._next_gap = MINUTE_SEC / burst * self._scale
                     elif bulk:
                         # Existing bulk gap; its configured value is used as-is.
                         self._next_gap = self._rng(*self._bulk_gap())
                     else:
                         self._next_gap = 0.0
+                    if budget is not None and burst is not None:
+                        self._next_gap = max(self._next_gap, MINUTE_SEC / burst * self._scale)
                     self._starts.append(now)
                     return True
                 self._cond.wait(timeout=min(wait, 0.5))
@@ -320,33 +356,53 @@ class YoutubePace:
             self._completions.append(now)
 
     def note_limit(self) -> None:
-        """Learn 80% of the completions achieved during the previous hour."""
+        """A short burst lowers the per-minute rate; a full hour lowers the hourly budget."""
         with self._cond:
             now = self._clock()
             self._prune(self._completions, now)
             achieved = len(self._completions)
-            current = self._budget_locked()
-            candidates = []
-            if achieved > 0:
-                candidates.append(max(1, int(achieved * LEARN_RATIO)))
-            if current is not None:
-                candidates.append(max(1, int(current * LEARN_RATIO)))
-            if achieved == 0 and current is not None:
-                # No new rate information: keep the previously learned budget.
-                candidates = [current]
-            self._base_budget = float(min(candidates)) if candidates else None
+            last_minute = sum(1 for t in self._completions if now - t < MINUTE_SEC * self._scale)
+            last_five = sum(1 for t in self._completions if now - t < 5 * MINUTE_SEC * self._scale)
+            budget = self._budget_locked()
+            burst = self._burst_locked()
+
+            is_burst = (
+                achieved > 0
+                and achieved < HOURLY_LIMIT_THRESHOLD
+                and (last_minute >= 5 or (last_five >= 10 and last_five >= achieved * 0.6))
+            )
+            if is_burst:
+                observed = max(last_minute, math.ceil(last_five / 5))
+                learned = max(1.0, observed * LEARN_RATIO)
+                if burst is not None:
+                    learned = min(learned, max(1.0, burst * LEARN_RATIO))
+                self._base_burst = learned
+                if budget is not None:
+                    self._base_budget = float(budget)
+            elif achieved > 0:
+                learned = achieved * LEARN_RATIO
+                if budget is not None:
+                    learned = min(learned, budget * LEARN_RATIO)
+                self._base_budget = float(max(BUDGET_FLOOR, int(learned)))
+                if burst is not None:
+                    self._base_burst = float(burst)
+            else:
+                if budget is not None:
+                    self._base_budget = float(budget)
+                if burst is not None:
+                    self._base_burst = float(burst)
+
             self._limited_wall = self._wall()
-            # The global clock has already paused downloads. Begin the learned
-            # window after this episode so the earlier burst does not stall recovery.
-            self._starts.clear()
             self._next_gap = 0.0
             self._save_locked()
             self._cond.notify_all()
 
     def note_recovered(self) -> None:
+        """Probe succeeded. Keep the learned limits and start counting clean time."""
         with self._cond:
-            # Learned budget stays active after the probe succeeds.
-            self._starts.clear()
+            if self._base_budget is not None or self._base_burst is not None:
+                self._limited_wall = self._wall()
+                self._save_locked()
             self._cond.notify_all()
 
     def starts_last_hour(self) -> int:
