@@ -4943,9 +4943,22 @@
       }
       moreBtn.setAttribute("aria-expanded", open ? "true" : "false");
     });
-    window.addEventListener("resize", function () {
+    if (window._stMoreMenuResizeDetach) {
+      try { window._stMoreMenuResizeDetach(); } catch (_e) {}
+    }
+    var _onMoreMenuResize = function () {
       if (!moreMenu.hidden && moreMenu.parentNode === document.body) placeMoreMenu();
-    });
+    };
+    window.addEventListener("resize", _onMoreMenuResize);
+    window._stMoreMenuResizeDetach = function () {
+      window.removeEventListener("resize", _onMoreMenuResize);
+    };
+    window._stMoreMenuCleanup = function () {
+      closeMoreMenu();
+      if (moreMenu.parentNode === document.body) {
+        moreMenu.remove();
+      }
+    };
     if (window._stMoreMenuDetach) {
       try { window._stMoreMenuDetach(); } catch (_e) {}
     }

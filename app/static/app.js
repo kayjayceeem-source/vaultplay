@@ -3585,6 +3585,10 @@
     // v1.5.0: the side-by-side people comparison dialog belongs to the People view only.
     if (prevView === "people" && nextView !== "people" && peopleCtrl && peopleCtrl.closePopovers) peopleCtrl.closePopovers();
     if (aiSettingsView) aiSettingsView.hidden = nextView !== "ai-settings";
+    if (typeof window._stMoreMenuCleanup === "function") { try { window._stMoreMenuCleanup(); } catch (_e) {} }
+    document.querySelectorAll("body > .uk-popover, body > .kp-action-pop, body > .card-more-menu, body > #stMoreMenu").forEach(function (el) {
+      if (el.id === "stMoreMenu") { el.hidden = true; el.remove(); } else { el.remove(); }
+    });
     jobsView.hidden = nextView !== "jobs";
     trashView.hidden = nextView !== "trash";
     filterBar.hidden = !(nextView === "library" || nextView === "edited");
@@ -4483,6 +4487,10 @@
   }
 
   function showLogin() {
+    if (typeof window._stMoreMenuCleanup === "function") { try { window._stMoreMenuCleanup(); } catch (_e) {} }
+    document.querySelectorAll("body > .uk-popover, body > .kp-action-pop, body > .card-more-menu, body > #stMoreMenu").forEach(function (el) {
+      if (el.id === "stMoreMenu") { el.hidden = true; el.remove(); } else { el.remove(); }
+    });
     var wasSignedIn = !!state.user;
     if (window.VP_GALLERY_ZOOM && typeof window.VP_GALLERY_ZOOM.setUserScope === "function") {
       window.VP_GALLERY_ZOOM.setUserScope("");

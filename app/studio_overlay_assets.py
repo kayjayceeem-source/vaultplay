@@ -90,6 +90,37 @@ def materialize_user_overlay_png(
     return dst_path
 
 
+def _write_overlay_asset(
+    user_dir: Path,
+    owner_id: int,
+    aid: str,
+    clean_png: bytes,
+    master_key: bytes | None,
+) -> None:
+    ext = ".lfme2" if master_key else ".png"
+    dest = (user_dir / f"{aid}{ext}").resolve()
+    if not dest.is_relative_to(user_dir):
+        raise OverlayAssetError("잘못된 저장 경로입니다.")
+    if master_key:
+        fd, tmp_name = tempfile.mkstemp(prefix=f".ov-{aid}-", suffix=".png", dir=str(user_dir))
+        tmp_plain = Path(tmp_name)
+        try:
+            os.close(fd)
+            os.chmod(tmp_plain, 0o600)
+            tmp_plain.write_bytes(clean_png)
+            encrypt_file(tmp_plain, dest, master_key, int(owner_id), f"ov_{aid}")
+        finally:
+            tmp_plain.unlink(missing_ok=True)
+        return
+    tmp = user_dir / f".{aid}.tmp"
+    tmp.write_bytes(clean_png)
+    try:
+        os.chmod(tmp, 0o600)
+    except OSError:
+        pass
+    tmp.replace(dest)
+
+
 def save_user_overlay_png(
     vault_dir: Path,
     owner_id: int,
@@ -137,30 +168,7 @@ def save_user_overlay_png(
         raise OverlayAssetError(f"오버레이 PNG는 사용자당 최대 {MAX_OVERLAY_ASSETS_PER_USER}개까지 저장할 수 있습니다.")
 
     aid = uuid.uuid4().hex
-    if master_key:
-        dest = (user_dir / f"{aid}.lfme2").resolve()
-        if not dest.is_relative_to(user_dir):
-            raise OverlayAssetError("잘못된 저장 경로입니다.")
-        fd, tmp_name = tempfile.mkstemp(prefix=f".ov-{aid}-", suffix=".png", dir=str(user_dir))
-        tmp_plain = Path(tmp_name)
-        try:
-            os.close(fd)
-            os.chmod(tmp_plain, 0o600)
-            tmp_plain.write_bytes(clean_png)
-            encrypt_file(tmp_plain, dest, master_key, int(owner_id), f"ov_{aid}")
-        finally:
-            tmp_plain.unlink(missing_ok=True)
-    else:
-        dest = (user_dir / f"{aid}.png").resolve()
-        if not dest.is_relative_to(user_dir):
-            raise OverlayAssetError("잘못된 저장 경로입니다.")
-        tmp = user_dir / f".{aid}.tmp"
-        tmp.write_bytes(clean_png)
-        try:
-            os.chmod(tmp, 0o600)
-        except OSError:
-            pass
-        tmp.replace(dest)
+    _write_overlay_asset(user_dir, owner_id, aid, clean_png, master_key)
 
     safe_name = Path(filename or "overlay.png").name[:80]
     if not safe_name.lower().endswith(".png"):
