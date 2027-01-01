@@ -55,6 +55,6 @@ Create `app/routes_myfeature.py` exporting `router = APIRouter(prefix="/api")`, 
 ## 5. Verify & Package
 
 ```bash
-python tools/patch_check.py
-python tools/build_release.py --out /tmp/keepplay-pkg
+python tools/affected_tests.py --run
+python scripts/make_patch.py --out /tmp/kp-patch
 ```

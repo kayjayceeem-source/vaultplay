@@ -19,19 +19,19 @@ What each part does and does **not** do. Read this first; open only the module y
 | Extension Registries: `app/registries/` | Single-file registration for library filters, Studio overlay types, download options, and HTTP routers | Hold business logic or raw SQL | `tests/test_feature_template.py` |
 | Workers & Media: `app/worker/`, `app/worker_wiring.py`, `app/ingest*.py`, `app/proxy.py`, `app/ai_search.py`, `app/downloader*.py`, `app/editor*.py`, `app/studio*.py` | Background media processing, event-driven wakeups (0 idle DB polling), hardware-scaled concurrency | Import `app.main` or create import cycles | `tests/test_ingest.py`, `tests/test_idle.py`, `tests/test_download_retry_feedback.py`, `tests/test_studio_scrub_bounds.py` |
 | HTTP Routes: `app/routes_*.py`, `app/main.py` | Thin FastAPI endpoints, auth/CSRF/rate-limits, SSE push, static assets | Run heavy ML/transcoding inline; `app.main` mounts routers via `app.registries.routes` | `tests/test_auth.py`, `tests/test_api_range.py`, `tests/test_people_merge_aspect.py` |
-| Dev & Release Tools: `tools/` | `patch_check.py` (targeted tests in seconds), `build_release.py` (gitleaks + sha256 + tgz), `refactor_metrics.py`, `ux_baseline.py`, `unit_cost_bench.py` | Run inside production web requests | `tests/test_ratchets.py` |
+| Dev & Release Tools: `tools/` | `affected_tests.py` (import-graph related tests), `scripts/make_patch.py` (gitleaks + pip-audit + sha256 + deploy.json), `scripts/deploy.py` (verified deploy + checksum rollback), `refactor_metrics.py`, `ux_baseline.py`, `unit_cost_bench.py` | Run inside production web requests | `tests/test_ratchets.py` |
 
 ## Fast Patch Workflow (minutes, not hours)
 
 ```bash
 # 1. Edit 1–2 files
 # 2. Run targeted tests mapped to your changed files (~3–10 seconds)
-python tools/patch_check.py
+python tools/affected_tests.py --run
 
 # 3. Build a clean, gitleaks-checked local release tarball with SHA256SUMS (no deploy)
-python tools/build_release.py --out /tmp/keepplay-pkg
+python scripts/make_patch.py --out /tmp/kp-patch
 ```
 
 ## Patch & Release Tooling Note
 
-`tools/patch_check.py` and `tools/build_release.py` are intentionally kept minimal and will be merged with the teammate's `tools/affected_tests.py` and `scripts/make_patch.py`.
+Merged `bupum/kp-patchflow` (`6563400..d7d3545`): `tools/affected_tests.py`, `scripts/make_patch.py`, and `scripts/deploy.py` replace the earlier minimal `patch_check.py` / `build_release.py`.
