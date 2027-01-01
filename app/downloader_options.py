@@ -5,6 +5,7 @@ Single-responsibility helper module used by app.downloader and app.routes_downlo
 
 from __future__ import annotations
 
+import math
 import os
 import re
 import shlex
@@ -323,6 +324,10 @@ def user_cookies_path(settings: Settings, owner_id: int) -> Path:
     return settings.vault_dir / "_cookies" / f"user-{owner_id}.lfme2"
 
 
+# Latest timestamp representable by datetime (9999-12-31).
+MAX_COOKIE_EXPIRY = 253402300799
+
+
 def validate_cookies_bytes(raw: bytes) -> bytes:
     """Validate Netscape cookies.txt payload (size <= 512 KiB, UTF-8 text, basic sanity)."""
     if not raw or not raw.strip():
@@ -350,6 +355,16 @@ def validate_cookies_bytes(raw: bytes) -> bytes:
         if has_header:
             raise ValueError("파일에 저장된 쿠키가 없습니다. 쿠키가 포함된 cookies.txt를 다시 올려 주세요. 기존 쿠키는 그대로 유지됩니다.")
         raise ValueError("Netscape 형식의 cookies.txt 파일만 업로드할 수 있습니다.")
+    for line in lines:
+        if is_cookie(line):
+            expiry = line.split("\t")[4].strip()
+            if expiry:
+                try:
+                    value = float(expiry)
+                except ValueError:
+                    continue  # Previously accepted nonnumeric expiry values are treated as session cookies.
+                if not math.isfinite(value) or abs(value) > MAX_COOKIE_EXPIRY:
+                    raise ValueError("쿠키 만료 시간이 올바르지 않습니다. 기존 쿠키는 그대로 유지됩니다.")
     return raw
 
 
@@ -423,8 +438,10 @@ def summarize_cookie_sites(raw: bytes) -> list[dict[str, Any]]:
             continue
         domain = parts[0].strip().lower().lstrip(".")
         try:
-            expiry = int(float(parts[4].strip() or 0))
-        except ValueError:
+            value = float(parts[4].strip() or 0)
+            # Previously stored files may contain invalid expiry values.
+            expiry = int(value) if math.isfinite(value) and abs(value) <= MAX_COOKIE_EXPIRY else 0
+        except (ValueError, OverflowError):
             expiry = 0
         label = None
         for suffix, name in _COOKIE_SITE_LABELS:
