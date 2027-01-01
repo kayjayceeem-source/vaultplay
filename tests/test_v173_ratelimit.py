@@ -199,3 +199,16 @@ def test_instagram_backoff_starts_at_60():
     gate._cooldown_until = 0
     assert gate.note_block("rate_limit") == 180
     assert gate.note_block("login") == 1800
+
+
+def test_pace_restores_budget_when_probe_succeeds(iso):
+    w = DownloadWorker(iso["settings"], iso["key"], runner=lambda **kw: None)
+    w._record_youtube_rate_limit("http_429")
+    assert w._yt_pace.budget == 125
+    assert w._yt_pace.concurrency() == 1
+    w._clear_youtube_rate_limit()
+    assert not w._yt_clock.is_limited()
+    assert w._yt_pace.budget == 250
+    assert w._yt_pace.concurrency() == 2
+    w._clear_youtube_rate_limit()
+    assert w._yt_pace.budget == 250

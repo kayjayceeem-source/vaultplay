@@ -404,7 +404,8 @@ class DownloadWorker:
         return delay
 
     def _clear_youtube_rate_limit(self) -> None:
-        self._yt_clock.note_success()
+        if self._yt_clock.note_success():
+            self._yt_pace.note_recovered()
 
     def _youtube_wait_message(self) -> str:
         snap = self._yt_clock.snapshot()
@@ -1587,7 +1588,7 @@ class DownloadWorker:
                 return
             self._canary_verified = True
             logger.info("download canary progress verified job=%s pct=%.1f", job_id, pct)
-        self._yt_clock.note_success()
+        self._clear_youtube_rate_limit()
         self._wake_remaining_sleeping()
 
     def _canary_finished(self, job_id: str, success: bool) -> None:
@@ -1599,7 +1600,7 @@ class DownloadWorker:
             self._canary_job_id = None
             self._canary_verified = False
         if verified:
-            self._yt_clock.note_success()
+            self._clear_youtube_rate_limit()
             self._wake_remaining_sleeping(reset_backoff=True)
 
     def _wake_remaining_sleeping(self, reset_backoff: bool = False) -> None:
@@ -2438,13 +2439,15 @@ self, owner_id: int, job_id: str) -> bool:
                         return
 
                 use_yt_batch = self._should_use_youtube_batch_pacing(url_info, options)
-                if use_yt_batch:
+                # The global YouTube pace already enforces concurrency 1-2 and the
+                # 5-10 s gap. Do not stack the legacy single-job jitter on top.
+                if use_yt_batch and not yt_paced:
                     self._yt_batch_sem.acquire()
                     acquired_yt_sem = True
                     if self._is_canceled(job_id) or self._is_paused(job_id):
                         return
 
-                if use_yt_batch:
+                if use_yt_batch and not yt_paced:
                     # Small randomized jitter between consecutive bulk dispatches from the same user.
                     with self._lock:
                         last = self._last_dispatch_by_user.get(owner_id)
@@ -2609,6 +2612,11 @@ self, owner_id: int, job_id: str) -> bool:
 
                 if disk_space_low(self.settings.vault_dir):
                     raise RuntimeError(DISK_LOW_MESSAGE)
+
+                # The network download is finished; local encryption need not hold a YouTube slot.
+                if yt_paced:
+                    self._yt_pace.release()
+                    yt_paced = False
 
                 files = _collect_downloaded_files(out_dir)
                 if not files:

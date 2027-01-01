@@ -193,6 +193,7 @@ class YoutubePace:
         self.budget = BUDGET_START
         self._last_raise = clock()
         self._limited_since_raise = False
+        self._budget_before_limit = 0
 
     def concurrency(self) -> int:
         # One at a time while the budget is low (after limits), else two.
@@ -247,9 +248,20 @@ class YoutubePace:
 
     def note_limit(self) -> None:
         with self._cond:
+            if not self._budget_before_limit:
+                self._budget_before_limit = self.budget
             self.budget = max(BUDGET_MIN, self.budget // 2)
             self._limited_since_raise = True
             self._last_raise = self._clock()
+
+    def note_recovered(self) -> None:
+        """The probe succeeded: restore the previous budget, keeping the sliding-hour limit."""
+        with self._cond:
+            self.budget = max(self.budget, self._budget_before_limit or BUDGET_START)
+            self._budget_before_limit = 0
+            self._limited_since_raise = False
+            self._last_raise = self._clock()
+            self._cond.notify_all()
 
     def starts_last_hour(self) -> int:
         with self._cond:
