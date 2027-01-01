@@ -184,6 +184,29 @@ def save_user_overlay_png(
     }
 
 
+# List metadata (width, height, plaintext size) per stored file. Keyed by path and
+# file identity (inode, mtime, ctime, size), so a replaced file is read again.
+# Only dimensions and sizes are kept in memory, never image bytes.
+_LIST_META_CACHE: dict[str, tuple[tuple[int, int, int, int], tuple[int, int, int]]] = {}
+_LIST_META_CACHE_MAX = 4096
+
+
+def _overlay_list_metadata(p, st, vault_dir, owner_id, aid, master_key) -> tuple[int, int, int]:
+    ident = (st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+    key = str(p)
+    hit = _LIST_META_CACHE.get(key)
+    if hit is not None and hit[0] == ident:
+        return hit[1]
+    raw = read_user_overlay_png_bytes(vault_dir, owner_id, aid, master_key=master_key)
+    with Image.open(io.BytesIO(raw)) as im:
+        w, h = im.size
+    meta = (w, h, len(raw))
+    if len(_LIST_META_CACHE) >= _LIST_META_CACHE_MAX:
+        _LIST_META_CACHE.clear()
+    _LIST_META_CACHE[key] = (ident, meta)
+    return meta
+
+
 def list_user_overlay_pngs(
     vault_dir: Path,
     owner_id: int,
@@ -193,18 +216,19 @@ def list_user_overlay_pngs(
     candidates = list(user_dir.glob("*.lfme2")) + list(user_dir.glob("*.png"))
     items: list[dict[str, Any]] = []
     seen: set[str] = set()
-    for p in sorted(candidates, key=lambda x: x.stat().st_mtime, reverse=True):
+    dated = []
+    for p in candidates:
+        try:
+            dated.append((p.stat(), p))
+        except OSError:
+            continue
+    for st, p in sorted(dated, key=lambda x: x[0].st_mtime, reverse=True):
         aid = p.stem.lower()
         if not ASSET_ID_RE.match(aid) or aid in seen:
             continue
         seen.add(aid)
-        w = h = 0
-        size_bytes = 0
         try:
-            raw = read_user_overlay_png_bytes(vault_dir, owner_id, aid, master_key=master_key)
-            size_bytes = len(raw)
-            with Image.open(io.BytesIO(raw)) as im:
-                w, h = im.size
+            w, h, size_bytes = _overlay_list_metadata(p, st, vault_dir, owner_id, aid, master_key)
         except Exception:
             continue
         items.append({
