@@ -325,17 +325,17 @@ def test_six_download_retries_show_immediate_progress_and_result(tmp_path, monke
             page.on("request", lambda r: status_polls.append(r.url) if r.url.endswith("/api/downloads/retry-status") else None)
             env.proceed.set()
             page.wait_for_function("""() => [...document.querySelectorAll('.uk-dl-waiting')]
-                .some(e => /YouTube 요청 제한 — .*초 후 자동으로 다시 시도/.test(e.textContent))""", timeout=10000)
+                .some(e => /YouTube가 잠시 막았어요, 약 [0-9]+초 뒤 다시 시도/.test(e.textContent))""", timeout=10000)
             countdown = page.locator(".uk-dl-waiting").first.inner_text()
             page.wait_for_function("""old => {
                 const e = document.querySelector('.uk-dl-waiting');
                 return !e || e.textContent !== old;
             }""", arg=countdown, timeout=3000)
             # End the simulated cooldown now that the countdown has been observed.
-            with db_write_conn(env.db) as con:
-                con.execute("UPDATE download_jobs SET wake_at=? WHERE status='sleeping'", (utc_now_iso(),))
-            env.worker._clear_youtube_rate_limit()
-            env.worker.wake_due_canary()
+            # Let the normal single probe verify that YouTube is available again.
+            clock = env.worker._yt_clock
+            clock.probe_at = clock._clock()
+            assert env.worker.wake_due_canary() is not None
             page.wait_for_function("""() => [...document.querySelectorAll('.dl-job-row')]
                 .some(r => r.dataset.downloadStatus === 'downloading' && r.textContent.includes('받는 중 · 42%'))""",
                 timeout=15000)

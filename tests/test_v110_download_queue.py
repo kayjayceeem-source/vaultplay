@@ -251,6 +251,9 @@ def test_sleeping_canary_wake_backoff_and_manual_pause(kp_env, monkeypatch):
 
     client = kp_env["client"]
     worker = kp_env["app"].state.download_worker
+    # The global YouTube clock controls probes: 60 s -> 0.6 s, 180 s -> 1.8 s.
+    monkeypatch.setattr(worker._yt_clock, "_scale", 0.01)
+    monkeypatch.setattr(worker._yt_pace, "_scale", 0.01)
     owner = kp_env["admin_id"]
     csrf, _ = _login(client, "kaycee", "AdminPass123!")
     headers = {"X-CSRF-Token": csrf}

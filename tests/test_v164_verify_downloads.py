@@ -236,7 +236,7 @@ def test_f123_prioritize_moves_job_to_front(tmp_path: Path) -> None:
         assert sorted(m["title"] for m in media) == sorted(dl.titles.values())
 
 
-def test_f123_prioritize_starts_sleeping_job_immediately(tmp_path: Path) -> None:
+def test_f123_prioritize_sleeping_job_waits_for_youtube_cooldown(tmp_path: Path) -> None:
     with download_env(tmp_path) as env:
         page, dl = env.page, env.dl
         url = dl.add(youtube=True)
@@ -247,8 +247,23 @@ def test_f123_prioritize_starts_sleeping_job_immediately(tmp_path: Path) -> None
         btn = page.locator("#dlQueueList").get_by_role("button", name="먼저 받기", exact=True)
         btn.wait_for(state="visible", timeout=10000)
         assert dl.started == [url]
-        btn.click()
-        # The cooldown is a minute in production; prioritization must start now.
+        with page.expect_response(lambda r: r.url.endswith("/prioritize")) as resp:
+            btn.click()
+        assert resp.value.ok
+        page.get_by_text("대기열 맨 앞으로 올렸습니다 (먼저 받기).").wait_for(state="visible", timeout=5000)
+        worker = env.srv.app.state.download_worker
+        # Prioritizing must not send another request while YouTube is limiting downloads.
+        env.wait_status([url], "sleeping")
+        assert dl.started == [url]
+        assert worker.wake_due_canary() is None
+        rows = db_rows(env.srv, "SELECT queue_priority, status, pause_reason FROM download_jobs WHERE url = ?", (url,))
+        assert rows[0]["queue_priority"] > 0
+        assert rows[0]["pause_reason"] == "auto_rate_limit"
+
+        # Once the global cooldown ends, the promoted job downloads normally.
+        clock = worker._yt_clock
+        clock.probe_at = clock._clock()
+        assert worker.wake_due_canary() is not None
         env.wait_status([url], "done", timeout=15)
         assert dl.started == [url, url]
         assert [m["title"] for m in env.api.media()] == [dl.titles[url]]
