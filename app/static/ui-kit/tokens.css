@@ -182,3 +182,54 @@ html[data-theme="dark"] {
   --uk-player-progress: #93b4ff;
   --uk-player-track: #656b78;
 }
+
+
+/* ==========================================================================
+   Platform-Aligned Core Design Tokens (v1.8)
+   Grounded in Apple HIG, Google Material 3, and Microsoft Fluent 2.
+   ========================================================================== */
+:root {
+  /* 4/8px Spacing Scale (Material 3 & Fluent 2 4px base / 8px rhythm) */
+  --uk-space-1: 4px;
+  --uk-space-2: 8px;
+  --uk-space-3: 12px;
+  --uk-space-4: 16px;
+  --uk-space-5: 20px;
+  --uk-space-6: 24px;
+  --uk-space-8: 32px;
+  --uk-space-10: 40px;
+  --uk-space-12: 48px;
+
+  /* Type Scale — strict 12px floor (Apple HIG minimum legible caption & Material 3 Label Medium) */
+  --uk-text-xs: 12px;
+  --uk-text-sm: 13px;
+  --uk-text-base: 14px;
+  --uk-text-md: 16px;
+  --uk-text-lg: 18px;
+  --uk-text-xl: 22px;
+  --uk-text-2xl: 28px;
+  --uk-leading-tight: 1.25;
+  --uk-leading-normal: 1.45;
+
+  /* Touch Targets (Apple HIG 44x44pt min; Material 3 48x48dp recommended) */
+  --uk-touch-min: 44px;
+  --uk-touch-comfortable: 48px;
+
+  /* Responsive Breakpoints (Material 3 Window Size Classes & Fluent 2) */
+  --uk-bp-phone: 600px;     /* Compact: < 600px */
+  --uk-bp-tablet: 840px;    /* Medium: 600px – 839px */
+  --uk-bp-desktop: 1200px;  /* Expanded: 840px – 1199px */
+  --uk-bp-large: 1600px;    /* Large/4K: >= 1200px / 1600px */
+
+  /* Layout Grid & Margins per Width (Material 3 responsive layout grid) */
+  --uk-grid-margin-phone: var(--uk-space-4);    /* 16px */
+  --uk-grid-margin-tablet: var(--uk-space-6);   /* 24px */
+  --uk-grid-margin-desktop: var(--uk-space-8);  /* 32px */
+  --uk-grid-gutter: var(--uk-space-4);          /* 16px */
+
+  /* Elevation / Shadow Scale (Material 3 & Fluent 2 depth levels 0–3) */
+  --uk-elev-0: none;
+  --uk-elev-1: 0 1px 3px rgba(15, 23, 42, 0.08), 0 1px 2px rgba(15, 23, 42, 0.05);
+  --uk-elev-2: 0 6px 16px rgba(15, 23, 42, 0.10), 0 2px 6px rgba(15, 23, 42, 0.06);
+  --uk-elev-3: 0 18px 46px rgba(15, 23, 42, 0.14), 0 4px 12px rgba(15, 23, 42, 0.07);
+}

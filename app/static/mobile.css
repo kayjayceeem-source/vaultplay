@@ -55,8 +55,8 @@
   }
   .topbar .uk-icon-btn,
   .topbar .uk-btn {
-    min-width: 44px;
-    min-height: 44px;
+    min-width: var(--uk-touch-min);
+    min-height: var(--uk-touch-min);
   }
   .search-cluster {
     flex: 1 1 auto;
@@ -94,7 +94,7 @@
   }
   .mobile-nav-item {
     flex: 1 1 0;
-    min-width: 44px;
+    min-width: var(--uk-touch-min);
     min-height: 48px;
     display: flex;
     flex-direction: column;
@@ -203,8 +203,8 @@
   }
   .ql-modal button,
   .ql-controls button {
-    min-width: 44px;
-    min-height: 44px;
+    min-width: var(--uk-touch-min);
+    min-height: var(--uk-touch-min);
   }
 
   /* ===== Shorts (YouTube Mobile Web: 100dvh vertical stage, swipeable, >=44px right rail) ===== */
@@ -224,8 +224,8 @@
   }
   .shorts-actions button,
   .shorts-rail button {
-    min-width: 44px;
-    min-height: 44px;
+    min-width: var(--uk-touch-min);
+    min-height: var(--uk-touch-min);
   }
 
   /* ===== Mini Player (docked cleanly above bottom nav, never clipped off-screen) ===== */
@@ -241,8 +241,8 @@
     transform: none !important;
   }
   #miniAudioBar button {
-    min-width: 44px;
-    min-height: 44px;
+    min-width: var(--uk-touch-min);
+    min-height: var(--uk-touch-min);
   }
 
   /* ===== Downloads (one link input, cookie upload, stacked single-column, >=44px) ===== */
@@ -257,7 +257,7 @@
   #downloadsView input[type="text"],
   #downloadsView textarea,
   #downloadsView button {
-    min-height: 44px;
+    min-height: var(--uk-touch-min);
     font-size: 16px;
     max-width: 100%;
   }
@@ -274,7 +274,7 @@
   }
   #peopleView button,
   #peopleView input {
-    min-height: 44px;
+    min-height: var(--uk-touch-min);
   }
 
   /* ===== Settings / AI Settings / Admin (full-width cards, >=44px inputs) ===== */
@@ -291,7 +291,7 @@
   #adminView button,
   #adminView input,
   #adminView select {
-    min-height: 44px;
+    min-height: var(--uk-touch-min);
     font-size: 16px;
   }
 
@@ -311,8 +311,8 @@
   .studio-view .st-topbar button,
   .studio-view .st-nle-transport button,
   .studio-view .st-nle-toolbar .st-nle-tb-btn {
-    min-height: 44px;
-    min-width: 44px;
+    min-height: var(--uk-touch-min);
+    min-width: var(--uk-touch-min);
     padding: 0 12px;
     font-size: 13px;
   }
@@ -340,7 +340,7 @@
     padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 16px);
   }
   .sidebar .nav-item {
-    min-height: 44px;
+    min-height: var(--uk-touch-min);
   }
   .uk-modal,
   .modal-card {
@@ -390,7 +390,7 @@
   #uploadBtn {
     padding: 0 !important;
     width: 44px;
-    min-width: 44px;
+    min-width: var(--uk-touch-min);
     justify-content: center;
   }
 
