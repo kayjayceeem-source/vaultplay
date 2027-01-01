@@ -259,7 +259,7 @@ def measure(root: Path = ROOT) -> dict:
     long_files = {str(mods[m].relative_to(root)): info[m]["lines"] for m in mods if info[m]["lines"] > LONG_FILE_LINES}
     functions = sorted((f for m in mods for f in info[m]["functions"]), reverse=True)
     private = sorted(x for m in mods for x in info[m]["private"])
-    db_layer = {"app.db"}
+    db_layer = {"app.db", *{m for m in mods if m == "app.stores" or m.startswith("app.stores.")}}
     sql_by_mod = {m: info[m]["sql_strings"] for m in mods if m not in db_layer and info[m]["sql_strings"]}
     exec_by_mod = {m: info[m]["exec_calls"] for m in mods if m not in db_layer and info[m]["exec_calls"]}
     edges_top = sum(len(v) for v in top_graph.values())

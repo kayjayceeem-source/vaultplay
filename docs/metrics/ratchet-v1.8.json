@@ -235,7 +235,7 @@
     "routes_system.py:13 from app.auth import _client_ip",
     "studio_smart_render.py:29 from app.studio_render_filters import _has_clip_transform"
   ],
-  "raw_sql_strings_outside_db": 633,
+  "raw_sql_strings_outside_db": 626,
   "raw_sql_strings_by_module": {
     "app.downloader": 83,
     "app.studio_projects": 45,
@@ -271,7 +271,6 @@
     "app.proxy": 5,
     "app.quotas": 5,
     "app.routes_studio": 5,
-    "app.stores.download_store": 4,
     "app.asset_refs": 3,
     "app.downloader_engine": 3,
     "app.instagram_limits": 3,
@@ -279,15 +278,13 @@
     "app.editor_ffmpeg": 2,
     "app.preview_hd": 2,
     "app.routes_compress": 2,
-    "app.stores.media_store": 2,
     "app.studio_youtube": 2,
     "app.visual_features": 2,
     "app.adaptive_controller": 1,
     "app.cli": 1,
     "app.media_metadata": 1,
     "app.media_timeline_cache": 1,
-    "app.routes_auth": 1,
-    "app.stores.people_store": 1
+    "app.routes_auth": 1
   },
-  "execute_calls_outside_db": 599
+  "execute_calls_outside_db": 593
 }
