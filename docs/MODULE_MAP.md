@@ -31,3 +31,7 @@ python tools/patch_check.py
 # 3. Build a clean, gitleaks-checked local release tarball with SHA256SUMS (no deploy)
 python tools/build_release.py --out /tmp/keepplay-pkg
 ```
+
+## Patch & Release Tooling Note
+
+`tools/patch_check.py` and `tools/build_release.py` are intentionally kept minimal and will be merged with the teammate's `tools/affected_tests.py` and `scripts/make_patch.py`.
