@@ -8,6 +8,7 @@ renders always use the original, never the proxy.
 """
 
 from __future__ import annotations
+from .upload_priority import wait_for_uploads
 from .hooks import call_hook
 from .ffmpeg_bin import ffmpeg_bin, ffprobe_bin, nvenc_gpu_args
 
@@ -137,7 +138,6 @@ def _can_skip_proxy_without_full_decrypt(
         if browser_ok and 0 < plain_size <= SMALL_PROXY_MAX_BYTES:
             if ext == ".webm":
                 return True
-            from .crypto import decrypt_range
 
             enc_path = asset_path(settings.vault_dir, video_aid)
             if enc_path.exists():
@@ -705,7 +705,6 @@ class ProxyWorker:
                 continue
             try:
                 from .adaptive_controller import slot as _kp_slot
-                from .upload_priority import wait_for_uploads
 
                 if not wait_for_uploads(self._stop):
                     continue

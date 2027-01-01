@@ -1,5 +1,6 @@
 """One authenticated SSE stream per browser tab, carrying per-user deltas."""
 from __future__ import annotations
+from .download_batches import summarize_owner_batches
 
 import asyncio
 import json
@@ -157,7 +158,6 @@ def download_counts(con, owner: int) -> dict:
 def batch_delta(con, owner: int, bid: str) -> dict | None:
     if not bid:
         return None
-    from .download_batches import summarize_owner_batches
 
     exists = con.execute(
         "SELECT 1 FROM download_batches WHERE id = ? AND owner_id = ?", (bid, owner)

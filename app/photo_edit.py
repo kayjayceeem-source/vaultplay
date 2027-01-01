@@ -1,6 +1,8 @@
 """EXIF-safe photo thumbnailing and non-destructive/overwrite encrypted photo editing."""
 
 from __future__ import annotations
+from .routes_media_helpers import load_collections_map as _load_collections_map, load_tags_map as _load_tags_map, serialize_media as _serialize_media
+from .ingest import asset_path
 from .hooks import emit
 
 import hashlib
@@ -227,8 +229,6 @@ def _edit_photo_locked(
     semantic_service: Any = None,
 ) -> dict[str, Any]:
     """Do the photo edit; caller holds the per-item lock for overwrite saves."""
-    from .ingest import asset_path
-    from .routes_media_helpers import load_collections_map as _load_collections_map, load_tags_map as _load_tags_map, serialize_media as _serialize_media
 
     with db_conn(settings.db_path) as con:
         src = con.execute(

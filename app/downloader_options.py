@@ -4,6 +4,7 @@ Single-responsibility helper module used by app.downloader and app.routes_downlo
 """
 
 from __future__ import annotations
+from .cookie_pick import prefers_cookies_up_front, write_matching_cookies  # noqa: F401
 
 import math
 import os

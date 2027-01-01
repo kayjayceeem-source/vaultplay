@@ -1,6 +1,10 @@
 """KeepPlay v1.1.0 — Editing Studio schemas, background render worker, and user-scoped drafts."""
 
 from __future__ import annotations
+from .studio_projects import clear_active_draft
+from .studio_projects import save_active_draft
+from .studio_projects import get_active_draft
+from .adaptive_controller import slot as _kp_slot
 
 import concurrent.futures
 import hashlib
@@ -786,7 +790,6 @@ class StudioWorker:
         media_map: dict[str, dict[str, Any]],
     ) -> None:
 
-        from .adaptive_controller import slot as _kp_slot
         with _kp_slot("studio", interactive=True):
                 if self._is_cancel_requested(job_id):
                     self._finish_canceled(job_id)
@@ -1102,7 +1105,6 @@ class StudioWorker:
 
 def get_user_draft(db_path: Path, owner_id: int) -> Optional[dict[str, Any]]:
     """Legacy draft read: returns the user's active Studio project."""
-    from .studio_projects import get_active_draft
 
     return get_active_draft(db_path, owner_id)
 
@@ -1115,7 +1117,6 @@ def save_user_draft(
     When ``project_id`` is given, saves into that project and raises ProjectGone
     if it was deleted (see studio_projects.save_active_draft).
     """
-    from .studio_projects import save_active_draft
 
     try:
         return save_active_draft(db_path, owner_id, draft, project_id)
@@ -1127,7 +1128,6 @@ def save_user_draft(
 
 def delete_user_draft(db_path: Path, owner_id: int) -> None:
     """Legacy draft delete: empties the active Studio project."""
-    from .studio_projects import clear_active_draft
 
     clear_active_draft(db_path, owner_id)
 

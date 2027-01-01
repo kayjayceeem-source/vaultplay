@@ -1,12 +1,15 @@
 """Expand an Instagram profile into batch child jobs, 12 at a time."""
 from __future__ import annotations
+from .instagram_dedupe import record_instagram_source  # noqa: F401
+from .instagram_limits import GATE  # noqa: F401
+from .instagram_listing import ERROR_MESSAGES, instagram_shortcode, parse_instagram_profile  # noqa: F401
 
 from pathlib import Path
 from typing import Any
 
 from .auth import utc_now_iso
 from .db import db_conn, db_write_conn
-from .download_batches import insert_batch_children_atomic
+from .stores.download_store import insert_batch_children_atomic
 from .downloader_engine import resolve_ytdlp_python
 from .downloader_options import detect_url_kind
 from .instagram_dedupe import known_instagram_codes

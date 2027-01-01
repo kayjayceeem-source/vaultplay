@@ -1,6 +1,7 @@
 """Streaming ZIP64 download and direct streaming video upload routes."""
 
 from __future__ import annotations
+from .db import db_write_conn
 
 import hashlib
 import shutil
@@ -315,7 +316,6 @@ async def _stream_multipart_file(request: Request, sink: _MultipartFileSink) -> 
 
 def _restore_if_trashed(db_path, owner_id: int, media_id: str) -> bool:
     """Clear deleted_at when the duplicate is in Trash. Returns True if it was restored."""
-    from .db import db_write_conn
 
     with db_write_conn(db_path) as con:
         cur = con.execute(

@@ -13,6 +13,7 @@ ROUTE_MODULES: tuple[str, ...] = (
     "app.routes_auth",
     "app.routes_compress",
     "app.routes_media",
+    "app.routes_media_stream",
     "app.routes_library",
     "app.routes_edit",
     "app.routes_studio",

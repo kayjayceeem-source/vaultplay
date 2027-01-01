@@ -33,7 +33,7 @@ from .quotas import (
     set_user_quota,
     set_ytdlp_auto_update_enabled,
 )
-from .routes_media import NO_STORE_HEADERS
+from .routes_media_helpers import NO_STORE_HEADERS
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 

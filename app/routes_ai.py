@@ -1,6 +1,7 @@
 """Hybrid AI Search, Smart OCR, and Immich-style AI Settings routes (KeepPlay v1.3.0 M2B)."""
 
 from __future__ import annotations
+from .adaptive_controller import CONTROLLER
 
 import math
 from typing import Any, Literal
@@ -10,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, field_validator
 
 from .ai_search import OcrDisabledError, get_ai_settings, save_ai_settings
 from .auth import AuthenticatedUser, require_user, require_destructive_confirm
-from .routes_media import NO_STORE_HEADERS
+from .routes_media_helpers import NO_STORE_HEADERS
 from .face_engine import cluster_owner_faces
 
 router = APIRouter(prefix="/api", tags=["ai"])
@@ -197,7 +198,6 @@ def get_ai_status(
 ) -> dict[str, Any]:
     engine = _require_unlocked(request)
     status = engine.get_status(user.id)
-    from .adaptive_controller import CONTROLLER
 
     status["adaptive_concurrency"] = CONTROLLER.status()
     response.headers.update(NO_STORE_HEADERS)

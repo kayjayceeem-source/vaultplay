@@ -1,6 +1,7 @@
 """People & Faces management routes (clean-room Immich v4.0.1 UX + strict multi-user isolation)."""
 
 from __future__ import annotations
+from .ram_cache import READ_CACHE
 from .stores.people_store import fetch_people_list_rows
 
 import hashlib
@@ -12,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .ai_search import get_ai_settings
 from .auth import AuthenticatedUser, require_user, require_destructive_confirm, utc_now_iso
-from .routes_media import NO_STORE_HEADERS
+from .routes_media_helpers import NO_STORE_HEADERS
 from .db import db_conn, db_write_conn
 from .thumb_urls import THUMB_CACHE_CONTROL
 from .people_counts import refresh_people_list_counts
@@ -74,7 +75,6 @@ def list_people(
 ) -> dict[str, Any]:
     _require_unlocked(request)
     db_path = request.app.state.settings.db_path
-    from .ram_cache import READ_CACHE
     cache_key = (int(user.id), bool(include_hidden), bool(include_all), limit, int(offset))
     hit, cached_payload = READ_CACHE.get(db_path, "list_people", cache_key)
     if hit:

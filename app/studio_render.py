@@ -14,7 +14,9 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from .color_blur import build_ffmpeg_color_filters, build_ffmpeg_timed_blur_chain, is_neutral_color
-from .editor_ffmpeg import detect_nvenc_available
+from .hardware import detect_hardware as _detect_hw
+def detect_nvenc_available() -> bool:
+    return _detect_hw().has_nvenc
 from .studio_render_overlays import (  # noqa: F401 - public re-exports
     ExportVerification,
     MediaProbe,

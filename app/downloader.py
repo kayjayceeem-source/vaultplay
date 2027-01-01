@@ -39,7 +39,16 @@ from .download_batches import (
     list_batch_jobs_paginated,
     summarize_owner_batches,
 )
+from .instagram_batch import (
+    ERROR_MESSAGES,
+    GATE,
+    instagram_shortcode,
+    parse_instagram_profile,
+    record_instagram_source,
+)
 from .downloader_options import (
+    prefers_cookies_up_front,
+    write_matching_cookies,
     VALID_PRESETS,
     detect_url_kind,
     format_label_for,
@@ -690,7 +699,6 @@ class DownloadWorker:
                     raise HTTPException(status_code=404, detail="선택한 컬렉션을 찾을 수 없습니다.")
 
             # v1.5.1: Channel/user/playlist URLs with allow_playlist=True expand non-blocking into a grouped batch
-            from .instagram_listing import parse_instagram_profile
 
             # A profile link is a collection even when the playlist checkbox is off.
             # The download page always sends allow_playlist=false unless that box is checked.
@@ -851,7 +859,7 @@ class DownloadWorker:
         cookie_path: Path | None = None
         cookie_dir: Path | None = None
         try:
-            from .instagram_listing import parse_instagram_profile
+            pass
 
             # Instagram profile listing needs the stored login cookies up front.
             # Other batch listings start without cookies and retry once if needed.
@@ -890,7 +898,7 @@ class DownloadWorker:
                         cookie_path=cookie_path,
                     )
                 except Exception as first_exc:
-                    from .cookie_pick import looks_like_auth_error, write_matching_cookies
+                    pass
 
                     if (
                         cookie_path is not None
@@ -1492,7 +1500,6 @@ class DownloadWorker:
 
     def _wake_due_instagram(self) -> None:
         """Requeue Instagram jobs that slept for a rate limit once the backoff ended."""
-        from .instagram_limits import GATE
 
         if GATE.cooldown_remaining() > 0:
             return
@@ -2479,7 +2486,6 @@ self, owner_id: int, job_id: str) -> bool:
                 if cur.rowcount == 0 or self._is_paused(job_id) or self._is_canceled(job_id):
                     return
 
-                from .cookie_pick import prefers_cookies_up_front, write_matching_cookies
 
                 # Ignore the old per-download use_cookies flag. Instagram gets
                 # matching stored cookies up front; other sites start without them.
@@ -2501,13 +2507,11 @@ self, owner_id: int, job_id: str) -> bool:
                             self._cookie_paths[job_id] = cookies_path
 
                 instagram_held = False
-                from .instagram_listing import instagram_shortcode
                 if instagram_shortcode(url):
-                    from .instagram_limits import GATE
+                    pass
                     GATE.load_persisted(self.settings)
                     if GATE.cooldown_remaining() > 0:
                         reason = GATE.cooldown_reason() or "rate_limit"
-                        from .instagram_listing import ERROR_MESSAGES
                         if reason == "rate_limit":
                             from .instagram_batch import sleep_instagram_jobs_for_limit
                             sleep_instagram_jobs_for_limit(self, job_id, GATE.cooldown_remaining())
@@ -2563,7 +2567,7 @@ self, owner_id: int, job_id: str) -> bool:
                                 max_filesize_bytes=remaining_quota,
                             )
                         except Exception as first_exc:
-                            from .cookie_pick import looks_like_auth_error, prefers_cookies_up_front, write_matching_cookies
+                            pass
 
                             can_retry = (
                                 cookies_path is None
@@ -2599,7 +2603,7 @@ self, owner_id: int, job_id: str) -> bool:
                             )
                 finally:
                     if instagram_held:
-                        from .instagram_limits import GATE
+                        pass
                         GATE.release()
                         instagram_held = False
                     # ALWAYS delete decrypted cookies immediately after yt-dlp finishes.
@@ -2619,7 +2623,7 @@ self, owner_id: int, job_id: str) -> bool:
                         self._clear_youtube_rate_limit()
                         self._wake_remaining_sleeping()
                 elif instagram_held:
-                    from .instagram_limits import GATE
+                    pass
                     GATE.note_success()
 
                 if disk_space_low(self.settings.vault_dir):
@@ -2669,11 +2673,9 @@ self, owner_id: int, job_id: str) -> bool:
                     if not first_title:
                         first_title = Path(clean_name).stem[:120]
                     media_ids.append(mid)
-                    from .instagram_listing import instagram_shortcode
                     post_code = instagram_shortcode(url)
                     if post_code:
                         from .duplicates import extract_bracket_video_id
-                        from .instagram_dedupe import record_instagram_source
                         child_id = extract_bracket_video_id(clean_name) or ""
                         with db_write_conn(self.settings.db_path) as con:
                             record_instagram_source(con, owner_id, post_code, mid, child_id)
@@ -2734,7 +2736,6 @@ self, owner_id: int, job_id: str) -> bool:
                         return
                     else:
                         msg = sanitize_ingest_error(raw_msg)[:240]
-                        from .instagram_listing import instagram_shortcode
                         if instagram_shortcode(url):
                             low = raw_msg.lower()
                             category = ""
@@ -2746,8 +2747,6 @@ self, owner_id: int, job_id: str) -> bool:
                                 category = "login"
                             if category:
                                 from .instagram_batch import pause_instagram_jobs as _pause_instagram_jobs, sleep_instagram_jobs_for_limit
-                                from .instagram_limits import GATE
-                                from .instagram_listing import ERROR_MESSAGES
                                 wait = GATE.note_block(category)
                                 GATE.persist(self.settings)
                                 if category == "rate_limit":

@@ -34,7 +34,7 @@ from .download_errors import (
 )
 
 from .config import Settings
-from .downloader import URLValidationError, resolve_ytdlp_python, validate_download_url
+from .downloader_engine import URLValidationError, resolve_ytdlp_python, validate_download_url
 
 PROBE_MAX_ITEMS_HARD_CAP = 200
 PROBE_DEFAULT_TIMEOUT_SEC = 25.0

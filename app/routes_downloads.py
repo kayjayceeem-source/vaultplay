@@ -26,7 +26,7 @@ from .downloader_options import (
     save_user_cookies,
     cookies_status_with_sites,
 )
-from .routes_media import NO_STORE_HEADERS
+from .routes_media_helpers import NO_STORE_HEADERS
 
 router = APIRouter(prefix="/api/downloads", tags=["downloads"])
 

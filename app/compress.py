@@ -1,5 +1,9 @@
 """v1.6.1 D1 & D2: Same-resolution video compression and bloated edit copy auto-detection."""
 from __future__ import annotations
+from .ingest import generate_thumb_and_preview
+from .preview_hd import preview_cache_paths
+from .media_timeline_cache import invalidate_media_timeline_cache
+from .proxy import proxy_asset_id
 from .ffmpeg_bin import ffmpeg_bin, ffprobe_bin, nvenc_gpu_args
 
 import logging
@@ -467,7 +471,6 @@ def _compress_media_item_locked(
                 _unlink_assets(settings, created_assets)
                 created_assets = []
                 return {"ok": False, "media_id": media_id, "error": "압축하는 동안 항목이 바뀌어 덮어쓰지 않았습니다."}
-            from .proxy import proxy_asset_id
 
             old_proxy_id = proxy_asset_id(row.get("proxy_relpath"))
             stale = [old_asset_id]
@@ -479,8 +482,6 @@ def _compress_media_item_locked(
                 stale.append(str(old_proxy_id))
             with db_conn(settings.db_path) as conn:
                 unlink_unreferenced_assets(conn, settings.vault_dir, stale)
-            from .media_timeline_cache import invalidate_media_timeline_cache
-            from .preview_hd import preview_cache_paths
 
             if old_preview_id and old_preview_id != new_preview_id:
                 with db_conn(settings.db_path) as conn:
@@ -685,7 +686,6 @@ def _make_derived_assets(
     (encryption is bound to the asset id, so bytes cannot be copied as-is).
     Returns (thumb_id, preview_id, created_ids).
     """
-    from .ingest import generate_thumb_and_preview
 
     jpg = work_dir / "thumb.jpg"
     prev = work_dir / "preview.mp4"

@@ -6,6 +6,12 @@ database commit succeed (or after confirming an exact source_sha256 duplicate).
 """
 
 from __future__ import annotations
+from .adaptive_controller import CONTROLLER
+from .hooks import emit
+from .config import ensure_tmp_dir
+from .preview_clip import PREVIEW_FPS, compute_preview_segments, short_edge_scale
+from .adaptive_controller import slot as _kp_slot
+from .preview_clip import build_summary_preview_command
 from .hooks import call_hook
 from .ffmpeg_bin import ffmpeg_bin, ffprobe_bin
 
@@ -278,7 +284,6 @@ def generate_thumb(
     codec: str = "",
 ) -> None:
 
-        from .adaptive_controller import slot as _kp_slot
         with _kp_slot("thumbnail", interactive=True):
             """Extract a JPEG poster frame at at_sec (or 25% into the clip)."""
             source = input_arg or str(src_path)
@@ -335,7 +340,6 @@ def generate_preview(
     codec: str = "",
 ) -> None:
     """Generate the muted summary-style sm hover preview (short edge 360, v0.2.3)."""
-    from .preview_clip import build_summary_preview_command
 
     source = input_arg or str(src_path)
     cmd = build_summary_preview_command(
@@ -362,7 +366,6 @@ def generate_thumb_and_preview(
     codec: str = "",
 ) -> tuple[bool, bool]:
 
-        from .adaptive_controller import slot as _kp_slot
         with _kp_slot("preview", interactive=True):
             """Generate poster JPEG and muted sm summary preview in ONE ffmpeg invocation (Opt 3).
 
@@ -370,7 +373,6 @@ def generate_thumb_and_preview(
             combined command fails or leaves either output missing, so thumbnail/preview errors
             never block encryption.
             """
-            from .preview_clip import PREVIEW_FPS, compute_preview_segments, short_edge_scale
 
             source = input_arg or str(src_path)
             dec_args = av1_input_decoder_args(codec)
@@ -707,10 +709,8 @@ def encrypt_and_register_video(
             for p in written_assets:
                 p.unlink(missing_ok=True)
             return raced_dup
-        from .hooks import emit
 
         emit("proxy_notify", media_id)
-        from .hooks import emit
         emit("ai_media_changed", owner_id)
         return media_id
     except Exception:
@@ -736,7 +736,6 @@ def _encrypt_and_register_image(
     job_id: str | None = None,
 ) -> str:
     """EXIF-safe probe, JPEG thumb, LFMEv2-encrypt, and register a photo item."""
-    from .config import ensure_tmp_dir
     probe_and_thumb_photo = call_hook("get_probe_and_thumb_photo")
 
     written_assets: list[Path] = []
@@ -817,7 +816,6 @@ def _encrypt_and_register_image(
             for p in written_assets:
                 p.unlink(missing_ok=True)
             return raced_dup
-        from .hooks import emit
         emit("ai_media_changed", owner_id)
         return media_id
     except Exception:
@@ -914,7 +912,6 @@ def _encrypt_and_register_audio(
     job_id: str | None = None,
 ) -> str:
     """Probe audio, extract optional cover art, LFMEv2-encrypt, and register media_items."""
-    from .config import ensure_tmp_dir
 
     written_assets: list[Path] = []
     try:
@@ -998,7 +995,6 @@ def _encrypt_and_register_audio(
             for p in written_assets:
                 p.unlink(missing_ok=True)
             return raced_dup
-        from .hooks import emit
         emit("ai_media_changed", owner_id)
         return media_id
     except Exception:
@@ -1032,7 +1028,6 @@ class IngestWorker:
 
     def _ingest_limited(self, *args):
         """v1.7.1: ingest runs inside the adaptive background slots."""
-        from .adaptive_controller import CONTROLLER
 
         CONTROLLER.notify_work()
         with CONTROLLER.ingest:

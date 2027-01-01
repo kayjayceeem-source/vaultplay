@@ -15,7 +15,7 @@ from .auth import AuthenticatedUser, require_admin, require_user, utc_now_iso
 from .db import db_conn
 from .ingest import sanitize_ingest_error
 from .naming import MAX_NAME_LEN, validate_display_name
-from .routes_media import NO_STORE_HEADERS
+from .routes_media_helpers import NO_STORE_HEADERS
 from .thumb_urls import media_thumb_url
 
 router = APIRouter(prefix="/api", tags=["library"])

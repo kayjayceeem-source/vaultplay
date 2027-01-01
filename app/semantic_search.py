@@ -15,6 +15,7 @@ Design guarantees:
 """
 
 from __future__ import annotations
+from .adaptive_controller import slot as _kp_slot
 
 import base64
 import json
@@ -474,7 +475,6 @@ class SemanticSearchService:
 
     def index_media_item(self, media_id: str) -> bool:
         """Index one media item using its encrypted moving preview / thumb + metadata."""
-        from .adaptive_controller import slot as _kp_slot
         with _kp_slot("embedding", interactive=False):
             if not self.enabled or self.master_key is None:
                 return False

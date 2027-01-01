@@ -1,6 +1,8 @@
 """Extract full or trimmed audio (MP3 / M4A) from an encrypted video or audio item."""
 
 from __future__ import annotations
+from .ai_search import notify_ai_media_changed  # lazy: ai_search imports ingest
+from .adaptive_controller import slot as _kp_slot
 from .ffmpeg_bin import ffmpeg_bin, ffprobe_bin
 
 from contextlib import contextmanager
@@ -317,7 +319,6 @@ def extract_audio_save(
     title: Optional[str] = None,
 ) -> dict[str, Any]:
     """Extract audio (full or trimmed) and save as a new encrypted audio item in the library."""
-    from .adaptive_controller import slot as _kp_slot
     with _kp_slot("waveform", interactive=True):
         _acquire_user_slot(owner_id)
         written: list[Path] = []
@@ -455,7 +456,6 @@ def extract_audio_save(
                 ).fetchone()
                 tags = _load_tags_map(con, [new_id]).get(new_id, [])
                 cols = _load_collections_map(con, [new_id]).get(new_id, [])
-            from .ai_search import notify_ai_media_changed  # lazy: ai_search imports ingest
             notify_ai_media_changed(owner_id)
             return _serialize_media(row, tags, cols)
         except Exception:

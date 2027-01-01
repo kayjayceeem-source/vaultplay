@@ -17,6 +17,10 @@ Then it learns a budget from the rate achieved in the previous hour, persists it
 and slowly raises it back to uncapped. YouTube concurrency stays at 2.
 """
 from __future__ import annotations
+from .quotas import set_app_setting
+from .db import db_write_conn
+from .quotas import get_app_setting
+from .db import db_conn
 
 import json
 import logging
@@ -214,8 +218,6 @@ class YoutubePace:
     def _load(self) -> None:
         if self._settings is None:
             return
-        from .db import db_conn
-        from .quotas import get_app_setting
 
         try:
             with db_conn(self._settings.db_path) as con:
@@ -237,8 +239,6 @@ class YoutubePace:
     def _save_locked(self) -> None:
         if self._settings is None:
             return
-        from .db import db_write_conn
-        from .quotas import set_app_setting
 
         data = {
             "budget": self._base_budget,

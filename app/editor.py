@@ -22,7 +22,9 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from .adaptive_controller import slot as _kp_slot
 from .auth import utc_now_iso
+from .ffmpeg_bin import ffmpeg_bin
 from .color_blur import is_neutral_color
 from .config import Settings
 from .crypto import encrypt_file
@@ -50,7 +52,6 @@ from .editor_ffmpeg import (  # noqa: F401 - public re-exports
     serialize_edit_job,
     validate_edit_params,
 )
-from .face_engine import purge_media_faces
 from .ingest import (
     asset_path,
     generate_preview,
@@ -58,10 +59,10 @@ from .ingest import (
     probe_video,
     sanitize_ingest_error,
 )
-from .media_timeline_cache import invalidate_media_timeline_cache
 from .proxy import notify_proxy_workers, proxy_asset_id
 from .quotas import serialized_quota_write
-from .smart_ocr import purge_media_ocr
+from .hooks import emit
+from .media_cleanup import invalidate_media_timeline_cache, preview_cache_paths, purge_media_ocr_and_faces
 from .smart_cut import smart_cut_eligible, try_smart_cut
 from .staging import (
     encrypted_plain_bytes,
@@ -920,8 +921,7 @@ class EditWorker:
                         if old_proxy_aid:
                             old_asset_ids_to_unlink.append(str(old_proxy_aid))
                         # v0.2.3 cached HD / upgraded-sm previews are keyed by the old preview id.
-                        from .preview_hd import preview_cache_paths
-                        old_preview_cache_paths = preview_cache_paths(vault_dir, str(src["preview_asset_id"]))
+                            old_preview_cache_paths = preview_cache_paths(vault_dir, str(src["preview_asset_id"]))
                         with db_conn(self.settings.db_path) as con:
                             cur = con.execute(
                                 "UPDATE media_items SET "
@@ -961,8 +961,7 @@ class EditWorker:
                         if self.ai_engine is not None:
                             self.ai_engine.purge_media(owner_id, source_media_id)
                         else:
-                            purge_media_ocr(self.settings.db_path, owner_id, source_media_id)
-                            purge_media_faces(self.settings.db_path, self.settings.vault_dir, owner_id, source_media_id)
+                            purge_media_ocr_and_faces(self.settings.db_path, self.settings.vault_dir, owner_id, source_media_id)
                             with db_conn(self.settings.db_path) as con_kf:
                                 con_kf.execute(
                                     "DELETE FROM media_keyframes WHERE media_id = ? AND owner_id = ?",
@@ -975,8 +974,7 @@ class EditWorker:
                     # Commit succeeded; clear written_assets list so finally/except won't delete live files.
                     written_assets.clear()
                     notify_proxy_workers(result_media_id)  # proactive single-pass prep for edited output
-                    from .ai_search import notify_ai_media_changed  # lazy: ai_search imports ingest
-                    notify_ai_media_changed(owner_id)
+                    emit("ai_media_changed", owner_id=owner_id)
 
                     for old_p in old_assets_to_unlink:
                         try:

@@ -16,6 +16,16 @@ Security & Resource Guardrails (해커-도로 P0):
 """
 
 from __future__ import annotations
+from .vector_index import HAS_USEARCH
+from .video_face_backup import delete_backups_for_owner
+from .db import db_write_conn
+from .video_face_backup import delete_backup_for_media
+from .video_face_backup import backup_video_faces, reattach_named_faces, restore_video_faces
+from .video_face_backup import prune_old_backups
+from .adaptive_controller import UI_LATENCY, UI_P95_BUDGET_MS
+from .staging import get_media_stager
+from .staging import prepare_staging_workdir, release_staging_workdir
+from .video_protagonists import sample_ratios
 from .ffmpeg_bin import ffmpeg_bin
 
 import gc
@@ -634,7 +644,6 @@ class AISearchEngine:
         if not enc_path.exists():
             return []
 
-        from .video_protagonists import sample_ratios
 
         dur = float(row["duration_sec"] or 0.0)
         # v1.7.1 video protagonist rule: 4 points, 8 for long videos, 1 for very short.
@@ -646,7 +655,6 @@ class AISearchEngine:
         except (VaultCryptoError, OSError):
             return []
 
-        from .staging import prepare_staging_workdir, release_staging_workdir
 
         if staged_path is not None:
             # Retry pass: reuse the plaintext staged by the first pass.
@@ -719,7 +727,6 @@ class AISearchEngine:
             # Stage (decrypt) the video ONCE for the sample pass and every retry
             # pass. The shared stager also reuses a plaintext that the proxy
             # worker is still holding for the same asset.
-            from .staging import get_media_stager
 
             enc_src = asset_path(self.settings.vault_dir, expected_asset_id)
             if enc_src.is_file():
@@ -856,8 +863,6 @@ class AISearchEngine:
         Pauses briefly while UI p95 latency is over budget so UI requests keep priority.
         Returns the number of videos rescanned.
         """
-        from .adaptive_controller import UI_LATENCY, UI_P95_BUDGET_MS
-        from .video_face_backup import prune_old_backups
 
         oid = int(owner_id)
         try:
@@ -918,7 +923,6 @@ class AISearchEngine:
         Old faces stay visible until the new detection commits. Named people are
         reattached to the matching new face by embedding. On failure the backup is restored.
         """
-        from .video_face_backup import backup_video_faces, reattach_named_faces, restore_video_faces
 
         oid = int(owner_id)
         backup_video_faces(self.settings.db_path, oid, media_id)
@@ -1314,7 +1318,6 @@ class AISearchEngine:
         self.vector_manager.remove_media(owner_id, media_id)
         purge_media_ocr(self.settings.db_path, owner_id, media_id)
         purge_media_faces(self.settings.db_path, self.settings.vault_dir, owner_id, media_id)
-        from .video_face_backup import delete_backup_for_media
 
         with db_conn(self.settings.db_path) as con:
             delete_backup_for_media(con, int(owner_id), media_id)
@@ -1330,11 +1333,9 @@ class AISearchEngine:
     def reset_owner_faces(self, owner_id: int) -> dict[str, int]:
         """Strictly per-user reset: atomically bump gen, wipe faces/people, and clear face_scanned_at in one transaction."""
         oid = int(owner_id)
-        from .db import db_write_conn
         with db_write_conn(self.settings.db_path) as con:
             bump_face_reset_gen(con, oid)
             thumb_assets = purge_owner_faces_in_tx(con, oid)
-            from .video_face_backup import delete_backups_for_owner
 
             delete_backups_for_owner(con, oid)
             cur = con.execute(
@@ -1353,7 +1354,6 @@ class AISearchEngine:
         self.vector_manager.purge_owner(owner_id)
         purge_owner_ocr(self.settings.db_path, owner_id)
         purge_owner_faces(self.settings.db_path, self.settings.vault_dir, owner_id)
-        from .video_face_backup import delete_backups_for_owner
 
         with db_conn(self.settings.db_path) as con:
             delete_backups_for_owner(con, int(owner_id))
@@ -1400,7 +1400,6 @@ class AISearchEngine:
                     (int(owner_id),),
                 ).fetchone()["c"]
             )
-        from .vector_index import HAS_USEARCH
         return {
             "vault_locked": self.master_key is None,
             "total_media": total_media,

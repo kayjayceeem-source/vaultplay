@@ -1,6 +1,11 @@
 """KeepPlay v1.1.0 — Editing Studio API routes."""
 
 from __future__ import annotations
+from .ingest import asset_path
+from .studio import MAX_CUT_RANGES_PER_CLIP
+from .ffmpeg_bin import ffmpeg_bin
+from .crypto import decrypt_range, read_header
+from .config import make_private_tempdir
 
 from typing import Any, Literal, Optional
 
@@ -22,7 +27,7 @@ from .auth import AuthenticatedUser, require_user
 from .db import db_conn
 from .naming import build_content_disposition
 from .quotas import enforce_user_quota
-from .routes_media import NO_STORE_HEADERS
+from .routes_media_helpers import NO_STORE_HEADERS
 from .studio_projects import ProjectGone
 from .studio import (
     ClipCrop,
@@ -666,11 +671,6 @@ def _run_silence_job(
     import shutil as _shutil
     import subprocess as _subprocess
     from pathlib import Path as _Path
-    from .config import make_private_tempdir
-    from .crypto import decrypt_range, read_header
-    from .ffmpeg_bin import ffmpeg_bin
-    from .ingest import asset_path
-    from .studio import MAX_CUT_RANGES_PER_CLIP
 
     result: dict[str, Any] = {"ok": False, "status": "error", "error": "침묵 감지 실패", "intervals": [], "total_saved_sec": 0.0, "max_cuts": MAX_CUT_RANGES_PER_CLIP}
     enc = asset_path(settings.vault_dir, video_asset_id)
@@ -782,7 +782,6 @@ def api_studio_detect_silence(
     """Enqueue audio-only (-vn) silence detection off the request thread; pushes result via SSE."""
     import threading
     import uuid
-    from .ingest import asset_path
 
     response.headers.update(NO_STORE_HEADERS)
     settings = request.app.state.settings

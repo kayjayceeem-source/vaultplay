@@ -17,6 +17,8 @@ v1.4.0 performance & workflow improvements:
 """
 
 from __future__ import annotations
+from .adaptive_controller import CONTROLLER
+from .adaptive_controller import slot as _kp_slot
 from .ffmpeg_bin import ffmpeg_bin, ffprobe_bin
 
 import array
@@ -572,7 +574,6 @@ def get_or_build_waveform(
     db_path: Path | None = None,
 ) -> dict[str, Any]:
     """Return downsampled peak-amplitude waveform JSON for an audio or video item."""
-    from .adaptive_controller import slot as _kp_slot
     with _kp_slot("waveform", interactive=True):
         clean_id = validate_media_id_strict(media_id)
         n_buckets = max(32, min(400, int(buckets)))
@@ -695,7 +696,6 @@ def get_or_build_keyframes(
     db_path: Path | None = None,
 ) -> dict[str, Any]:
     """Return sorted keyframe timestamps (seconds) for lossless keyframe snapping."""
-    from .adaptive_controller import slot as _kp_slot
     with _kp_slot("keyframe", interactive=True):
         clean_id = validate_media_id_strict(media_id)
         root = timeline_cache_root(vault_dir)
@@ -795,7 +795,6 @@ def get_or_build_keyframes(
 
 def _adaptive_filmstrip_slots():
     """v1.7.1: filmstrip builds share the adaptive background slots."""
-    from .adaptive_controller import CONTROLLER
 
     CONTROLLER.notify_work()
     return CONTROLLER.filmstrip

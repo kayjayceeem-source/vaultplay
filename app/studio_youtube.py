@@ -12,6 +12,7 @@ Security controls:
 """
 
 from __future__ import annotations
+from .ai_search import notify_ai_media_changed  # lazy: ai_search imports ingest
 
 import hashlib
 import os
@@ -30,7 +31,7 @@ from .auth import utc_now_iso
 from .config import Settings
 from .crypto import encrypt_file
 from .db import db_conn
-from .downloader import resolve_ytdlp_python
+from .downloader_engine import resolve_ytdlp_python
 from .download_errors import (
     DownloadToolUnavailable,
     is_tool_process_failure,
@@ -378,7 +379,6 @@ def import_youtube_to_library(
                     tags = _load_tags_map(con, [new_id]).get(new_id, [])
                     cols = _load_collections_map(con, [new_id]).get(new_id, [])
                 written.clear()
-                from .ai_search import notify_ai_media_changed  # lazy: ai_search imports ingest
                 notify_ai_media_changed(owner_id)
                 return _serialize_media(row, tags, cols)
             except Exception:

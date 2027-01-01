@@ -14,7 +14,7 @@ from .auth import AuthenticatedUser, _client_ip, require_user
 from .config import APP_NAME
 from .crypto import VaultCryptoError, unwrap_master_key
 from .editor import detect_nvenc_available
-from .routes_media import NO_STORE_HEADERS
+from .routes_media_helpers import NO_STORE_HEADERS
 
 router = APIRouter(prefix="/api/system", tags=["system"])
 

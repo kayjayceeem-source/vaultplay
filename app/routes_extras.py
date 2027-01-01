@@ -8,6 +8,7 @@
 """
 
 from __future__ import annotations
+from .ai_search import notify_ai_media_changed  # lazy: ai_search imports ingest
 from .ffmpeg_bin import ffmpeg_bin
 
 import json
@@ -38,7 +39,7 @@ from .ingest import asset_path, av1_input_decoder_args
 from .naming import build_content_disposition
 from .quotas import serialized_quota_write
 from .routes_media_helpers import serialize_media as _serialize_media
-from .routes_media import NO_STORE_HEADERS
+from .routes_media_helpers import NO_STORE_HEADERS
 
 router = APIRouter(tags=["extras"])
 
@@ -481,7 +482,6 @@ def extract_single_frame(
         _unlink_all(written_assets)
         raise
     result = _serialize_frame(row)
-    from .ai_search import notify_ai_media_changed  # lazy: ai_search imports ingest
     notify_ai_media_changed(user.id)
     result["library_media_id"] = library_media_id
     result["media_item"] = _serialize_media(lib_row, [], [])
@@ -756,7 +756,6 @@ def promote_frame_to_library(
     except BaseException:
         _unlink_all(written)
         raise
-    from .ai_search import notify_ai_media_changed  # lazy: ai_search imports ingest
     notify_ai_media_changed(user.id)
     return {
         "library_media_id": library_media_id,

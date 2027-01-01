@@ -25,7 +25,7 @@ from .quotas import enforce_user_quota
 from .editor import FRAME_EXTRACT_SLOTS, EditQueueFull, extract_and_replace_poster
 from .photo_edit import PHOTO_EDIT_SLOTS, ImageTooLargeError, edit_photo
 from .color_blur import ColorGradePayload, TimedBlurRegion, MAX_TIMED_BLUR_REGIONS
-from .routes_media import NO_STORE_HEADERS
+from .routes_media_helpers import NO_STORE_HEADERS
 
 router = APIRouter(tags=["edit"])
 
