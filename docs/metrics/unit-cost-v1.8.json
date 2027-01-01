@@ -1,0 +1,27 @@
+{
+  "ingest": {
+    "n": 20,
+    "wall_s": 4.829,
+    "cpu_sec_per_100": 43.077,
+    "wall_sec_per_100": 24.144,
+    "peak_rss_mb": 66.8
+  },
+  "face_scan": {
+    "batch_size": 20,
+    "faces_found": 0,
+    "wall_s": 0.0,
+    "cpu_sec_per_batch_20": 0.0,
+    "peak_rss_mb": 67.2
+  },
+  "studio_render": {
+    "clip_sec": 3.0,
+    "wall_s": 0.186,
+    "cpu_sec_per_render_sec": 0.152,
+    "peak_rss_mb": 67.2
+  },
+  "download_overhead": {
+    "jobs": 10,
+    "wall_ms_per_job": 0.112,
+    "cpu_ms_per_job": 0.113
+  }
+}

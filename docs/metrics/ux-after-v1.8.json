@@ -1,0 +1,376 @@
+{
+  "items": 400,
+  "people": 300,
+  "root": "/tmp/kp-ux-0anh7q2h",
+  "startup_ms": 833.8,
+  "cold_login": {
+    "first_card_ms": 668.4,
+    "first_thumbs_ms": 716.8,
+    "wall_ms": 330.4
+  },
+  "tabs_idle": {
+    "to_people": 119.1,
+    "people_to_library": 95.0,
+    "library_to_shorts": 66.8,
+    "shorts_to_edited": 66.8,
+    "edited_to_library": 83.3,
+    "samples": {
+      "to_people": [
+        118.0,
+        119.1,
+        121.3
+      ],
+      "people_to_library": [
+        113.4,
+        80.6,
+        95.0
+      ],
+      "library_to_shorts": [
+        83.7,
+        66.7,
+        66.8
+      ],
+      "shorts_to_edited": [
+        83.1,
+        66.8,
+        66.7
+      ],
+      "edited_to_library": [
+        83.3,
+        83.6,
+        83.2
+      ]
+    }
+  },
+  "studio_first_entry_ms": 133.4,
+  "library_reload": {
+    "first_card_ms": 130.5,
+    "first_thumbs_ms": 153.5,
+    "wall_ms": 172.5
+  },
+  "api_idle": {
+    "health_p50_ms": 1.3,
+    "health_p95_ms": 3.0,
+    "media_page_p50_ms": 2.2,
+    "media_page_p95_ms": 2.9
+  },
+  "settle": {
+    "settle_seconds": 10.0,
+    "settled": true
+  },
+  "idle": {
+    "seconds": 30.0,
+    "browser_requests_besides_sse": 0,
+    "browser_request_paths": [],
+    "db_queries": 0,
+    "db_queries_per_sec": 0.0,
+    "server_cpu_pct_of_one_core": 0.17,
+    "wakeups_per_sec": 0.0,
+    "server_rss_mb_incl_children": 233.8,
+    "web_rss_mb": 121.2,
+    "face_pending_after_idle": 0,
+    "cpu_pct_by_process": {
+      "python": 0.2
+    },
+    "top_queries": [],
+    "connection_callers": []
+  },
+  "batch": {
+    "seconds": 27.5,
+    "library_open": {
+      "first_card_ms": 157.6,
+      "first_thumbs_ms": 204.4,
+      "wall_ms": 232.1
+    },
+    "library_open_samples": [
+      {
+        "first_card_ms": 273.8,
+        "first_thumbs_ms": 373.8,
+        "wall_ms": 391.3
+      },
+      {
+        "first_card_ms": 135,
+        "first_thumbs_ms": 161.8,
+        "wall_ms": 183.2
+      },
+      {
+        "first_card_ms": 240.9,
+        "first_thumbs_ms": 299.8,
+        "wall_ms": 335.6
+      },
+      {
+        "first_card_ms": 186.4,
+        "first_thumbs_ms": 272.9,
+        "wall_ms": 335.2
+      },
+      {
+        "first_card_ms": 150.8,
+        "first_thumbs_ms": 195.9,
+        "wall_ms": 239.8
+      },
+      {
+        "first_card_ms": 157.8,
+        "first_thumbs_ms": 186.9,
+        "wall_ms": 214.2
+      },
+      {
+        "first_card_ms": 188.9,
+        "first_thumbs_ms": 226.9,
+        "wall_ms": 258.5
+      },
+      {
+        "first_card_ms": 131.5,
+        "first_thumbs_ms": 161.9,
+        "wall_ms": 184.4
+      },
+      {
+        "first_card_ms": 150.5,
+        "first_thumbs_ms": 199.3,
+        "wall_ms": 228.3
+      },
+      {
+        "first_card_ms": 141.9,
+        "first_thumbs_ms": 171.5,
+        "wall_ms": 187.5
+      },
+      {
+        "first_card_ms": 148.8,
+        "first_thumbs_ms": 179.1,
+        "wall_ms": 202.1
+      },
+      {
+        "first_card_ms": 143.3,
+        "first_thumbs_ms": 209.4,
+        "wall_ms": 232.3
+      },
+      {
+        "first_card_ms": 157.4,
+        "first_thumbs_ms": 197,
+        "wall_ms": 238.4
+      },
+      {
+        "first_card_ms": 188.2,
+        "first_thumbs_ms": 219.5,
+        "wall_ms": 241.7
+      },
+      {
+        "first_card_ms": 201.6,
+        "first_thumbs_ms": 264.6,
+        "wall_ms": 296.9
+      },
+      {
+        "first_card_ms": 194.7,
+        "first_thumbs_ms": 269.9,
+        "wall_ms": 310.3
+      },
+      {
+        "first_card_ms": 172.3,
+        "first_thumbs_ms": 230,
+        "wall_ms": 253.7
+      },
+      {
+        "first_card_ms": 201.5,
+        "first_thumbs_ms": 269.4,
+        "wall_ms": 288.1
+      },
+      {
+        "first_card_ms": 129.6,
+        "first_thumbs_ms": 162.4,
+        "wall_ms": 179.1
+      },
+      {
+        "first_card_ms": 142.1,
+        "first_thumbs_ms": 203.1,
+        "wall_ms": 228.3
+      },
+      {
+        "first_card_ms": 160,
+        "first_thumbs_ms": 184.1,
+        "wall_ms": 208.2
+      },
+      {
+        "first_card_ms": 139,
+        "first_thumbs_ms": 166.4,
+        "wall_ms": 209.3
+      },
+      {
+        "first_card_ms": 174,
+        "first_thumbs_ms": 264.7,
+        "wall_ms": 280.4
+      },
+      {
+        "first_card_ms": 137.7,
+        "first_thumbs_ms": 164.6,
+        "wall_ms": 182.1
+      },
+      {
+        "first_card_ms": 141,
+        "first_thumbs_ms": 179.2,
+        "wall_ms": 203.7
+      },
+      {
+        "first_card_ms": 136.9,
+        "first_thumbs_ms": 167,
+        "wall_ms": 194.6
+      },
+      {
+        "first_card_ms": 179.2,
+        "first_thumbs_ms": 214.8,
+        "wall_ms": 238.2
+      },
+      {
+        "first_card_ms": 119.4,
+        "first_thumbs_ms": 148.3,
+        "wall_ms": 179.8
+      },
+      {
+        "first_card_ms": 147.1,
+        "first_thumbs_ms": 217.2,
+        "wall_ms": 231.8
+      },
+      {
+        "first_card_ms": 213.1,
+        "first_thumbs_ms": 325.3,
+        "wall_ms": 364.4
+      },
+      {
+        "first_card_ms": 234.4,
+        "first_thumbs_ms": 307.7,
+        "wall_ms": 336.9
+      },
+      {
+        "first_card_ms": 159.4,
+        "first_thumbs_ms": 205.7,
+        "wall_ms": 226.8
+      },
+      {
+        "first_card_ms": 211.5,
+        "first_thumbs_ms": 247.2,
+        "wall_ms": 304.8
+      },
+      {
+        "first_card_ms": 142.5,
+        "first_thumbs_ms": 182.3,
+        "wall_ms": 221.3
+      }
+    ],
+    "api": {
+      "health_p50_ms": 0.9,
+      "health_p95_ms": 2.1,
+      "media_page_p50_ms": 2.0,
+      "media_page_p95_ms": 5.1
+    },
+    "tabs": {
+      "to_people": 160.6,
+      "people_to_library": 119.6,
+      "library_to_shorts": 83.4,
+      "shorts_to_edited": 99.0,
+      "edited_to_library": 80.6,
+      "samples": {
+        "to_people": [
+          187.7,
+          160.6,
+          129.5
+        ],
+        "people_to_library": [
+          184.3,
+          98.3,
+          119.6
+        ],
+        "library_to_shorts": [
+          83.4,
+          82.8,
+          112.5
+        ],
+        "shorts_to_edited": [
+          99.0,
+          100.1,
+          90.3
+        ],
+        "edited_to_library": [
+          74.5,
+          100.0,
+          80.6
+        ]
+      }
+    },
+    "ingested_during": 108,
+    "ingest_errors": 0,
+    "face_pending_before": 408,
+    "face_pending_after": 447,
+    "server_cpu_pct_of_one_core": 81.92,
+    "web_cpu_pct_of_one_core": 20.33,
+    "server_rss_mb_incl_children": 1050.1,
+    "web_rss_mb": 129.4,
+    "cpu_pct_by_process": {
+      "python": 79.5,
+      "ffmpeg/ffprobe": 3.2,
+      "ingest-child": 3.0
+    },
+    "ui_slowdown_pct": {
+      "first_card": 20.8,
+      "people_tab": 34.8,
+      "media_page_p95": 75.9
+    },
+    "python_profile": {
+      "samples": 4075,
+      "categories_pct": {
+        "python_other": 80.8,
+        "idle_wait": 15.2,
+        "crypto": 3.6,
+        "sqlite": 0.4
+      },
+      "top_leaves_pct": [
+        [
+          "OnnxFaceBackend._detect_locked (app/face_engine.py:161)",
+          45.4
+        ],
+        [
+          "Condition.wait (threading.py:363)",
+          6.6
+        ],
+        [
+          "Condition.wait (threading.py:359)",
+          5.3
+        ],
+        [
+          "_save (PIL/WebPImagePlugin.py:297)",
+          5.0
+        ],
+        [
+          "Runner.run (asyncio/runners.py:118)",
+          4.4
+        ],
+        [
+          "OnnxFaceBackend.detect_and_embed (app/face_engine.py:139)",
+          3.4
+        ],
+        [
+          "Popen._execute_child (subprocess.py:1902)",
+          2.9
+        ],
+        [
+          "ImageFile.load (PIL/ImageFile.py:390)",
+          2.6
+        ],
+        [
+          "_PollLikeSelector.select (selectors.py:398)",
+          2.1
+        ],
+        [
+          "_worker (concurrent/futures/thread.py:90)",
+          1.9
+        ],
+        [
+          "Image.copy (PIL/Image.py:1276)",
+          1.8
+        ],
+        [
+          "process 1552908:\"/workspace/vaultplay/.venv/bin/python -m app.worker\"",
+          1.6
+        ]
+      ]
+    }
+  },
+  "server_log_tail": ""
+}
