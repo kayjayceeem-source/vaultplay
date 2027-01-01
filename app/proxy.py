@@ -8,6 +8,7 @@ renders always use the original, never the proxy.
 """
 
 from __future__ import annotations
+from .hooks import call_hook
 from .ffmpeg_bin import ffmpeg_bin, ffprobe_bin, nvenc_gpu_args
 
 import collections
@@ -341,7 +342,6 @@ def _encode_and_store_proxy(
     video_aid: str,
 ) -> str:
     """Encode the proxy from staged plaintext, encrypt and record it."""
-    from .hooks import call_hook
     resolve_video_encoder = call_hook("get_resolve_video_encoder") or (lambda _s: "libx264")
 
     threads = max(1, settings.ffmpeg_threads)

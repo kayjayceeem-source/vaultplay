@@ -1,6 +1,7 @@
 """SQLite database schema, migrations, and leak-free connection helper."""
 
 from __future__ import annotations
+from .hooks import call_hook
 
 import os
 import re
@@ -1075,7 +1076,6 @@ def _ensure_download_dedup_key(con: sqlite3.Connection) -> None:
         "SELECT id, url, preset, options_json FROM download_jobs WHERE dedup_key IS NULL"
     ).fetchall()
     if missing:
-        from .hooks import call_hook
         make_dedup_key = call_hook("get_make_dedup_key")
         if make_dedup_key is None:
             make_dedup_key = lambda url, preset="best", opts="{}": f"{url}|{preset}"
@@ -1224,7 +1224,6 @@ def init_db(db_path: Path) -> None:
             "ON media_items(owner_id, deleted_at, camera_model)"
         )
         # v0.2.6: one-time backfill of existing direct uploads into "업로드".
-        from .hooks import call_hook
 
         call_hook("backfill_uploads_collection_once", con)
 

@@ -12,6 +12,7 @@ Security & concurrency invariants (해커-도로 P0/P1):
 """
 
 from __future__ import annotations
+from .hooks import call_hook
 
 import io
 import math
@@ -941,7 +942,6 @@ def find_merge_suggestions(
     min_visible_faces > 1 hides pairs where either person has fewer visible faces
     (Immich hides people below Minimum recognized faces).
     """
-    from .hooks import call_hook
     fn = call_hook("get_stored_merge_suggestions")
     if fn is None:
         return []

@@ -8,6 +8,7 @@ pooled Python threads keep their original priority.
 """
 
 from __future__ import annotations
+from .hooks import call_hook
 
 import ctypes
 import functools
@@ -47,7 +48,6 @@ def background_ingest(fn: Callable[..., Any]) -> Callable[..., Any]:
         from .upload_priority import is_upload_processing
 
         if not _ingest_child and not is_background() and not is_upload_processing():
-            from .hooks import call_hook
             manager_for = call_hook("get_ingest_manager_for")
 
             settings = kwargs.get("settings")

@@ -6,6 +6,7 @@ database commit succeed (or after confirming an exact source_sha256 duplicate).
 """
 
 from __future__ import annotations
+from .hooks import call_hook
 from .ffmpeg_bin import ffmpeg_bin, ffprobe_bin
 
 import concurrent.futures
@@ -728,7 +729,6 @@ def _encrypt_and_register_image(
 ) -> str:
     """EXIF-safe probe, JPEG thumb, LFMEv2-encrypt, and register a photo item."""
     from .config import ensure_tmp_dir
-    from .hooks import call_hook
     probe_and_thumb_photo = call_hook("get_probe_and_thumb_photo")
 
     written_assets: list[Path] = []

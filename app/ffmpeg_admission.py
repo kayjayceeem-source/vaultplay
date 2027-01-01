@@ -14,6 +14,7 @@ safety net, when the Popen object is garbage collected after the process ended.
 """
 
 from __future__ import annotations
+from .hooks import call_hook
 
 import os
 import subprocess
@@ -78,7 +79,6 @@ class PriorityPermits:
 
 
 def _ffmpeg_limit() -> int:
-    from .hooks import call_hook
 
     return int(call_hook("ffmpeg_limit", default=2))
 
@@ -176,7 +176,6 @@ def nvenc_to_cpu(argv: list[str]) -> list[str]:
 
 
 def _vram_low() -> bool:
-    from .hooks import call_hook
     v = call_hook("vram_low", default=None)
     if v is not None:
         return bool(v)

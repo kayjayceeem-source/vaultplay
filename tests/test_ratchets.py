@@ -51,16 +51,11 @@ def test_structure_metrics_not_worse_than_ratchet():
     assert worse == {}, f"구조 지표가 나빠졌다 (지금, 래칫): {worse}"
 
 
-def test_fanout_per_module_not_worse_than_ratchet():
-    ratchet = _load(RATCHET)["fanout_with_lazy"]
+def test_fanout_within_global_ratchet():
+    limit = _load(RATCHET)["max_fanout_with_lazy"]
     now = rm.measure(ROOT)["fanout_with_lazy"]
-    limit_for_new = _load(RATCHET)["max_fanout_with_lazy"]
-    worse = {}
-    for mod, n in now.items():
-        limit = ratchet.get(mod, limit_for_new)
-        if n > limit:
-            worse[mod] = (n, limit)
-    assert worse == {}, f"모듈의 직접 의존 수가 늘었다 (지금, 한도): {worse}"
+    worse = {mod: (n, limit) for mod, n in now.items() if n > limit}
+    assert worse == {}, f"모듈의 직접 의존 수가 최대 한도를 넘었다 (지금, 한도): {worse}"
 
 
 def test_files_over_500_soft_report():

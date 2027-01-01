@@ -1,6 +1,7 @@
 """EXIF-safe photo thumbnailing and non-destructive/overwrite encrypted photo editing."""
 
 from __future__ import annotations
+from .hooks import emit
 
 import hashlib
 import logging
@@ -387,7 +388,6 @@ def _edit_photo_locked(
                     p.unlink(missing_ok=True)
                 except OSError:
                     pass
-            from .hooks import emit
             emit("ai_media_changed", owner_id)
             return _serialize_media(row, tags, cols)
 
@@ -426,7 +426,6 @@ def _edit_photo_locked(
             ).fetchone()
             tags = _load_tags_map(con, [new_id]).get(new_id, [])
             cols = _load_collections_map(con, [new_id]).get(new_id, [])
-        from .hooks import emit
         emit("ai_media_changed", owner_id)
         return _serialize_media(row, tags, cols)
     except Exception:

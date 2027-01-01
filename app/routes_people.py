@@ -1,6 +1,7 @@
 """People & Faces management routes (clean-room Immich v4.0.1 UX + strict multi-user isolation)."""
 
 from __future__ import annotations
+from .stores.people_store import fetch_people_list_rows
 
 import hashlib
 import uuid
@@ -85,7 +86,6 @@ def list_people(
     # v1.7.2: read persisted counts; only dirty/missing people are recounted.
     with db_write_conn(db_path) as con:
         refresh_people_list_counts(con, user.id)
-    from .stores.people_store import fetch_people_list_rows
     with db_conn(db_path) as con:
         rows = fetch_people_list_rows(con, user.id)
 

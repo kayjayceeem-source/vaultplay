@@ -7,6 +7,7 @@ report a clean unavailable error.
 """
 
 from __future__ import annotations
+from .stores.download_store import count_queued_jobs
 
 import concurrent.futures
 import json
@@ -545,7 +546,6 @@ class DownloadWorker:
         with self._slot_cond:
             running = self._running_global
             paused_users = set(self._paused_users)
-        from .stores.download_store import count_queued_jobs
         with db_conn(self.settings.db_path) as con:
             queued = count_queued_jobs(con, paused_users)
         cooldown = self.get_youtube_cooldown_remaining()

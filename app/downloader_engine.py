@@ -1,6 +1,7 @@
 """Download URL validation (SSRF guard), yt-dlp argv builder, disk guard, dedup helpers, and engine updater."""
 
 from __future__ import annotations
+from .hooks import call_hook
 
 import hashlib
 from contextlib import ExitStack
@@ -63,7 +64,6 @@ _TRACKING_PARAMS = {"si", "feature", "pp", "ab_channel", "themeRefresh"}
 
 
 def resolve_ytdlp_python(*args: Any, **kwargs: Any) -> Any:
-    from .hooks import call_hook
     fn = call_hook("get_resolve_ytdlp_python")
     if fn is not None:
         return fn(*args, **kwargs)
