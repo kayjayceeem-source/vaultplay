@@ -52,9 +52,12 @@ def test_retry_response_keeps_progress_pushed_before_response(tmp_path, monkeypa
                 page.locator('[data-testid="activity-open"]').click()
                 panel.locator('[data-testid="activity-retry"]').first.click()
 
-            page.wait_for_function("""target => window.__earlyRetries.some(
-                ev => ev.url.endsWith(target) && ev.status === 'downloading' && ev.progress === 42
-            )""", arg=target, timeout=15000)
+            # YouTube runs only two downloads at a time, and worker threads race for those slots.
+            # Any batch item that reports progress proves the early SSE update arrived.
+            targets = ["retrydemo00", "retrydemo01", "retrydemo02"] if batch else [target]
+            page.wait_for_function("""targets => window.__earlyRetries.some(
+                ev => targets.some(t => ev.url.endsWith(t)) && ev.status === 'downloading' && ev.progress === 42
+            )""", arg=targets, timeout=15000)
             assert len(held) == 1
 
             if not batch:
