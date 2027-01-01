@@ -163,3 +163,15 @@ python scripts/deploy.py --config <출력폴더>/kp<VER>-deploy.json \
 
 1. 롤백 rsync 두 번에 --checksum을 붙인다. 크기와 mtime이 같아도 내용이 다른 파일을 복구한다.
 2. 설치 루트: rsync는 backup/ 처럼 끝에 슬래시가 있어도 출발 폴더 자체의 권한을 도착 폴더에 복사한다. 백업 폴더는 비공개로 0700이어야 하므로 백업 권한을 바꾸지 않는다. 배포가 무언가를 바꾸기 전에 설치 루트의 권한과 모든 폴더의 mtime을 기록하고, 롤백에서 새 파일을 지운 뒤 되돌린다.
+
+## v1.8.0 보안 검토 반영 (2027-01-01)
+
+- `make_patch --previous-manifest FILE`: 이전 manifest를 `--out` 폴더에 복사한다. `deploy.py`는 설정 파일 옆에서 이전 manifest를 읽는다.
+- 게이트: gitleaks는 `$GITLEAKS` 또는 PATH에서만 찾는다. 패키지 트리와 git 이력(`--base REF`가 있으면 `REF..HEAD`, 없으면 `HEAD`의 모든 커밋)을 모두 검사한다. pip-audit는 `requirements.txt`와 `requirements-ai.txt`를 검사한다. `deploy/pip-audit-ignore.txt`의 각 ID에는 `# 사유`가 있어야 한다.
+- `--skip-gate`, `--skip-tests`는 `--confirm-skip-checks`와 함께 써야 한다. 건너뛰면 배포 설정에 `checks_skipped`가 기록되고, `deploy.py`는 `--allow-unchecked-package` 없이는 그 패키지를 거부한다.
+- `tools/affected_tests.py`는 항상 `tests/test_security_v012.py`, `tests/test_v18_backlog.py`도 고른다.
+- `deploy.py`는 서비스가 멈춘 동안 `30-listen-lan.conf`를 127.0.0.1 바인드로 고치고 `daemon-reload`를 한다. 이전 drop-in은 백업 폴더에 `kp-deploy-30-listen-lan.conf`로 저장하고, 롤백 때 되돌린다. 유닛 파일에서 `VAULTPLAY_TRUST_CF_IP=1`이 꺼져 있으면 배포하지 않는다.
+- `deploy.py`는 이전 manifest에만 있는 파일(이번 릴리스에서 삭제된 파일)을 라이브 트리에서 지운다. 보존 경로와 비밀 파일은 지우지 않는다. 롤백은 백업에서 되살린다.
+- `--counts-helper`를 쓰면 `--counts-helper-sha256`도 줘야 한다. 상태 파일은 `<root>/tmp/kp-deploy-state-*`(0700)에 둔다.
+- 동시에 두 배포가 돌지 않도록 잠금을 잡는다. 잠금 파일은 배포 사용자 소유의 0700 폴더에 있다(운영: `~/.kp-deploy-lock-<uid>/kp-deploy.lock`).
+- 배포가 중간에 끊기면 `deploy.py --rollback <백업 폴더> ...`(다른 인자는 배포 때와 같게)로 백업, 새 파일, 폴더 권한·시각, drop-in을 되돌린다. 백업 폴더의 `kp-deploy-journal.json`에 복구에 필요한 정보가 있다.

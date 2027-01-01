@@ -220,7 +220,9 @@ def test_counts_helper_requires_matching_hash(env: Env, tmp_path):
 # ---------------------------------------------------------------- I1
 
 def test_second_deploy_is_refused_while_lock_is_held(env: Env):
-    lock = env.root / "opt/vaultplay-backups/.kp-deploy.lock"
+    lock_dir = env.root / f"tmp/.kp-deploy-lock-{os.getuid()}"
+    lock_dir.mkdir(mode=0o700, exist_ok=True)
+    lock = lock_dir / "kp-deploy.lock"
     fd = os.open(lock, os.O_CREAT | os.O_RDWR, 0o600)
     fcntl.flock(fd, fcntl.LOCK_EX)
     try:

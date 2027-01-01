@@ -378,9 +378,16 @@ def main(argv=None) -> int:
 
     PRESERVE = ("ytdlp-venv", ".venv")
 
-    # I1: one deploy or recovery at a time. The lock lives in the backup root, not in shared /tmp.
-    BACKUP_ROOT.mkdir(parents=True, exist_ok=True)
-    lock_fd = os.open(BACKUP_ROOT / ".kp-deploy.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    # I1: one deploy or recovery at a time. The backup root is root-owned on the live host,
+    # so the lock lives in a private 0700 directory owned by the deploy user.
+    lock_dir = (root / "tmp" if a.root != "/" else Path.home()) / f".kp-deploy-lock-{os.getuid()}"
+    if lock_dir.is_symlink():
+        raise DeployError(f"lock dir is a symlink: {lock_dir}")
+    lock_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if lock_dir.stat().st_uid != os.getuid():
+        raise DeployError(f"lock dir is not owned by this user: {lock_dir}")
+    os.chmod(lock_dir, 0o700)
+    lock_fd = os.open(lock_dir / "kp-deploy.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     try:
         fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:

@@ -285,10 +285,11 @@ def build(root: Path, out: Path, snap: dict, previous_manifest: Path | None) -> 
         config["previous_manifest"] = previous_manifest.name
         config["previous_manifest_sha256"] = sha256_file(prev_copy)
     config["systemd_dropin_note"] = (
-        "v1.8 binds 127.0.0.1 by default. At deploy time, update or remove "
-        "/etc/systemd/system/vaultplay.service.d/30-listen-lan.conf (drop --listen "
-        "and VAULTPLAY_BIND_HOST=0.0.0.0) so vaultplay listens on 127.0.0.1:8095; "
-        "cloudflared for vault.kayjaycee.fyi already targets http://127.0.0.1:8095."
+        "v1.8 binds 127.0.0.1 by default. deploy.py rewrites "
+        "/etc/systemd/system/vaultplay.service.d/30-listen-lan.conf to bind 127.0.0.1 "
+        "(--listen 127.0.0.1 and VAULTPLAY_BIND_HOST=127.0.0.1) and runs daemon-reload; "
+        "rollback restores the old drop-in. It refuses to deploy if VAULTPLAY_TRUST_CF_IP=1 "
+        "is not set. cloudflared for vault.kayjaycee.fyi already targets http://127.0.0.1:8095."
     )
     cfg_name = f"{tag}-deploy.json"
     (out / cfg_name).write_text(json.dumps(config, indent=2, sort_keys=True) + "\n", encoding="utf-8")
