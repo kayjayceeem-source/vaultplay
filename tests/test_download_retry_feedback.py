@@ -186,6 +186,16 @@ def contrast(page, selector):
     }""")
 
 
+def settled_contrast(page, selector):
+    """Measure after the theme/color transitions finish, not midway through them."""
+    page.evaluate("""async () => {
+      document.documentElement.getBoundingClientRect();
+      const transitions = document.getAnimations().filter(a => a instanceof CSSTransition);
+      await Promise.all(transitions.map(a => a.finished.catch(() => {})));
+    }""")
+    return contrast(page, selector)
+
+
 class ScreenRecording:
     """Record with system ffmpeg when Playwright's optional video encoder is absent."""
     def __init__(self, page, folder):
@@ -347,7 +357,7 @@ def test_six_download_retries_show_immediate_progress_and_result(tmp_path, monke
                 capture(page, "after-progress.png")
                 page.evaluate("() => document.documentElement.setAttribute('data-theme','dark')")
                 for sel in ["[data-testid='dl-retry-summary']", ".dl-job-row"]:
-                    assert contrast(page, sel) >= 4.5
+                    assert settled_contrast(page, sel) >= 4.5
                 capture(page, "after-progress-dark.png")
                 page.evaluate("() => document.documentElement.setAttribute('data-theme','light')")
 
@@ -379,8 +389,8 @@ def test_six_download_retries_show_immediate_progress_and_result(tmp_path, monke
                 for theme in ["light", "dark"]:
                     page.evaluate("(t) => document.documentElement.setAttribute('data-theme', t)", theme)
                     page.wait_for_timeout(200)
-                    assert contrast(page, ".uk-dl-error") >= 4.5
-                    assert contrast(page, "[data-testid='dl-retry-summary']") >= 4.5
+                    assert settled_contrast(page, ".uk-dl-error") >= 4.5
+                    assert settled_contrast(page, "[data-testid='dl-retry-summary']") >= 4.5
                     if theme == "dark":
                         capture(page, "after-final-dark.png")
 
