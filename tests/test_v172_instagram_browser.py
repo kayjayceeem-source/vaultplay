@@ -50,7 +50,7 @@ def test_profile_link_click_shows_batch_card_and_children(tmp_path, monkeypatch)
         page.locator('[data-testid="btn-dltabmoretoggle"]').click()
         assert page.locator("#dlTabUseCookies").count() == 0
         page.locator("#dlTabCookiesInput").set_input_files(str(cookie_file))
-        wait_until(page, lambda: "암호화 보관 중" in page.locator("#dlTabCookiesStatus").inner_text(), what="cookie stored")
+        wait_until(page, lambda: "Instagram 쿠키 저장됨" in page.locator("#dlTabCookiesStatus").inner_text(), what="cookie stored")
 
         _paste_profile(env, "https://www.instagram.com/some.user/")
         card = page.locator("#dlBatchList .dl-batch-card")
