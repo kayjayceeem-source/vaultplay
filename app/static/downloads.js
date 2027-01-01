@@ -527,6 +527,7 @@
       window.VP_UI.bindDismissable(popEl, function () { return openPopBtn; }, function () { return popOpen; }, closePopover);
     }
     if (openPopBtn) {
+      openPopBtn.dataset.downloadsReady = "1";
       openPopBtn.addEventListener("click", function (ev) {
         ev.stopPropagation();
         if (popOpen) closePopover();
@@ -3228,6 +3229,9 @@
       renderAll: function () { renderActiveJobs(); renderHistory(true); syncBadgesAndTaskbar(); },
       clearSession: clearSession,
       closePopover: closePopover,
+      openQuickPopover: function (isCurrent) {
+        if (isCurrent() && !popOpen) openPopover();
+      },
     };
   }
 

@@ -103,6 +103,44 @@ def test_quick_download_defaults_to_best_and_sends_best(env):
     env.wait_status([url], "done")
 
 
+def test_quick_download_click_before_downloads_load_opens_when_ready(env):
+    page = env.page
+    held = []
+    holding = True
+    pattern = "**/static/downloads.js*"
+
+    def hold(route):
+        if holding:
+            held.append(route)
+        else:
+            route.continue_()
+
+    page.route(pattern, hold)
+    page.reload(wait_until="domcontentloaded")
+    page.locator("#appShell").wait_for(state="visible", timeout=15000)
+    button = page.locator("#quickDownloadBtn")
+    popup = page.locator("#quickDownloadPopover")
+    button.click()
+    for _ in range(100):
+        if held:
+            break
+        page.wait_for_timeout(50)
+    assert held
+    expect(popup).to_be_hidden()
+
+    holding = False
+    for route in held:
+        route.continue_()
+    expect(popup).to_be_visible()
+    expect(popup.locator(".quick-dl-preset.active")).to_have_attribute("data-dl-preset", "best")
+
+    # Once loaded, the normal toggle still opens and closes exactly once per click.
+    button.click()
+    expect(popup).to_be_hidden()
+    button.click()
+    expect(popup).to_be_visible()
+
+
 @pytest.mark.parametrize("location", ["#mediaGrid", "#studioView", "#downloadsView"])
 def test_cookie_file_dropped_anywhere_is_detected_by_content(env, location, caplog):
     page = env.page

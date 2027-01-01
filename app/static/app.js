@@ -3432,6 +3432,19 @@
     },
   }) : null;
 
+  // The topbar button is visible before the lazy downloads module binds its own click handler.
+  var earlyQuickDownloadBtn = document.getElementById("quickDownloadBtn");
+  if (earlyQuickDownloadBtn && downloader) {
+    var quickDownloadPending = false;
+    earlyQuickDownloadBtn.addEventListener("click", function () {
+      if (earlyQuickDownloadBtn.dataset.downloadsReady === "1" || quickDownloadPending) return;
+      quickDownloadPending = true;
+      Promise.resolve(downloader.openQuickPopover(captureUserSession()))
+        .catch(function () { showToast("다운로드 화면을 불러오지 못했습니다. 다시 시도해 주세요.", true); })
+        .finally(function () { quickDownloadPending = false; });
+    });
+  }
+
   var adminPanel = window.VP_ADMIN ? window.VP_ADMIN.createAdminPanel({
     getUser: function () { return state.user; },
     onToast: showToast,
