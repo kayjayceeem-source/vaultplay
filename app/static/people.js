@@ -133,6 +133,9 @@
       img.className = cls || "kp-person-avatar-img";
       img.alt = altText || "";
       img.loading = "lazy";
+      img.decoding = "async";
+      img.width = 116;
+      img.height = 116;
       img.src = url;
       return img;
     }
