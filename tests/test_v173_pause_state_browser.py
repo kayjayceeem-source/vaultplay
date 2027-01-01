@@ -14,9 +14,6 @@ INIT = """(() => {
     constructor(...args) {
       super(...args);
       window.__downloadTestStream = this;
-      this.addEventListener("delta", event => {
-        try { window.__downloadTestLastEvent = JSON.parse(event.data); } catch (_) {}
-      });
     }
   };
 })();"""
