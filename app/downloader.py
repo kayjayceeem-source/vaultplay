@@ -545,15 +545,9 @@ class DownloadWorker:
         with self._slot_cond:
             running = self._running_global
             paused_users = set(self._paused_users)
+        from .stores.download_store import count_queued_jobs
         with db_conn(self.settings.db_path) as con:
-            if paused_users:
-                marks = ",".join("?" for _ in paused_users)
-                queued = int(con.execute(
-                    f"SELECT COUNT(*) FROM download_jobs WHERE status = 'queued' AND owner_id NOT IN ({marks})",
-                    tuple(paused_users),
-                ).fetchone()[0])
-            else:
-                queued = int(con.execute("SELECT COUNT(*) FROM download_jobs WHERE status = 'queued'").fetchone()[0])
+            queued = count_queued_jobs(con, paused_users)
         cooldown = self.get_youtube_cooldown_remaining()
         if queued <= 0 or running > 0 or cooldown > 0:
             return None

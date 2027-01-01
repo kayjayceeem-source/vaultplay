@@ -85,17 +85,9 @@ def list_people(
     # v1.7.2: read persisted counts; only dirty/missing people are recounted.
     with db_write_conn(db_path) as con:
         refresh_people_list_counts(con, user.id)
+    from .stores.people_store import fetch_people_list_rows
     with db_conn(db_path) as con:
-        rows = con.execute(
-            "SELECT p.id, p.name, p.cover_face_id, p.is_hidden, p.is_favorite, p.birthday, p.updated_at, "
-            "       COALESCE(c.media_count, 0) AS media_count, "
-            "       COALESCE(c.face_count, 0) AS face_count "
-            "FROM people p "
-            "LEFT JOIN people_list_counts c ON c.person_id = p.id "
-            "WHERE p.owner_id = ? "
-            "ORDER BY p.is_favorite DESC, media_count DESC, p.updated_at DESC",
-            (user.id,),
-        ).fetchall()
+        rows = fetch_people_list_rows(con, user.id)
 
     named: list[dict[str, Any]] = []
     unnamed: list[dict[str, Any]] = []

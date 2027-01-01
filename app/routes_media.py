@@ -447,20 +447,8 @@ def list_media(
         trash_count: Optional[int] = None
         edited_count: Optional[int] = None
         if first_counts:
-            trash_count = int(
-                con.execute(
-                    "SELECT COUNT(*) FROM media_items WHERE owner_id = ? AND deleted_at IS NOT NULL",
-                    (user.id,),
-                ).fetchone()[0]
-            )
-            edited_count = int(
-                con.execute(
-                    "SELECT COUNT(*) FROM media_items "
-                    "WHERE owner_id = ? AND deleted_at IS NULL "
-                    "AND (parent_media_id IS NOT NULL OR edited_at IS NOT NULL)",
-                    (user.id,),
-                ).fetchone()[0]
-            )
+            from .stores.media_store import fetch_trash_and_edited_counts
+            trash_count, edited_count = fetch_trash_and_edited_counts(con, user.id)
 
     response.headers.update(NO_STORE_HEADERS)
     result = {
