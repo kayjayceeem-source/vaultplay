@@ -10,13 +10,11 @@ import os
 import re
 import signal
 import subprocess
-import threading
 import urllib.parse
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
 from .download_errors import start_download_tool
-from .instagram_limits import GATE, InstagramGate
 
 _USERNAME_RE = re.compile(r"^[A-Za-z0-9._]{1,30}$")
 _SHORTCODE_RE = re.compile(r"^[A-Za-z0-9_-]{5,64}$")

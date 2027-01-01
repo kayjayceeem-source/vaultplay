@@ -1,0 +1,403 @@
+{
+  "items": 400,
+  "people": 300,
+  "root": "/tmp/kp-ux-9j8uple9",
+  "startup_ms": 874.5,
+  "cold_login": {
+    "first_card_ms": 795.3,
+    "first_thumbs_ms": 889.4,
+    "wall_ms": 439.6
+  },
+  "tabs_idle": {
+    "to_people": 100.9,
+    "people_to_library": 115.3,
+    "library_to_shorts": 66.6,
+    "shorts_to_edited": 69.0,
+    "edited_to_library": 83.9,
+    "samples": {
+      "to_people": [
+        135.0,
+        100.9,
+        99.4
+      ],
+      "people_to_library": [
+        85.5,
+        115.3,
+        116.8
+      ],
+      "library_to_shorts": [
+        81.7,
+        66.6,
+        65.8
+      ],
+      "shorts_to_edited": [
+        91.9,
+        67.4,
+        69.0
+      ],
+      "edited_to_library": [
+        91.1,
+        83.9,
+        81.1
+      ]
+    }
+  },
+  "studio_first_entry_ms": 184.9,
+  "library_reload": {
+    "first_card_ms": 191.7,
+    "first_thumbs_ms": 206.9,
+    "wall_ms": 229.8
+  },
+  "api_idle": {
+    "health_p50_ms": 1.2,
+    "health_p95_ms": 2.0,
+    "media_page_p50_ms": 8.7,
+    "media_page_p95_ms": 14.2
+  },
+  "settle": {
+    "settle_seconds": 10.0,
+    "settled": true
+  },
+  "idle": {
+    "seconds": 30.0,
+    "browser_requests_besides_sse": 0,
+    "browser_request_paths": [],
+    "db_queries": 77,
+    "db_queries_per_sec": 2.567,
+    "server_cpu_pct_of_one_core": 0.23,
+    "wakeups_per_sec": 0.0,
+    "server_rss_mb_incl_children": 164.8,
+    "web_rss_mb": 164.8,
+    "face_pending_after_idle": 0,
+    "cpu_pct_by_process": {
+      "python": 0.2
+    },
+    "top_queries": [
+      [
+        "PRAGMA synchronous=NORMAL",
+        11
+      ],
+      [
+        "PRAGMA foreign_keys=ON",
+        11
+      ],
+      [
+        "PRAGMA recursive_triggers=ON",
+        11
+      ],
+      [
+        "PRAGMA busy_timeout=30000",
+        11
+      ],
+      [
+        "PRAGMA temp_store=MEMORY",
+        11
+      ],
+      [
+        "PRAGMA cache_size=-32000",
+        11
+      ],
+      [
+        "SELECT id FROM media_items WHERE proxy_relpath IS NULL AND deleted_at IS NULL AND mime_type NOT LIKE 'image/%' ORDER BY ingested_at DESC LIM",
+        8
+      ],
+      [
+        "SELECT COUNT(*) FROM download_jobs WHERE status = 'queued'",
+        3
+      ]
+    ],
+    "connection_callers": [
+      [
+        "proxy.py:_claim_next < proxy.py:_loop",
+        8
+      ],
+      [
+        "downloader.py:_watchdog_check < downloader.py:_watchdog_loop",
+        3
+      ]
+    ]
+  },
+  "batch": {
+    "seconds": 27.5,
+    "library_open": {
+      "first_card_ms": 220.9,
+      "first_thumbs_ms": 279.2,
+      "wall_ms": 312.0
+    },
+    "library_open_samples": [
+      {
+        "first_card_ms": 224.8,
+        "first_thumbs_ms": 253.6,
+        "wall_ms": 269.3
+      },
+      {
+        "first_card_ms": 243.1,
+        "first_thumbs_ms": 279.2,
+        "wall_ms": 300.8
+      },
+      {
+        "first_card_ms": 302.9,
+        "first_thumbs_ms": 403.7,
+        "wall_ms": 425.2
+      },
+      {
+        "first_card_ms": 219.6,
+        "first_thumbs_ms": 308.5,
+        "wall_ms": 340.6
+      },
+      {
+        "first_card_ms": 193.7,
+        "first_thumbs_ms": 261.6,
+        "wall_ms": 273.0
+      },
+      {
+        "first_card_ms": 210.2,
+        "first_thumbs_ms": 249.3,
+        "wall_ms": 277.3
+      },
+      {
+        "first_card_ms": 212.7,
+        "first_thumbs_ms": 262.1,
+        "wall_ms": 296.0
+      },
+      {
+        "first_card_ms": 200.5,
+        "first_thumbs_ms": 228.8,
+        "wall_ms": 262.3
+      },
+      {
+        "first_card_ms": 287.6,
+        "first_thumbs_ms": 349.1,
+        "wall_ms": 371.8
+      },
+      {
+        "first_card_ms": 180.1,
+        "first_thumbs_ms": 225,
+        "wall_ms": 240.8
+      },
+      {
+        "first_card_ms": 216.8,
+        "first_thumbs_ms": 251.4,
+        "wall_ms": 285.3
+      },
+      {
+        "first_card_ms": 206.9,
+        "first_thumbs_ms": 256.6,
+        "wall_ms": 312.0
+      },
+      {
+        "first_card_ms": 174.7,
+        "first_thumbs_ms": 240.1,
+        "wall_ms": 266.9
+      },
+      {
+        "first_card_ms": 255.5,
+        "first_thumbs_ms": 304.3,
+        "wall_ms": 324.4
+      },
+      {
+        "first_card_ms": 207.3,
+        "first_thumbs_ms": 243.2,
+        "wall_ms": 269.7
+      },
+      {
+        "first_card_ms": 220.9,
+        "first_thumbs_ms": 304.5,
+        "wall_ms": 340.2
+      },
+      {
+        "first_card_ms": 207,
+        "first_thumbs_ms": 239.1,
+        "wall_ms": 258.0
+      },
+      {
+        "first_card_ms": 271.4,
+        "first_thumbs_ms": 307.7,
+        "wall_ms": 327.9
+      },
+      {
+        "first_card_ms": 227.8,
+        "first_thumbs_ms": 352.5,
+        "wall_ms": 378.2
+      },
+      {
+        "first_card_ms": 225.2,
+        "first_thumbs_ms": 251.4,
+        "wall_ms": 275.8
+      },
+      {
+        "first_card_ms": 209.2,
+        "first_thumbs_ms": 254.9,
+        "wall_ms": 288.1
+      },
+      {
+        "first_card_ms": 216.7,
+        "first_thumbs_ms": 294.9,
+        "wall_ms": 313.4
+      },
+      {
+        "first_card_ms": 291.2,
+        "first_thumbs_ms": 348.2,
+        "wall_ms": 371.5
+      },
+      {
+        "first_card_ms": 181.2,
+        "first_thumbs_ms": 205,
+        "wall_ms": 226.4
+      },
+      {
+        "first_card_ms": 272.6,
+        "first_thumbs_ms": 333,
+        "wall_ms": 342.4
+      },
+      {
+        "first_card_ms": 274.3,
+        "first_thumbs_ms": 328.9,
+        "wall_ms": 362.9
+      },
+      {
+        "first_card_ms": 233.4,
+        "first_thumbs_ms": 261.1,
+        "wall_ms": 285.9
+      },
+      {
+        "first_card_ms": 262.1,
+        "first_thumbs_ms": 309.1,
+        "wall_ms": 341.2
+      },
+      {
+        "first_card_ms": 211.9,
+        "first_thumbs_ms": 317.7,
+        "wall_ms": 338.1
+      },
+      {
+        "first_card_ms": 247.3,
+        "first_thumbs_ms": 307.9,
+        "wall_ms": 354.8
+      },
+      {
+        "first_card_ms": 268.2,
+        "first_thumbs_ms": 314.3,
+        "wall_ms": 344.0
+      }
+    ],
+    "api": {
+      "health_p50_ms": 1.1,
+      "health_p95_ms": 3.3,
+      "media_page_p50_ms": 14.0,
+      "media_page_p95_ms": 29.3
+    },
+    "tabs": {
+      "to_people": 164.6,
+      "people_to_library": 116.3,
+      "library_to_shorts": 101.2,
+      "shorts_to_edited": 87.4,
+      "edited_to_library": 115.8,
+      "samples": {
+        "to_people": [
+          204.7,
+          130.7,
+          164.6
+        ],
+        "people_to_library": [
+          99.3,
+          121.6,
+          116.3
+        ],
+        "library_to_shorts": [
+          118.3,
+          86.1,
+          101.2
+        ],
+        "shorts_to_edited": [
+          131.7,
+          87.4,
+          66.0
+        ],
+        "edited_to_library": [
+          115.8,
+          110.6,
+          116.6
+        ]
+      }
+    },
+    "ingested_during": 88,
+    "ingest_errors": 0,
+    "face_pending_before": 404,
+    "face_pending_after": 442,
+    "server_cpu_pct_of_one_core": 82.93,
+    "web_cpu_pct_of_one_core": 79.37,
+    "server_rss_mb_incl_children": 696.0,
+    "web_rss_mb": 562.8,
+    "cpu_pct_by_process": {
+      "python": 79.4,
+      "ingest-child": 9.3,
+      "ffmpeg/ffprobe": 0.4
+    },
+    "ui_slowdown_pct": {
+      "first_card": 15.2,
+      "people_tab": 63.1,
+      "media_page_p95": 106.3
+    },
+    "python_profile": {
+      "samples": 4741,
+      "categories_pct": {
+        "python_other": 53.4,
+        "idle_wait": 20.0,
+        "sqlite": 17.7,
+        "crypto": 8.9
+      },
+      "top_leaves_pct": [
+        [
+          "OnnxFaceBackend._detect_locked (app/face_engine.py:161)",
+          21.6
+        ],
+        [
+          "open_connection (app/db.py:463)",
+          11.3
+        ],
+        [
+          "Condition.wait (threading.py:363)",
+          8.9
+        ],
+        [
+          "Condition.wait (threading.py:359)",
+          7.5
+        ],
+        [
+          "Runner.run (asyncio/runners.py:118)",
+          4.9
+        ],
+        [
+          "db_conn (app/db.py:498)",
+          4.2
+        ],
+        [
+          "_save (PIL/WebPImagePlugin.py:297)",
+          3.7
+        ],
+        [
+          "Popen._execute_child (subprocess.py:1902)",
+          3.6
+        ],
+        [
+          "_PollLikeSelector.select (selectors.py:398)",
+          2.6
+        ],
+        [
+          "_worker (concurrent/futures/thread.py:90)",
+          2.5
+        ],
+        [
+          "encrypt_file (app/crypto.py:315)",
+          2.2
+        ],
+        [
+          "process 1474579:\"/workspace/vaultplay/.venv/bin/python /workspace/kp-v18/tools/ux_baseline.py --serve\"",
+          1.8
+        ]
+      ]
+    }
+  },
+  "server_log_tail": "[ WARN:0@51.638] global net_impl_backend.cpp:388 setPreferableTarget Targets are not supported by the new graph engine for now\n[ WARN:0@51.874] global net_impl_backend.cpp:388 setPreferableTarget Targets are not supported by the new graph engine for now\n"
+}

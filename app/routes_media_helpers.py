@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-import math
 import re
 import secrets
 import sqlite3
 import struct
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 from fastapi import HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
@@ -21,7 +20,6 @@ from .media_timeline_cache import validate_media_id_strict
 from .naming import build_content_disposition, sanitize_export_filename
 from .proxy import proxy_asset_id
 from .thumb_urls import media_thumb_url
-from .visual_features import cosine as cosine_similarity, load_visual_features
 
 _RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
 ASPECT_TOLERANCE = 0.12

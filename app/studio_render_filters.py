@@ -6,11 +6,9 @@ from .ffmpeg_bin import ffmpeg_bin, ffprobe_bin, nvenc_gpu_args
 import json
 import logging
 import math
-import os
 import shutil
 import subprocess
 import threading
-import time
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -18,12 +16,8 @@ from .studio_render_overlays import (
     ExportVerification,
     MediaProbe,
     StudioRenderCanceled,
-    MAX_CUT_RANGES_PER_CLIP,
     MAX_STUDIO_FPS,
-    MIN_REMAINING_CLIP_SEC,
     MIN_STUDIO_FPS,
-    STUDIO_AR,
-    STUDIO_FFMPEG_TIMEOUT_SEC,
     STUDIO_FPS,
     StudioRenderError,
     _safe_float,

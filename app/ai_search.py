@@ -24,7 +24,6 @@ import os
 import shutil
 import signal
 import subprocess
-import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor
 import time
@@ -45,7 +44,6 @@ from .face_engine import (
     cluster_owner_faces,
     bump_face_reset_gen,
     detect_and_store_faces_for_frames,
-    detect_and_store_faces_for_image,
     purge_media_faces,
     purge_owner_faces,
     purge_owner_faces_in_tx,

@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from .crypto import VaultCryptoError, decrypt_all, encrypt_file
-from .staging import choose_staging_base, get_media_stager, prepare_staging_workdir, release_staging_workdir
+from .staging import get_media_stager, prepare_staging_workdir, release_staging_workdir
 
 logger = logging.getLogger("vaultplay.timeline_cache")
 

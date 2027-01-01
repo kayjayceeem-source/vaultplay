@@ -23,7 +23,6 @@ from .downloader_options import (
     MAX_COOKIE_BYTES,
     delete_user_cookies,
     detect_url_kind,
-    get_user_cookies_status,
     save_user_cookies,
     cookies_status_with_sites,
 )

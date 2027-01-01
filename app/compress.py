@@ -3,14 +3,13 @@ from __future__ import annotations
 from .ffmpeg_bin import ffmpeg_bin, ffprobe_bin, nvenc_gpu_args
 
 import logging
-import math
 import subprocess
 import uuid
 from pathlib import Path
 from typing import Any
 
 from .config import Settings
-from .crypto import decrypt_all, encrypt_file
+from .crypto import encrypt_file
 from .ingest import asset_path
 from datetime import datetime, timezone
 from .db import db_conn, db_write_conn

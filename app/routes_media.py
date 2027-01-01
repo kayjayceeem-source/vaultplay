@@ -4,18 +4,15 @@ from __future__ import annotations
 
 import math
 import re
-import secrets
 import sqlite3
-import struct
 from pathlib import Path
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from .auth import AuthenticatedUser, require_user, require_destructive_confirm, utc_now_iso
-from .crypto import VaultCryptoError, decrypt_all, decrypt_range, read_header
+from .crypto import VaultCryptoError, decrypt_all
 from .db import db_conn, db_write_conn
 from .duplicates import find_owner_duplicates
 from .media_metadata import ensure_media_exif
@@ -25,7 +22,6 @@ from .media_timeline_cache import (
     get_or_build_waveform,
     invalidate_media_timeline_cache,
     remove_legacy_plaintext_filmstrip_for_media,
-    validate_media_id_strict,
 )
 from .ingest import asset_path
 from .asset_refs import unlink_unreferenced_assets
@@ -34,8 +30,7 @@ from .proxy import proxy_asset_id
 from .visual_features import cosine as cosine_similarity, load_visual_features
 from .thumb_cache import ThumbLRUCache, detect_image_mime, maybe_transcode_webp
 from .thumb_urls import THUMB_CACHE_CONTROL, media_thumb_url
-from .naming import MAX_NAME_LEN, build_content_disposition, sanitize_export_filename, validate_display_name
-from .zipstream import sanitize_zip_filename
+from .naming import MAX_NAME_LEN, validate_display_name
 
 router = APIRouter(prefix="/api", tags=["media"])
 

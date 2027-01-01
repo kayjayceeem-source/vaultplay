@@ -27,7 +27,7 @@ from typing import Any, Optional
 from .config import Settings, auto_worker_defaults
 from .ram_staging import select_studio_root, studio_ram_cap_bytes, cleanup_own_ram_root, cleanup_stale_ram_roots
 from .crypto import VaultCryptoError, decrypt_range, read_header
-from .ingest import asset_path, generate_thumb
+from .ingest import asset_path
 from .studio_render import MediaProbe, probe_media, render_studio_project
 
 logger = logging.getLogger("vaultplay.studio_warmup")

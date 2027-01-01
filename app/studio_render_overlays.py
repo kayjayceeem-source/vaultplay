@@ -8,11 +8,9 @@ import logging
 import math
 import os
 import platform
-import shutil
 import signal
 import time
 import subprocess
-import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -83,13 +81,7 @@ def run_cancellable(
 
 from PIL import Image, ImageDraw, ImageFont
 
-from .color_blur import (
-    build_ffmpeg_color_filters,
-    build_ffmpeg_timed_blur_chain,
-    is_neutral_color,
-)
 
-from .editor import detect_nvenc_available
 
 logger = logging.getLogger("vaultplay.studio_render")
 

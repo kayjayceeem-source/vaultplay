@@ -7,7 +7,6 @@ Otherwise refresh only dirty centroids, rebuild suggestions once, store, return.
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any
 
@@ -182,7 +181,6 @@ def _topk_pairs(mat: np.ndarray, threshold: float, k: int) -> tuple[np.ndarray, 
 
 def build_suggestions(con: Any, owner_id: int, max_distance: float) -> list[dict[str, Any]]:
     """Build the full ordered suggestion list from stored centroids."""
-    from .face_engine import _closest_merge_candidates
 
     order = _person_order(con, owner_id)
     if len(order) < 2:

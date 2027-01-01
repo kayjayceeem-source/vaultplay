@@ -96,6 +96,39 @@ def proc_rss_mb(pid: int) -> float:
 HZ = os.sysconf("SC_CLK_TCK")
 
 
+
+def proc_self_rss_mb(pid: int) -> float:
+    try:
+        for line in Path(f"/proc/{pid}/status").read_text().splitlines():
+            if line.startswith("VmRSS:"):
+                return round(int(line.split()[1]) / 1024.0, 1)
+    except OSError:
+        pass
+    return 0.0
+
+
+def proc_self_cpu_ticks(pid: int) -> int:
+    try:
+        s = Path(f"/proc/{pid}/stat").read_text().split(")")[-1].split()
+        return int(s[11]) + int(s[12])
+    except (OSError, IndexError, ValueError):
+        return 0
+
+
+def tree_ctxt_switches(pid: int) -> int:
+    total = 0
+    for p in descendants(pid):
+        task_dir = Path(f"/proc/{p}/task")
+        statuses = list(task_dir.glob("*/status")) if task_dir.exists() else [Path(f"/proc/{p}/status")]
+        for st in statuses:
+            try:
+                for line in st.read_text().splitlines():
+                    if line.startswith("voluntary_ctxt_switches:") or line.startswith("nonvoluntary_ctxt_switches:"):
+                        total += int(line.split()[1])
+            except (OSError, ValueError):
+                pass
+    return total
+
 def descendants(pid: int) -> list[int]:
     out, todo = [], [pid]
     while todo:
@@ -448,6 +481,7 @@ LIB_READY = "document.querySelector('#mediaGrid .media-card') !== null"
 PEOPLE_READY = "document.querySelector('#peopleView:not([hidden]) [data-person-id]') !== null"
 SHORTS_READY = "document.querySelector('[data-testid=\"nav-shorts\"]').classList.contains('active')"
 EDITED_READY = "document.querySelector('[data-testid=\"nav-edited\"]').classList.contains('active')"
+STUDIO_READY = "document.querySelector('#studioView:not([hidden]) button') !== null"
 
 
 def measure_tabs(page) -> dict:
@@ -505,10 +539,12 @@ def main() -> int:
         info = prepare(root, a.items, a.people)
         port = free_port()
         os.environ["KP_UX_OWNER"] = str(info["owner"])
+        t_start = time.perf_counter()
         proc = serve(root, port, root)
         # 자식에게 owner 를 넘기기 위해 환경 파일 대신 프로세스 환경을 쓴다
         base = f"http://127.0.0.1:{port}"
         wait_health(base, proc)
+        report["startup_ms"] = round((time.perf_counter() - t_start) * 1000, 1)
         time.sleep(3)
         with sync_playwright() as p:
             exe = "/usr/bin/google-chrome" if Path("/usr/bin/google-chrome").exists() else None
@@ -518,6 +554,8 @@ def main() -> int:
             report["cold_login"] = login(page, base)
             page.wait_for_timeout(3000)
             report["tabs_idle"] = measure_tabs(page)
+            report["studio_first_entry_ms"] = tab_switch(page, "studio", STUDIO_READY)
+            tab_switch(page, "library", LIB_READY)
 
             # 보관함 다시 열기(새로고침) 3회
             reloads = []
@@ -542,6 +580,7 @@ def main() -> int:
             post(base, "/__ux/snapshot")
             tree0 = tree_ticks(proc.pid)
             c0 = proc_cpu_ticks(proc.pid)
+            w0 = tree_ctxt_switches(proc.pid)
             t0 = time.monotonic()
             recording[0] = True
             page.wait_for_timeout(a.idle_sec * 1000)
@@ -549,6 +588,7 @@ def main() -> int:
             elapsed = time.monotonic() - t0
             tree1 = tree_ticks(proc.pid)
             c1 = proc_cpu_ticks(proc.pid)
+            w1 = tree_ctxt_switches(proc.pid)
             q = post(base, "/__ux/snapshot")["total"]
             idle_done = dict(get(base, "/__ux/batch_stats"))
             hz = os.sysconf("SC_CLK_TCK")
@@ -562,7 +602,9 @@ def main() -> int:
                 "db_queries": q,
                 "db_queries_per_sec": round(q / elapsed, 3),
                 "server_cpu_pct_of_one_core": round((c1 - c0) / hz / elapsed * 100, 2),
+                "wakeups_per_sec": round(max(0, w1 - w0) / elapsed, 1),
                 "server_rss_mb_incl_children": proc_rss_mb(proc.pid),
+                "web_rss_mb": proc_self_rss_mb(proc.pid),
             }
             report["idle"]["face_pending_after_idle"] = idle_done["face_pending"]
             report["idle"]["cpu_pct_by_process"] = cpu_by_process(tree0, tree1, elapsed)
@@ -578,6 +620,7 @@ def main() -> int:
             spy_out = root / "pyspy-batch.txt"
             spy = start_pyspy(proc.pid, a.batch_sec, spy_out)
             c0 = proc_cpu_ticks(proc.pid)
+            wc0 = proc_self_cpu_ticks(proc.pid)
             t0 = time.monotonic()
             batch_open = []
             end = t0 + a.batch_sec
@@ -598,6 +641,7 @@ def main() -> int:
             elapsed = time.monotonic() - t0
             tree1 = tree_ticks(proc.pid)
             c1 = proc_cpu_ticks(proc.pid)
+            wc1 = proc_self_cpu_ticks(proc.pid)
             after = get(base, "/__ux/batch_stats")
             post(base, "/__ux/batch_stop")
             report["batch"] = {
@@ -611,8 +655,15 @@ def main() -> int:
                 "face_pending_before": before["face_pending"],
                 "face_pending_after": after["face_pending"],
                 "server_cpu_pct_of_one_core": round((c1 - c0) / hz / elapsed * 100, 2),
+                "web_cpu_pct_of_one_core": round((wc1 - wc0) / hz / elapsed * 100, 2),
                 "server_rss_mb_incl_children": proc_rss_mb(proc.pid),
+                "web_rss_mb": proc_self_rss_mb(proc.pid),
                 "cpu_pct_by_process": cpu_by_process(tree0, tree1, elapsed),
+                "ui_slowdown_pct": {
+                    "first_card": round((median([r["first_card_ms"] for r in batch_open]) / max(1.0, report["library_reload"]["first_card_ms"]) - 1) * 100, 1),
+                    "people_tab": round((tabs_batch["to_people"] / max(1.0, report["tabs_idle"]["to_people"]) - 1) * 100, 1),
+                    "media_page_p95": round((api_batch["media_page_p95_ms"] / max(0.1, report["api_idle"]["media_page_p95_ms"]) - 1) * 100, 1),
+                },
             }
             if spy is not None:
                 spy.wait(timeout=60)

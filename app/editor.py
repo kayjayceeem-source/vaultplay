@@ -17,17 +17,15 @@ import os
 import re
 import shutil
 import subprocess
-import tempfile
 import threading
 import uuid
-from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from .auth import utc_now_iso
 from .color_blur import is_neutral_color
-from .config import Settings, auto_worker_defaults, make_private_tempdir
-from .crypto import decrypt_range, encrypt_file, read_header
+from .config import Settings
+from .crypto import encrypt_file
 from .db import db_conn
 from .editor_ffmpeg import (  # noqa: F401 - public re-exports
     CropRect,
@@ -55,7 +53,6 @@ from .editor_ffmpeg import (  # noqa: F401 - public re-exports
 from .face_engine import purge_media_faces
 from .ingest import (
     asset_path,
-    av1_input_decoder_args,
     generate_preview,
     generate_thumb,
     probe_video,
@@ -67,9 +64,7 @@ from .quotas import serialized_quota_write
 from .smart_ocr import purge_media_ocr
 from .smart_cut import smart_cut_eligible, try_smart_cut
 from .staging import (
-    choose_staging_base,
     encrypted_plain_bytes,
-    get_media_stager,
     prepare_staging_workdir,
     release_staging_workdir,
 )

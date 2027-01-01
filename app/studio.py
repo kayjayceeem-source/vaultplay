@@ -46,7 +46,6 @@ from .studio_render import (
     StudioRenderError,
     compute_kept_segments,
     render_studio_project,
-    verify_export_ffprobe,
     terminate_process_tree,
 )
 

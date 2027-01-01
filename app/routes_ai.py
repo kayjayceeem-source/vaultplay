@@ -6,7 +6,7 @@ import math
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, field_validator
 
 from .ai_search import OcrDisabledError, get_ai_settings, save_ai_settings
 from .auth import AuthenticatedUser, require_user, require_destructive_confirm

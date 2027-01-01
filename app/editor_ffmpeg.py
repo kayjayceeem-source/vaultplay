@@ -5,15 +5,11 @@ from __future__ import annotations
 from .thumb_urls import media_thumb_url
 from .ffmpeg_bin import ffmpeg_bin, ffprobe_bin, nvenc_gpu_args
 
-import asyncio
-import concurrent.futures
 import json
 import math
-import os
 import logging
 import shutil
 import subprocess
-import tempfile
 import threading
 import uuid
 from dataclasses import dataclass
@@ -21,26 +17,19 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from .auth import utc_now_iso
-from .config import Settings, auto_worker_defaults, make_private_tempdir
+from .config import Settings, auto_worker_defaults
 from .color_blur import (
     MAX_TIMED_BLUR_REGIONS,
     build_ffmpeg_color_filters,
     build_ffmpeg_timed_blur_chain,
     is_neutral_color,
 )
-from .media_timeline_cache import invalidate_media_timeline_cache
-from .smart_ocr import purge_media_ocr
-from .face_engine import purge_media_faces
 from .crypto import decrypt_range, encrypt_file, read_header
 from .db import db_conn
-from .quotas import serialized_quota_write
-from .proxy import notify_proxy_workers, proxy_asset_id
-from .staging import choose_staging_base, encrypted_plain_bytes, get_media_stager, prepare_staging_workdir, release_staging_workdir
+from .staging import encrypted_plain_bytes, get_media_stager, prepare_staging_workdir, release_staging_workdir
 from .ingest import (
     asset_path,
     av1_input_decoder_args,
-    generate_preview,
     generate_thumb,
     probe_video,
     sanitize_ingest_error,

@@ -9,8 +9,6 @@ report a clean unavailable error.
 from __future__ import annotations
 
 import concurrent.futures
-import hashlib
-import ipaddress
 import json
 import logging
 import os
@@ -18,13 +16,10 @@ import random
 import re
 import shutil
 import signal
-import socket
 import subprocess
 import sys
-import tempfile
 import threading
 import time
-import urllib.parse
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -33,7 +28,7 @@ from typing import Any, Callable, Optional
 from fastapi import HTTPException
 
 from .auth import utc_now_iso
-from .config import Settings, auto_worker_defaults, make_private_tempdir
+from .config import Settings, auto_worker_defaults
 from .ram_staging import cleanup_stale_ram_roots, make_download_staging_dir
 from .db import db_conn, db_write_conn
 from .duplicates import extract_url_video_id, get_owner_library_video_ids
@@ -44,36 +39,23 @@ from .download_batches import (
     summarize_owner_batches,
 )
 from .downloader_options import (
-    HEIGHT_BY_PRESET,
-    VALID_AUDIO_BITRATES,
-    VALID_CONTAINERS,
     VALID_PRESETS,
-    VALID_SPONSORBLOCK,
-    VALID_VIDEO_CODECS,
     detect_url_kind,
     format_label_for,
-    is_youtube_url,
     materialize_user_cookies,
     normalize_options,
-    parse_safe_extra_flags,
 )
 from .ingest import (
-    ALLOWED_EXTS,
-    IGNORED_SUFFIXES,
     encrypt_and_register_video,
-    find_duplicate_by_source_sha256,
     sanitize_ingest_error,
 )
 from .quotas import (
     SETTING_YTDLP_LAST_CHECKED,
-    SETTING_YTDLP_LAST_STATUS,
     enforce_user_quota,
     get_remaining_quota_bytes,
     get_app_setting,
     get_ytdlp_auto_update_enabled,
-    set_app_setting,
 )
-from .ytdlp_guard import is_forbidden_ip as _guard_is_forbidden_ip
 from .upload_collections import (
     ensure_named_collection,
     find_owned_collection,

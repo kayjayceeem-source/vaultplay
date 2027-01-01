@@ -12,10 +12,8 @@ import re
 import shutil
 import socket
 import subprocess
-import sys
 import tempfile
 import threading
-import time
 import urllib.parse
 import uuid
 
@@ -24,23 +22,15 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from .auth import utc_now_iso
-from .config import Settings, auto_worker_defaults, make_private_tempdir
+from .config import Settings, auto_worker_defaults
 
 _AUTO_WORKERS = auto_worker_defaults()
 from .db import db_conn
 from .engine_packages import gallery_dl_ok, gallery_dl_version, install_args, restore_gallery_dl  # installs "yt-dlp[default]" and gallery-dl
 from .downloader_options import (
     HEIGHT_BY_PRESET,
-    VALID_AUDIO_BITRATES,
-    VALID_CONTAINERS,
-    VALID_PRESETS,
-    VALID_SPONSORBLOCK,
-    VALID_VIDEO_CODECS,
-    detect_url_kind,
-    format_label_for,
     is_youtube_url,
     normalize_options,
-    parse_safe_extra_flags,
 )
 from .ingest import ALLOWED_EXTS, IGNORED_SUFFIXES, sanitize_ingest_error
 from .quotas import (

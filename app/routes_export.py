@@ -6,7 +6,6 @@ import hashlib
 import shutil
 from pathlib import Path
 from typing import Any, Optional
-from urllib.parse import quote
 
 import anyio
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -33,7 +32,6 @@ from .ingest import (
 )
 from .upload_collections import (
     owned_media_exists,
-    MAX_COLLECTION_ID_LEN,
     file_uploaded_media,
     find_owned_collection,
 )

@@ -13,7 +13,6 @@ from .ffmpeg_bin import ffmpeg_bin
 import json
 import math
 import shutil
-import tempfile
 import subprocess
 import uuid
 from pathlib import Path

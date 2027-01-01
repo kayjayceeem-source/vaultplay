@@ -26,7 +26,7 @@ from .color_blur import apply_photo_color_grade
 from .media_timeline_cache import invalidate_media_timeline_cache
 from .smart_ocr import purge_media_ocr
 from .face_engine import purge_media_faces
-from .quotas import enforce_user_quota, serialized_quota_write
+from .quotas import serialized_quota_write
 
 logger = logging.getLogger("vaultplay.photo_edit")
 

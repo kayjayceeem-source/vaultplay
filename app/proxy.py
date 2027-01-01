@@ -15,13 +15,12 @@ import logging
 import os
 import shutil
 import subprocess
-import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor
 import uuid
 from pathlib import Path
 
-from .config import Settings, make_private_tempdir
+from .config import Settings
 from .crypto import encrypt_file
 from .db import db_conn
 from .ingest import asset_path, av1_input_decoder_args, probe_video
@@ -31,7 +30,7 @@ from .media_timeline_cache import (
     get_or_build_waveform,
     has_complete_timeline_cache,
 )
-from .staging import choose_staging_base, encrypted_plain_bytes, get_media_stager, prepare_staging_workdir, release_staging_workdir
+from .staging import encrypted_plain_bytes, get_media_stager, prepare_staging_workdir, release_staging_workdir
 
 logger = logging.getLogger("vaultplay.proxy")
 
