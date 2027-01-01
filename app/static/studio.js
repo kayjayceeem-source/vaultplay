@@ -667,6 +667,11 @@
   function stopPlayback() {
     isPlaying = false;
     if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+    // The project list does not need video or audio elements.
+    if (!deck) {
+      setPlayPauseIcon(nleRefs.playBtn, false);
+      return;
+    }
     var d = ensureDeck();
     if (!d.slotA.paused) d.slotA.pause();
     if (!d.slotB.paused) d.slotB.pause();

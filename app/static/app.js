@@ -3599,7 +3599,32 @@
       viewCount.textContent = "";
       if (studioView) {
         studioView.innerHTML = '<div class="studio-loading">편집실을 불러오는 중...</div>';
-        Promise.all([ensureStudioLoaded(), studioDraftHydration]).then(function (loaded) {
+        // Paint the Studio shell before fetching and initializing the editor on first entry.
+        var studioLoad;
+        if (!window.VP_STUDIO && !studioLoadPromise) {
+          studioLoad = new Promise(function (resolve, reject) {
+            var started = false;
+            var fallback = 0;
+            function start() {
+              if (started) return;
+              started = true;
+              window.clearTimeout(fallback);
+              if (state.view !== "studio" || !state.user) {
+                resolve(null);
+                return;
+              }
+              ensureStudioLoaded().then(resolve, reject);
+            }
+            // A hidden tab may suspend animation frames; do not leave Studio waiting.
+            fallback = window.setTimeout(start, 100);
+            window.requestAnimationFrame(function () {
+              window.setTimeout(start, 0);
+            });
+          });
+        } else {
+          studioLoad = ensureStudioLoaded();
+        }
+        Promise.all([studioLoad, studioDraftHydration]).then(function (loaded) {
           var studio = loaded[0];
           if (state.view !== "studio" || !state.user || !studio) return;
           studio.mount(studioView, studioMountHooks());

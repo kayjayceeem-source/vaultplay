@@ -231,6 +231,8 @@
     var counts = { active: 0, paused: 0, completed: 0, failed: 0, totalHistory: 0 };
     var allPaused = false;
     var pauseBusy = false;
+    var pauseSync = null;
+    var pauseResyncNeeded = false;
     var pageSize = 25;
     var currentPage = 1;
     var historyViewMode = "list"; // "list" | "thumb"
@@ -1050,10 +1052,59 @@
       pauseAllBtn.disabled = pauseBusy;
     }
 
+    // Lists and pushed events may have been captured before a pause or resume.
+    // When they disagree with the UI, ask the server for its current state.
+    function syncPauseState() {
+      if (pauseBusy) {
+        pauseResyncNeeded = true;
+        return;
+      }
+      if (pauseSync) return;
+      var session = retrySession;
+      var token = { updated: false, latest: null };
+      pauseSync = token;
+      window.VP_API.listDownloads({ status: "active", limit: 1 })
+        .then(function (data) {
+          if (session !== retrySession || pauseSync !== token || pauseBusy) return;
+          if (data && typeof data.all_paused === "boolean") {
+            allPaused = data.all_paused;
+            renderPauseAllButton();
+            syncBadgesAndTaskbar();
+          }
+        })
+        .catch(function () {})
+        .finally(function () {
+          if (pauseSync !== token) return;
+          pauseSync = null;
+          if (session !== retrySession) return;
+          var changedMeanwhile = token.updated && token.latest !== allPaused;
+          if (changedMeanwhile || pauseResyncNeeded) {
+            pauseResyncNeeded = false;
+            syncPauseState();
+          }
+        });
+    }
+
+    function receiveAllPaused(value) {
+      if (typeof value !== "boolean") return;
+      if (pauseBusy) {
+        if (value !== allPaused) pauseResyncNeeded = true;
+        return;
+      }
+      if (pauseSync) {
+        pauseSync.updated = true;
+        pauseSync.latest = value;
+        return;
+      }
+      if (value !== allPaused) syncPauseState();
+    }
+
     function togglePauseAll() {
       if (pauseBusy) return Promise.resolve();
       var targetPause = !allPaused;
       pauseBusy = true;
+      pauseSync = null;
+      pauseResyncNeeded = false;
       allPaused = targetPause;
       renderPauseAllButton();
       syncBadgesAndTaskbar();
@@ -1068,12 +1119,17 @@
         })
         .catch(function (err) {
           allPaused = !targetPause;
+          pauseResyncNeeded = true;
           showToast((err && err.message) || "일시정지 상태 변경 실패", true);
         })
         .finally(function () {
           pauseBusy = false;
           renderPauseAllButton();
           syncBadgesAndTaskbar();
+          if (pauseResyncNeeded) {
+            pauseResyncNeeded = false;
+            syncPauseState();
+          }
         });
     }
 
@@ -2790,7 +2846,7 @@
       if (activityOpen) activityJobs = patchList(activityJobs, id, job);
 
       if (ev.counts) counts = Object.assign({}, counts, ev.counts);
-      if (typeof ev.all_paused === "boolean") allPaused = ev.all_paused;
+      receiveAllPaused(ev.all_paused);
       if (ev.yt_cooldown_remaining_sec !== undefined) ytCooldownSec = Number(ev.yt_cooldown_remaining_sec) || 0;
 
       var bid = ev.batch_id ? String(ev.batch_id) : "";
@@ -2967,7 +3023,7 @@
           ytCooldownSec = Number(data && (data.yt_cooldown_remaining_sec !== undefined ? data.yt_cooldown_remaining_sec : data.youtube_cooldown_sec)) || 0;
           counts.active = Number(data && data.active_count) || 0;
           counts.paused = Number(data && data.paused_count) || 0;
-          if (typeof (data && data.all_paused) === "boolean") allPaused = data.all_paused;
+          receiveAllPaused(data && data.all_paused);
           counts.completed = Number(data && data.completed_count) || 0;
           renderPauseAllButton();
           counts.failed = Number(data && data.failed_count) || 0;
@@ -3051,7 +3107,7 @@
         historyJobs = Array.isArray(hisData.items) ? hisData.items : [];
         counts.active = Number(actData.active_count) || 0;
         counts.paused = Number(actData.paused_count) || 0;
-        if (typeof actData.all_paused === "boolean") allPaused = actData.all_paused;
+        receiveAllPaused(actData.all_paused);
         counts.completed = Number(hisData.completed_count) || 0;
         renderPauseAllButton();
         counts.failed = Number(hisData.failed_count) || 0;
@@ -3120,6 +3176,8 @@
       counts = { active: 0, paused: 0, completed: 0, failed: 0, totalHistory: 0 };
       allPaused = false;
       pauseBusy = false;
+      pauseSync = null;
+      pauseResyncNeeded = false;
       renderPauseAllButton();
       knownDoneIds = {};
       lastHistorySig = "";
