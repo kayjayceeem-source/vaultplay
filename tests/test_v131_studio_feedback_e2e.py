@@ -112,7 +112,7 @@ def open_add_media(page) -> None:
 
 
 def _open_studio_editor(page) -> None:
-    page.click('[data-view="studio"]')
+    page.click('.sidebar .nav-item[data-view="studio"]')
     page.wait_for_selector("#studioView", state="visible", timeout=10000)
     page.wait_for_timeout(700)
     opener = page.locator("#studioView button:has-text('열기'), #studioView button:has-text('이어서')").first
@@ -130,7 +130,7 @@ def test_send_to_studio_defaults_to_new_project_and_offers_existing(kp_page) -> 
     page.wait_for_timeout(800)
     first_count = page.locator(".st-nle-filmstrip, .st-nle-vclip, [data-clip-uid]").count()
 
-    page.click('[data-view="library"]')
+    page.click('.sidebar .nav-item[data-view="library"]')
     page.wait_for_selector("#mediaGrid .media-card", timeout=10000)
     card = page.locator("#mediaGrid .media-card:has-text('테스트 영상')").nth(1)
     card.hover()
@@ -141,7 +141,7 @@ def test_send_to_studio_defaults_to_new_project_and_offers_existing(kp_page) -> 
     titles = projects["items"]
     assert len(titles) >= 2, f"default send should create a new project, got {titles}"
 
-    page.click('[data-view="library"]')
+    page.click('.sidebar .nav-item[data-view="library"]')
     page.wait_for_selector("#mediaGrid .media-card", timeout=10000)
     card = page.locator("#mediaGrid .media-card:has-text('테스트 영상')").first
     card.hover()
@@ -319,7 +319,7 @@ def test_library_picker_mode_and_thumbnail_drag_guard(kp_page) -> None:
     assert page.locator("[data-clip-uid]").count() == clips_after
 
     # Dragging a thumbnail onto empty grid space must not upload.
-    page.click('[data-view="library"]')
+    page.click('.sidebar .nav-item[data-view="library"]')
     page.wait_for_selector("#mediaGrid .media-card img", timeout=10000)
     count_before = page.evaluate("fetch('/api/media?limit=200').then(r => r.json()).then(d => (d.items || []).length)")
     img = page.locator("#mediaGrid .media-card img").first
@@ -359,7 +359,7 @@ def _enter_picker_mode(page) -> None:
 
 
 def _open_project_popover(page) -> None:
-    page.click('[data-view="library"]')
+    page.click('.sidebar .nav-item[data-view="library"]')
     page.wait_for_selector("#mediaGrid .media-card", timeout=10000)
     card = page.locator("#mediaGrid .media-card:has-text('테스트 영상')").first
     card.hover()
@@ -380,18 +380,18 @@ def test_view_switch_and_logout_remove_picker_banner_and_project_popover(kp_page
     # 1) Picker window open, then navigate away -> window removed.
     #    The modal backdrop blocks the sidebar, so leave with Esc first, then navigate.
     _enter_picker_mode(page)
-    page.evaluate("() => document.querySelector('[data-view=trash]').click()")
+    page.evaluate("() => document.querySelector('.sidebar .nav-item[data-view=trash]').click()")
     page.wait_for_timeout(400)
     _assert_no_studio_transient_ui(page)
 
     # 2) Project popover open, then switch view -> popover removed.
     _open_project_popover(page)
-    page.click('[data-view="jobs"]')
+    page.click('.sidebar .nav-item[data-view="jobs"]')
     page.wait_for_timeout(400)
     _assert_no_studio_transient_ui(page)
 
     # 3) Picker mode, then logout -> login screen has no leftover banner.
-    page.click('[data-view="library"]')
+    page.click('.sidebar .nav-item[data-view="library"]')
     page.wait_for_selector("#mediaGrid .media-card", timeout=10000)
     _enter_picker_mode(page)
     page.evaluate("() => document.getElementById('logoutBtn').click()")

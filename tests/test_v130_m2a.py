@@ -546,7 +546,7 @@ def test_v130_m2a_playwright_e2e_and_screenshots(tmp_path: Path):
             page.locator("#quickDlProbeList input[type='checkbox']").first.check()
             page.click("#quickDlStartBtn")
             page.wait_for_timeout(400)
-            page.click('[data-view="downloads"]')
+            page.click('.sidebar .nav-item[data-view="downloads"]')
             page.wait_for_selector("#downloadsView", state="visible", timeout=5000)
             page.wait_for_selector(".dl-pause-btn", timeout=6000)
             page.click(".dl-pause-btn")
@@ -554,7 +554,7 @@ def test_v130_m2a_playwright_e2e_and_screenshots(tmp_path: Path):
             page.screenshot(path=str(preview_dir / "46-m2a-downloads-pause-resume-row.png"))
 
             # 6. Studio dark add-clip popover polish check (in light-mode host!)
-            page.click('[data-view="studio"]')
+            page.click('.sidebar .nav-item[data-view="studio"]')
             page.wait_for_selector("#studioView", state="visible", timeout=8000)
             page.wait_for_timeout(500)
             new_proj = page.locator("button:has-text('새 프로젝트'), button:has-text('프로젝트 만들기')").first

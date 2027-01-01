@@ -239,6 +239,19 @@ def test_d4_studio_ctrl_wheel_zooms_and_plain_wheel_scrolls_vertically(browser_s
     unzoomed = page.evaluate(STUDIO_STATE)
     assert unzoomed["canvasWidth"] < zoomed["canvasWidth"], (zoomed, unzoomed)
 
+    # v1.7.3 fits the whole Studio into a short window without scrolling.
+    fitted = page.evaluate(STUDIO_STATE)
+    assert all(s["full"] <= s["height"] + 5 for s in fitted["scrolls"] if s["name"] == "studioView"), fitted
+    # Shrink the timeline with its splitter so it has vertical overflow to scroll.
+    splitter = page.locator(".st-nle-resizer").bounding_box()
+    assert splitter
+    sx, sy = splitter["x"] + splitter["width"] / 2, splitter["y"] + splitter["height"] / 2
+    page.mouse.move(sx, sy)
+    page.mouse.down()
+    page.mouse.move(sx, sy + 100, steps=5)
+    page.mouse.up()
+    page.wait_for_timeout(200)
+
     # Start every vertical ancestor at the top so downward scrolling has room.
     hover_timeline()
     page.evaluate("""() => {

@@ -364,6 +364,7 @@ function makeMockEl(tag) {
     set textContent(v) { this._tc = String(v); if (this._tc === "") this.children = []; },
     hidden: false,
     dataset: {},
+    setAttribute(name, value) { this[name] = String(value); },
     children: [],
     style: { opacity: "", filter: "" },
     src: "",
@@ -424,6 +425,7 @@ const ctx = {
   document: { createElement: (t) => makeMockEl(t) },
   project: { clips: [clip1, clip2] },
   isPlaying: false,
+  selectedBlurIndex: -1,
   nleRefs: { stageFrame },
   ensureDeck: () => deck,
   activeVideoEl: () => (deck.active === "A" ? deck.slotA : deck.slotB),
@@ -451,13 +453,15 @@ if (deck.active !== "A" || deck.mediaId[deck.active] !== "m1") {
 
 // 2. Timed blur accuracy on 2.0-3.0s window: 0.5s -> 0 boxes, 2.5s -> 1 box, 3.5s -> 0 boxes
 const layer = stageFrame.querySelector(".st-timed-blur-preview-layer");
-if (!layer || layer.children.length !== 0) throw new Error("Expected 0 blur boxes at 0.5s");
+// The preview layer also contains alignment guides; count only the blur boxes.
+const blurCount = () => layer.children.filter(c => c.className.split(" ").includes("st-timed-blur-box")).length;
+if (!layer || blurCount() !== 0) throw new Error("Expected 0 blur boxes at 0.5s");
 
 ctx.__fns.syncDeckToHit({ clip: clip1, idx: 0, localEff: 2.5, srcSec: 2.5 }, { seek: true, play: false });
-if (layer.children.length !== 1) throw new Error("Expected 1 blur box at 2.5s, got " + layer.children.length);
+if (blurCount() !== 1) throw new Error("Expected 1 blur box at 2.5s, got " + blurCount());
 
 ctx.__fns.syncDeckToHit({ clip: clip1, idx: 0, localEff: 3.5, srcSec: 3.5 }, { seek: true, play: false });
-if (layer.children.length !== 0) throw new Error("Expected 0 blur boxes at 3.5s, got " + layer.children.length);
+if (blurCount() !== 0) throw new Error("Expected 0 blur boxes at 3.5s, got " + blurCount());
 
 // 3. Cross-clip swap to clip 2 now swaps cleanly to B (already readyState=4)
 ctx.__fns.syncDeckToHit({ clip: clip2, idx: 1, localEff: 0.0, srcSec: 0.0 }, { seek: true, play: false });

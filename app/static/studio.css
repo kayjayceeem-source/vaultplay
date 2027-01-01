@@ -3747,16 +3747,27 @@ html[data-theme="light"] .studio-view .st-primary-btn:disabled {
   font-size: clamp(13px, 1.6dvh, 15px);
 }
 
-/* Override the v1.6.4 wrap rule so narrow/scaled desktop/TV viewports never double the topbar height */
-@media (max-width: 1180px) {
+/* Narrow desktop: move whole buttons to the next row so every control stays reachable. */
+@media (min-width: 769px) and (max-width: 1180px) {
   .studio-view .st-topbar {
-    flex-wrap: nowrap !important;
-    overflow-x: auto !important;
+    flex-wrap: wrap !important;
+    justify-content: flex-start;
+    overflow: visible !important;
+    height: auto;
+    gap: 4px 6px;
   }
+  /* Flatten the two groups so only the buttons that don't fit move to the next row. */
   .studio-view .st-topbar-left,
   .studio-view .st-topbar-right {
-    flex-wrap: nowrap !important;
-    flex: 0 0 auto !important;
+    display: contents;
+  }
+  .studio-view .st-topbar-left > *,
+  .studio-view .st-topbar-right > * {
+    flex: 0 0 auto;
+    max-width: 100%;
+  }
+  .studio-view .st-topbar button {
+    white-space: nowrap;
   }
 }
 
@@ -4151,7 +4162,8 @@ html[data-theme="light"] .st-tl-toggle-btn {
   }
   .studio-view .st-nle-timeline {
     min-height: 0 !important;
-    max-height: 114px !important;
+    /* Default limit; dragging the splitter sets an inline height and overrides it. */
+    max-height: 114px;
   }
   .studio-view .st-topbar {
     padding: 2px 10px !important;

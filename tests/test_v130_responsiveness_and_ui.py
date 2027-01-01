@@ -201,7 +201,7 @@ def test_v130_optimistic_ui_surgical_dom_and_rollback_e2e(v130_env) -> None:
     assert trash_res["kept"] == trash_res["expected"]
 
     # 3. Optimistic collection create + rollback on 500
-    page.click('[data-view="collections"]')
+    page.click('.sidebar .nav-item[data-view="collections"]')
     page.wait_for_selector("#newCollectionBtn", state="visible", timeout=5000)
 
     def fail_col_create(route):
@@ -260,9 +260,9 @@ def test_v130_download_complete_instant_grid_refresh_and_idle_quiet_e2e(v130_env
             (dl_id, ctx["user_id"], "https://example.com/dl1", "즉시 반영 테스트", now, now),
         )
 
-    page.click('[data-view="downloads"]')
+    page.click('.sidebar .nav-item[data-view="downloads"]')
     page.wait_for_timeout(200)
-    page.click('[data-view="library"]')
+    page.click('.sidebar .nav-item[data-view="library"]')
     page.wait_for_selector("#mediaGrid .media-card", timeout=5000)
 
     src = ctx["tmp"] / "dl_done.png"
