@@ -33,7 +33,7 @@ from .background_priority import background_ingest
 from .config import Settings
 from .crypto import VaultCryptoError, encrypt_file, encrypt_file_with_sha256, open_regular_nofollow
 from .db import db_conn
-from .duplicates import extract_bracket_video_id
+from .stores.duplicates_store import extract_bracket_video_id
 from .media_metadata import extract_photo_exif, extract_video_metadata, format_camera_model
 from .quotas import serialized_quota_write
 

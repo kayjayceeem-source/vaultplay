@@ -792,82 +792,13 @@ def _sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def canonical_download_url(url: str, allow_playlist: bool = False) -> str:
-    """Canonical key for duplicate detection.
-
-    YouTube watch / youtu.be / shorts / embed / live links for the same video map to
-    one key. When playlist mode is on and a list id is present, the playlist id is
-    part of the key. Other sites keep scheme/host/path and query minus tracking params.
-    """
-    raw = (url or "").strip()
-    try:
-        parsed = urllib.parse.urlsplit(raw)
-    except ValueError:
-        return raw
-    host = (parsed.hostname or "").lower().rstrip(".")
-    query = urllib.parse.parse_qs(parsed.query, keep_blank_values=False)
-    if is_youtube_url(raw):
-        parts = [p for p in parsed.path.split("/") if p]
-        video_id = ""
-        if host == "youtu.be" and parts:
-            video_id = parts[0]
-        elif parts and parts[0] == "watch":
-            video_id = (query.get("v") or [""])[0]
-        elif len(parts) >= 2 and parts[0] in ("shorts", "embed", "live", "v"):
-            video_id = parts[1]
-        list_id = (query.get("list") or [""])[0]
-        if allow_playlist and list_id:
-            return f"youtube:list:{list_id}"
-        if video_id and _YT_ID_RE.match(video_id):
-            return f"youtube:{video_id}"
-        if list_id:
-            return f"youtube:list:{list_id}"
-    if host in ("instagram.com", "www.instagram.com"):
-        from .instagram_listing import instagram_shortcode
-
-        code = instagram_shortcode(raw)
-        if code:
-            return f"instagram:{code}"
-    kept = sorted(
-        (k, v)
-        for k, vals in query.items()
-        if k not in _TRACKING_PARAMS and not k.lower().startswith("utm_")
-        for v in vals
-    )
-    path = parsed.path.rstrip("/") or "/"
-    scheme = (parsed.scheme or "https").lower()
-    return urllib.parse.urlunsplit((scheme, host, path, urllib.parse.urlencode(kept), ""))
+from .downloader_options import canonical_download_url  # noqa: F401
 
 
-def download_quality_key(preset: str, opts: dict[str, Any]) -> str:
-    """Preset/resolution identity: same URL with a different preset or quality is not a duplicate."""
-    preset = str(preset or "best")
-    bits = [preset]
-    if preset in ("mp3", "audio_best"):
-        bits.append(str(opts.get("audio_bitrate") or "192k") if preset == "mp3" else "")
-    else:
-        bits.append(str(opts.get("container") or "auto"))
-        bits.append(str(opts.get("video_codec") or "auto"))
-    bits.append("playlist" if opts.get("allow_playlist") else "single")
-    if opts.get("allow_playlist"):
-        bits.append(str(opts.get("max_items") or "all"))
-        bits.append(str(opts.get("playlist_items") or ""))
-    return "|".join(bits)
+from .downloader_options import download_quality_key  # noqa: F401
 
 
-def make_dedup_key(url: str, preset: str, options_json: str | dict[str, Any]) -> str:
-    """Precomputed duplicate key stored on download_jobs.dedup_key."""
-    if isinstance(options_json, dict):
-        opts = options_json
-    else:
-        try:
-            opts = json.loads(options_json or "{}")
-        except json.JSONDecodeError:
-            opts = {}
-    if not isinstance(opts, dict):
-        opts = {}
-    url_key = canonical_download_url(url, bool(opts.get("allow_playlist")))
-    return url_key + "\x1f" + download_quality_key(preset, opts)
+from .downloader_options import make_dedup_key  # noqa: F401
 
 
 def _find_duplicate_job(con: Any, owner_id: int, dedup_key: str) -> Optional[Any]:
@@ -897,36 +828,7 @@ def _find_duplicate_job(con: Any, owner_id: int, dedup_key: str) -> Optional[Any
     return None
 
 
-def _serialize_job(row: Any) -> dict[str, Any]:
-    try:
-        options = json.loads(row["options_json"] or "{}")
-    except json.JSONDecodeError:
-        options = {}
-    try:
-        media_ids = json.loads(row["media_ids_json"] or "[]")
-    except json.JSONDecodeError:
-        media_ids = []
-    return {
-        "id": str(row["id"]),
-        "url": str(row["url"]),
-        "preset": str(row["preset"]),
-        "options": options,
-        "collection_id": row["collection_id"],
-        "status": str(row["status"]),
-        "progress_pct": float(row["progress_pct"] or 0.0),
-        "speed_text": str(row["speed_text"] or ""),
-        "eta_text": str(row["eta_text"] or ""),
-        "title": str(row["title"] or ""),
-        "format_label": str(row["format_label"] or ""),
-        "media_ids": media_ids,
-        "error_message": str(row["error_message"] or ""),
-        "batch_id": str(row["batch_id"]) if "batch_id" in row.keys() and row["batch_id"] else None,
-        "queue_priority": int(row["queue_priority"] or 0) if "queue_priority" in row.keys() else 0,
-        "created_at": str(row["created_at"]),
-        "updated_at": str(row["updated_at"]),
-        "wake_at": str(row["wake_at"]) if "wake_at" in row.keys() and row["wake_at"] else None,
-        "pause_reason": str(row["pause_reason"]) if "pause_reason" in row.keys() and row["pause_reason"] else None,
-    }
+from .downloader_options import serialize_job as _serialize_job  # noqa: F401
 
 
 def _sanitize_source_name(name: str) -> str:

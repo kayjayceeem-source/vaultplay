@@ -36,7 +36,7 @@ from .upload_collections import (
     file_uploaded_media,
     find_owned_collection,
 )
-from .routes_media import (
+from .routes_media_helpers import (
     NO_STORE_HEADERS,
     _load_collections_map,
     _load_tags_map,

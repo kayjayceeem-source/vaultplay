@@ -7,7 +7,7 @@ report a clean unavailable error.
 """
 
 from __future__ import annotations
-from .stores.download_store import count_queued_jobs
+from .stores import download_store as dl_store
 
 import concurrent.futures
 import json
@@ -47,6 +47,7 @@ from .instagram_batch import (
     record_instagram_source,
 )
 from .downloader_options import (
+    looks_like_auth_error,
     prefers_cookies_up_front,
     write_matching_cookies,
     VALID_PRESETS,
@@ -474,42 +475,7 @@ class DownloadWorker:
         return status
 
     def recover_pending_jobs(self) -> int:
-        """After a restart, schedule DB jobs left queued/downloading and resume sleeping probes."""
-        with db_write_conn(self.settings.db_path) as con:
-            con.execute(
-                "UPDATE download_jobs SET status = 'queued', updated_at = ? "
-                "WHERE status IN ('downloading', 'ingesting')",
-                (utc_now_iso(),),
-            )
-            rows = con.execute(
-                "SELECT id, owner_id, url, preset, options_json, collection_id FROM download_jobs "
-                "WHERE status = 'queued' ORDER BY queue_priority DESC, created_at ASC"
-            ).fetchall()
-            sleeping = con.execute("SELECT 1 FROM download_jobs WHERE status = 'sleeping' LIMIT 1").fetchone()
-        recovered = 0
-        for row in rows:
-            job_id = str(row["id"])
-            owner_id = int(row["owner_id"])
-            url = str(row["url"])
-            preset = str(row["preset"])
-            try:
-                opts = normalize_options(preset, json.loads(row["options_json"] or "{}"))
-            except (ValueError, json.JSONDecodeError):
-                opts = normalize_options(preset, {})
-            url_info = detect_url_kind(url)
-            with self._slot_cond:
-                self._queued_by_user.setdefault(owner_id, set()).add(job_id)
-                if url_info.get("is_youtube"):
-                    self._active_yt_jobs.add(job_id)
-            self._schedule_job(job_id, owner_id, url, preset, opts, row["collection_id"], url_info)
-            recovered += 1
-        if sleeping is not None:
-            # After a restart the clock is unknown: send one probe, not every job.
-            self._yt_restart_probe_pending = True
-            self._ensure_wake_thread()
-        if recovered:
-            logger.info("download queue recovered after restart jobs=%s", recovered)
-        return recovered
+        return dl_store.dw_recover_pending_jobs(self)
 
     def _ensure_watchdog_thread(self) -> None:
         with self._lock:
@@ -556,7 +522,7 @@ class DownloadWorker:
             running = self._running_global
             paused_users = set(self._paused_users)
         with db_conn(self.settings.db_path) as con:
-            queued = count_queued_jobs(con, paused_users)
+            queued = dl_store.count_queued_jobs(con, paused_users)
         cooldown = self.get_youtube_cooldown_remaining()
         if queued <= 0 or running > 0 or cooldown > 0:
             return None
@@ -1052,258 +1018,19 @@ class DownloadWorker:
             return list_batch_jobs_paginated(con, owner_id, batch_id, status=status, limit=limit, offset=offset)
 
     def pause_batch(self, owner_id: int, batch_id: str) -> dict[str, Any]:
-        with db_write_conn(self.settings.db_path) as con:
-            brow = con.execute(
-                "SELECT id FROM download_batches WHERE id = ? AND owner_id = ?",
-                (batch_id, int(owner_id)),
-            ).fetchone()
-            if brow is None:
-                raise HTTPException(status_code=404, detail="배치 다운로드를 찾을 수 없습니다.")
-            rows = con.execute(
-                "SELECT id FROM download_jobs WHERE owner_id = ? AND batch_id = ? "
-                "AND status IN ('queued','sleeping','downloading')",
-                (int(owner_id), batch_id),
-            ).fetchall()
-            jids = [str(r["id"]) for r in rows]
-            if jids:
-                now = utc_now_iso()
-                con.execute(
-                    "UPDATE download_jobs SET status = 'paused', pause_reason = 'manual', "
-                    "speed_text = '', eta_text = '', updated_at = ? "
-                    "WHERE owner_id = ? AND batch_id = ? AND status IN ('queued','sleeping','downloading')",
-                    (now, int(owner_id), batch_id),
-                )
-        procs: list[subprocess.Popen] = []
-        with self._slot_cond:
-            for jid in jids:
-                self._paused_jobs.add(jid)
-                self._auto_paused_jobs.discard(jid)
-                self._sleeping_jobs.discard(jid)
-                self._drop_waiting_locked(owner_id, jid)
-                p = self._procs.get(jid)
-                if p is not None:
-                    procs.append(p)
-            pend = self._pending_by_user.get(owner_id)
-            if pend and jids:
-                jid_set = set(jids)
-                self._pending_by_user[owner_id] = [sp for sp in pend if sp[0] not in jid_set]
-                if not self._pending_by_user[owner_id]:
-                    self._pending_by_user.pop(owner_id, None)
-            if self._canary_job_id in set(jids):
-                logger.warning("download canary removed by batch action job=%s; releasing canary", self._canary_job_id)
-                self._canary_job_id = None
-                self._canary_verified = False
-            self._slot_cond.notify_all()
-        for p in procs:
-            self._terminate_proc(p)
-        return {"ok": True, "batch_id": batch_id, "paused": len(jids)}
+        return dl_store.dw_pause_batch(self, owner_id, batch_id)
 
     def resume_batch(self, owner_id: int, batch_id: str) -> dict[str, Any]:
-        with db_write_conn(self.settings.db_path) as con:
-            brow = con.execute(
-                "SELECT id FROM download_batches WHERE id = ? AND owner_id = ?",
-                (batch_id, int(owner_id)),
-            ).fetchone()
-            if brow is None:
-                raise HTTPException(status_code=404, detail="배치 다운로드를 찾을 수 없습니다.")
-            rows = con.execute(
-                "SELECT * FROM download_jobs WHERE owner_id = ? AND batch_id = ? "
-                "AND status IN ('paused','sleeping') ORDER BY queue_priority DESC, created_at ASC",
-                (int(owner_id), batch_id),
-            ).fetchall()
-            if rows:
-                con.execute(
-                    "UPDATE download_jobs SET status = 'queued', pause_reason = NULL, wake_at = NULL, updated_at = ? "
-                    "WHERE owner_id = ? AND batch_id = ? AND status IN ('paused','sleeping')",
-                    (utc_now_iso(), int(owner_id), batch_id),
-                )
-        resumed = 0
-        if rows:
-            with self._slot_cond:
-                pending = self._pending_by_user.setdefault(owner_id, [])
-                existing_pending = {sp[0] for sp in pending}
-                for r in rows:
-                    jid = str(r["id"])
-                    self._paused_jobs.discard(jid)
-                    self._auto_paused_jobs.discard(jid)
-                    self._sleeping_jobs.discard(jid)
-                    if jid not in existing_pending:
-                        try:
-                            opts = normalize_options(str(r["preset"]), json.loads(r["options_json"] or "{}"))
-                        except Exception:
-                            opts = normalize_options(str(r["preset"]), {})
-                        pending.append((jid, owner_id, str(r["url"]), str(r["preset"]), opts, r["collection_id"], detect_url_kind(str(r["url"]))))
-                        resumed += 1
-                self._slot_cond.notify_all()
-            self._ensure_dispatch_thread()
-        return {"ok": True, "batch_id": batch_id, "resumed": resumed}
+        return dl_store.dw_resume_batch(self, owner_id, batch_id)
 
     def cancel_batch(self, owner_id: int, batch_id: str) -> dict[str, Any]:
-        with db_write_conn(self.settings.db_path) as con:
-            brow = con.execute(
-                "SELECT id FROM download_batches WHERE id = ? AND owner_id = ?",
-                (batch_id, int(owner_id)),
-            ).fetchone()
-            if brow is None:
-                raise HTTPException(status_code=404, detail="배치 다운로드를 찾을 수 없습니다.")
-            rows = con.execute(
-                "SELECT id FROM download_jobs WHERE owner_id = ? AND batch_id = ? "
-                "AND status IN ('queued','paused','sleeping','downloading','ingesting')",
-                (int(owner_id), batch_id),
-            ).fetchall()
-            jids = [str(r["id"]) for r in rows]
-            now = utc_now_iso()
-            con.execute(
-                "UPDATE download_batches SET status = 'canceled', updated_at = ? WHERE id = ? AND owner_id = ?",
-                (now, batch_id, int(owner_id)),
-            )
-            if jids:
-                con.execute(
-                    "UPDATE download_jobs SET status = 'canceled', speed_text = '', eta_text = '', "
-                    "error_message = '사용자가 취소했습니다.', updated_at = ? "
-                    "WHERE owner_id = ? AND batch_id = ? "
-                    "AND status IN ('queued','paused','sleeping','downloading','ingesting')",
-                    (now, int(owner_id), batch_id),
-                )
-        procs: list[subprocess.Popen] = []
-        with self._slot_cond:
-            for jid in jids:
-                self._canceled.add(jid)
-                self._paused_jobs.discard(jid)
-                self._sleeping_jobs.discard(jid)
-                self._drop_waiting_locked(owner_id, jid)
-                self._queued_by_user.get(owner_id, set()).discard(jid)
-                p = self._procs.get(jid)
-                if p is not None:
-                    procs.append(p)
-            pend = self._pending_by_user.get(owner_id)
-            if pend and jids:
-                jid_set = set(jids)
-                self._pending_by_user[owner_id] = [sp for sp in pend if sp[0] not in jid_set]
-                if not self._pending_by_user[owner_id]:
-                    self._pending_by_user.pop(owner_id, None)
-            if self._canary_job_id in set(jids):
-                logger.warning("download canary removed by batch action job=%s; releasing canary", self._canary_job_id)
-                self._canary_job_id = None
-                self._canary_verified = False
-            self._slot_cond.notify_all()
-        for p in procs:
-            self._terminate_proc(p)
-        return {"ok": True, "batch_id": batch_id, "canceled": len(jids)}
+        return dl_store.dw_cancel_batch(self, owner_id, batch_id)
 
     def retry_failed_batch(self, owner_id: int, batch_id: str) -> dict[str, Any]:
-        with db_write_conn(self.settings.db_path) as con:
-            brow = con.execute(
-                "SELECT id FROM download_batches WHERE id = ? AND owner_id = ?",
-                (batch_id, int(owner_id)),
-            ).fetchone()
-            if brow is None:
-                raise HTTPException(status_code=404, detail="배치 다운로드를 찾을 수 없습니다.")
-            rows = con.execute(
-                "SELECT * FROM download_jobs WHERE owner_id = ? AND batch_id = ? "
-                "AND status IN ('failed','canceled') ORDER BY created_at ASC",
-                (int(owner_id), batch_id),
-            ).fetchall()
-            if rows:
-                now = utc_now_iso()
-                con.execute(
-                    "UPDATE download_jobs SET status = 'queued', progress_pct = 0, speed_text = '', eta_text = '', "
-                    "error_message = '', pause_reason = NULL, wake_at = NULL, updated_at = ? "
-                    "WHERE owner_id = ? AND batch_id = ? AND status IN ('failed','canceled')",
-                    (now, int(owner_id), batch_id),
-                )
-                con.execute(
-                    "UPDATE download_batches SET status = 'ready', updated_at = ? WHERE id = ? AND owner_id = ?",
-                    (now, batch_id, int(owner_id)),
-                )
-        retried = 0
-        if rows:
-            with self._slot_cond:
-                pending = self._pending_by_user.setdefault(owner_id, [])
-                existing_pending = {sp[0] for sp in pending}
-                user_queued = self._queued_by_user.setdefault(owner_id, set())
-                for r in rows:
-                    jid = str(r["id"])
-                    self._canceled.discard(jid)
-                    self._paused_jobs.discard(jid)
-                    user_queued.add(jid)
-                    if jid not in existing_pending:
-                        try:
-                            opts = normalize_options(str(r["preset"]), json.loads(r["options_json"] or "{}"))
-                        except Exception:
-                            opts = normalize_options(str(r["preset"]), {})
-                        pending.append((jid, owner_id, str(r["url"]), str(r["preset"]), opts, r["collection_id"], detect_url_kind(str(r["url"]))))
-                        retried += 1
-                self._slot_cond.notify_all()
-            self._ensure_dispatch_thread()
-        ids = [str(r["id"]) for r in rows]
-        return {"ok": True, "batch_id": batch_id, "retried": retried, "jobs": self.get_retry_jobs(owner_id, ids)}
+        return dl_store.dw_retry_failed_batch(self, owner_id, batch_id)
 
     def prioritize_job(self, owner_id: int, job_id: str) -> dict[str, Any]:
-        """Promote a queued/paused/sleeping job to the very front of owner_id's download queue ('먼저 받기')."""
-        with db_write_conn(self.settings.db_path) as con:
-            row = con.execute(
-                "SELECT * FROM download_jobs WHERE id = ? AND owner_id = ?",
-                (job_id, int(owner_id)),
-            ).fetchone()
-            if row is None:
-                raise HTTPException(status_code=404, detail="다운로드 작업을 찾을 수 없습니다.")
-            st = str(row["status"])
-            if st not in ("queued", "paused", "sleeping"):
-                raise HTTPException(status_code=409, detail="대기 중인 작업만 먼저 받기로 올릴 수 있습니다.")
-            max_p = int(
-                con.execute(
-                    "SELECT COALESCE(MAX(queue_priority), 0) AS m FROM download_jobs "
-                    "WHERE owner_id = ? AND status IN ('queued','paused','sleeping')",
-                    (int(owner_id),),
-                ).fetchone()["m"]
-            )
-            new_p = max_p + 1
-            now = utc_now_iso()
-            new_st = "queued"
-            con.execute(
-                "UPDATE download_jobs SET queue_priority = ?, status = ?, error_message = '', pause_reason = NULL, wake_at = NULL, updated_at = ? "
-                "WHERE id = ? AND owner_id = ?",
-                (new_p, new_st, now, job_id, int(owner_id)),
-            )
-            updated = con.execute("SELECT * FROM download_jobs WHERE id = ?", (job_id,)).fetchone()
-
-        url = str(row["url"])
-        preset = str(row["preset"])
-        try:
-            raw_opts = json.loads(row["options_json"] or "{}")
-        except json.JSONDecodeError:
-            raw_opts = {}
-        try:
-            opts = normalize_options(preset, raw_opts)
-        except ValueError:
-            opts = normalize_options(preset, {})
-        url_info = detect_url_kind(url)
-        col_id = row["collection_id"]
-
-        # v1.7.3: '먼저 받기' moves the job first, but never probes YouTube before the global wait.
-
-        # Move to index 0 (or insert at index 0 if sleeping/paused wasn't in _pending_by_user)
-        with self._slot_cond:
-            self._paused_jobs.discard(job_id)
-            self._auto_paused_jobs.discard(job_id)
-            self._sleeping_jobs.discard(job_id)
-            self._paused_users.discard(owner_id)
-            self._queued_by_user.setdefault(owner_id, set()).add(job_id)
-            if url_info.get("is_youtube"):
-                self._active_yt_jobs.add(job_id)
-            pend = self._pending_by_user.setdefault(owner_id, [])
-            idx = next((i for i, sp in enumerate(pend) if sp[0] == job_id), None)
-            if idx is not None:
-                if idx > 0:
-                    spec = pend.pop(idx)
-                    pend.insert(0, spec)
-            elif not any(job_id in ids for ids in self._running_by_user.values()):
-                # M1: do not queue a second copy of a job that is already running.
-                pend.insert(0, (job_id, owner_id, url, preset, opts, col_id, url_info))
-            self._slot_cond.notify_all()
-        self._ensure_dispatch_thread()
-        return _serialize_job(updated)
+        return dl_store.dw_prioritize_job(self, owner_id, job_id)
 
     def list_jobs(self, owner_id: int, limit: int = 100) -> list[dict[str, Any]]:
         with db_conn(self.settings.db_path) as con:
@@ -1323,77 +1050,7 @@ class DownloadWorker:
         status: str = "all",
         group_batches: bool = False,
     ) -> dict[str, Any]:
-        lim = max(1, min(200, int(limit)))
-        off = max(0, int(offset))
-        st_filter = (status or "all").strip().lower()
-        if st_filter not in ("all", "active", "history"):
-            raise HTTPException(status_code=422, detail="status는 all, active, history 중 하나여야 합니다.")
-
-        standalone_sql = " AND batch_id IS NULL" if group_batches else ""
-        with db_conn(self.settings.db_path) as con:
-            counts_row = con.execute(
-                "SELECT "
-                "  SUM(CASE WHEN status IN ('queued','paused','sleeping','downloading','ingesting') THEN 1 ELSE 0 END) AS active_count, "
-                "  SUM(CASE WHEN status IN ('downloading','ingesting') THEN 1 ELSE 0 END) AS running_count, "
-                "  SUM(CASE WHEN status IN ('queued','paused','sleeping') THEN 1 ELSE 0 END) AS queue_count, "
-                "  SUM(CASE WHEN status = 'paused' THEN 1 ELSE 0 END) AS paused_count, "
-                "  SUM(CASE WHEN status = 'done' THEN 1 ELSE 0 END) AS completed_count, "
-                "  SUM(CASE WHEN status IN ('failed','canceled') THEN 1 ELSE 0 END) AS failed_count, "
-                "  SUM(CASE WHEN status IN ('done','failed','canceled') THEN 1 ELSE 0 END) AS total_history, "
-                "  COUNT(*) AS total_count "
-                "FROM download_jobs WHERE owner_id = ?",
-                (owner_id,),
-            ).fetchone()
-
-            if st_filter == "active":
-                where_sql = f"owner_id = ? AND status IN ('queued','paused','sleeping','downloading','ingesting'){standalone_sql}"
-                order_sql = (
-                    "ORDER BY CASE status WHEN 'downloading' THEN 0 WHEN 'ingesting' THEN 1 "
-                    "WHEN 'queued' THEN 2 WHEN 'sleeping' THEN 3 ELSE 4 END, "
-                    "queue_priority DESC, created_at ASC, rowid ASC"  # rowid preserves insertion order within one second
-                )
-            elif st_filter == "history":
-                where_sql = f"owner_id = ? AND status IN ('done','failed','canceled'){standalone_sql}"
-                order_sql = "ORDER BY created_at DESC, id DESC"
-            else:
-                where_sql = f"owner_id = ?{standalone_sql}"
-                order_sql = "ORDER BY created_at DESC, id DESC"
-
-            total_for_view = int(
-                con.execute(f"SELECT COUNT(*) AS c FROM download_jobs WHERE {where_sql}", (owner_id,)).fetchone()["c"]
-            )
-            rows = con.execute(
-                f"SELECT * FROM download_jobs WHERE {where_sql} {order_sql} LIMIT ? OFFSET ?",
-                (owner_id, lim, off),
-            ).fetchall()
-            batches = summarize_owner_batches(con, owner_id, limit=50)
-
-        serialized = [_serialize_job(r) for r in rows]
-        active_count = int(counts_row["active_count"] or 0)
-        running_count = int(counts_row["running_count"] or 0)
-        queue_count = int(counts_row["queue_count"] or 0)
-        completed_count = int(counts_row["completed_count"] or 0)
-        failed_count = int(counts_row["failed_count"] or 0)
-        total_history = int(counts_row["total_history"] or 0)
-        total_count = int(counts_row["total_count"] or 0)
-
-        return {
-            "jobs": serialized,
-            "items": serialized,
-            "batches": batches,
-            "active_count": active_count,
-            "running_count": running_count,
-            "queue_count": queue_count,
-            "paused_count": int(counts_row["paused_count"] or 0),
-            "all_paused": self.is_all_paused(owner_id),
-            "completed_count": completed_count,
-            "failed_count": failed_count,
-            "total_history": total_history,
-            "total_count": total_count,
-            "limit": lim,
-            "offset": off,
-            "has_more": (off + len(serialized)) < total_for_view,
-        }
+        return dl_store.dw_list_jobs_paginated(self, owner_id, limit=limit, offset=offset, status=status, group_batches=group_batches)
 
     def clear_by_status(self, owner_id: int, statuses: tuple[str, ...]) -> int:
         placeholders = ",".join("?" for _ in statuses)
@@ -1776,93 +1433,10 @@ class DownloadWorker:
         return {"ok": True, "all_paused": False, "resumed_count": len(to_submit)}
 
     def pause_job(self, owner_id: int, job_id: str) -> dict[str, Any]:
-        """Atomically pause a single download job, kill its process group, and delete temp cookies."""
-        now = utc_now_iso()
-        with db_write_conn(self.settings.db_path) as con:
-            row = con.execute(
-                "SELECT * FROM download_jobs WHERE id = ? AND owner_id = ?",
-                (job_id, owner_id),
-            ).fetchone()
-            if row is None:
-                raise HTTPException(status_code=404, detail="다운로드 작업을 찾을 수 없습니다.")
-            status = str(row["status"])
-            if status == "paused":
-                return _serialize_job(row)
-            if status not in ("queued", "downloading", "sleeping"):
-                raise HTTPException(status_code=409, detail="현재 상태에서는 일시정지할 수 없습니다.")
-            con.execute(
-                "UPDATE download_jobs SET status = 'paused', speed_text = '', eta_text = '', "
-                "error_message = '', pause_reason = 'manual', updated_at = ? WHERE id = ?",
-                (now, job_id),
-            )
-            updated = con.execute("SELECT * FROM download_jobs WHERE id = ?", (job_id,)).fetchone()
-
-        with self._slot_cond:
-            self._auto_paused_jobs.discard(job_id)
-            self._sleeping_jobs.discard(job_id)
-            self._paused_jobs.add(job_id)
-            if self._canary_job_id == job_id:
-                logger.warning("download canary paused job=%s; releasing canary", job_id)
-                self._canary_job_id = None
-                self._canary_verified = False
-            self._drop_waiting_locked(owner_id, job_id)
-            if owner_id in self._queued_by_user:
-                self._queued_by_user[owner_id].discard(job_id)
-            proc = self._procs.get(job_id)
-            self._slot_cond.notify_all()
-
-        # P0 security: immediately delete decrypted temporary cookies.txt on pause.
-        self._unlink_job_cookies(job_id)
-        if proc is not None:
-            self._terminate_proc(proc)
-        return _serialize_job(updated)
+        return dl_store.dw_pause_job(self, owner_id, job_id)
 
     def resume_job(self, owner_id: int, job_id: str) -> dict[str, Any]:
-        """Atomically resume a single paused/sleeping download job and re-dispatch it."""
-        now = utc_now_iso()
-        with db_write_conn(self.settings.db_path) as con:
-            row = con.execute(
-                "SELECT * FROM download_jobs WHERE id = ? AND owner_id = ?",
-                (job_id, owner_id),
-            ).fetchone()
-            if row is None:
-                raise HTTPException(status_code=404, detail="다운로드 작업을 찾을 수 없습니다.")
-            status = str(row["status"])
-            if status not in ("paused", "sleeping"):
-                raise HTTPException(status_code=409, detail="일시정지된 작업만 재개할 수 있습니다.")
-            con.execute(
-                "UPDATE download_jobs SET status = 'queued', error_message = '', pause_reason = NULL, wake_at = NULL, "
-                "updated_at = ? WHERE id = ?",
-                (now, job_id),
-            )
-            updated = con.execute("SELECT * FROM download_jobs WHERE id = ?", (job_id,)).fetchone()
-
-        url = str(row["url"])
-        preset = str(row["preset"])
-        try:
-            raw_opts = json.loads(row["options_json"] or "{}")
-        except json.JSONDecodeError:
-            raw_opts = {}
-        try:
-            opts = normalize_options(preset, raw_opts)
-        except ValueError:
-            opts = normalize_options(preset, {})
-        url_info = detect_url_kind(url)
-        col_id = row["collection_id"]
-
-        with self._slot_cond:
-            self._paused_jobs.discard(job_id)
-            self._auto_paused_jobs.discard(job_id)
-            self._sleeping_jobs.discard(job_id)
-            self._paused_users.discard(owner_id)
-            self._queued_by_user.setdefault(owner_id, set()).add(job_id)
-            if url_info.get("is_youtube"):
-                self._active_yt_jobs.add(job_id)
-            self._slot_cond.notify_all()
-
-        # v1.7.3: a manual resume never bypasses the global YouTube wait.
-        self._schedule_job(job_id, owner_id, url, preset, opts, col_id, url_info)
-        return _serialize_job(updated)
+        return dl_store.dw_resume_job(self, owner_id, job_id)
 
 
     def cancel_active(self, owner_id: int) -> int:
@@ -1882,51 +1456,7 @@ class DownloadWorker:
         return canceled
 
     def get_retry_jobs(self, owner_id: int, ids: list[str]) -> list[dict[str, Any]]:
-        """Read tracked retry jobs, independent of list pagination and batch grouping."""
-        out: list[dict[str, Any]] = []
-        with db_conn(self.settings.db_path) as con:
-            for start in range(0, len(ids), 200):
-                chunk = ids[start:start + 200]
-                marks = ",".join("?" for _ in chunk)
-                rows = con.execute(
-                    f"SELECT * FROM download_jobs WHERE owner_id = ? AND id IN ({marks})",
-                    (int(owner_id), *chunk),
-                ).fetchall()
-                out.extend(_serialize_job(r) for r in rows)
-                found = {str(r["id"]) for r in rows}
-                for missing in chunk:
-                    if missing in found:
-                        continue
-                    b = con.execute(
-                        "SELECT * FROM download_batches WHERE owner_id = ? AND id = ?",
-                        (int(owner_id), missing),
-                    ).fetchone()
-                    if b is None:
-                        continue
-                    children = con.execute(
-                        "SELECT status FROM download_jobs WHERE owner_id = ? AND batch_id = ?",
-                        (int(owner_id), missing),
-                    ).fetchall()
-                    states = [str(c["status"]) for c in children]
-                    state = "downloading"
-                    if b["status"] == "failed":
-                        state = "failed"
-                    elif b["status"] == "canceled":
-                        state = "canceled"
-                    elif b["status"] != "expanding" and not any(
-                        st in ("queued", "paused", "sleeping", "downloading", "ingesting") for st in states
-                    ):
-                        state = "failed" if any(st != "done" for st in states) else "done"
-                    out.append({
-                        "id": missing, "batch_id": missing, "is_batch": True,
-                        "url": str(b["source_url"]), "title": str(b["title"] or ""),
-                        "status": state, "progress_pct": (
-                            100.0 * sum(st in ("done", "failed", "canceled") for st in states) / len(states)
-                            if states else 0
-                        ),
-                        "error_message": str(b["error_message"] or ""),
-                    })
-        return out
+        return dl_store.dw_get_retry_jobs(self, owner_id, ids)
 
     def retry_failed(self, owner_id: int, errors: list[str] | None = None) -> list[dict[str, Any]]:
         with db_conn(self.settings.db_path) as con:
@@ -1946,35 +1476,7 @@ class DownloadWorker:
         return created
 
     def cancel(self, owner_id: int, job_id: str) -> dict[str, Any]:
-        with db_write_conn(self.settings.db_path) as con:
-            row = con.execute(
-                "SELECT * FROM download_jobs WHERE id = ? AND owner_id = ?",
-                (job_id, owner_id),
-            ).fetchone()
-            if row is None:
-                raise HTTPException(status_code=404, detail="다운로드 작업을 찾을 수 없습니다.")
-            status = str(row["status"])
-            if status in ("done", "failed", "canceled"):
-                return _serialize_job(row)
-            now = utc_now_iso()
-            con.execute(
-                "UPDATE download_jobs SET status = 'canceled', error_message = '사용자가 취소했습니다.', "
-                "speed_text = '', eta_text = '', updated_at = ? WHERE id = ?",
-                (now, job_id),
-            )
-            updated = con.execute("SELECT * FROM download_jobs WHERE id = ?", (job_id,)).fetchone()
-
-        with self._slot_cond:
-            self._canceled.add(job_id)
-            if self._canary_job_id == job_id:
-                logger.warning("download canary canceled job=%s; releasing canary", job_id)
-                self._canary_job_id = None
-                self._canary_verified = False
-            proc = self._procs.get(job_id)
-            self._slot_cond.notify_all()
-        if proc is not None:
-            self._terminate_proc(proc)
-        return _serialize_job(updated)
+        return dl_store.dw_cancel(self, owner_id, job_id)
 
     def retry(self, owner_id: int, job_id: str) -> dict[str, Any]:
         with db_conn(self.settings.db_path) as con:
@@ -2528,89 +2030,7 @@ self, owner_id: int, job_id: str) -> bool:
                         return
                     instagram_held = True
 
-                try:
-                    if self._custom_runner is not None:
-                        def _report_progress(pct: float, *, title: str | None = None, speed: str = "", eta: str = "") -> None:
-                            upd: dict[str, Any] = {"progress_pct": min(99.0, max(0.0, float(pct)))}
-                            if title:
-                                upd["title"] = str(title)[:120]
-                            if speed:
-                                upd["speed_text"] = str(speed)[:40]
-                            if eta:
-                                upd["eta_text"] = str(eta)[:40]
-                            self._update_job(job_id, **upd)
-                            self._canary_progress(job_id, float(pct))
-
-                        self._custom_runner(
-                            job_id=job_id,
-                            url=url,
-                            preset=preset,
-                            options=options,
-                            out_dir=out_dir,
-                            is_canceled=lambda: self._is_canceled(job_id),
-                            report_progress=_report_progress,
-                        )
-                    else:
-                        with db_conn(self.settings.db_path) as con:
-                            remaining_quota = get_remaining_quota_bytes(con, owner_id)
-                            if remaining_quota is not None and remaining_quota <= 0:
-                                enforce_user_quota(con, owner_id, incoming_bytes=1)
-                        try:
-                            self._run_subprocess_download(
-                                job_id,
-                                url,
-                                preset,
-                                options,
-                                out_dir,
-                                cookies_path=cookies_path,
-                                smart_pacing_sleep=use_yt_batch,
-                                max_filesize_bytes=remaining_quota,
-                            )
-                        except Exception as first_exc:
-                            pass
-
-                            can_retry = (
-                                cookies_path is None
-                                and not prefers_cookies_up_front(url)
-                                and self.master_key is not None
-                                and looks_like_auth_error(str(first_exc))
-                                and not self._is_canceled(job_id)
-                                and not self._is_paused(job_id)
-                            )
-                            if not can_retry:
-                                raise
-                            retry_cookies = materialize_user_cookies(
-                                self.settings, self.master_key, owner_id, job_tmpdir
-                            )
-                            if retry_cookies is not None:
-                                retry_cookies = write_matching_cookies(
-                                    retry_cookies, retry_cookies.read_bytes(), url
-                                )
-                            if retry_cookies is None:
-                                raise
-                            cookies_path = retry_cookies
-                            with self._lock:
-                                self._cookie_paths[job_id] = cookies_path
-                            self._run_subprocess_download(
-                                job_id,
-                                url,
-                                preset,
-                                options,
-                                out_dir,
-                                cookies_path=cookies_path,
-                                smart_pacing_sleep=use_yt_batch,
-                                max_filesize_bytes=remaining_quota,
-                            )
-                finally:
-                    if instagram_held:
-                        pass
-                        GATE.release()
-                        instagram_held = False
-                    # ALWAYS delete decrypted cookies immediately after yt-dlp finishes.
-                    self._unlink_job_cookies(job_id)
-                    if cookies_path is not None:
-                        cookies_path.unlink(missing_ok=True)
-                        cookies_path = None
+                cookies_path, instagram_held = self._execute_ytdlp_download(job_id, owner_id, url, preset, options, out_dir, job_tmpdir, cookies_path, use_yt_batch, yt_cookies_always, instagram_held)
 
                 if self._is_canceled(job_id) or self._is_paused(job_id):
                     return
@@ -2724,48 +2144,7 @@ self, owner_id: int, job_id: str) -> bool:
                         error_message=str(exc.detail)[:240],
                     )
             except Exception as exc:
-                if not self._is_canceled(job_id) and not self._is_paused(job_id):
-                    raw_msg = str(exc)
-                    if isinstance(exc, DownloadToolUnavailable):
-                        msg = raw_msg
-                    elif url_info.get("is_youtube") and _is_rate_limit_error(raw_msg):
-                        kind = classify_youtube_limit(raw_msg)
-                        logger.warning("download sleeping job=%s reason=rate_limit kind=%s", job_id, kind)
-                        self._record_youtube_rate_limit(kind, _parse_retry_after(raw_msg))
-                        self._sleep_for_rate_limit(owner_id, job_id)
-                        return
-                    else:
-                        msg = sanitize_ingest_error(raw_msg)[:240]
-                        if instagram_shortcode(url):
-                            low = raw_msg.lower()
-                            category = ""
-                            if "429" in low or "too many requests" in low:
-                                category = "rate_limit"
-                            elif "challenge" in low:
-                                category = "challenge"
-                            elif "login" in low or "cookies" in low:
-                                category = "login"
-                            if category:
-                                from .instagram_batch import pause_instagram_jobs as _pause_instagram_jobs, sleep_instagram_jobs_for_limit
-                                wait = GATE.note_block(category)
-                                GATE.persist(self.settings)
-                                if category == "rate_limit":
-                                    # v1.7.3: rate limits rest and retry automatically after the backoff.
-                                    sleep_instagram_jobs_for_limit(self, job_id, wait)
-                                    self._ensure_wake_thread()
-                                    return
-                                _pause_instagram_jobs(self, category)
-                                msg = ERROR_MESSAGES[category]
-                                if category == "login":
-                                    msg = ERROR_MESSAGES["cookies_required"]
-                    logger.warning("download failed job=%s reason=%s", job_id, classify_download_error(raw_msg))
-                    self._update_job(
-                        job_id,
-                        status="failed",
-                        speed_text="",
-                        eta_text="",
-                        error_message=msg,
-                    )
+                self._handle_job_exception(job_id, owner_id, url, url_info, exc)
             finally:
                 self._canary_check_end(owner_id, job_id)
                 if cookies_path is not None:
@@ -2803,6 +2182,137 @@ self, owner_id: int, job_id: str) -> bool:
                             self._schedule_job(job_id, owner_id, url, preset, options, collection_id, url_info)
                 except Exception:
                     logger.exception("R1 reschedule check failed for job %s", job_id)
+
+    def _execute_ytdlp_download(self, job_id, owner_id, url, preset, options, out_dir, job_tmpdir, cookies_path, use_yt_batch, yt_cookies_always, instagram_held):
+        try:
+            if self._custom_runner is not None:
+                def _report_progress(pct: float, *, title: str | None = None, speed: str = "", eta: str = "") -> None:
+                    upd: dict[str, Any] = {"progress_pct": min(99.0, max(0.0, float(pct)))}
+                    if title:
+                        upd["title"] = str(title)[:120]
+                    if speed:
+                        upd["speed_text"] = str(speed)[:40]
+                    if eta:
+                        upd["eta_text"] = str(eta)[:40]
+                    self._update_job(job_id, **upd)
+                    self._canary_progress(job_id, float(pct))
+
+                self._custom_runner(
+                    job_id=job_id,
+                    url=url,
+                    preset=preset,
+                    options=options,
+                    out_dir=out_dir,
+                    is_canceled=lambda: self._is_canceled(job_id),
+                    report_progress=_report_progress,
+                )
+            else:
+                with db_conn(self.settings.db_path) as con:
+                    remaining_quota = get_remaining_quota_bytes(con, owner_id)
+                    if remaining_quota is not None and remaining_quota <= 0:
+                        enforce_user_quota(con, owner_id, incoming_bytes=1)
+                try:
+                    self._run_subprocess_download(
+                        job_id,
+                        url,
+                        preset,
+                        options,
+                        out_dir,
+                        cookies_path=cookies_path,
+                        smart_pacing_sleep=use_yt_batch,
+                        max_filesize_bytes=remaining_quota,
+                    )
+                except Exception as first_exc:
+                    pass
+
+                    can_retry = (
+                        cookies_path is None
+                        and not prefers_cookies_up_front(url)
+                        and self.master_key is not None
+                        and looks_like_auth_error(str(first_exc))
+                        and not self._is_canceled(job_id)
+                        and not self._is_paused(job_id)
+                    )
+                    if not can_retry:
+                        raise
+                    retry_cookies = materialize_user_cookies(
+                        self.settings, self.master_key, owner_id, job_tmpdir
+                    )
+                    if retry_cookies is not None:
+                        retry_cookies = write_matching_cookies(
+                            retry_cookies, retry_cookies.read_bytes(), url
+                        )
+                    if retry_cookies is None:
+                        raise
+                    cookies_path = retry_cookies
+                    with self._lock:
+                        self._cookie_paths[job_id] = cookies_path
+                    self._run_subprocess_download(
+                        job_id,
+                        url,
+                        preset,
+                        options,
+                        out_dir,
+                        cookies_path=cookies_path,
+                        smart_pacing_sleep=use_yt_batch,
+                        max_filesize_bytes=remaining_quota,
+                    )
+        finally:
+            if instagram_held:
+                pass
+                GATE.release()
+                instagram_held = False
+            # ALWAYS delete decrypted cookies immediately after yt-dlp finishes.
+            self._unlink_job_cookies(job_id)
+            if cookies_path is not None:
+                cookies_path.unlink(missing_ok=True)
+                cookies_path = None
+        return cookies_path, instagram_held
+
+    def _handle_job_exception(self, job_id, owner_id, url, url_info, exc):
+        if not self._is_canceled(job_id) and not self._is_paused(job_id):
+            raw_msg = str(exc)
+            if isinstance(exc, DownloadToolUnavailable):
+                msg = raw_msg
+            elif url_info.get("is_youtube") and _is_rate_limit_error(raw_msg):
+                kind = classify_youtube_limit(raw_msg)
+                logger.warning("download sleeping job=%s reason=rate_limit kind=%s", job_id, kind)
+                self._record_youtube_rate_limit(kind, _parse_retry_after(raw_msg))
+                self._sleep_for_rate_limit(owner_id, job_id)
+                return
+            else:
+                msg = sanitize_ingest_error(raw_msg)[:240]
+                if instagram_shortcode(url):
+                    low = raw_msg.lower()
+                    category = ""
+                    if "429" in low or "too many requests" in low:
+                        category = "rate_limit"
+                    elif "challenge" in low:
+                        category = "challenge"
+                    elif "login" in low or "cookies" in low:
+                        category = "login"
+                    if category:
+                        from .instagram_batch import pause_instagram_jobs as _pause_instagram_jobs, sleep_instagram_jobs_for_limit
+                        wait = GATE.note_block(category)
+                        GATE.persist(self.settings)
+                        if category == "rate_limit":
+                            # v1.7.3: rate limits rest and retry automatically after the backoff.
+                            sleep_instagram_jobs_for_limit(self, job_id, wait)
+                            self._ensure_wake_thread()
+                            return
+                        _pause_instagram_jobs(self, category)
+                        msg = ERROR_MESSAGES[category]
+                        if category == "login":
+                            msg = ERROR_MESSAGES["cookies_required"]
+            logger.warning("download failed job=%s reason=%s", job_id, classify_download_error(raw_msg))
+            self._update_job(
+                job_id,
+                status="failed",
+                speed_text="",
+                eta_text="",
+                error_message=msg,
+            )
+
 
 
 

@@ -956,107 +956,7 @@ class StudioWorker:
                     # Never save/encrypt output of a job that was canceled meanwhile.
                     self._raise_if_canceled(job_id)
 
-                    if req.mode == "save":
-                        new_id = uuid.uuid4().hex
-                        new_vid_aid = uuid.uuid4().hex
-                        new_vid_dst = asset_path(self.settings.vault_dir, new_vid_aid)
-                        encrypt_file(out_mp4, new_vid_dst, self.master_key, owner_id, new_vid_aid)
-                        written_assets.append(new_vid_dst)
-
-                        thumb_jpg = work_dir / "thumb.jpg"
-                        new_thumb_aid = ""
-                        thumb_size = 0
-                        try:
-                            generate_thumb(
-                                out_mp4,
-                                thumb_jpg,
-                                ver.duration_sec,
-                                at_sec=min(1.0, max(0.0, ver.duration_sec * 0.2)),
-                                threads=self.settings.ffmpeg_threads,
-                            )
-                            if thumb_jpg.is_file() and thumb_jpg.stat().st_size > 0:
-                                new_thumb_aid = f"thb_{uuid.uuid4().hex}"
-                                thumb_dst = asset_path(self.settings.vault_dir, new_thumb_aid)
-                                encrypt_file(thumb_jpg, thumb_dst, self.master_key, owner_id, new_thumb_aid)
-                                written_assets.append(thumb_dst)
-                                thumb_size = thumb_jpg.stat().st_size
-                        except Exception:
-                            new_thumb_aid = ""
-                            thumb_size = 0
-
-                        sha_hex = _sha256_file(out_mp4)
-                        now = utc_now_iso()
-                        clean_title = self._job_title(job_id) or derive_export_title(req)
-                        src_name = sanitize_export_filename(clean_title, ".mp4")
-                        with serialized_quota_write(self.settings.db_path, owner_id, ver.size_bytes + thumb_size) as con:
-                            con.execute(
-                                "INSERT INTO media_items "
-                                "(id, owner_id, title, channel, description, duration_sec, width, height, "
-                                " fps, codec, mime_type, plain_size, video_asset_id, thumb_asset_id, "
-                                " preview_asset_id, source_name, source_sha256, parent_media_id, edited_at, "
-                                " deleted_at, favorite, created_at, ingested_at) "
-                                "VALUES (?, ?, ?, '편집실', '', ?, ?, ?, ?, ?, 'video/mp4', ?, ?, ?, '', ?, ?, NULL, ?, NULL, 0, ?, ?)",
-                                (
-                                    new_id,
-                                    owner_id,
-                                    clean_title,
-                                    ver.duration_sec,
-                                    ver.width,
-                                    ver.height,
-                                    ver.fps,
-                                    ver.video_codec,
-                                    ver.size_bytes,
-                                    new_vid_aid,
-                                    new_thumb_aid,
-                                    src_name,
-                                    sha_hex,
-                                    now,
-                                    now,
-                                    now,
-                                ),
-                            )
-                            row = con.execute(
-                                "SELECT m.*, mp.title AS parent_title, wp.position_sec, wp.updated_at AS progress_updated_at "
-                                "FROM media_items m "
-                                "LEFT JOIN watch_progress wp ON wp.media_id = m.id AND wp.user_id = ? "
-                                "LEFT JOIN media_items mp ON mp.id = m.parent_media_id "
-                                "WHERE m.id = ? AND m.owner_id = ?",
-                                (owner_id, new_id, owner_id),
-                            ).fetchone()
-                            tags = _load_tags_map(con, [new_id]).get(new_id, [])
-                            cols = _load_collections_map(con, [new_id]).get(new_id, [])
-                        written_assets.clear()
-                        self._set_job(
-                            job_id,
-                            status="done",
-                            progress=100,
-                            result_media=_serialize_media(row, tags, cols),
-                        )
-                    else:
-                        # mode == "download" or "preview": keep the MP4 in a minimal temp dir (bounded per user).
-                        dl_dir = Path(tempfile.mkdtemp(dir=self.settings.tmp_dir, prefix="vp-stdl-"))
-                        dl_name = sanitize_export_filename(self._job_title(job_id) or derive_export_title(req), ".mp4")
-                        dl_file = dl_dir / "export.mp4"
-                        shutil.move(str(out_mp4), str(dl_file))
-                        self._set_job(
-                            job_id,
-                            status="done",
-                            progress=100,
-                            download_dir=dl_dir,
-                            download_file=dl_file,
-                            download_name=dl_name,
-                            preview_meta={
-                                "duration_sec": ver.duration_sec,
-                                "width": ver.width,
-                                "height": ver.height,
-                                "fps": ver.fps,
-                                "codec": ver.video_codec,
-                            },
-                        )
-                        with self._lock:
-                            evicted_dirs = self._enforce_download_retention_locked(owner_id)
-                        for old_dir in evicted_dirs:
-                            shutil.rmtree(old_dir, ignore_errors=True)
+                    self._finalize_studio_job(job_id, owner_id, req, out_mp4, ver, work_dir, written_assets)
                 except StudioRenderCanceled:
                     for p in written_assets:
                         try:
@@ -1101,6 +1001,110 @@ class StudioWorker:
                                 job.download_file = None
                         if stale_dir is not None:
                             shutil.rmtree(stale_dir, ignore_errors=True)
+
+    def _finalize_studio_job(self, job_id, owner_id, req, out_mp4, ver, work_dir, written_assets):
+        if req.mode == "save":
+            new_id = uuid.uuid4().hex
+            new_vid_aid = uuid.uuid4().hex
+            new_vid_dst = asset_path(self.settings.vault_dir, new_vid_aid)
+            encrypt_file(out_mp4, new_vid_dst, self.master_key, owner_id, new_vid_aid)
+            written_assets.append(new_vid_dst)
+
+            thumb_jpg = work_dir / "thumb.jpg"
+            new_thumb_aid = ""
+            thumb_size = 0
+            try:
+                generate_thumb(
+                    out_mp4,
+                    thumb_jpg,
+                    ver.duration_sec,
+                    at_sec=min(1.0, max(0.0, ver.duration_sec * 0.2)),
+                    threads=self.settings.ffmpeg_threads,
+                )
+                if thumb_jpg.is_file() and thumb_jpg.stat().st_size > 0:
+                    new_thumb_aid = f"thb_{uuid.uuid4().hex}"
+                    thumb_dst = asset_path(self.settings.vault_dir, new_thumb_aid)
+                    encrypt_file(thumb_jpg, thumb_dst, self.master_key, owner_id, new_thumb_aid)
+                    written_assets.append(thumb_dst)
+                    thumb_size = thumb_jpg.stat().st_size
+            except Exception:
+                new_thumb_aid = ""
+                thumb_size = 0
+
+            sha_hex = _sha256_file(out_mp4)
+            now = utc_now_iso()
+            clean_title = self._job_title(job_id) or derive_export_title(req)
+            src_name = sanitize_export_filename(clean_title, ".mp4")
+            with serialized_quota_write(self.settings.db_path, owner_id, ver.size_bytes + thumb_size) as con:
+                con.execute(
+                    "INSERT INTO media_items "
+                    "(id, owner_id, title, channel, description, duration_sec, width, height, "
+                    " fps, codec, mime_type, plain_size, video_asset_id, thumb_asset_id, "
+                    " preview_asset_id, source_name, source_sha256, parent_media_id, edited_at, "
+                    " deleted_at, favorite, created_at, ingested_at) "
+                    "VALUES (?, ?, ?, '편집실', '', ?, ?, ?, ?, ?, 'video/mp4', ?, ?, ?, '', ?, ?, NULL, ?, NULL, 0, ?, ?)",
+                    (
+                        new_id,
+                        owner_id,
+                        clean_title,
+                        ver.duration_sec,
+                        ver.width,
+                        ver.height,
+                        ver.fps,
+                        ver.video_codec,
+                        ver.size_bytes,
+                        new_vid_aid,
+                        new_thumb_aid,
+                        src_name,
+                        sha_hex,
+                        now,
+                        now,
+                        now,
+                    ),
+                )
+                row = con.execute(
+                    "SELECT m.*, mp.title AS parent_title, wp.position_sec, wp.updated_at AS progress_updated_at "
+                    "FROM media_items m "
+                    "LEFT JOIN watch_progress wp ON wp.media_id = m.id AND wp.user_id = ? "
+                    "LEFT JOIN media_items mp ON mp.id = m.parent_media_id "
+                    "WHERE m.id = ? AND m.owner_id = ?",
+                    (owner_id, new_id, owner_id),
+                ).fetchone()
+                tags = _load_tags_map(con, [new_id]).get(new_id, [])
+                cols = _load_collections_map(con, [new_id]).get(new_id, [])
+            written_assets.clear()
+            self._set_job(
+                job_id,
+                status="done",
+                progress=100,
+                result_media=_serialize_media(row, tags, cols),
+            )
+        else:
+            # mode == "download" or "preview": keep the MP4 in a minimal temp dir (bounded per user).
+            dl_dir = Path(tempfile.mkdtemp(dir=self.settings.tmp_dir, prefix="vp-stdl-"))
+            dl_name = sanitize_export_filename(self._job_title(job_id) or derive_export_title(req), ".mp4")
+            dl_file = dl_dir / "export.mp4"
+            shutil.move(str(out_mp4), str(dl_file))
+            self._set_job(
+                job_id,
+                status="done",
+                progress=100,
+                download_dir=dl_dir,
+                download_file=dl_file,
+                download_name=dl_name,
+                preview_meta={
+                    "duration_sec": ver.duration_sec,
+                    "width": ver.width,
+                    "height": ver.height,
+                    "fps": ver.fps,
+                    "codec": ver.video_codec,
+                },
+            )
+            with self._lock:
+                evicted_dirs = self._enforce_download_retention_locked(owner_id)
+            for old_dir in evicted_dirs:
+                shutil.rmtree(old_dir, ignore_errors=True)
+
 
 
 def get_user_draft(db_path: Path, owner_id: int) -> Optional[dict[str, Any]]:

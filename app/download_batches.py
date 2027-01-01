@@ -248,65 +248,7 @@ def expand_collection_url(
 from .stores.download_store import insert_batch_children_atomic  # noqa: F401
 
 
-def summarize_owner_batches(con: Any, owner_id: int, *, limit: int = 50, batch_id: str | None = None) -> list[dict[str, Any]]:
-    """Return batch group cards with live aggregated child counts (strictly owner_id-scoped)."""
-    rows = con.execute(
-        "SELECT b.id, b.title, b.source_url, b.status AS batch_status, b.error_message, "
-        "       b.total_expected, b.created_at, b.updated_at, "
-        "       COUNT(j.id) AS total, "
-        "       SUM(CASE WHEN j.status = 'done' THEN 1 ELSE 0 END) AS done, "
-        "       SUM(CASE WHEN j.status IN ('downloading','ingesting') THEN 1 ELSE 0 END) AS running, "
-        "       SUM(CASE WHEN j.status IN ('queued','sleeping') THEN 1 ELSE 0 END) AS queued, "
-        "       SUM(CASE WHEN j.status = 'paused' THEN 1 ELSE 0 END) AS paused, "
-        "       SUM(CASE WHEN j.status = 'failed' THEN 1 ELSE 0 END) AS failed, "
-        "       SUM(CASE WHEN j.status = 'canceled' THEN 1 ELSE 0 END) AS canceled "
-        "FROM download_batches b "
-        "LEFT JOIN download_jobs j ON j.batch_id = b.id AND j.owner_id = b.owner_id "
-        "WHERE b.owner_id = ? " + ("AND b.id = ? " if batch_id is not None else "") +
-        "GROUP BY b.id "
-        "ORDER BY b.created_at DESC LIMIT ?",
-        (int(owner_id), str(batch_id), max(1, min(100, int(limit)))) if batch_id is not None
-        else (int(owner_id), max(1, min(100, int(limit)))),
-    ).fetchall()
-
-    out: list[dict[str, Any]] = []
-    for r in rows:
-        total = int(r["total"] or 0)
-        done = int(r["done"] or 0)
-        running = int(r["running"] or 0)
-        queued = int(r["queued"] or 0)
-        paused = int(r["paused"] or 0)
-        failed = int(r["failed"] or 0)
-        canceled = int(r["canceled"] or 0)
-        bstatus = str(r["batch_status"] or "ready")
-        if bstatus == "ready" and total > 0 and (running + queued + paused) == 0:
-            bstatus = "done" if (failed == 0 and canceled < total) else ("canceled" if canceled == total else "done")
-        active = running + queued + paused
-        finished = done + failed + canceled
-        pct = round((finished / total) * 100.0, 1) if total > 0 else 0.0
-        out.append(
-            {
-                "id": str(r["id"]),
-                "batch_id": str(r["id"]),
-                "title": str(r["title"] or r["source_url"]),
-                "source_url": str(r["source_url"]),
-                "status": bstatus,
-                "error_message": str(r["error_message"] or ""),
-                "total_expected": int(r["total_expected"] or total),
-                "total": total,
-                "done": done,
-                "running": running,
-                "active": active,
-                "queued": queued,
-                "paused": paused,
-                "failed": failed,
-                "canceled": canceled,
-                "progress_pct": pct,
-                "created_at": str(r["created_at"]),
-                "updated_at": str(r["updated_at"]),
-            }
-        )
-    return out
+from .stores.download_store import summarize_owner_batches  # noqa: F401
 
 
 def list_batch_jobs_paginated(

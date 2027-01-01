@@ -469,7 +469,7 @@ class EditWorker:
                 try:
                     if self._is_canceled(job_id):
                         self._update_job(job_id, owner_id, status="canceled", error="사용자가 취소함")
-                        return
+                        return False
 
                     self._update_job(job_id, owner_id, status="running", progress=2)
 
@@ -500,7 +500,7 @@ class EditWorker:
                     )
                     if self._is_canceled(job_id):
                         self._update_job(job_id, owner_id, status="canceled", error="사용자가 취소함")
-                        return
+                        return False
 
                     src_probe = probe_video(plain_in)
                     target_dur = src_probe.duration_sec
@@ -513,300 +513,12 @@ class EditWorker:
                     chosen_enc = resolve_video_encoder(self.settings.ffmpeg_encoder)
 
                     # v1.3.0 M2C: Multi-segment cut (LosslessCut-style -c copy + safe concat list.txt, or accurate re-encode)
-                    multi_seg_done = False
-                    if params.segments:
-                        has_visual_fx = (
-                            params.flip_h
-                            or params.flip_v
-                            or params.crop is not None
-                            or params.rotate != 0
-                            or (params.color is not None and not is_neutral_color(params.color))
-                            or bool(params.timed_blurs)
-                            or params.quality != "original"
-                        )
-                        work_res = tmp_root.resolve()
-                        seg_dir = (tmp_root / "segments").resolve()
-                        if not seg_dir.is_relative_to(work_res):
-                            raise RuntimeError("안전하지 않은 작업 디렉터리입니다.")
-                        seg_dir.mkdir(parents=True, exist_ok=True)
-                        os.chmod(seg_dir, 0o700)
+                    multi_seg_done = self._run_multi_segment_cut(job_id, owner_id, params, plain_in, plain_out, tmp_root, src_probe, out_ext)
 
-                        lossless_copy_failed = False
-                        _src_is_h264 = (src_probe.codec or "").lower() in ("h264", "avc", "avc1")
-                        if params.trim_mode == "lossless" and not has_visual_fx and not _src_is_h264:
-                            lossless_copy_failed = True
-                        elif params.trim_mode == "lossless" and not has_visual_fx:
-                            seg_names: list[str] = []
-                            for s_idx, (ss, ee) in enumerate(params.segments):
-                                if self._is_canceled(job_id):
-                                    self._update_job(job_id, owner_id, status="canceled", error="사용자가 취소함")
-                                    return
-                                safe_name = f"seg_{s_idx:03d}{out_ext}"
-                                seg_path = (seg_dir / safe_name).resolve()
-                                if not seg_path.is_relative_to(seg_dir):
-                                    raise RuntimeError("안전하지 않은 임시 세그먼트 경로입니다.")
-                                seg_cmd = [
-                                    ffmpeg_bin(), "-y", "-v", "error",
-                                    "-ss", f"{ss:.3f}", "-to", f"{ee:.3f}",
-                                    "-i", str(plain_in),
-                                    "-map", "0:v:0",
-                                ]
-                                if params.mute:
-                                    seg_cmd.append("-an")
-                                else:
-                                    seg_cmd.extend(["-map", "0:a?", "-c:a", "copy"])
-                                seg_cmd.extend(["-c:v", "copy", "-avoid_negative_ts", "make_zero", str(seg_path)])
-                                proc_s = subprocess.run(seg_cmd, capture_output=True, text=True, timeout=120, check=False)
-                                if proc_s.returncode != 0 or not seg_path.is_file() or seg_path.stat().st_size == 0:
-                                    lossless_copy_failed = True
-                                    break
-                                seg_names.append(safe_name)
-
-                            if len(seg_names) == 1:
-                                shutil.move(str(seg_dir / seg_names[0]), str(plain_out))
-                            else:
-                                list_file = (seg_dir / "list.txt").resolve()
-                                if not list_file.is_relative_to(seg_dir):
-                                    raise RuntimeError("안전하지 않은 concat 목록 경로입니다.")
-                                list_file.write_text(
-                                    "".join(f"file '{name}'\n" for name in seg_names),
-                                    encoding="utf-8",
-                                )
-                                cat_cmd = [
-                                    ffmpeg_bin(), "-y", "-v", "error",
-                                    "-f", "concat", "-safe", "0",
-                                    "-i", str(list_file),
-                                    "-c", "copy",
-                                    "-movflags", "+faststart",
-                                    str(plain_out),
-                                ]
-                                proc_c = subprocess.run(cat_cmd, cwd=str(seg_dir), capture_output=True, text=True, timeout=180, check=False)
-                                if proc_c.returncode != 0 or not plain_out.is_file() or plain_out.stat().st_size == 0:
-                                    lossless_copy_failed = True
-                            if not lossless_copy_failed:
-                                multi_seg_done = True
-                        if lossless_copy_failed:
-                            logger.warning("Lossless multi-segment copy failed for job %s; falling back to MP4 re-encode", job_id)
-                            plain_out.unlink(missing_ok=True)
-                            out_ext = ".mp4"
-                            plain_out = tmp_root / "out.mp4"
-                            shutil.rmtree(seg_dir, ignore_errors=True)
-                            seg_dir.mkdir(parents=True, exist_ok=True)
-                            os.chmod(seg_dir, 0o700)
-                        if not multi_seg_done:
-                            seg_names_acc: list[str] = []
-                            for s_idx, (ss, ee) in enumerate(params.segments):
-                                if self._is_canceled(job_id):
-                                    self._update_job(job_id, owner_id, status="canceled", error="사용자가 취소함")
-                                    return
-                                safe_name = f"seg_{s_idx:03d}{out_ext}"
-                                seg_path = (seg_dir / safe_name).resolve()
-                                if not seg_path.is_relative_to(seg_dir):
-                                    raise RuntimeError("안전하지 않은 임시 세그먼트 경로입니다.")
-                                sub_params = EditParams(
-                                    rotate=params.rotate,
-                                    trim_start=ss,
-                                    trim_end=ee,
-                                    trim_mode="accurate",
-                                    flip_h=params.flip_h,
-                                    flip_v=params.flip_v,
-                                    crop=params.crop,
-                                    mute=params.mute,
-                                    save_mode=params.save_mode,
-                                    title=params.title,
-                                    quality=params.quality,
-                                    color=params.color,
-                                    timed_blurs=params.timed_blurs,
-                                )
-                                s_cmd, _ = _build_ffmpeg_command(
-                                    plain_in, seg_path, sub_params, src_probe.rotation,
-                                    self.settings.ffmpeg_threads, encoder="libx264", src_codec=src_probe.codec,
-                                )
-                                proc_s = subprocess.run(s_cmd, capture_output=True, text=True, timeout=180, check=False)
-                                if proc_s.returncode != 0 or not seg_path.is_file() or seg_path.stat().st_size == 0:
-                                    raise RuntimeError(f"구간 인코딩 실패: {(proc_s.stderr or '').strip()[:200]}")
-                                seg_names_acc.append(safe_name)
-                            if len(seg_names_acc) == 1:
-                                shutil.move(str(seg_dir / seg_names_acc[0]), str(plain_out))
-                            else:
-                                list_file = (seg_dir / "list.txt").resolve()
-                                if not list_file.is_relative_to(seg_dir):
-                                    raise RuntimeError("안전하지 않은 concat 목록 경로입니다.")
-                                list_file.write_text(
-                                    "".join(f"file '{name}'\n" for name in seg_names_acc),
-                                    encoding="utf-8",
-                                )
-                                cat_cmd = [
-                                    ffmpeg_bin(), "-y", "-v", "error",
-                                    "-f", "concat", "-safe", "0",
-                                    "-i", str(list_file),
-                                    "-c", "copy",
-                                    "-movflags", "+faststart",
-                                    str(plain_out),
-                                ]
-                                proc_c = subprocess.run(cat_cmd, cwd=str(seg_dir), capture_output=True, text=True, timeout=180, check=False)
-                                if proc_c.returncode != 0 or not plain_out.is_file() or plain_out.stat().st_size == 0:
-                                    raise RuntimeError(f"구간 병합 실패: {(proc_c.stderr or '').strip()[:200]}")
-                            multi_seg_done = True
-
-                    stream_copy_attempted = False
-                    if (
-                        not multi_seg_done
-                        and smart_cut_eligible(params, src_probe.codec)
-                        and try_smart_cut(
-                            plain_in,
-                            plain_out,
-                            params,
-                            ffmpeg_threads=self.settings.ffmpeg_threads,
-                            timeout=max(1, self.settings.ffmpeg_timeout_sec),
-                        )
-                    ):
-                        # Accurate trim, but only the boundary GOPs were re-encoded.
-                        multi_seg_done = True
-                    if not multi_seg_done:
-                        cmd, used_nvenc = _build_ffmpeg_command(
-                            plain_in,
-                            plain_out,
-                            params,
-                            src_probe.rotation,
-                            self.settings.ffmpeg_threads,
-                            encoder=chosen_enc,
-                            src_codec=src_probe.codec,
-                        )
-                        stream_copy_attempted = "-c:v" in cmd and cmd[cmd.index("-c:v") + 1] == "copy"
-                    else:
-                        cmd, used_nvenc = [], False
-
-                    def _run_ffmpeg_once(command: list[str]) -> tuple[int, str]:
-                        proc = subprocess.Popen(
-                            command,
-                            stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE,
-                            text=True,
-                        )
-                        with self._lock:
-                            self._procs[job_id] = proc
-                        last_pct = 8
-                        # L1: overall wall-clock limit. A watchdog kills ffmpeg even when it
-                        # stops emitting progress, which unblocks the stdout read below.
-                        timed_out = threading.Event()
-
-                        def _kill_on_timeout() -> None:
-                            timed_out.set()
-                            try:
-                                proc.kill()
-                            except OSError:
-                                pass
-
-                        watchdog = threading.Timer(
-                            max(1, self.settings.ffmpeg_timeout_sec), _kill_on_timeout
-                        )
-                        watchdog.daemon = True
-                        watchdog.start()
-                        try:
-                            assert proc.stdout is not None
-                            for line in proc.stdout:
-                                if self._is_canceled(job_id):
-                                    try:
-                                        proc.terminate()
-                                    except OSError:
-                                        pass
-                                    break
-                                line = line.strip()
-                                if line.startswith("out_time_us="):
-                                    raw_us = line.split("=", 1)[1].strip()
-                                    if raw_us.isdigit() and target_dur > 0:
-                                        cur_sec = int(raw_us) / 1_000_000.0
-                                        pct = min(88, max(10, int(10 + (cur_sec / target_dur) * 78)))
-                                        if pct - last_pct >= 4:
-                                            last_pct = pct
-                                            self._update_job(job_id, owner_id, progress=pct)
-                            try:
-                                _, err_txt = proc.communicate(timeout=30)
-                            except subprocess.TimeoutExpired:
-                                proc.kill()
-                                _, err_txt = proc.communicate()
-                            if timed_out.is_set():
-                                raise RuntimeError(
-                                    f"ffmpeg 편집 시간 초과 ({self.settings.ffmpeg_timeout_sec}초)"
-                                )
-                            return proc.returncode, err_txt or ""
-                        finally:
-                            watchdog.cancel()
-                            if proc.poll() is None:
-                                try:
-                                    proc.kill()
-                                except OSError:
-                                    pass
-                            with self._lock:
-                                self._procs.pop(job_id, None)
-
-                    if multi_seg_done:
-                        rc, stderr_text = 0, ""
-                    else:
-                        rc, stderr_text = _run_ffmpeg_once(cmd)
-                    # v1.6.0: Also catch lossless-cut keyframe collapse (e.g. 1-3s trim collapsing to 0-0.2s)
-                    _copy_collapsed = False
-                    if (
-                        rc == 0
-                        and not multi_seg_done
-                        and stream_copy_attempted
-                        and plain_out.exists()
-                        and plain_out.stat().st_size > 0
-                        and params.trim_start is not None
-                        and params.trim_end is not None
-                    ):
-                        try:
-                            _cp_probe = probe_video(plain_out)
-                            _exp_dur = max(0.1, float(params.trim_end) - float(params.trim_start))
-                            if _cp_probe.duration_sec < max(0.2, _exp_dur * 0.5):
-                                _copy_collapsed = True
-                                logger.warning(
-                                    "Lossless stream-copy collapsed duration (%.2fs < %.2fs) for job %s; falling back to H.264 MP4 re-encode",
-                                    _cp_probe.duration_sec, _exp_dur, job_id,
-                                )
-                        except Exception:
-                            _copy_collapsed = True
-
-                    if (
-                        (rc != 0 or _copy_collapsed)
-                        and not multi_seg_done
-                        and stream_copy_attempted
-                        and not self._is_canceled(job_id)
-                    ):
-                        logger.warning("Lossless stream-copy failed/collapsed for job %s; falling back to MP4 re-encode", job_id)
-                        plain_out.unlink(missing_ok=True)
-                        out_ext = ".mp4"
-                        plain_out = tmp_root / "out.mp4"
-                        fb_cmd, used_nvenc = _build_ffmpeg_command(
-                            plain_in,
-                            plain_out,
-                            params,
-                            src_probe.rotation,
-                            self.settings.ffmpeg_threads,
-                            encoder=chosen_enc,
-                            src_codec=src_probe.codec,
-                            force_reencode=True,
-                        )
-                        rc, stderr_text = _run_ffmpeg_once(fb_cmd)
-                    if rc != 0 and used_nvenc and not self._is_canceled(job_id):
-                        logger.warning("NVENC encode failed for job %s; falling back to libx264", job_id)
-                        plain_out.unlink(missing_ok=True)
-                        fb_cmd, _ = _build_ffmpeg_command(
-                            plain_in,
-                            plain_out,
-                            params,
-                            src_probe.rotation,
-                            self.settings.ffmpeg_threads,
-                            encoder="libx264",
-                            src_codec=src_probe.codec,
-                            force_reencode=(stream_copy_attempted or _copy_collapsed),
-                        )
-                        rc, stderr_text = _run_ffmpeg_once(fb_cmd)
-
+                    rc, stderr_text, plain_out, out_ext, stream_copy_attempted = self._execute_edit_ffmpeg(job_id, owner_id, params, plain_in, plain_out, tmp_root, out_ext, src, src_probe, chosen_enc, target_dur, multi_seg_done)
                     if self._is_canceled(job_id):
                         self._update_job(job_id, owner_id, status="canceled", error="사용자가 취소함")
-                        return
+                        return False
 
                     if rc != 0 or not plain_out.exists() or plain_out.stat().st_size == 0:
                         err = stderr_text.strip()[:300]
@@ -843,7 +555,7 @@ class EditWorker:
                     )
                     if self._is_canceled(job_id):
                         self._update_job(job_id, owner_id, status="canceled", error="사용자가 취소함")
-                        return
+                        return False
 
                     self._update_job(job_id, owner_id, progress=95)
                     new_video_aid = f"vid_{uuid.uuid4().hex}"
@@ -869,107 +581,10 @@ class EditWorker:
                     old_asset_ids_to_unlink: list[str] = []
                     old_preview_cache_paths: list[Path] = []
 
-                    if params.save_mode == "copy":
-                        new_media_id = uuid.uuid4().hex
-                        clean_title = re.sub(r"(?:\s*\(편집본?\))+$", "", str(src["title"] or "").strip())
-                        new_title = params.title or f"{clean_title} (편집)"
-                        clean_stem = re.sub(r"(?:_edited)+$", "", Path(str(src["source_name"] or "video")).stem)
-                        new_source_name = f"{clean_stem}_edited{out_ext}"
-                        with serialized_quota_write(self.settings.db_path, owner_id, out_size) as con:
-                            con.execute(
-                                "INSERT INTO media_items "
-                                "(id, owner_id, title, channel, description, duration_sec, width, height, "
-                                " fps, codec, mime_type, plain_size, video_asset_id, thumb_asset_id, "
-                                " preview_asset_id, source_name, source_sha256, parent_media_id, "
-                                " edited_at, deleted_at, favorite, created_at, ingested_at, preview_summary) "
-                                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL, 0, ?, ?, 1)",
-                                (
-                                    new_media_id,
-                                    owner_id,
-                                    new_title[:240],
-                                    str(src["channel"]),
-                                    str(src["description"]),
-                                    out_probe.duration_sec,
-                                    out_probe.width,
-                                    out_probe.height,
-                                    out_probe.fps,
-                                    out_probe.codec,
-                                    mime_type,
-                                    out_size,
-                                    new_video_aid,
-                                    new_thumb_aid,
-                                    new_preview_aid,
-                                    new_source_name,
-                                    source_media_id,
-                                    now,
-                                    now,
-                                    now,
-                                ),
-                            )
-                        result_media_id = new_media_id
+                    if params.save_mode == 'copy':
+                        result_media_id = self._commit_copy_result(owner_id, source_media_id, src, params, out_ext, out_size, out_probe, new_video_aid, new_thumb_aid, new_preview_aid, mime_type, now)
                     else:
-                        # Atomic replace: preserve original source_sha256 and mark edited_at!
-                        old_asset_ids_to_unlink = [
-                            str(src["video_asset_id"]),
-                            str(src["thumb_asset_id"]),
-                            str(src["preview_asset_id"]),
-                        ]
-                        old_assets_to_unlink = []
-                        # The streaming proxy was made from the old original; drop it and
-                        # let the background proxy worker rebuild from the new content.
-                        old_proxy_aid = proxy_asset_id(src["proxy_relpath"] if "proxy_relpath" in src.keys() else None)
-                        if old_proxy_aid:
-                            old_asset_ids_to_unlink.append(str(old_proxy_aid))
-                        # v0.2.3 cached HD / upgraded-sm previews are keyed by the old preview id.
-                            old_preview_cache_paths = preview_cache_paths(vault_dir, str(src["preview_asset_id"]))
-                        with db_conn(self.settings.db_path) as con:
-                            cur = con.execute(
-                                "UPDATE media_items SET "
-                                "duration_sec = ?, width = ?, height = ?, fps = ?, codec = ?, "
-                                "mime_type = ?, plain_size = ?, video_asset_id = ?, "
-                                "thumb_asset_id = ?, preview_asset_id = ?, edited_at = ?, "
-                                "source_name = ?, "
-                                "proxy_relpath = NULL, proxy_size_bytes = NULL, preview_summary = 1 "
-                                "WHERE id = ? AND owner_id = ? AND deleted_at IS NULL",
-                                (
-                                    out_probe.duration_sec,
-                                    out_probe.width,
-                                    out_probe.height,
-                                    out_probe.fps,
-                                    out_probe.codec,
-                                    mime_type,
-                                    out_size,
-                                    new_video_aid,
-                                    new_thumb_aid,
-                                    new_preview_aid,
-                                    now,
-                                    f"{Path(str(src['source_name'] or 'video')).stem}{out_ext}",
-                                    source_media_id,
-                                    owner_id,
-                                ),
-                            )
-                            if cur.rowcount == 0:
-                                raise RuntimeError("원본 영상이 삭제되어 덮어쓸 수 없습니다.")
-                        if self.thumb_cache is not None:
-                            old_thumb_aid = str(src["thumb_asset_id"] or "")
-                            if old_thumb_aid and old_thumb_aid != new_thumb_aid:
-                                self.thumb_cache.evict_asset(owner_id, old_thumb_aid)
-                        # L1: drop stale decrypted plaintext / pre-rendered segments of the replaced original.
-                        if self.warmup_cache is not None:
-                            self.warmup_cache.invalidate_media(source_media_id, owner_id)
-                        invalidate_media_timeline_cache(self.settings.vault_dir, owner_id, source_media_id)
-                        if self.ai_engine is not None:
-                            self.ai_engine.purge_media(owner_id, source_media_id)
-                        else:
-                            purge_media_ocr_and_faces(self.settings.db_path, self.settings.vault_dir, owner_id, source_media_id)
-                            with db_conn(self.settings.db_path) as con_kf:
-                                con_kf.execute(
-                                    "DELETE FROM media_keyframes WHERE media_id = ? AND owner_id = ?",
-                                    (source_media_id, int(owner_id)),
-                                )
-                        if self.semantic_service is not None:
-                            self.semantic_service.remove_media(owner_id, source_media_id)
-                        result_media_id = source_media_id
+                        result_media_id, old_assets_to_unlink, old_asset_ids_to_unlink, old_preview_cache_paths = self._commit_replace_result(owner_id, source_media_id, src, out_ext, out_size, out_probe, new_video_aid, new_thumb_aid, new_preview_aid, mime_type, now, vault_dir)
 
                     # Commit succeeded; clear written_assets list so finally/except won't delete live files.
                     written_assets.clear()
@@ -1023,6 +638,410 @@ class EditWorker:
                     with self._lock:
                         self._futures.pop(job_id, None)
                         self._canceled.discard(job_id)
+
+    def _execute_edit_ffmpeg(self, job_id, owner_id, params, plain_in, plain_out, tmp_root, out_ext, src, src_probe, chosen_enc, target_dur, multi_seg_done):
+        stream_copy_attempted = False
+        if (
+            not multi_seg_done
+            and smart_cut_eligible(params, src_probe.codec)
+            and try_smart_cut(
+                plain_in,
+                plain_out,
+                params,
+                ffmpeg_threads=self.settings.ffmpeg_threads,
+                timeout=max(1, self.settings.ffmpeg_timeout_sec),
+            )
+        ):
+            # Accurate trim, but only the boundary GOPs were re-encoded.
+            multi_seg_done = True
+        if not multi_seg_done:
+            cmd, used_nvenc = _build_ffmpeg_command(
+                plain_in,
+                plain_out,
+                params,
+                src_probe.rotation,
+                self.settings.ffmpeg_threads,
+                encoder=chosen_enc,
+                src_codec=src_probe.codec,
+            )
+            stream_copy_attempted = "-c:v" in cmd and cmd[cmd.index("-c:v") + 1] == "copy"
+        else:
+            cmd, used_nvenc = [], False
+
+        def _run_ffmpeg_once(command: list[str]) -> tuple[int, str]:
+            proc = subprocess.Popen(
+                command,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            with self._lock:
+                self._procs[job_id] = proc
+            last_pct = 8
+            # L1: overall wall-clock limit. A watchdog kills ffmpeg even when it
+            # stops emitting progress, which unblocks the stdout read below.
+            timed_out = threading.Event()
+
+            def _kill_on_timeout() -> None:
+                timed_out.set()
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+
+            watchdog = threading.Timer(
+                max(1, self.settings.ffmpeg_timeout_sec), _kill_on_timeout
+            )
+            watchdog.daemon = True
+            watchdog.start()
+            try:
+                assert proc.stdout is not None
+                for line in proc.stdout:
+                    if self._is_canceled(job_id):
+                        try:
+                            proc.terminate()
+                        except OSError:
+                            pass
+                        break
+                    line = line.strip()
+                    if line.startswith("out_time_us="):
+                        raw_us = line.split("=", 1)[1].strip()
+                        if raw_us.isdigit() and target_dur > 0:
+                            cur_sec = int(raw_us) / 1_000_000.0
+                            pct = min(88, max(10, int(10 + (cur_sec / target_dur) * 78)))
+                            if pct - last_pct >= 4:
+                                last_pct = pct
+                                self._update_job(job_id, owner_id, progress=pct)
+                try:
+                    _, err_txt = proc.communicate(timeout=30)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    _, err_txt = proc.communicate()
+                if timed_out.is_set():
+                    raise RuntimeError(
+                        f"ffmpeg 편집 시간 초과 ({self.settings.ffmpeg_timeout_sec}초)"
+                    )
+                return proc.returncode, err_txt or ""
+            finally:
+                watchdog.cancel()
+                if proc.poll() is None:
+                    try:
+                        proc.kill()
+                    except OSError:
+                        pass
+                with self._lock:
+                    self._procs.pop(job_id, None)
+
+        if multi_seg_done:
+            rc, stderr_text = 0, ""
+        else:
+            rc, stderr_text = _run_ffmpeg_once(cmd)
+        # v1.6.0: Also catch lossless-cut keyframe collapse (e.g. 1-3s trim collapsing to 0-0.2s)
+        _copy_collapsed = False
+        if (
+            rc == 0
+            and not multi_seg_done
+            and stream_copy_attempted
+            and plain_out.exists()
+            and plain_out.stat().st_size > 0
+            and params.trim_start is not None
+            and params.trim_end is not None
+        ):
+            try:
+                _cp_probe = probe_video(plain_out)
+                _exp_dur = max(0.1, float(params.trim_end) - float(params.trim_start))
+                if _cp_probe.duration_sec < max(0.2, _exp_dur * 0.5):
+                    _copy_collapsed = True
+                    logger.warning(
+                        "Lossless stream-copy collapsed duration (%.2fs < %.2fs) for job %s; falling back to H.264 MP4 re-encode",
+                        _cp_probe.duration_sec, _exp_dur, job_id,
+                    )
+            except Exception:
+                _copy_collapsed = True
+
+        if (
+            (rc != 0 or _copy_collapsed)
+            and not multi_seg_done
+            and stream_copy_attempted
+            and not self._is_canceled(job_id)
+        ):
+            logger.warning("Lossless stream-copy failed/collapsed for job %s; falling back to MP4 re-encode", job_id)
+            plain_out.unlink(missing_ok=True)
+            out_ext = ".mp4"
+            plain_out = tmp_root / "out.mp4"
+            fb_cmd, used_nvenc = _build_ffmpeg_command(
+                plain_in,
+                plain_out,
+                params,
+                src_probe.rotation,
+                self.settings.ffmpeg_threads,
+                encoder=chosen_enc,
+                src_codec=src_probe.codec,
+                force_reencode=True,
+            )
+            rc, stderr_text = _run_ffmpeg_once(fb_cmd)
+        if rc != 0 and used_nvenc and not self._is_canceled(job_id):
+            logger.warning("NVENC encode failed for job %s; falling back to libx264", job_id)
+            plain_out.unlink(missing_ok=True)
+            fb_cmd, _ = _build_ffmpeg_command(
+                plain_in,
+                plain_out,
+                params,
+                src_probe.rotation,
+                self.settings.ffmpeg_threads,
+                encoder="libx264",
+                src_codec=src_probe.codec,
+                force_reencode=(stream_copy_attempted or _copy_collapsed),
+            )
+            rc, stderr_text = _run_ffmpeg_once(fb_cmd)
+
+        return rc, stderr_text, plain_out, out_ext, stream_copy_attempted
+
+    def _run_multi_segment_cut(self, job_id, owner_id, params, plain_in, plain_out, tmp_root, src_probe, out_ext):
+        multi_seg_done = False
+        if params.segments:
+            has_visual_fx = (
+                params.flip_h
+                or params.flip_v
+                or params.crop is not None
+                or params.rotate != 0
+                or (params.color is not None and not is_neutral_color(params.color))
+                or bool(params.timed_blurs)
+                or params.quality != "original"
+            )
+            work_res = tmp_root.resolve()
+            seg_dir = (tmp_root / "segments").resolve()
+            if not seg_dir.is_relative_to(work_res):
+                raise RuntimeError("안전하지 않은 작업 디렉터리입니다.")
+            seg_dir.mkdir(parents=True, exist_ok=True)
+            os.chmod(seg_dir, 0o700)
+
+            lossless_copy_failed = False
+            _src_is_h264 = (src_probe.codec or "").lower() in ("h264", "avc", "avc1")
+            if params.trim_mode == "lossless" and not has_visual_fx and not _src_is_h264:
+                lossless_copy_failed = True
+            elif params.trim_mode == "lossless" and not has_visual_fx:
+                seg_names: list[str] = []
+                for s_idx, (ss, ee) in enumerate(params.segments):
+                    if self._is_canceled(job_id):
+                        self._update_job(job_id, owner_id, status="canceled", error="사용자가 취소함")
+                        return False
+                    safe_name = f"seg_{s_idx:03d}{out_ext}"
+                    seg_path = (seg_dir / safe_name).resolve()
+                    if not seg_path.is_relative_to(seg_dir):
+                        raise RuntimeError("안전하지 않은 임시 세그먼트 경로입니다.")
+                    seg_cmd = [
+                        ffmpeg_bin(), "-y", "-v", "error",
+                        "-ss", f"{ss:.3f}", "-to", f"{ee:.3f}",
+                        "-i", str(plain_in),
+                        "-map", "0:v:0",
+                    ]
+                    if params.mute:
+                        seg_cmd.append("-an")
+                    else:
+                        seg_cmd.extend(["-map", "0:a?", "-c:a", "copy"])
+                    seg_cmd.extend(["-c:v", "copy", "-avoid_negative_ts", "make_zero", str(seg_path)])
+                    proc_s = subprocess.run(seg_cmd, capture_output=True, text=True, timeout=120, check=False)
+                    if proc_s.returncode != 0 or not seg_path.is_file() or seg_path.stat().st_size == 0:
+                        lossless_copy_failed = True
+                        break
+                    seg_names.append(safe_name)
+
+                if len(seg_names) == 1:
+                    shutil.move(str(seg_dir / seg_names[0]), str(plain_out))
+                else:
+                    list_file = (seg_dir / "list.txt").resolve()
+                    if not list_file.is_relative_to(seg_dir):
+                        raise RuntimeError("안전하지 않은 concat 목록 경로입니다.")
+                    list_file.write_text(
+                        "".join(f"file '{name}'\n" for name in seg_names),
+                        encoding="utf-8",
+                    )
+                    cat_cmd = [
+                        ffmpeg_bin(), "-y", "-v", "error",
+                        "-f", "concat", "-safe", "0",
+                        "-i", str(list_file),
+                        "-c", "copy",
+                        "-movflags", "+faststart",
+                        str(plain_out),
+                    ]
+                    proc_c = subprocess.run(cat_cmd, cwd=str(seg_dir), capture_output=True, text=True, timeout=180, check=False)
+                    if proc_c.returncode != 0 or not plain_out.is_file() or plain_out.stat().st_size == 0:
+                        lossless_copy_failed = True
+                if not lossless_copy_failed:
+                    multi_seg_done = True
+            if lossless_copy_failed:
+                logger.warning("Lossless multi-segment copy failed for job %s; falling back to MP4 re-encode", job_id)
+                plain_out.unlink(missing_ok=True)
+                out_ext = ".mp4"
+                plain_out = tmp_root / "out.mp4"
+                shutil.rmtree(seg_dir, ignore_errors=True)
+                seg_dir.mkdir(parents=True, exist_ok=True)
+                os.chmod(seg_dir, 0o700)
+            if not multi_seg_done:
+                seg_names_acc: list[str] = []
+                for s_idx, (ss, ee) in enumerate(params.segments):
+                    if self._is_canceled(job_id):
+                        self._update_job(job_id, owner_id, status="canceled", error="사용자가 취소함")
+                        return False
+                    safe_name = f"seg_{s_idx:03d}{out_ext}"
+                    seg_path = (seg_dir / safe_name).resolve()
+                    if not seg_path.is_relative_to(seg_dir):
+                        raise RuntimeError("안전하지 않은 임시 세그먼트 경로입니다.")
+                    sub_params = EditParams(
+                        rotate=params.rotate,
+                        trim_start=ss,
+                        trim_end=ee,
+                        trim_mode="accurate",
+                        flip_h=params.flip_h,
+                        flip_v=params.flip_v,
+                        crop=params.crop,
+                        mute=params.mute,
+                        save_mode=params.save_mode,
+                        title=params.title,
+                        quality=params.quality,
+                        color=params.color,
+                        timed_blurs=params.timed_blurs,
+                    )
+                    s_cmd, _ = _build_ffmpeg_command(
+                        plain_in, seg_path, sub_params, src_probe.rotation,
+                        self.settings.ffmpeg_threads, encoder="libx264", src_codec=src_probe.codec,
+                    )
+                    proc_s = subprocess.run(s_cmd, capture_output=True, text=True, timeout=180, check=False)
+                    if proc_s.returncode != 0 or not seg_path.is_file() or seg_path.stat().st_size == 0:
+                        raise RuntimeError(f"구간 인코딩 실패: {(proc_s.stderr or '').strip()[:200]}")
+                    seg_names_acc.append(safe_name)
+                if len(seg_names_acc) == 1:
+                    shutil.move(str(seg_dir / seg_names_acc[0]), str(plain_out))
+                else:
+                    list_file = (seg_dir / "list.txt").resolve()
+                    if not list_file.is_relative_to(seg_dir):
+                        raise RuntimeError("안전하지 않은 concat 목록 경로입니다.")
+                    list_file.write_text(
+                        "".join(f"file '{name}'\n" for name in seg_names_acc),
+                        encoding="utf-8",
+                    )
+                    cat_cmd = [
+                        ffmpeg_bin(), "-y", "-v", "error",
+                        "-f", "concat", "-safe", "0",
+                        "-i", str(list_file),
+                        "-c", "copy",
+                        "-movflags", "+faststart",
+                        str(plain_out),
+                    ]
+                    proc_c = subprocess.run(cat_cmd, cwd=str(seg_dir), capture_output=True, text=True, timeout=180, check=False)
+                    if proc_c.returncode != 0 or not plain_out.is_file() or plain_out.stat().st_size == 0:
+                        raise RuntimeError(f"구간 병합 실패: {(proc_c.stderr or '').strip()[:200]}")
+                multi_seg_done = True
+        return multi_seg_done
+
+    def _commit_copy_result(self, owner_id, source_media_id, src, params, out_ext, out_size, out_probe, new_video_aid, new_thumb_aid, new_preview_aid, mime_type, now):
+        new_media_id = uuid.uuid4().hex
+        clean_title = re.sub(r"(?:\s*\(편집본?\))+$", "", str(src["title"] or "").strip())
+        new_title = params.title or f"{clean_title} (편집)"
+        clean_stem = re.sub(r"(?:_edited)+$", "", Path(str(src["source_name"] or "video")).stem)
+        new_source_name = f"{clean_stem}_edited{out_ext}"
+        with serialized_quota_write(self.settings.db_path, owner_id, out_size) as con:
+            con.execute(
+                "INSERT INTO media_items "
+                "(id, owner_id, title, channel, description, duration_sec, width, height, "
+                " fps, codec, mime_type, plain_size, video_asset_id, thumb_asset_id, "
+                " preview_asset_id, source_name, source_sha256, parent_media_id, "
+                " edited_at, deleted_at, favorite, created_at, ingested_at, preview_summary) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, NULL, 0, ?, ?, 1)",
+                (
+                    new_media_id,
+                    owner_id,
+                    new_title[:240],
+                    str(src["channel"]),
+                    str(src["description"]),
+                    out_probe.duration_sec,
+                    out_probe.width,
+                    out_probe.height,
+                    out_probe.fps,
+                    out_probe.codec,
+                    mime_type,
+                    out_size,
+                    new_video_aid,
+                    new_thumb_aid,
+                    new_preview_aid,
+                    new_source_name,
+                    source_media_id,
+                    now,
+                    now,
+                    now,
+                ),
+            )
+        result_media_id = new_media_id
+        return result_media_id
+
+    def _commit_replace_result(self, owner_id, source_media_id, src, out_ext, out_size, out_probe, new_video_aid, new_thumb_aid, new_preview_aid, mime_type, now, vault_dir):
+        old_assets_to_unlink: list[Path] = []
+        old_asset_ids_to_unlink: list[str] = []
+        old_preview_cache_paths: list[Path] = []
+        # Atomic replace: preserve original source_sha256 and mark edited_at!
+        old_asset_ids_to_unlink = [
+            str(src["video_asset_id"]),
+            str(src["thumb_asset_id"]),
+            str(src["preview_asset_id"]),
+        ]
+        old_assets_to_unlink = []
+        # The streaming proxy was made from the old original; drop it and
+        # let the background proxy worker rebuild from the new content.
+        old_proxy_aid = proxy_asset_id(src["proxy_relpath"] if "proxy_relpath" in src.keys() else None)
+        if old_proxy_aid:
+            old_asset_ids_to_unlink.append(str(old_proxy_aid))
+        # v0.2.3 cached HD / upgraded-sm previews are keyed by the old preview id.
+            old_preview_cache_paths = preview_cache_paths(vault_dir, str(src["preview_asset_id"]))
+        with db_conn(self.settings.db_path) as con:
+            cur = con.execute(
+                "UPDATE media_items SET "
+                "duration_sec = ?, width = ?, height = ?, fps = ?, codec = ?, "
+                "mime_type = ?, plain_size = ?, video_asset_id = ?, "
+                "thumb_asset_id = ?, preview_asset_id = ?, edited_at = ?, "
+                "source_name = ?, "
+                "proxy_relpath = NULL, proxy_size_bytes = NULL, preview_summary = 1 "
+                "WHERE id = ? AND owner_id = ? AND deleted_at IS NULL",
+                (
+                    out_probe.duration_sec,
+                    out_probe.width,
+                    out_probe.height,
+                    out_probe.fps,
+                    out_probe.codec,
+                    mime_type,
+                    out_size,
+                    new_video_aid,
+                    new_thumb_aid,
+                    new_preview_aid,
+                    now,
+                    f"{Path(str(src['source_name'] or 'video')).stem}{out_ext}",
+                    source_media_id,
+                    owner_id,
+                ),
+            )
+            if cur.rowcount == 0:
+                raise RuntimeError("원본 영상이 삭제되어 덮어쓸 수 없습니다.")
+        if self.thumb_cache is not None:
+            old_thumb_aid = str(src["thumb_asset_id"] or "")
+            if old_thumb_aid and old_thumb_aid != new_thumb_aid:
+                self.thumb_cache.evict_asset(owner_id, old_thumb_aid)
+        # L1: drop stale decrypted plaintext / pre-rendered segments of the replaced original.
+        if self.warmup_cache is not None:
+            self.warmup_cache.invalidate_media(source_media_id, owner_id)
+        invalidate_media_timeline_cache(self.settings.vault_dir, owner_id, source_media_id)
+        if self.ai_engine is not None:
+            self.ai_engine.purge_media(owner_id, source_media_id)
+        else:
+            purge_media_ocr_and_faces(self.settings.db_path, self.settings.vault_dir, owner_id, source_media_id)
+            with db_conn(self.settings.db_path) as con_kf:
+                con_kf.execute(
+                    "DELETE FROM media_keyframes WHERE media_id = ? AND owner_id = ?",
+                    (source_media_id, int(owner_id)),
+                )
+        if self.semantic_service is not None:
+            self.semantic_service.remove_media(owner_id, source_media_id)
+        result_media_id = source_media_id
+        return result_media_id, old_assets_to_unlink, old_asset_ids_to_unlink, old_preview_cache_paths
 
 
 from .hooks import register_hook as _register_hook

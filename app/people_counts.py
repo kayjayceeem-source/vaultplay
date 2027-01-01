@@ -41,3 +41,14 @@ def refresh_people_list_counts(con: Any, owner_id: int) -> int:
             chunk,
         )
     return len(todo)
+
+
+def has_dirty_people_counts(con: Any, owner_id: int) -> bool:
+    """Read-only check whether any person for owner_id needs a count refresh."""
+    row = con.execute(
+        "SELECT 1 FROM people p "
+        "LEFT JOIN people_list_counts c ON c.person_id = p.id "
+        "WHERE p.owner_id = ? AND (c.person_id IS NULL OR c.dirty = 1) LIMIT 1",
+        (int(owner_id),),
+    ).fetchone()
+    return row is not None

@@ -225,44 +225,9 @@ def _try_fast_cut_render(
         return None
 
 
-def render_studio_project(
-    *,
-    clips: list[dict[str, Any]],
-    audio_clips: list[dict[str, Any]],
-    overlays: list[dict[str, Any]] | None = None,
-    aspect_ratio: str,
-    fill_mode: str,
-    bgm_ducking: bool,
-    original_volume: float,
-    audio_cleanup: bool = False,
-    bgm_volume: float,
-    quality: str,
-    resolution: str = "",
-    fps: str | int = "original",
-    codec: str = "h264",
-    work_dir: Path,
-    out_path: Path,
-    threads: int = 2,
-    on_progress: Optional[Callable[[int], None]] = None,
-    should_cancel: Optional[Callable[[], bool]] = None,
-    on_process: Optional[Callable[[Optional["subprocess.Popen[str]"]], None]] = None,
-) -> ExportVerification:
-    """Build filtergraph, run FFmpeg (NVENC with libx264 fallback), and pass 3-check ffprobe gate."""
-    if not clips:
-        raise StudioRenderError("영상 또는 사진 클립이 최소 1개 필요합니다.")
 
-    probes: list[MediaProbe] = []
-    for c in clips:
-        cp = c.get("cached_probe")
-        if isinstance(cp, MediaProbe) and Path(cp.path) == Path(c["path"]):
-            probes.append(cp)
-        else:
-            probes.append(probe_media(Path(c["path"]), is_image_hint=bool(c.get("is_image"))))
 
-    has_clip_fx = any(
-        (not is_neutral_color(c.get("color"))) or bool(c.get("timed_blurs"))
-        for c in clips
-    )
+def _try_fast_studio_paths(*, clips, audio_clips, overlays, probes, has_clip_fx, aspect_ratio, fill_mode, bgm_ducking, original_volume, audio_cleanup, quality, resolution, fps, codec, work_dir, out_path, threads, on_progress, should_cancel, on_process):
     # v1.2.0 Smart Render Cache: sub-second concat if all clips have valid pre-rendered segments
     pre_ver = None if (
         str(codec or "h264").lower() != "h264"
@@ -324,14 +289,10 @@ def render_studio_project(
     if smart_ver is not None:
         return smart_ver
 
-    W, H = resolve_canvas(aspect_ratio, quality, probes[0].width, probes[0].height, resolution=resolution)
-    eff_fps = resolve_export_fps(fps, probes)
-    fps = eff_fps
+    return None
 
-    inputs: list[str] = []
-    graph: list[str] = []
-    input_idx = 0
 
+def _register_clip_audio_sub_inputs(clips, probes, audio_clips, *, W, H, fps, work_dir, inputs, input_idx):
     # 1. Register video/photo clip inputs
     clip_input_indices: list[int] = []
     durs: list[float] = []
@@ -397,7 +358,10 @@ def render_studio_project(
             inputs.extend(["-i", str(png_path)])
             sub_input_indices[i] = input_idx
             input_idx += 1
+    return clip_input_indices, durs, frames_list, bgm_input_indices, bgm_probes, sub_input_indices, input_idx
 
+
+def _register_overlay_inputs(overlays, *, W, H, work_dir, inputs, input_idx):
     # 3b. Render/register timeline Overlay Layers (text PNGs + image overlays)
     overlay_entries: list[dict[str, Any]] = []
     for ov_i, ov in enumerate(overlays or []):
@@ -464,112 +428,116 @@ def render_studio_project(
             })
             input_idx += 1
 
-    if on_progress:
-        on_progress(15)
+    return overlay_entries, input_idx
 
-    # 4. Per-clip video + audio normalization chains
-    for i, (c, p, in_idx, d, frames) in enumerate(zip(clips, probes, clip_input_indices, durs, frames_list)):
-        if p.is_image:
-            xf_lines, xf_lbl = _transform_filter(f"[{in_idx}:v]", i, c)
-            graph.extend(xf_lines)
-            fit_lines, fit_lbl = _fit_filter(xf_lbl, i, W, H, fill_mode, float(c.get("fill_x", 0.5)), float(c.get("fill_y", 0.5)))
-            graph.extend(fit_lines)
-            if c.get("gentle_zoom"):
-                # Smooth 8% zoom-in over the photo's exact frame count
-                graph.append(
-                    f"{fit_lbl}zoompan=z='1+0.08*on/{max(1, frames)}':d={frames}:"
-                    f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={W}x{H}:fps={fps},"
-                    f"format=yuv420p,setsar=1,trim=end_frame={frames},setpts=PTS-STARTPTS,settb=AVTB[vbase_{i}]"
-                )
-            else:
-                graph.append(
-                    f"{fit_lbl}fps={fps},format=yuv420p,"
-                    f"tpad=stop_mode=clone:stop_duration=1,trim=end_frame={frames},setpts=PTS-STARTPTS,settb=AVTB[vbase_{i}]"
-                )
+
+def _append_clip_video_chain(i, c, p, in_idx, d, frames, *, W, H, fps, fill_mode, sub_input_indices, graph):
+    if p.is_image:
+        xf_lines, xf_lbl = _transform_filter(f"[{in_idx}:v]", i, c)
+        graph.extend(xf_lines)
+        fit_lines, fit_lbl = _fit_filter(xf_lbl, i, W, H, fill_mode, float(c.get("fill_x", 0.5)), float(c.get("fill_y", 0.5)))
+        graph.extend(fit_lines)
+        if c.get("gentle_zoom"):
+            # Smooth 8% zoom-in over the photo's exact frame count
+            graph.append(
+                f"{fit_lbl}zoompan=z='1+0.08*on/{max(1, frames)}':d={frames}:"
+                f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s={W}x{H}:fps={fps},"
+                f"format=yuv420p,setsar=1,trim=end_frame={frames},setpts=PTS-STARTPTS,settb=AVTB[vbase_{i}]"
+            )
         else:
-            kept_segs = c["_kept_segs"]
-            speed = c["_eff_speed"]
-            if len(kept_segs) == 1:
-                s0, e0 = kept_segs[0]
-                graph.append(
-                    f"[{in_idx}:v]trim=start={s0:.6f}:end={e0:.6f},setpts=(PTS-STARTPTS)/{speed:.6f}[vtrim_{i}]"
-                )
-            else:
-                k = len(kept_segs)
-                split_lbls = "".join(f"[vs_{i}_{m}]" for m in range(k))
-                graph.append(f"[{in_idx}:v]split={k}{split_lbls}")
-                seg_lbls: list[str] = []
-                for m, (sm, em) in enumerate(kept_segs):
-                    graph.append(
-                        f"[vs_{i}_{m}]trim=start={sm:.6f}:end={em:.6f},setpts=(PTS-STARTPTS)/{speed:.6f}[vseg_{i}_{m}]"
-                    )
-                    seg_lbls.append(f"[vseg_{i}_{m}]")
-                graph.append(
-                    f"{''.join(seg_lbls)}concat=n={k}:v=1:a=0,setpts=PTS-STARTPTS[vtrim_{i}]"
-                )
-            xf_lines, xf_lbl = _transform_filter(f"[vtrim_{i}]", i, c)
-            graph.extend(xf_lines)
-            fit_lines, fit_lbl = _fit_filter(xf_lbl, i, W, H, fill_mode, float(c.get("fill_x", 0.5)), float(c.get("fill_y", 0.5)))
-            graph.extend(fit_lines)
             graph.append(
                 f"{fit_lbl}fps={fps},format=yuv420p,"
                 f"tpad=stop_mode=clone:stop_duration=1,trim=end_frame={frames},setpts=PTS-STARTPTS,settb=AVTB[vbase_{i}]"
             )
-
-        cur_clip_lbl = f"[vbase_{i}]"
-        color_filters = build_ffmpeg_color_filters(c.get("color"))
-        if color_filters:
-            graph.append(f"{cur_clip_lbl}{','.join(color_filters)},format=yuv420p[vcol_{i}]")
-            cur_clip_lbl = f"[vcol_{i}]"
-        tb_lines, tb_lbl = build_ffmpeg_timed_blur_chain(cur_clip_lbl, f"c{i}", c.get("timed_blurs"), W, H)
-        if tb_lines:
-            graph.extend(tb_lines)
-            cur_clip_lbl = tb_lbl
-
-        if i in sub_input_indices:
-            sidx = sub_input_indices[i]
+    else:
+        kept_segs = c["_kept_segs"]
+        speed = c["_eff_speed"]
+        if len(kept_segs) == 1:
+            s0, e0 = kept_segs[0]
             graph.append(
-                f"{cur_clip_lbl}[{sidx}:v]overlay=0:0:format=auto:eof_action=repeat,fps={fps},format=yuv420p,settb=AVTB[v{i}]"
+                f"[{in_idx}:v]trim=start={s0:.6f}:end={e0:.6f},setpts=(PTS-STARTPTS)/{speed:.6f}[vtrim_{i}]"
             )
         else:
-            graph.append(f"{cur_clip_lbl}fps={fps},format=yuv420p,settb=AVTB[v{i}]")
-
-        # Audio stream matching exact clip duration
-        vol = 0.0 if c.get("muted") else max(0.0, min(2.0, float(c.get("volume", 1.0))))
-        if p.has_audio and not p.is_image:
-            kept_segs = c["_kept_segs"]
-            speed = c["_eff_speed"]
-            if len(kept_segs) == 1:
-                s0, e0 = kept_segs[0]
+            k = len(kept_segs)
+            split_lbls = "".join(f"[vs_{i}_{m}]" for m in range(k))
+            graph.append(f"[{in_idx}:v]split={k}{split_lbls}")
+            seg_lbls: list[str] = []
+            for m, (sm, em) in enumerate(kept_segs):
                 graph.append(
-                    f"[{in_idx}:a]atrim=start={s0:.6f}:end={e0:.6f},asetpts=PTS-STARTPTS,"
-                    f"{_atempo_chain(speed)},aresample={STUDIO_AR},"
-                    f"aformat=sample_fmts=fltp:channel_layouts=stereo,"
-                    f"volume={vol:.4f},apad,atrim=duration={d:.6f},asetpts=PTS-STARTPTS[a{i}]"
+                    f"[vs_{i}_{m}]trim=start={sm:.6f}:end={em:.6f},setpts=(PTS-STARTPTS)/{speed:.6f}[vseg_{i}_{m}]"
                 )
-            else:
-                k = len(kept_segs)
-                asplit_lbls = "".join(f"[as_{i}_{m}]" for m in range(k))
-                graph.append(f"[{in_idx}:a]asplit={k}{asplit_lbls}")
-                aseg_lbls: list[str] = []
-                for m, (sm, em) in enumerate(kept_segs):
-                    graph.append(
-                        f"[as_{i}_{m}]atrim=start={sm:.6f}:end={em:.6f},asetpts=PTS-STARTPTS[aseg_{i}_{m}]"
-                    )
-                    aseg_lbls.append(f"[aseg_{i}_{m}]")
-                graph.append(
-                    f"{''.join(aseg_lbls)}concat=n={k}:v=0:a=1,asetpts=PTS-STARTPTS,"
-                    f"{_atempo_chain(speed)},aresample={STUDIO_AR},"
-                    f"aformat=sample_fmts=fltp:channel_layouts=stereo,"
-                    f"volume={vol:.4f},apad,atrim=duration={d:.6f},asetpts=PTS-STARTPTS[a{i}]"
-                )
-        else:
+                seg_lbls.append(f"[vseg_{i}_{m}]")
             graph.append(
-                f"anullsrc=channel_layout=stereo:sample_rate={STUDIO_AR},"
-                f"atrim=duration={d:.6f},aformat=sample_fmts=fltp:channel_layouts=stereo,"
-                f"asetpts=PTS-STARTPTS[a{i}]"
+                f"{''.join(seg_lbls)}concat=n={k}:v=1:a=0,setpts=PTS-STARTPTS[vtrim_{i}]"
             )
+        xf_lines, xf_lbl = _transform_filter(f"[vtrim_{i}]", i, c)
+        graph.extend(xf_lines)
+        fit_lines, fit_lbl = _fit_filter(xf_lbl, i, W, H, fill_mode, float(c.get("fill_x", 0.5)), float(c.get("fill_y", 0.5)))
+        graph.extend(fit_lines)
+        graph.append(
+            f"{fit_lbl}fps={fps},format=yuv420p,"
+            f"tpad=stop_mode=clone:stop_duration=1,trim=end_frame={frames},setpts=PTS-STARTPTS,settb=AVTB[vbase_{i}]"
+        )
 
+    cur_clip_lbl = f"[vbase_{i}]"
+    color_filters = build_ffmpeg_color_filters(c.get("color"))
+    if color_filters:
+        graph.append(f"{cur_clip_lbl}{','.join(color_filters)},format=yuv420p[vcol_{i}]")
+        cur_clip_lbl = f"[vcol_{i}]"
+    tb_lines, tb_lbl = build_ffmpeg_timed_blur_chain(cur_clip_lbl, f"c{i}", c.get("timed_blurs"), W, H)
+    if tb_lines:
+        graph.extend(tb_lines)
+        cur_clip_lbl = tb_lbl
+
+    if i in sub_input_indices:
+        sidx = sub_input_indices[i]
+        graph.append(
+            f"{cur_clip_lbl}[{sidx}:v]overlay=0:0:format=auto:eof_action=repeat,fps={fps},format=yuv420p,settb=AVTB[v{i}]"
+        )
+    else:
+        graph.append(f"{cur_clip_lbl}fps={fps},format=yuv420p,settb=AVTB[v{i}]")
+
+
+
+def _append_clip_audio_chain(i, c, p, in_idx, d, *, graph):
+    # Audio stream matching exact clip duration
+    vol = 0.0 if c.get("muted") else max(0.0, min(2.0, float(c.get("volume", 1.0))))
+    if p.has_audio and not p.is_image:
+        kept_segs = c["_kept_segs"]
+        speed = c["_eff_speed"]
+        if len(kept_segs) == 1:
+            s0, e0 = kept_segs[0]
+            graph.append(
+                f"[{in_idx}:a]atrim=start={s0:.6f}:end={e0:.6f},asetpts=PTS-STARTPTS,"
+                f"{_atempo_chain(speed)},aresample={STUDIO_AR},"
+                f"aformat=sample_fmts=fltp:channel_layouts=stereo,"
+                f"volume={vol:.4f},apad,atrim=duration={d:.6f},asetpts=PTS-STARTPTS[a{i}]"
+            )
+        else:
+            k = len(kept_segs)
+            asplit_lbls = "".join(f"[as_{i}_{m}]" for m in range(k))
+            graph.append(f"[{in_idx}:a]asplit={k}{asplit_lbls}")
+            aseg_lbls: list[str] = []
+            for m, (sm, em) in enumerate(kept_segs):
+                graph.append(
+                    f"[as_{i}_{m}]atrim=start={sm:.6f}:end={em:.6f},asetpts=PTS-STARTPTS[aseg_{i}_{m}]"
+                )
+                aseg_lbls.append(f"[aseg_{i}_{m}]")
+            graph.append(
+                f"{''.join(aseg_lbls)}concat=n={k}:v=0:a=1,asetpts=PTS-STARTPTS,"
+                f"{_atempo_chain(speed)},aresample={STUDIO_AR},"
+                f"aformat=sample_fmts=fltp:channel_layouts=stereo,"
+                f"volume={vol:.4f},apad,atrim=duration={d:.6f},asetpts=PTS-STARTPTS[a{i}]"
+            )
+    else:
+        graph.append(
+            f"anullsrc=channel_layout=stereo:sample_rate={STUDIO_AR},"
+            f"atrim=duration={d:.6f},aformat=sample_fmts=fltp:channel_layouts=stereo,"
+            f"asetpts=PTS-STARTPTS[a{i}]"
+        )
+
+
+def _append_joins_and_overlays(clips, durs, overlay_entries, *, W, H, fps, graph):
     # 5. Pairwise video/audio joins with transitions
     cur_v, cur_a, cur_len = "[v0]", "[a0]", durs[0]
     for k in range(1, len(clips)):
@@ -638,7 +606,10 @@ def render_studio_project(
                     f"enable='between(t,{st_s:.3f},{en_s:.3f})',fps={fps},format=yuv420p,settb=AVTB{nv}"
                 )
         cur_v = nv
+    return cur_v, cur_a, total_dur
 
+
+def _append_bgm_mix_chain(audio_clips, bgm_input_indices, bgm_probes, *, cur_a, total_dur, original_volume, bgm_volume, bgm_ducking, audio_cleanup, graph):
     # 6. BGM track normalization, sequential join, fade in/out, and optional auto-ducking
     orig_vol = max(0.0, min(2.0, float(original_volume)))
     bgm_master_vol = max(0.0, min(2.0, float(bgm_volume)))
@@ -715,9 +686,10 @@ def render_studio_project(
         out_a = "[orig]"
 
     filter_complex = ";".join(graph)
-    if on_progress:
-        on_progress(30)
+    return out_a, filter_complex
 
+
+def _run_studio_ffmpeg_and_verify(*, inputs, filter_complex, cur_v, out_a, W, H, fps, total_dur, codec, quality, threads, out_path, on_progress, should_cancel, on_process):
     # 7. Run FFmpeg with H.264 or HEVC (NVENC if available, else CPU libx264/libx265 fallback)
     want_hevc = str(codec or "h264").lower() == "hevc"
     q_mode = str(quality or "standard").lower()
@@ -796,3 +768,81 @@ def render_studio_project(
     if on_progress:
         on_progress(95)
     return verification
+
+
+
+def render_studio_project(
+    *,
+    clips: list[dict[str, Any]],
+    audio_clips: list[dict[str, Any]],
+    overlays: list[dict[str, Any]] | None = None,
+    aspect_ratio: str,
+    fill_mode: str,
+    bgm_ducking: bool,
+    original_volume: float,
+    audio_cleanup: bool = False,
+    bgm_volume: float,
+    quality: str,
+    resolution: str = "",
+    fps: str | int = "original",
+    codec: str = "h264",
+    work_dir: Path,
+    out_path: Path,
+    threads: int = 2,
+    on_progress: Optional[Callable[[int], None]] = None,
+    should_cancel: Optional[Callable[[], bool]] = None,
+    on_process: Optional[Callable[[Optional["subprocess.Popen[str]"]], None]] = None,
+) -> ExportVerification:
+    """Build filtergraph, run FFmpeg (NVENC with libx264 fallback), and pass 3-check ffprobe gate."""
+    if not clips:
+        raise StudioRenderError("영상 또는 사진 클립이 최소 1개 필요합니다.")
+
+    probes: list[MediaProbe] = []
+    for c in clips:
+        cp = c.get("cached_probe")
+        if isinstance(cp, MediaProbe) and Path(cp.path) == Path(c["path"]):
+            probes.append(cp)
+        else:
+            probes.append(probe_media(Path(c["path"]), is_image_hint=bool(c.get("is_image"))))
+
+    has_clip_fx = any(
+        (not is_neutral_color(c.get("color"))) or bool(c.get("timed_blurs"))
+        for c in clips
+    )
+    fast_ver = _try_fast_studio_paths(
+        clips=clips, audio_clips=audio_clips, overlays=overlays, probes=probes,
+        has_clip_fx=has_clip_fx, aspect_ratio=aspect_ratio, fill_mode=fill_mode,
+        bgm_ducking=bgm_ducking, original_volume=original_volume, audio_cleanup=audio_cleanup,
+        quality=quality, resolution=resolution, fps=fps, codec=codec, work_dir=work_dir,
+        out_path=out_path, threads=threads, on_progress=on_progress,
+        should_cancel=should_cancel, on_process=on_process,
+    )
+    if fast_ver is not None:
+        return fast_ver
+    W, H = resolve_canvas(aspect_ratio, quality, probes[0].width, probes[0].height, resolution=resolution)
+    fps = resolve_export_fps(fps, probes)
+    inputs: list[str] = []
+    graph: list[str] = []
+    clip_input_indices, durs, frames_list, bgm_input_indices, bgm_probes, sub_input_indices, input_idx = (
+        _register_clip_audio_sub_inputs(clips, probes, audio_clips, W=W, H=H, fps=fps, work_dir=work_dir, inputs=inputs, input_idx=0)
+    )
+    overlay_entries, input_idx = _register_overlay_inputs(overlays, W=W, H=H, work_dir=work_dir, inputs=inputs, input_idx=input_idx)
+    if on_progress:
+        on_progress(15)
+    for i, (c, p, in_idx, d, frames) in enumerate(zip(clips, probes, clip_input_indices, durs, frames_list)):
+        _append_clip_video_chain(i, c, p, in_idx, d, frames, W=W, H=H, fps=fps, fill_mode=fill_mode, sub_input_indices=sub_input_indices, graph=graph)
+        _append_clip_audio_chain(i, c, p, in_idx, d, graph=graph)
+    cur_v, cur_a, total_dur = _append_joins_and_overlays(clips, durs, overlay_entries, W=W, H=H, fps=fps, graph=graph)
+    out_a, filter_complex = _append_bgm_mix_chain(
+        audio_clips, bgm_input_indices, bgm_probes, cur_a=cur_a, total_dur=total_dur,
+        original_volume=original_volume, bgm_volume=bgm_volume, bgm_ducking=bgm_ducking,
+        audio_cleanup=audio_cleanup, graph=graph,
+    )
+    if on_progress:
+        on_progress(30)
+    return _run_studio_ffmpeg_and_verify(
+        inputs=inputs, filter_complex=filter_complex, cur_v=cur_v, out_a=out_a,
+        W=W, H=H, fps=fps, total_dur=total_dur, codec=codec, quality=quality,
+        threads=threads, out_path=out_path, on_progress=on_progress,
+        should_cancel=should_cancel, on_process=on_process,
+    )
