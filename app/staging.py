@@ -348,3 +348,7 @@ def reset_media_stager() -> SharedMediaStager:
         _DEFAULT_STAGER.decrypt_count = 0
         _DEFAULT_STAGER.reuse_count = 0
     return _DEFAULT_STAGER
+
+
+# Public aliases for cross-module use
+decrypt_asset_private = _decrypt_asset_private

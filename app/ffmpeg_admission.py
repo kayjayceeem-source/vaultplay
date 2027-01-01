@@ -289,3 +289,7 @@ def install_ffmpeg_admission() -> None:
     if getattr(subprocess.Popen, "_keepplay_ffmpeg_admission", False):
         return
     subprocess.Popen = AdmittedPopen  # type: ignore[misc]
+
+
+# Public aliases for cross-module use
+ORIGINAL_POPEN = _ORIGINAL_POPEN

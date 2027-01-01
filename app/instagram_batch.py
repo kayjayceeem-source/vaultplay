@@ -359,3 +359,7 @@ def sleep_instagram_jobs_for_limit(worker: Any, failed_job_id: str, wait_sec: fl
     with worker._lock:
         for row in rows:
             worker._sleeping_jobs.add(str(row["id"]))
+
+
+# Public aliases for cross-module use
+pause_instagram_jobs = _pause_instagram_jobs

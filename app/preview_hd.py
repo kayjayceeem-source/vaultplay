@@ -33,7 +33,7 @@ from .crypto import encrypt_file
 from .db import db_conn
 from .ingest import asset_path
 from .preview_clip import SHORT_EDGE, build_summary_preview_command
-from .proxy import _decrypt_to_file
+from .proxy import decrypt_to_file as _decrypt_to_file
 
 logger = logging.getLogger("vaultplay.preview_hd")
 

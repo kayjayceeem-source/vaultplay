@@ -17,7 +17,7 @@ from fastapi import HTTPException
 
 from .auth import utc_now_iso
 from .download_errors import is_tool_process_failure, start_download_tool, tool_unavailable
-from .downloader_engine import _serialize_job, make_dedup_key
+from .downloader_engine import serialize_job as _serialize_job, make_dedup_key
 from .duplicates import extract_url_video_id, get_owner_library_video_ids
 from .downloader_options import format_label_for, is_youtube_url
 

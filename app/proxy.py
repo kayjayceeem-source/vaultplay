@@ -736,3 +736,7 @@ def notify_proxy_workers(media_id: str | None = None) -> None:
 
 from .hooks import add_listener as _add_listener
 _add_listener("proxy_notify", notify_proxy_workers)
+
+
+# Public aliases for cross-module use
+decrypt_to_file = _decrypt_to_file

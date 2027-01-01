@@ -262,7 +262,7 @@ def build_suggestions(con: Any, owner_id: int, max_distance: float) -> list[dict
 
 
 def _select(suggestions: list[dict[str, Any]], limit: int, min_visible: int) -> list[dict[str, Any]]:
-    from .face_engine import _closest_merge_candidates
+    from .face_engine import closest_merge_candidates as _closest_merge_candidates
 
     if min_visible > 1:
         suggestions = [
@@ -669,7 +669,7 @@ def _select_tuples(
     min_visible: int,
 ) -> list[dict[str, Any]]:
     """Same selection as _select, but builds dicts only for the chosen pairs."""
-    from .face_engine import _closest_merge_candidates
+    from .face_engine import closest_merge_candidates as _closest_merge_candidates
 
     if min_visible > 1:
         pairs = [p for p in pairs if p[5] >= min_visible and p[6] >= min_visible]
@@ -705,7 +705,7 @@ def _select_map(
     min_visible: int,
 ) -> list[dict[str, Any]]:
     """Select suggestions from unordered stored pairs, preserving triu tie order."""
-    from .face_engine import _closest_merge_candidates
+    from .face_engine import closest_merge_candidates as _closest_merge_candidates
 
     items = list(pairs.values())
     if min_visible > 1:

@@ -630,7 +630,7 @@ import threading
 from .asset_refs import unlink_unreferenced_assets
 from .config import make_private_tempdir
 from .quotas import serialized_quota_write
-from .staging import _decrypt_asset_private
+from .staging import decrypt_asset_private as _decrypt_asset_private
 
 # One global gate for all compression encodes (single, batch, bloated edits).
 # Created at import; no thread or timer runs while idle.

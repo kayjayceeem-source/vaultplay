@@ -484,3 +484,28 @@ def _resolve_active_media_for_timeline(
     return settings, master_key, row, enc_path
 
 
+
+
+# Public aliases for cross-module use
+load_collections_map = _load_collections_map
+load_tags_map = _load_tags_map
+serialize_media = _serialize_media
+
+
+# Public aliases for cross-module use
+RANGE_RE = _RANGE_RE
+choose_uniform = _choose_uniform
+download_disposition = _download_disposition
+fetch_media_assets = _fetch_media_assets
+if_none_match_matches = _if_none_match_matches
+load_clip_vectors = _load_clip_vectors
+load_media_faces_info = _load_media_faces_info
+load_media_ocr_info = _load_media_ocr_info
+parse_range = _parse_range
+resolve_active_media_for_timeline = _resolve_active_media_for_timeline
+set_media_tags = _set_media_tags
+similar_candidates_sql = _similar_candidates_sql
+similar_score = _similar_score
+stream_encrypted_asset = _stream_encrypted_asset
+strip_weak_etag = _strip_weak_etag
+title_tokens = _title_tokens

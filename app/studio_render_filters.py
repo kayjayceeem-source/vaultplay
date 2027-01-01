@@ -20,7 +20,7 @@ from .studio_render_overlays import (
     MIN_STUDIO_FPS,
     STUDIO_FPS,
     StudioRenderError,
-    _safe_float,
+    safe_float as _safe_float,
     probe_media,
     run_cancellable,
 )
@@ -459,3 +459,14 @@ def estimate_studio_export_bytes(
     }
 
 
+
+
+# Public aliases for cross-module use
+atempo_chain = _atempo_chain
+cap_canvas = _cap_canvas
+even = _even
+fit_filter = _fit_filter
+has_clip_transform = _has_clip_transform
+is_keyframe_aligned = _is_keyframe_aligned
+transform_filter = _transform_filter
+try_prerender_concat = _try_prerender_concat

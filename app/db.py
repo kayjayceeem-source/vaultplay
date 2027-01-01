@@ -1235,3 +1235,10 @@ def init_db(db_path: Path) -> None:
         from .event_store import ensure_event_schema
 
         ensure_event_schema(con)
+
+
+# Public aliases for cross-module use
+notify_events = _notify_events
+def set_forward_commit(fn):
+    global _forward_commit
+    _forward_commit = fn

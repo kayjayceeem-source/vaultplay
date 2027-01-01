@@ -19,8 +19,8 @@ from .color_blur import is_neutral_color
 from .editor_ffmpeg import (
     QUALITY_CRF,
     EditParams,
-    _absolute_video_maxrate_bps,
-    _fallback_video_maxrate_bps,
+    absolute_video_maxrate_bps as _absolute_video_maxrate_bps,
+    fallback_video_maxrate_bps as _fallback_video_maxrate_bps,
     probe_stream_bitrates,
 )
 
@@ -290,3 +290,9 @@ def _try_smart_cut_in(
     except (RuntimeError, OSError, subprocess.TimeoutExpired, StopIteration):
         dest.unlink(missing_ok=True)
         return False
+
+
+# Public aliases for cross-module use
+KEYFRAME_EPS = _KEYFRAME_EPS
+bitrate_cap = _bitrate_cap
+keyframes = _keyframes

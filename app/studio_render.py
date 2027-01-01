@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from .color_blur import build_ffmpeg_color_filters, build_ffmpeg_timed_blur_chain, is_neutral_color
-from .editor import detect_nvenc_available
+from .editor_ffmpeg import detect_nvenc_available
 from .studio_render_overlays import (  # noqa: F401 - public re-exports
     ExportVerification,
     MediaProbe,
@@ -27,8 +27,8 @@ from .studio_render_overlays import (  # noqa: F401 - public re-exports
     STUDIO_FFMPEG_TIMEOUT_SEC,
     STUDIO_FPS,
     StudioRenderError,
-    _parse_hex_color,
-    _safe_float,
+    parse_hex_color as _parse_hex_color,
+    safe_float as _safe_float,
     compute_kept_segments,
     find_korean_font,
     probe_media,
@@ -39,14 +39,14 @@ from .studio_render_overlays import (  # noqa: F401 - public re-exports
     terminate_process_tree,
 )
 from .studio_render_filters import (  # noqa: F401 - public re-exports
-    _atempo_chain,
-    _cap_canvas,
-    _even,
-    _fit_filter,
-    _has_clip_transform,
-    _is_keyframe_aligned,
-    _transform_filter,
-    _try_prerender_concat,
+    atempo_chain as _atempo_chain,
+    cap_canvas as _cap_canvas,
+    even as _even,
+    fit_filter as _fit_filter,
+    has_clip_transform as _has_clip_transform,
+    is_keyframe_aligned as _is_keyframe_aligned,
+    transform_filter as _transform_filter,
+    try_prerender_concat as _try_prerender_concat,
     detect_hevc_nvenc_available,
     estimate_studio_export_bytes,
     MAX_STUDIO_DIM,

@@ -956,3 +956,16 @@ def _collect_downloaded_files(out_dir: Path) -> list[Path]:
     return files
 
 
+
+
+# Public aliases for cross-module use
+codec_filter_clause = _codec_filter_clause
+collect_downloaded_files = _collect_downloaded_files
+dir_size_bytes = _dir_size_bytes
+find_duplicate_job = _find_duplicate_job
+is_forbidden_ip = _is_forbidden_ip
+is_rate_limit_error = _is_rate_limit_error
+parse_retry_after = _parse_retry_after
+sanitize_source_name = _sanitize_source_name
+serialize_job = _serialize_job
+sha256_file = _sha256_file

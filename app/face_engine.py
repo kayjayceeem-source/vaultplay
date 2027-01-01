@@ -1121,3 +1121,7 @@ def purge_owner_faces(db_path: Path, vault_dir: Path, owner_id: int) -> int:
     with db_conn(db_path) as con:
         thumb_assets = purge_owner_faces_in_tx(con, owner_id)
     return unlink_face_crops(vault_dir, thumb_assets)
+
+
+# Public aliases for cross-module use
+closest_merge_candidates = _closest_merge_candidates

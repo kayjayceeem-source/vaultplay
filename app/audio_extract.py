@@ -23,7 +23,7 @@ from .ingest import asset_path
 from .db import db_conn
 from .naming import sanitize_export_filename, validate_display_name
 from .quotas import serialized_quota_write
-from .routes_media import _load_collections_map, _load_tags_map, _serialize_media
+from .routes_media_helpers import load_collections_map as _load_collections_map, load_tags_map as _load_tags_map, serialize_media as _serialize_media
 
 AUDIO_EXTRACT_SLOTS = threading.BoundedSemaphore(auto_worker_defaults()["audio_extract_slots"])
 AUDIO_EXTRACT_TIMEOUT_SEC = 180

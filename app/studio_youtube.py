@@ -40,7 +40,7 @@ from .download_errors import (
 from .ingest import asset_path, generate_thumb
 from .studio_render import probe_media
 from .quotas import get_remaining_quota_bytes, serialized_quota_write
-from .routes_media import _load_collections_map, _load_tags_map, _serialize_media
+from .routes_media_helpers import load_collections_map as _load_collections_map, load_tags_map as _load_tags_map, serialize_media as _serialize_media
 from .ytdlp_guard import is_forbidden_ip
 
 logger = logging.getLogger("vaultplay.studio_youtube")

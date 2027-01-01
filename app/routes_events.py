@@ -123,7 +123,7 @@ def hub_for(app) -> EventHub:
 
 
 def get_media_delta(con, owner: int, mid: str) -> dict | None:
-    from .routes_media_helpers import _load_collections_map, _load_tags_map, _serialize_media
+    from .routes_media_helpers import load_collections_map as _load_collections_map, load_tags_map as _load_tags_map, serialize_media as _serialize_media
 
     row = con.execute(
         "SELECT m.*, wp.position_sec, wp.updated_at AS progress_updated_at "
@@ -345,7 +345,7 @@ def read_events(app, user: AuthenticatedUser, cursor: int | None,
             elif typ.startswith("media_"):
                 data["item"] = None if typ == "media_removed" else get_media_delta(con, owner, eid)
             elif typ in ("download_changed", "download_removed"):
-                from .downloader_engine import _serialize_job
+                from .downloader_engine import serialize_job as _serialize_job
 
                 job = con.execute(
                     "SELECT * FROM download_jobs WHERE id = ? AND owner_id = ?", (eid, owner)

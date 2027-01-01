@@ -82,16 +82,16 @@ logger = logging.getLogger("vaultplay.downloader")
 from .downloader_engine import (  # noqa: F401 - public re-exports
     URLValidationError,
     YtdlpEngineManager,
-    _codec_filter_clause,
-    _collect_downloaded_files,
-    _dir_size_bytes,
-    _find_duplicate_job,
-    _is_forbidden_ip,
-    _is_rate_limit_error,
-    _parse_retry_after,
-    _sanitize_source_name,
-    _serialize_job,
-    _sha256_file,
+    codec_filter_clause as _codec_filter_clause,
+    collect_downloaded_files as _collect_downloaded_files,
+    dir_size_bytes as _dir_size_bytes,
+    find_duplicate_job as _find_duplicate_job,
+    is_forbidden_ip as _is_forbidden_ip,
+    is_rate_limit_error as _is_rate_limit_error,
+    parse_retry_after as _parse_retry_after,
+    sanitize_source_name as _sanitize_source_name,
+    serialize_job as _serialize_job,
+    sha256_file as _sha256_file,
     build_ytdlp_command,
     canonical_download_url,
     disk_space_low,
@@ -2751,7 +2751,7 @@ self, owner_id: int, job_id: str) -> bool:
                             elif "login" in low or "cookies" in low:
                                 category = "login"
                             if category:
-                                from .instagram_batch import _pause_instagram_jobs, sleep_instagram_jobs_for_limit
+                                from .instagram_batch import pause_instagram_jobs as _pause_instagram_jobs, sleep_instagram_jobs_for_limit
                                 from .instagram_limits import GATE
                                 from .instagram_listing import ERROR_MESSAGES
                                 wait = GATE.note_block(category)

@@ -37,25 +37,25 @@ router = APIRouter(prefix="/api", tags=["media"])
 from . import media_paging
 from .routes_media_helpers import (  # noqa: F401 - public re-exports
     NO_STORE_HEADERS,
-    _RANGE_RE,
-    _choose_uniform,
-    _download_disposition,
-    _fetch_media_assets,
-    _if_none_match_matches,
-    _load_clip_vectors,
-    _load_collections_map,
-    _load_media_faces_info,
-    _load_media_ocr_info,
-    _load_tags_map,
-    _parse_range,
-    _resolve_active_media_for_timeline,
-    _serialize_media,
-    _set_media_tags,
-    _similar_candidates_sql,
-    _similar_score,
-    _stream_encrypted_asset,
-    _strip_weak_etag,
-    _title_tokens,
+    RANGE_RE as _RANGE_RE,
+    choose_uniform as _choose_uniform,
+    download_disposition as _download_disposition,
+    fetch_media_assets as _fetch_media_assets,
+    if_none_match_matches as _if_none_match_matches,
+    load_clip_vectors as _load_clip_vectors,
+    load_collections_map as _load_collections_map,
+    load_media_faces_info as _load_media_faces_info,
+    load_media_ocr_info as _load_media_ocr_info,
+    load_tags_map as _load_tags_map,
+    parse_range as _parse_range,
+    resolve_active_media_for_timeline as _resolve_active_media_for_timeline,
+    serialize_media as _serialize_media,
+    set_media_tags as _set_media_tags,
+    similar_candidates_sql as _similar_candidates_sql,
+    similar_score as _similar_score,
+    stream_encrypted_asset as _stream_encrypted_asset,
+    strip_weak_etag as _strip_weak_etag,
+    title_tokens as _title_tokens,
     similar_duration_bounds,
 )
 
@@ -1620,7 +1620,7 @@ def detect_media_black_bars(
 
     from .config import make_private_tempdir
     from .editor_ffmpeg import FRAME_EXTRACT_SLOTS
-    from .staging import _decrypt_asset_private
+    from .staging import decrypt_asset_private as _decrypt_asset_private
 
     work_dir = Path(make_private_tempdir(settings, prefix="vp-cropdet-"))
     tmp_path = work_dir / "src.mp4"

@@ -25,7 +25,7 @@ from .color_blur import build_ffmpeg_color_filters, build_ffmpeg_timed_blur_chai
 from .editor import detect_nvenc_available
 from .editor_ffmpeg import QUALITY_CRF
 from .ffmpeg_bin import ffmpeg_bin, nvenc_gpu_args
-from .smart_cut import _KEYFRAME_EPS, _bitrate_cap, _keyframes
+from .smart_cut import KEYFRAME_EPS as _KEYFRAME_EPS, bitrate_cap as _bitrate_cap, keyframes as _keyframes
 from .studio_render_filters import (
     ExportVerification,
     MediaProbe,

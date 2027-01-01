@@ -868,3 +868,20 @@ def detect_black_bars_crop(
         "w": round(min(1.0 - nx, cw / width), 6),
         "h": round(min(1.0 - ny, ch / height), 6),
     }
+
+
+# Public aliases for cross-module use
+build_edit_summary = _build_edit_summary
+build_ffmpeg_command = _build_ffmpeg_command
+client_safe_edit_error = _client_safe_edit_error
+compute_duration_ms = _compute_duration_ms
+decrypt_to_file = _decrypt_to_file
+finite = _finite
+fmt_sec_short = _fmt_sec_short
+normalize_ccw_deg = _normalize_ccw_deg
+nvenc_probe_cmd = _nvenc_probe_cmd
+
+
+# Public aliases for cross-module use
+absolute_video_maxrate_bps = _absolute_video_maxrate_bps
+fallback_video_maxrate_bps = _fallback_video_maxrate_bps

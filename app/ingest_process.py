@@ -24,7 +24,7 @@ from concurrent.futures import Future
 from pathlib import Path
 from typing import Any
 
-from .ffmpeg_admission import _ORIGINAL_POPEN
+from .ffmpeg_admission import ORIGINAL_POPEN as _ORIGINAL_POPEN
 
 logger = logging.getLogger(__name__)
 _HEADER = struct.Struct("!I")
@@ -255,7 +255,7 @@ class IngestProcess:
                     self.channel.close()
                 tmp = self.settings.tmp_dir
                 from functools import partial
-                from .db import _notify_events as notify_commit
+                from .db import notify_events as notify_commit
                 self.channel = _Channel(
                     str(tmp) if tmp is not None else None,
                     on_commit=partial(notify_commit, self.settings.db_path),
@@ -265,7 +265,7 @@ class IngestProcess:
             media_id = channel.run(kwargs)
         finally:
             # Child-process commits do not wake the web process by themselves.
-            from .db import _notify_events as notify_commit
+            from .db import notify_events as notify_commit
             notify_commit(self.settings.db_path)
         from .hooks import emit
 
@@ -368,7 +368,7 @@ def child_main() -> None:
             except (OSError, ValueError):
                 pass  # The parent has exited.
 
-        db._forward_commit = forward_commit
+        db.set_forward_commit(forward_commit)
 
     try:
         while True:

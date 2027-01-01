@@ -587,3 +587,8 @@ def render_audio_cutout(
     )
 
 
+
+
+# Public aliases for cross-module use
+parse_hex_color = _parse_hex_color
+safe_float = _safe_float

@@ -17,11 +17,6 @@ from .auth import SecurityHeadersMiddleware, configure_verify_concurrency, read_
 from .config import APP_NAME, Settings, ensure_tmp_dir, purge_stale_face_ram_temp, purge_stale_temp
 from .crypto import resolve_master_key
 from .db import init_db
-from .downloader import DownloadWorker
-from .editor import EditWorker
-from .ingest import IngestWorker
-from .proxy import ProxyWorker
-from .studio import StudioWorker
 
 
 # Bulk transfers take as long as the file is large (or as long as playback), so
@@ -35,11 +30,7 @@ def _is_bulk_transfer(request: Request) -> bool:
     if request.method in ("POST", "PUT") and path.rstrip("/").endswith("/upload"):
         return True
     return any(marker in path for marker in _BULK_TRANSFER_MARKERS[1:])
-from .studio_warmup import StudioWarmupCache
-from .ai_search import AISearchEngine
-from .semantic_search import SemanticSearchService
 from .static_assets import VersionedStaticFiles, compute_asset_token, inject_asset_token
-from .thumb_cache import ThumbLRUCache
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -73,24 +64,18 @@ def create_app(
 
     vault_locked = key is None
 
-    worker = IngestWorker(cfg, key)  # type: ignore[arg-type]
-    thumb_cache = ThumbLRUCache()
-    studio_warmup = StudioWarmupCache(cfg, key)
-    edit_worker = EditWorker(cfg, key, thumb_cache=thumb_cache, warmup_cache=studio_warmup)  # type: ignore[arg-type]
-    studio_worker = StudioWorker(cfg, key, warmup_cache=studio_warmup)  # type: ignore[arg-type]
-    proxy_worker = ProxyWorker(cfg, key)  # type: ignore[arg-type]
-    download_worker = DownloadWorker(cfg, key)
-    semantic_service = SemanticSearchService(cfg, key)
-    ai_engine = AISearchEngine(cfg, key)
-    edit_worker.ai_engine = ai_engine
-    edit_worker.semantic_service = semantic_service
-    def _on_media_ingested(_mid, _uid):
-        from .proxy import notify_proxy_workers
-        notify_proxy_workers(str(_mid) if _mid else None)
-        semantic_service.notify()
-        if _uid is not None:
-            ai_engine.notify_owner(int(_uid))
-    download_worker.set_on_media_ingested(_on_media_ingested)
+    from .worker_wiring import build_workers
+
+    _w = build_workers(cfg, key)
+    worker = _w["ingest_worker"]
+    thumb_cache = _w["thumb_cache"]
+    studio_warmup = _w["studio_warmup"]
+    edit_worker = _w["edit_worker"]
+    studio_worker = _w["studio_worker"]
+    proxy_worker = _w["proxy_worker"]
+    download_worker = _w["download_worker"]
+    semantic_service = _w["semantic_service"]
+    ai_engine = _w["ai_engine"]
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):

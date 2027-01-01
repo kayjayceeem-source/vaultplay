@@ -9,7 +9,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from ..db import _notify_events
+from ..db import notify_events as _notify_events
 from .protocol import decode_msg, encode_msg
 
 logger = logging.getLogger(__name__)

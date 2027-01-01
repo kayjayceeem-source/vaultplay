@@ -37,7 +37,7 @@ from .db import db_conn
 from .ingest import asset_path, av1_input_decoder_args
 from .naming import build_content_disposition
 from .quotas import serialized_quota_write
-from .routes_media import _serialize_media
+from .routes_media_helpers import serialize_media as _serialize_media
 from .routes_media import NO_STORE_HEADERS
 
 router = APIRouter(tags=["extras"])

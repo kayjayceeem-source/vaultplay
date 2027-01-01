@@ -466,3 +466,7 @@ def require_destructive_confirm(request: Request) -> None:
     if header in ("1", "true", "yes") or query in ("1", "true", "yes"):
         return
     raise HTTPException(status_code=400, detail="확인이 필요한 작업입니다. 확인 후 다시 시도해 주세요.")
+
+
+# Public aliases for cross-module use
+client_ip = _client_ip

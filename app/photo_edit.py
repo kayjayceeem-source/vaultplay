@@ -227,7 +227,7 @@ def _edit_photo_locked(
 ) -> dict[str, Any]:
     """Do the photo edit; caller holds the per-item lock for overwrite saves."""
     from .ingest import asset_path
-    from .routes_media_helpers import _load_collections_map, _load_tags_map, _serialize_media
+    from .routes_media_helpers import load_collections_map as _load_collections_map, load_tags_map as _load_tags_map, serialize_media as _serialize_media
 
     with db_conn(settings.db_path) as con:
         src = con.execute(
