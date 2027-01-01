@@ -267,52 +267,7 @@ def encrypt_file(
 
     try:
         # Open inside try so a rejected source still removes the temp output.
-        src_fd, src_st = open_regular_nofollow(src_path)
-        plain_size = src_st.st_size
-        salt = os.urandom(16)
-        nonce_prefix = os.urandom(7)
-        raw_header = _HEADER_STRUCT.pack(
-            MAGIC,
-            0,
-            FMT_VER,
-            key_ver,
-            chunk_log2,
-            plain_size,
-            salt,
-            nonce_prefix,
-            0,
-        )
-        hdr = parse_header(raw_header)
-        info = _context_info(key_ver, owner_id, asset_id)
-        aesgcm = AESGCM(_derive_chunk_key(master_key, salt, info))
-        aad = raw_header + info
-        cs = hdr.chunk_size
-        n_chunks = hdr.chunk_count
-    
-        out_fh = os.fdopen(tmp_fd, "wb")
-        tmp_owned = False  # out_fh now closes tmp_fd even if the source fdopen fails
-        with out_fh, os.fdopen(src_fd, "rb") as in_fh:
-            src_fd = -1  # ownership moved to in_fh
-            out_fh.write(raw_header)
-            if plain_size == 0:
-                nonce = _chunk_nonce(nonce_prefix, 0, True)
-                out_fh.write(aesgcm.encrypt(nonce, b"", aad))
-            else:
-                written = 0
-                for idx in range(n_chunks):
-                    chunk = in_fh.read(cs)
-                    if not chunk:
-                        raise VaultCryptoError("Source file shrank during encryption")
-                    if hasher is not None:
-                        hasher.update(chunk)  # type: ignore[attr-defined]
-                    written += len(chunk)
-                    is_last = idx == n_chunks - 1
-                    nonce = _chunk_nonce(nonce_prefix, idx, is_last)
-                    out_fh.write(aesgcm.encrypt(nonce, chunk, aad))
-                if written != plain_size or in_fh.read(1):
-                    raise VaultCryptoError("Source file changed size during encryption")
-            out_fh.flush()
-            os.fsync(out_fh.fileno())
+        _encrypt_file_step(asset_id, chunk_log2, hasher, key_ver, master_key, owner_id, src_fd, src_path, tmp_fd)
 
         os.chmod(tmp_path, 0o600)
         # Mandatory full read-back ciphertext authentication before atomic commit.
@@ -786,3 +741,53 @@ def _cli_main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(_cli_main())
+
+
+def _encrypt_file_step(asset_id, chunk_log2, hasher, key_ver, master_key, owner_id, src_fd, src_path, tmp_fd):
+    src_fd, src_st = open_regular_nofollow(src_path)
+    plain_size = src_st.st_size
+    salt = os.urandom(16)
+    nonce_prefix = os.urandom(7)
+    raw_header = _HEADER_STRUCT.pack(
+        MAGIC,
+        0,
+        FMT_VER,
+        key_ver,
+        chunk_log2,
+        plain_size,
+        salt,
+        nonce_prefix,
+        0,
+    )
+    hdr = parse_header(raw_header)
+    info = _context_info(key_ver, owner_id, asset_id)
+    aesgcm = AESGCM(_derive_chunk_key(master_key, salt, info))
+    aad = raw_header + info
+    cs = hdr.chunk_size
+    n_chunks = hdr.chunk_count
+    
+    out_fh = os.fdopen(tmp_fd, "wb")
+    tmp_owned = False  # out_fh now closes tmp_fd even if the source fdopen fails
+    with out_fh, os.fdopen(src_fd, "rb") as in_fh:
+        src_fd = -1  # ownership moved to in_fh
+        out_fh.write(raw_header)
+        if plain_size == 0:
+            nonce = _chunk_nonce(nonce_prefix, 0, True)
+            out_fh.write(aesgcm.encrypt(nonce, b"", aad))
+        else:
+            written = 0
+            for idx in range(n_chunks):
+                chunk = in_fh.read(cs)
+                if not chunk:
+                    raise VaultCryptoError("Source file shrank during encryption")
+                if hasher is not None:
+                    hasher.update(chunk)  # type: ignore[attr-defined]
+                written += len(chunk)
+                is_last = idx == n_chunks - 1
+                nonce = _chunk_nonce(nonce_prefix, idx, is_last)
+                out_fh.write(aesgcm.encrypt(nonce, chunk, aad))
+            if written != plain_size or in_fh.read(1):
+                raise VaultCryptoError("Source file changed size during encryption")
+        out_fh.flush()
+        os.fsync(out_fh.fileno())
+

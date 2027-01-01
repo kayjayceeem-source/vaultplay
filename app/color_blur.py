@@ -187,32 +187,7 @@ def build_ffmpeg_timed_blur_chain(
         out_lbl = f"[tb_o_{idx_prefix}_{r_i}]"
 
         lines.append(f"{cur}split=2{base_lbl}{roi_lbl}")
-        if mode == "mosaic":
-            blk = max(4, min(32, strength))
-            dw = max(2, rw // blk)
-            dh = max(2, rh // blk)
-            lines.append(
-                f"{roi_lbl}crop={rw}:{rh}:{rx}:{ry},"
-                f"scale={dw}:{dh}:flags=area,"
-                f"scale={rw}:{rh}:flags=neighbor{fx_lbl}"
-            )
-        else:
-            # boxblur luma_radius must be <= min(w,h)/2; chroma_radius <= min(w,h)/4 for yuv420p
-            max_lr = max(1, (min(rw, rh) // 2) - 1)
-            lr = max(1, min(strength, max_lr))
-            # Chroma radius limit depends on the chroma plane size. For yuv420p a 4px
-            # region side means a 2px chroma plane, where FFmpeg only accepts cr=0
-            # ("must be >= 0 and < 1"). Allow 0 instead of forcing >= 1 so tiny
-            # regions (e.g. 0.02x0.02 on 320x180) never fail the render.
-            shorter = min(rw, rh)
-            max_cr = max(0, (shorter // 4) - 1)
-            if shorter < 6:
-                max_cr = 0
-            cr = max(0, min(lr, max_cr))
-            lines.append(
-                f"{roi_lbl}crop={rw}:{rh}:{rx}:{ry},"
-                f"boxblur=lr={lr}:lp=2:cr={cr}:cp=1{fx_lbl}"
-            )
+        _build_ffmpeg_timed_blur_chain_part(fx_lbl, lines, mode, rh, roi_lbl, rw, rx, ry, strength)
         lines.append(
             f"{base_lbl}{fx_lbl}overlay=x={rx}:y={ry}:enable='between(t,{start:.3f},{end:.3f})'{out_lbl}"
         )
@@ -252,3 +227,33 @@ def apply_photo_color_grade(img: Image.Image, color: dict[str, Any] | ColorGrade
     if alpha_band is not None:
         rgb.putalpha(alpha_band)
     return rgb
+
+
+def _build_ffmpeg_timed_blur_chain_part(fx_lbl, lines, mode, rh, roi_lbl, rw, rx, ry, strength):
+    if mode == "mosaic":
+        blk = max(4, min(32, strength))
+        dw = max(2, rw // blk)
+        dh = max(2, rh // blk)
+        lines.append(
+            f"{roi_lbl}crop={rw}:{rh}:{rx}:{ry},"
+            f"scale={dw}:{dh}:flags=area,"
+            f"scale={rw}:{rh}:flags=neighbor{fx_lbl}"
+        )
+    else:
+        # boxblur luma_radius must be <= min(w,h)/2; chroma_radius <= min(w,h)/4 for yuv420p
+        max_lr = max(1, (min(rw, rh) // 2) - 1)
+        lr = max(1, min(strength, max_lr))
+        # Chroma radius limit depends on the chroma plane size. For yuv420p a 4px
+        # region side means a 2px chroma plane, where FFmpeg only accepts cr=0
+        # ("must be >= 0 and < 1"). Allow 0 instead of forcing >= 1 so tiny
+        # regions (e.g. 0.02x0.02 on 320x180) never fail the render.
+        shorter = min(rw, rh)
+        max_cr = max(0, (shorter // 4) - 1)
+        if shorter < 6:
+            max_cr = 0
+        cr = max(0, min(lr, max_cr))
+        lines.append(
+            f"{roi_lbl}crop={rw}:{rh}:{rx}:{ry},"
+            f"boxblur=lr={lr}:lp=2:cr={cr}:cp=1{fx_lbl}"
+        )
+

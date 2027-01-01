@@ -558,44 +558,7 @@ class EditWorker:
                         return False
 
                     self._update_job(job_id, owner_id, progress=95)
-                    new_video_aid = f"vid_{uuid.uuid4().hex}"
-                    new_thumb_aid = f"thb_{uuid.uuid4().hex}"
-                    new_preview_aid = f"prv_{uuid.uuid4().hex}"
-
-                    vault_dir = self.settings.vault_dir
-                    vault_dir.mkdir(parents=True, exist_ok=True)
-                    vid_dst = asset_path(vault_dir, new_video_aid)
-                    thb_dst = asset_path(vault_dir, new_thumb_aid)
-                    prv_dst = asset_path(vault_dir, new_preview_aid)
-
-                    encrypt_file(plain_out, vid_dst, self.master_key, owner_id, new_video_aid)
-                    written_assets.append(vid_dst)
-                    encrypt_file(thumb_out, thb_dst, self.master_key, owner_id, new_thumb_aid)
-                    written_assets.append(thb_dst)
-                    encrypt_file(preview_out, prv_dst, self.master_key, owner_id, new_preview_aid)
-                    written_assets.append(prv_dst)
-
-                    now = utc_now_iso()
-                    mime_type = "video/mp4" if out_ext == ".mp4" else ("video/webm" if out_ext == ".webm" else str(src["mime_type"]))
-                    old_assets_to_unlink: list[Path] = []
-                    old_asset_ids_to_unlink: list[str] = []
-                    old_preview_cache_paths: list[Path] = []
-
-                    if params.save_mode == 'copy':
-                        result_media_id = self._commit_copy_result(owner_id, source_media_id, src, params, out_ext, out_size, out_probe, new_video_aid, new_thumb_aid, new_preview_aid, mime_type, now)
-                    else:
-                        result_media_id, old_assets_to_unlink, old_asset_ids_to_unlink, old_preview_cache_paths = self._commit_replace_result(owner_id, source_media_id, src, out_ext, out_size, out_probe, new_video_aid, new_thumb_aid, new_preview_aid, mime_type, now, vault_dir)
-
-                    # Commit succeeded; clear written_assets list so finally/except won't delete live files.
-                    written_assets.clear()
-                    notify_proxy_workers(result_media_id)  # proactive single-pass prep for edited output
-                    emit("ai_media_changed", owner_id=owner_id)
-
-                    for old_p in old_assets_to_unlink:
-                        try:
-                            old_p.unlink(missing_ok=True)
-                        except OSError:
-                            pass
+                    old_asset_ids_to_unlink, old_preview_cache_paths, result_media_id, vault_dir = __run_job_sub(out_ext, out_probe, out_size, owner_id, params, plain_out, preview_out, self, source_media_id, src, thumb_out, written_assets)
                     # v1.6.2 N1: legacy compressed copies may share thumb/preview assets; keep files another row uses.
                     if old_asset_ids_to_unlink:
                         from .asset_refs import asset_is_referenced, unlink_unreferenced_assets
@@ -1046,3 +1009,46 @@ class EditWorker:
 
 from .hooks import register_hook as _register_hook
 _register_hook("get_resolve_video_encoder", lambda: resolve_video_encoder)
+
+
+def __run_job_sub(out_ext, out_probe, out_size, owner_id, params, plain_out, preview_out, self, source_media_id, src, thumb_out, written_assets):
+    new_video_aid = f"vid_{uuid.uuid4().hex}"
+    new_thumb_aid = f"thb_{uuid.uuid4().hex}"
+    new_preview_aid = f"prv_{uuid.uuid4().hex}"
+
+    vault_dir = self.settings.vault_dir
+    vault_dir.mkdir(parents=True, exist_ok=True)
+    vid_dst = asset_path(vault_dir, new_video_aid)
+    thb_dst = asset_path(vault_dir, new_thumb_aid)
+    prv_dst = asset_path(vault_dir, new_preview_aid)
+
+    encrypt_file(plain_out, vid_dst, self.master_key, owner_id, new_video_aid)
+    written_assets.append(vid_dst)
+    encrypt_file(thumb_out, thb_dst, self.master_key, owner_id, new_thumb_aid)
+    written_assets.append(thb_dst)
+    encrypt_file(preview_out, prv_dst, self.master_key, owner_id, new_preview_aid)
+    written_assets.append(prv_dst)
+
+    now = utc_now_iso()
+    mime_type = "video/mp4" if out_ext == ".mp4" else ("video/webm" if out_ext == ".webm" else str(src["mime_type"]))
+    old_assets_to_unlink: list[Path] = []
+    old_asset_ids_to_unlink: list[str] = []
+    old_preview_cache_paths: list[Path] = []
+
+    if params.save_mode == 'copy':
+        result_media_id = self._commit_copy_result(owner_id, source_media_id, src, params, out_ext, out_size, out_probe, new_video_aid, new_thumb_aid, new_preview_aid, mime_type, now)
+    else:
+        result_media_id, old_assets_to_unlink, old_asset_ids_to_unlink, old_preview_cache_paths = self._commit_replace_result(owner_id, source_media_id, src, out_ext, out_size, out_probe, new_video_aid, new_thumb_aid, new_preview_aid, mime_type, now, vault_dir)
+
+    # Commit succeeded; clear written_assets list so finally/except won't delete live files.
+    written_assets.clear()
+    notify_proxy_workers(result_media_id)  # proactive single-pass prep for edited output
+    emit("ai_media_changed", owner_id=owner_id)
+
+    for old_p in old_assets_to_unlink:
+        try:
+            old_p.unlink(missing_ok=True)
+        except OSError:
+            pass
+    return old_asset_ids_to_unlink, old_preview_cache_paths, result_media_id, vault_dir
+

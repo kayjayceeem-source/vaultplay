@@ -245,61 +245,7 @@ def import_youtube_to_library(
 
         with tempfile.TemporaryDirectory(dir=settings.tmp_dir, prefix="vp-styt-") as td:
             td_path = Path(td)
-            out_tpl = str(td_path / "%(title).100s.%(ext)s")
-            cmd = [
-                str(py_exe),
-                str(_YTDLP_GUARD_SCRIPT),
-                "--ignore-config",
-                "--no-exec",
-                "--socket-timeout", "30",
-                "--no-playlist",
-                "--no-warnings",
-                "--max-filesize", str(size_limit),
-                "-o", out_tpl,
-            ]
-            if kind == "audio":
-                cmd.extend([
-                    "-f", "bestaudio/best",
-                    "-x",
-                    "--audio-format", "mp3",
-                    "--audio-quality", "192K",
-                ])
-            else:
-                cmd.extend([
-                    "-f", "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[height<=1080][ext=mp4]/best[height<=1080]",
-                    "--merge-output-format", "mp4",
-                ])
-
-            cmd.append("--")
-            cmd.append(clean_url)
-
-            try:
-                proc = _run_ytdlp(cmd)
-            except DownloadToolUnavailable as exc:
-                raise StudioYouTubeError(str(exc)) from exc
-
-            if proc.returncode != 0:
-                output = (proc.stderr or "") + chr(10) + (proc.stdout or "")
-                if is_tool_process_failure(proc.returncode, output):
-                    raise StudioYouTubeError(
-                        str(tool_unavailable("studio", f"exit={proc.returncode}"))
-                    )
-                # Raw stderr can contain server temp paths; keep it in server logs only.
-                logger.warning(
-                    "Studio YouTube import failed (rc=%s): %s",
-                    proc.returncode,
-                    (proc.stderr or proc.stdout or "").strip()[-2000:],
-                )
-                raise StudioYouTubeError("유튜브 가져오기에 실패했습니다. 링크를 확인한 뒤 다시 시도해 주세요.")
-
-            files = sorted(
-                (p for p in td_path.iterdir() if p.is_file() and not p.name.endswith(".part")),
-                key=lambda p: p.stat().st_size,
-                reverse=True,
-            )
-            if not files:
-                raise StudioYouTubeError("다운로드된 미디어 파일을 찾을 수 없습니다.")
-            dl_file = files[0]
+            dl_file = _import_youtube_to_library_sub(clean_url, kind, py_exe, size_limit, td_path)
             plain_size = dl_file.stat().st_size
             if plain_size <= 0:
                 raise StudioYouTubeError("다운로드된 파일이 비어 있습니다.")
@@ -320,66 +266,7 @@ def import_youtube_to_library(
                 encrypt_file(dl_file, new_dst, master_key, owner_id, new_aid)
                 written.append(new_dst)
 
-                if kind == "video":
-                    thumb_jpg = td_path / "thumb.jpg"
-                    try:
-                        generate_thumb(
-                            dl_file,
-                            thumb_jpg,
-                            probe.duration,
-                            at_sec=min(1.0, max(0.0, probe.duration * 0.15)),
-                            threads=settings.ffmpeg_threads,
-                        )
-                        if thumb_jpg.is_file() and thumb_jpg.stat().st_size > 0:
-                            new_thumb_aid = f"thb_{uuid.uuid4().hex}"
-                            thumb_dst = asset_path(settings.vault_dir, new_thumb_aid)
-                            encrypt_file(thumb_jpg, thumb_dst, master_key, owner_id, new_thumb_aid)
-                            written.append(thumb_dst)
-                            thumb_size = thumb_jpg.stat().st_size
-                    except Exception:
-                        new_thumb_aid = ""
-                        thumb_size = 0
-
-                now = utc_now_iso()
-                with serialized_quota_write(settings.db_path, owner_id, plain_size + thumb_size) as con:
-                    con.execute(
-                        "INSERT INTO media_items "
-                        "(id, owner_id, title, channel, description, duration_sec, width, height, "
-                        " fps, codec, mime_type, plain_size, video_asset_id, thumb_asset_id, "
-                        " preview_asset_id, source_name, source_sha256, parent_media_id, edited_at, "
-                        " deleted_at, favorite, created_at, ingested_at) "
-                        "VALUES (?, ?, ?, 'YouTube', '', ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, NULL, NULL, NULL, 0, ?, ?)",
-                        (
-                            new_id,
-                            owner_id,
-                            title,
-                            probe.duration,
-                            probe.width if kind == "video" else 0,
-                            probe.height if kind == "video" else 0,
-                            30.0 if kind == "video" else 0.0,
-                            "mp3" if kind == "audio" else "h264",
-                            mime_type,
-                            plain_size,
-                            new_aid,
-                            new_thumb_aid,
-                            dl_file.name,
-                            sha256_hex,
-                            now,
-                            now,
-                        ),
-                    )
-                    row = con.execute(
-                        "SELECT m.*, mp.title AS parent_title, wp.position_sec, wp.updated_at AS progress_updated_at "
-                        "FROM media_items m "
-                        "LEFT JOIN watch_progress wp ON wp.media_id = m.id AND wp.user_id = ? "
-                        "LEFT JOIN media_items mp ON mp.id = m.parent_media_id "
-                        "WHERE m.id = ? AND m.owner_id = ?",
-                        (owner_id, new_id, owner_id),
-                    ).fetchone()
-                    tags = _load_tags_map(con, [new_id]).get(new_id, [])
-                    cols = _load_collections_map(con, [new_id]).get(new_id, [])
-                written.clear()
-                notify_ai_media_changed(owner_id)
+                cols, row, tags = _import_youtube_to_library_sub2(dl_file, kind, master_key, mime_type, new_aid, new_id, new_thumb_aid, owner_id, plain_size, probe, settings, sha256_hex, td_path, thumb_size, title, written)
                 return _serialize_media(row, tags, cols)
             except Exception:
                 for p in written:
@@ -392,3 +279,128 @@ def import_youtube_to_library(
         if global_acquired:
             _YT_GLOBAL_SLOTS.release()
         _release_user_slot(owner_id)
+
+
+def _import_youtube_to_library_sub(clean_url, kind, py_exe, size_limit, td_path):
+    out_tpl = str(td_path / "%(title).100s.%(ext)s")
+    cmd = [
+        str(py_exe),
+        str(_YTDLP_GUARD_SCRIPT),
+        "--ignore-config",
+        "--no-exec",
+        "--socket-timeout", "30",
+        "--no-playlist",
+        "--no-warnings",
+        "--max-filesize", str(size_limit),
+        "-o", out_tpl,
+    ]
+    if kind == "audio":
+        cmd.extend([
+            "-f", "bestaudio/best",
+            "-x",
+            "--audio-format", "mp3",
+            "--audio-quality", "192K",
+        ])
+    else:
+        cmd.extend([
+            "-f", "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[height<=1080][ext=mp4]/best[height<=1080]",
+            "--merge-output-format", "mp4",
+        ])
+
+    cmd.append("--")
+    cmd.append(clean_url)
+
+    try:
+        proc = _run_ytdlp(cmd)
+    except DownloadToolUnavailable as exc:
+        raise StudioYouTubeError(str(exc)) from exc
+
+    if proc.returncode != 0:
+        output = (proc.stderr or "") + chr(10) + (proc.stdout or "")
+        if is_tool_process_failure(proc.returncode, output):
+            raise StudioYouTubeError(
+                str(tool_unavailable("studio", f"exit={proc.returncode}"))
+            )
+        # Raw stderr can contain server temp paths; keep it in server logs only.
+        logger.warning(
+            "Studio YouTube import failed (rc=%s): %s",
+            proc.returncode,
+            (proc.stderr or proc.stdout or "").strip()[-2000:],
+        )
+        raise StudioYouTubeError("유튜브 가져오기에 실패했습니다. 링크를 확인한 뒤 다시 시도해 주세요.")
+
+    files = sorted(
+        (p for p in td_path.iterdir() if p.is_file() and not p.name.endswith(".part")),
+        key=lambda p: p.stat().st_size,
+        reverse=True,
+    )
+    if not files:
+        raise StudioYouTubeError("다운로드된 미디어 파일을 찾을 수 없습니다.")
+    dl_file = files[0]
+    return dl_file
+
+
+
+def _import_youtube_to_library_sub2(dl_file, kind, master_key, mime_type, new_aid, new_id, new_thumb_aid, owner_id, plain_size, probe, settings, sha256_hex, td_path, thumb_size, title, written):
+    if kind == "video":
+        thumb_jpg = td_path / "thumb.jpg"
+        try:
+            generate_thumb(
+                dl_file,
+                thumb_jpg,
+                probe.duration,
+                at_sec=min(1.0, max(0.0, probe.duration * 0.15)),
+                threads=settings.ffmpeg_threads,
+            )
+            if thumb_jpg.is_file() and thumb_jpg.stat().st_size > 0:
+                new_thumb_aid = f"thb_{uuid.uuid4().hex}"
+                thumb_dst = asset_path(settings.vault_dir, new_thumb_aid)
+                encrypt_file(thumb_jpg, thumb_dst, master_key, owner_id, new_thumb_aid)
+                written.append(thumb_dst)
+                thumb_size = thumb_jpg.stat().st_size
+        except Exception:
+            new_thumb_aid = ""
+            thumb_size = 0
+
+    now = utc_now_iso()
+    with serialized_quota_write(settings.db_path, owner_id, plain_size + thumb_size) as con:
+        con.execute(
+            "INSERT INTO media_items "
+            "(id, owner_id, title, channel, description, duration_sec, width, height, "
+            " fps, codec, mime_type, plain_size, video_asset_id, thumb_asset_id, "
+            " preview_asset_id, source_name, source_sha256, parent_media_id, edited_at, "
+            " deleted_at, favorite, created_at, ingested_at) "
+            "VALUES (?, ?, ?, 'YouTube', '', ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, NULL, NULL, NULL, 0, ?, ?)",
+            (
+                new_id,
+                owner_id,
+                title,
+                probe.duration,
+                probe.width if kind == "video" else 0,
+                probe.height if kind == "video" else 0,
+                30.0 if kind == "video" else 0.0,
+                "mp3" if kind == "audio" else "h264",
+                mime_type,
+                plain_size,
+                new_aid,
+                new_thumb_aid,
+                dl_file.name,
+                sha256_hex,
+                now,
+                now,
+            ),
+        )
+        row = con.execute(
+            "SELECT m.*, mp.title AS parent_title, wp.position_sec, wp.updated_at AS progress_updated_at "
+            "FROM media_items m "
+            "LEFT JOIN watch_progress wp ON wp.media_id = m.id AND wp.user_id = ? "
+            "LEFT JOIN media_items mp ON mp.id = m.parent_media_id "
+            "WHERE m.id = ? AND m.owner_id = ?",
+            (owner_id, new_id, owner_id),
+        ).fetchone()
+        tags = _load_tags_map(con, [new_id]).get(new_id, [])
+        cols = _load_collections_map(con, [new_id]).get(new_id, [])
+    written.clear()
+    notify_ai_media_changed(owner_id)
+    return cols, row, tags
+

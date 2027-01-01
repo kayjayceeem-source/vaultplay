@@ -395,25 +395,7 @@ def generate_thumb_and_preview(
             ]
 
             # Output 2: muted faststart summary preview MP4
-            chain = f"{short_edge_scale('sm')},fps={PREVIEW_FPS},setsar=1,format=yuv420p"
-            if len(segments) == 1:
-                cmd += ["-map", "0:v:0", "-vf", chain]
-            else:
-                parts = [f"[{i}:v:0]{chain}[v{i}]" for i in range(len(segments))]
-                joined = "".join(f"[v{i}]" for i in range(len(segments)))
-                graph = ";".join(parts) + f";{joined}concat=n={len(segments)}:v=1:a=0[v]"
-                cmd += ["-filter_complex", graph, "-map", "[v]"]
-            cmd += [
-                "-an",
-                "-c:v", "libx264", "-preset", "veryfast", "-crf", "28",
-                "-pix_fmt", "yuv420p", "-movflags", "+faststart",
-                str(out_mp4),
-            ]
-
-            try:
-                subprocess.run(cmd, capture_output=True, text=True, timeout=180, pass_fds=pass_fds)
-            except Exception:
-                pass
+            _generate_thumb_and_preview_step(cmd, out_mp4, pass_fds, segments)
 
             has_thumb = out_jpg.exists() and out_jpg.stat().st_size > 0
             has_preview = out_mp4.exists() and out_mp4.stat().st_size > 0
@@ -774,44 +756,7 @@ def _encrypt_and_register_image(
                 p.unlink(missing_ok=True)
             return dup_existing
 
-        raced_dup: str | None = None
-        with serialized_quota_write(settings.db_path, owner_id, file_size) as con:
-            # Re-check inside the per-user BEGIN IMMEDIATE section so concurrent identical
-            # downloads cannot both pass the earlier check and hit the UNIQUE index.
-            if sha256_hex:
-                row = con.execute(
-                    "SELECT id FROM media_items WHERE owner_id = ? AND source_sha256 = ? AND source_sha256 != '' LIMIT 1",
-                    (owner_id, sha256_hex),
-                ).fetchone()
-                if row is not None:
-                    raced_dup = str(row["id"])
-            if raced_dup is None:
-                p_meta = extract_photo_exif(src_path)
-                p_taken = p_meta.get("taken_at")
-                p_cam = format_camera_model(p_meta.get("camera_make", ""), p_meta.get("camera_model", ""))
-                p_exif_json = json.dumps(p_meta if p_meta else {"_probed": True}, ensure_ascii=False, separators=(",", ":"))
-                con.execute(
-                  "INSERT INTO media_items "
-                  "(id, owner_id, title, channel, description, duration_sec, width, height, "
-                  " fps, codec, mime_type, plain_size, video_asset_id, thumb_asset_id, "
-                  " preview_asset_id, source_name, source_sha256, parent_media_id, deleted_at, "
-                  " favorite, created_at, ingested_at, preview_summary, taken_at, exif_json, camera_model) "
-                  "VALUES (?, ?, ?, ?, '', 0.0, ?, ?, 0.0, ?, ?, ?, ?, ?, '', ?, ?, NULL, NULL, 0, ?, ?, 0, ?, ?, ?)",
-                  (
-                      media_id, owner_id, title, channel,
-                      probe.width, probe.height,
-                      probe.codec, mime_type, file_size,
-                      video_asset_id, thumb_asset_id,
-                      source_name, sha256_hex, done_at, done_at,
-                      p_taken, p_exif_json, p_cam,
-                  ),
-                )
-                if job_id is not None:
-                  con.execute(
-                      "UPDATE ingest_jobs SET status = 'done', media_id = ?, error = '', updated_at = ? "
-                      "WHERE id = ?",
-                      (media_id, done_at, job_id),
-                  )
+        raced_dup = __encrypt_and_register_image_sub(channel, done_at, file_size, job_id, media_id, mime_type, owner_id, probe, settings, sha256_hex, source_name, src_path, thumb_asset_id, title, video_asset_id)
         if raced_dup is not None:
             for p in written_assets:
                 p.unlink(missing_ok=True)
@@ -949,48 +894,7 @@ def _encrypt_and_register_audio(
                 p.unlink(missing_ok=True)
             return dup_existing
 
-        raced_dup: str | None = None
-        with serialized_quota_write(settings.db_path, owner_id, file_size) as con:
-            # Re-check inside the per-user BEGIN IMMEDIATE section so concurrent identical
-            # downloads cannot both pass the earlier check and hit the UNIQUE index.
-            if sha256_hex:
-                row = con.execute(
-                    "SELECT id FROM media_items WHERE owner_id = ? AND source_sha256 = ? AND source_sha256 != '' LIMIT 1",
-                    (owner_id, sha256_hex),
-                ).fetchone()
-                if row is not None:
-                    raced_dup = str(row["id"])
-            if raced_dup is None:
-                con.execute(
-                  "INSERT INTO media_items "
-                  "(id, owner_id, title, channel, description, duration_sec, width, height, "
-                  " fps, codec, mime_type, plain_size, video_asset_id, thumb_asset_id, "
-                  " preview_asset_id, source_name, source_sha256, parent_media_id, deleted_at, "
-                  " favorite, created_at, ingested_at, preview_summary) "
-                  "VALUES (?, ?, ?, ?, '', ?, 0, 0, 0.0, ?, ?, ?, ?, ?, '', ?, ?, NULL, NULL, 0, ?, ?, 0)",
-                  (
-                      media_id,
-                      owner_id,
-                      title,
-                      channel,
-                      probe.duration_sec,
-                      probe.codec,
-                      mime_type,
-                      file_size,
-                      audio_asset_id,
-                      thumb_asset_id,
-                      source_name,
-                      sha256_hex,
-                      done_at,
-                      done_at,
-                  ),
-                )
-                if job_id is not None:
-                  con.execute(
-                      "UPDATE ingest_jobs SET status = 'done', media_id = ?, error = '', updated_at = ? "
-                      "WHERE id = ?",
-                      (media_id, done_at, job_id),
-                  )
+        raced_dup = __encrypt_and_register_audio_part(audio_asset_id, channel, done_at, file_size, job_id, media_id, mime_type, owner_id, probe, settings, sha256_hex, source_name, thumb_asset_id, title)
         if raced_dup is not None:
             for p in written_assets:
                 p.unlink(missing_ok=True)
@@ -1145,32 +1049,7 @@ class IngestWorker:
         if not dispatch:
             return []
 
-        futures: dict[concurrent.futures.Future[str | None], tuple[str, Path, int, int]] = {}
-        for item in dispatch:
-            name, path, size, mtime_ns = item
-            fut = self._pool.submit(self._ingest_limited, owner_id, name, path, size, mtime_ns)
-            futures[fut] = item
-
-        ingested_ids: list[str] = []
-        for fut in concurrent.futures.as_completed(futures):
-            name, path, size, mtime_ns = futures[fut]
-            media_id: str | None = None
-            try:
-                media_id = fut.result()
-            except Exception:
-                logger.exception("Unexpected worker error for %s", name)
-            with self._lock:
-                self._in_flight.discard(name)
-                if media_id:
-                    ingested_ids.append(media_id)
-                    self._seen.pop(name, None)
-                    self._failed_sigs.pop(name, None)
-                    if path.exists() or path.is_symlink():
-                        self._failed_sigs[name] = (size, mtime_ns)
-                else:
-                    self._seen.pop(name, None)
-                    if path.exists() or path.is_symlink():
-                        self._failed_sigs[name] = (size, mtime_ns)
+        ingested_ids = _scan_once_step(dispatch, mtime_ns, name, owner_id, path, self, size)
         return ingested_ids
 
     def _is_unlink_pending_leftover(
@@ -1293,4 +1172,148 @@ class IngestWorker:
                     (err_msg, utc_now_iso(), job_id),
                 )
             return None
+
+
+
+def _scan_once_step(dispatch, mtime_ns, name, owner_id, path, self, size):
+    futures: dict[concurrent.futures.Future[str | None], tuple[str, Path, int, int]] = {}
+    for item in dispatch:
+        name, path, size, mtime_ns = item
+        fut = self._pool.submit(self._ingest_limited, owner_id, name, path, size, mtime_ns)
+        futures[fut] = item
+
+    ingested_ids: list[str] = []
+    for fut in concurrent.futures.as_completed(futures):
+        name, path, size, mtime_ns = futures[fut]
+        media_id: str | None = None
+        try:
+            media_id = fut.result()
+        except Exception:
+            logger.exception("Unexpected worker error for %s", name)
+        with self._lock:
+            self._in_flight.discard(name)
+            if media_id:
+                ingested_ids.append(media_id)
+                self._seen.pop(name, None)
+                self._failed_sigs.pop(name, None)
+                if path.exists() or path.is_symlink():
+                    self._failed_sigs[name] = (size, mtime_ns)
+            else:
+                self._seen.pop(name, None)
+                if path.exists() or path.is_symlink():
+                    self._failed_sigs[name] = (size, mtime_ns)
+    return ingested_ids
+
+
+
+def _generate_thumb_and_preview_step(cmd, out_mp4, pass_fds, segments):
+    chain = f"{short_edge_scale('sm')},fps={PREVIEW_FPS},setsar=1,format=yuv420p"
+    if len(segments) == 1:
+        cmd += ["-map", "0:v:0", "-vf", chain]
+    else:
+        parts = [f"[{i}:v:0]{chain}[v{i}]" for i in range(len(segments))]
+        joined = "".join(f"[v{i}]" for i in range(len(segments)))
+        graph = ";".join(parts) + f";{joined}concat=n={len(segments)}:v=1:a=0[v]"
+        cmd += ["-filter_complex", graph, "-map", "[v]"]
+    cmd += [
+        "-an",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "28",
+        "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+        str(out_mp4),
+    ]
+
+    try:
+        subprocess.run(cmd, capture_output=True, text=True, timeout=180, pass_fds=pass_fds)
+    except Exception:
+        pass
+
+
+
+def __encrypt_and_register_audio_part(audio_asset_id, channel, done_at, file_size, job_id, media_id, mime_type, owner_id, probe, settings, sha256_hex, source_name, thumb_asset_id, title):
+    raced_dup: str | None = None
+    with serialized_quota_write(settings.db_path, owner_id, file_size) as con:
+        # Re-check inside the per-user BEGIN IMMEDIATE section so concurrent identical
+        # downloads cannot both pass the earlier check and hit the UNIQUE index.
+        if sha256_hex:
+            row = con.execute(
+                "SELECT id FROM media_items WHERE owner_id = ? AND source_sha256 = ? AND source_sha256 != '' LIMIT 1",
+                (owner_id, sha256_hex),
+            ).fetchone()
+            if row is not None:
+                raced_dup = str(row["id"])
+        if raced_dup is None:
+            con.execute(
+              "INSERT INTO media_items "
+              "(id, owner_id, title, channel, description, duration_sec, width, height, "
+              " fps, codec, mime_type, plain_size, video_asset_id, thumb_asset_id, "
+              " preview_asset_id, source_name, source_sha256, parent_media_id, deleted_at, "
+              " favorite, created_at, ingested_at, preview_summary) "
+              "VALUES (?, ?, ?, ?, '', ?, 0, 0, 0.0, ?, ?, ?, ?, ?, '', ?, ?, NULL, NULL, 0, ?, ?, 0)",
+              (
+                  media_id,
+                  owner_id,
+                  title,
+                  channel,
+                  probe.duration_sec,
+                  probe.codec,
+                  mime_type,
+                  file_size,
+                  audio_asset_id,
+                  thumb_asset_id,
+                  source_name,
+                  sha256_hex,
+                  done_at,
+                  done_at,
+              ),
+            )
+            if job_id is not None:
+              con.execute(
+                  "UPDATE ingest_jobs SET status = 'done', media_id = ?, error = '', updated_at = ? "
+                  "WHERE id = ?",
+                  (media_id, done_at, job_id),
+              )
+    return raced_dup
+
+
+
+def __encrypt_and_register_image_sub(channel, done_at, file_size, job_id, media_id, mime_type, owner_id, probe, settings, sha256_hex, source_name, src_path, thumb_asset_id, title, video_asset_id):
+    raced_dup: str | None = None
+    with serialized_quota_write(settings.db_path, owner_id, file_size) as con:
+        # Re-check inside the per-user BEGIN IMMEDIATE section so concurrent identical
+        # downloads cannot both pass the earlier check and hit the UNIQUE index.
+        if sha256_hex:
+            row = con.execute(
+                "SELECT id FROM media_items WHERE owner_id = ? AND source_sha256 = ? AND source_sha256 != '' LIMIT 1",
+                (owner_id, sha256_hex),
+            ).fetchone()
+            if row is not None:
+                raced_dup = str(row["id"])
+        if raced_dup is None:
+            p_meta = extract_photo_exif(src_path)
+            p_taken = p_meta.get("taken_at")
+            p_cam = format_camera_model(p_meta.get("camera_make", ""), p_meta.get("camera_model", ""))
+            p_exif_json = json.dumps(p_meta if p_meta else {"_probed": True}, ensure_ascii=False, separators=(",", ":"))
+            con.execute(
+              "INSERT INTO media_items "
+              "(id, owner_id, title, channel, description, duration_sec, width, height, "
+              " fps, codec, mime_type, plain_size, video_asset_id, thumb_asset_id, "
+              " preview_asset_id, source_name, source_sha256, parent_media_id, deleted_at, "
+              " favorite, created_at, ingested_at, preview_summary, taken_at, exif_json, camera_model) "
+              "VALUES (?, ?, ?, ?, '', 0.0, ?, ?, 0.0, ?, ?, ?, ?, ?, '', ?, ?, NULL, NULL, 0, ?, ?, 0, ?, ?, ?)",
+              (
+                  media_id, owner_id, title, channel,
+                  probe.width, probe.height,
+                  probe.codec, mime_type, file_size,
+                  video_asset_id, thumb_asset_id,
+                  source_name, sha256_hex, done_at, done_at,
+                  p_taken, p_exif_json, p_cam,
+              ),
+            )
+            if job_id is not None:
+              con.execute(
+                  "UPDATE ingest_jobs SET status = 'done', media_id = ?, error = '', updated_at = ? "
+                  "WHERE id = ?",
+                  (media_id, done_at, job_id),
+              )
+    return raced_dup
 

@@ -250,47 +250,7 @@ class SharedMediaStager:
     ) -> Iterator[Path]:
         """Yield a read-only staged plaintext path, deduplicating concurrent decrypts."""
         key = (int(owner_id), str(asset_id))
-        clean_suffix = suffix if (suffix and suffix.startswith(".") and len(suffix) <= 12) else ".bin"
-        leader = False
-        entry: _StagedEntry | None = None
-
-        with self._lock:
-            existing = self._entries.get(key)
-            if existing is not None:
-                existing.refcount += 1
-                self.reuse_count += 1
-                entry = existing
-            else:
-                try:
-                    plain_size = int(read_header(enc_path).plain_size)
-                except Exception:
-                    plain_size = 0
-                base_dir, in_ram = choose_staging_base(
-                    tmp_fallback,
-                    plain_size,
-                    current_ram_bytes=self._ram_bytes,
-                )
-                work = Path(tempfile.mkdtemp(prefix="kp_stg_", dir=str(base_dir)))
-                try:
-                    os.chmod(work, 0o700)
-                except OSError:
-                    pass
-                file_path = work / f"asset{clean_suffix}"
-                entry = _StagedEntry(
-                    key=key,
-                    work_dir=work,
-                    file_path=file_path,
-                    size_bytes=plain_size,
-                    in_ram=in_ram,
-                    refcount=1,
-                )
-                self._entries[key] = entry
-                if in_ram:
-                    self._ram_bytes += plain_size
-                self.decrypt_count += 1
-                leader = True
-
-        assert entry is not None
+        entry, leader = _stage_asset_step(enc_path, key, self, suffix, tmp_fallback)
         if leader:
             try:
                 actual = _decrypt_asset_private(
@@ -352,3 +312,49 @@ def reset_media_stager() -> SharedMediaStager:
 
 # Public aliases for cross-module use
 decrypt_asset_private = _decrypt_asset_private
+
+
+def _stage_asset_step(enc_path, key, self, suffix, tmp_fallback):
+    clean_suffix = suffix if (suffix and suffix.startswith(".") and len(suffix) <= 12) else ".bin"
+    leader = False
+    entry: _StagedEntry | None = None
+
+    with self._lock:
+        existing = self._entries.get(key)
+        if existing is not None:
+            existing.refcount += 1
+            self.reuse_count += 1
+            entry = existing
+        else:
+            try:
+                plain_size = int(read_header(enc_path).plain_size)
+            except Exception:
+                plain_size = 0
+            base_dir, in_ram = choose_staging_base(
+                tmp_fallback,
+                plain_size,
+                current_ram_bytes=self._ram_bytes,
+            )
+            work = Path(tempfile.mkdtemp(prefix="kp_stg_", dir=str(base_dir)))
+            try:
+                os.chmod(work, 0o700)
+            except OSError:
+                pass
+            file_path = work / f"asset{clean_suffix}"
+            entry = _StagedEntry(
+                key=key,
+                work_dir=work,
+                file_path=file_path,
+                size_bytes=plain_size,
+                in_ram=in_ram,
+                refcount=1,
+            )
+            self._entries[key] = entry
+            if in_ram:
+                self._ram_bytes += plain_size
+            self.decrypt_count += 1
+            leader = True
+
+    assert entry is not None
+    return entry, leader
+

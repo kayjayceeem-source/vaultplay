@@ -131,40 +131,7 @@ def list_people(
         reverse=True,
     )[:12]
 
-    suggestions = find_merge_suggestions(
-        db_path,
-        user.id,
-        max_distance=float(ai_cfg["face_max_distance"]),
-        limit=6,
-        min_visible_faces=1 if include_all else min_faces,
-    )
-
-    response.headers.update(NO_STORE_HEADERS)
-    page_info: dict[str, Any] = {}
-    if limit is not None:
-        # v1.7.2: optional page over the visible list in display order
-        # (named people first, then unnamed). Without limit the full lists return.
-        combined = named + unnamed
-        page = combined[offset:offset + limit]
-        page_ids = {p["id"] for p in page}
-        page_info = {
-            "named_total": len(named),
-            "unnamed_total": len(unnamed),
-            "offset": offset,
-            "limit": limit,
-            "has_more": offset + limit < len(combined),
-        }
-        named = [p for p in named if p["id"] in page_ids]
-        unnamed = [p for p in unnamed if p["id"] in page_ids]
-    payload = {
-        "named": named,
-        "unnamed": unnamed,
-        **page_info,
-        "top_people": top_people,
-        "hidden_count": hidden_count,
-        "merge_suggestions": suggestions,
-        "min_faces": min_faces,
-    }
+    payload = _list_people_part(ai_cfg, db_path, hidden_count, include_all, limit, min_faces, named, offset, response, top_people, unnamed, user)
     READ_CACHE.put(db_path, "list_people", cache_key, payload)
     return payload
 
@@ -467,6 +434,33 @@ def patch_face(
     response: Response,
     user: AuthenticatedUser = Depends(require_user),
 ) -> dict[str, Any]:
+    new_person_id, new_person_name = _patch_face_step(face_id, payload, request, user)
+
+    response.headers.update(NO_STORE_HEADERS)
+    return {
+        "ok": True,
+        "face_id": face_id,
+        "person_id": new_person_id,
+        "person_name": new_person_name,
+    }
+
+
+def detect_media_faces(
+    media_id: str,
+    request: Request,
+    response: Response,
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict[str, Any]:
+    engine = _require_unlocked(request)
+    try:
+        faces = engine.run_faces_for_media(user.id, media_id, auto_cluster=True)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    response.headers.update(NO_STORE_HEADERS)
+    return {"ok": True, "media_id": media_id, "faces": faces}
+
+
+def _patch_face_step(face_id, payload, request, user):
     """Assign face to existing person, create & assign new person, or detach ('이 사람 아니에요')."""
     _require_unlocked(request)
     db_path = request.app.state.settings.db_path
@@ -538,26 +532,44 @@ def patch_face(
             cleanup_orphan_people(con, user.id)
         else:
             raise HTTPException(status_code=400, detail="변경할 인물 정보를 지정해 주세요.")
+    return new_person_id, new_person_name
+
+
+
+def _list_people_part(ai_cfg, db_path, hidden_count, include_all, limit, min_faces, named, offset, response, top_people, unnamed, user):
+    suggestions = find_merge_suggestions(
+        db_path,
+        user.id,
+        max_distance=float(ai_cfg["face_max_distance"]),
+        limit=6,
+        min_visible_faces=1 if include_all else min_faces,
+    )
 
     response.headers.update(NO_STORE_HEADERS)
-    return {
-        "ok": True,
-        "face_id": face_id,
-        "person_id": new_person_id,
-        "person_name": new_person_name,
+    page_info: dict[str, Any] = {}
+    if limit is not None:
+        # v1.7.2: optional page over the visible list in display order
+        # (named people first, then unnamed). Without limit the full lists return.
+        combined = named + unnamed
+        page = combined[offset:offset + limit]
+        page_ids = {p["id"] for p in page}
+        page_info = {
+            "named_total": len(named),
+            "unnamed_total": len(unnamed),
+            "offset": offset,
+            "limit": limit,
+            "has_more": offset + limit < len(combined),
+        }
+        named = [p for p in named if p["id"] in page_ids]
+        unnamed = [p for p in unnamed if p["id"] in page_ids]
+    payload = {
+        "named": named,
+        "unnamed": unnamed,
+        **page_info,
+        "top_people": top_people,
+        "hidden_count": hidden_count,
+        "merge_suggestions": suggestions,
+        "min_faces": min_faces,
     }
+    return payload
 
-
-def detect_media_faces(
-    media_id: str,
-    request: Request,
-    response: Response,
-    user: AuthenticatedUser = Depends(require_user),
-) -> dict[str, Any]:
-    engine = _require_unlocked(request)
-    try:
-        faces = engine.run_faces_for_media(user.id, media_id, auto_cluster=True)
-    except LookupError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    response.headers.update(NO_STORE_HEADERS)
-    return {"ok": True, "media_id": media_id, "faces": faces}

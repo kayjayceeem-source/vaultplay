@@ -116,15 +116,7 @@ def insert_batch_children_atomic(
         )
         inserted_specs.append({"id": job_id, "url": url, "title": title})
 
-    if rows_to_insert:
-        con.executemany(
-            "INSERT INTO download_jobs "
-            "(id, owner_id, url, preset, options_json, collection_id, status, "
-            " progress_pct, speed_text, eta_text, title, format_label, media_ids_json, "
-            " error_message, dedup_key, pause_reason, batch_id, queue_priority, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, 0, '', '', ?, ?, '[]', '', ?, ?, ?, ?, ?, ?)",
-            rows_to_insert,
-        )
+    _insert_batch_children_atomic_step(con, rows_to_insert)
     return inserted_specs
 
 
@@ -738,4 +730,17 @@ def summarize_owner_batches(con: Any, owner_id: int, *, limit: int = 50, batch_i
             }
         )
     return out
+
+
+
+def _insert_batch_children_atomic_step(con, rows_to_insert):
+    if rows_to_insert:
+        con.executemany(
+            "INSERT INTO download_jobs "
+            "(id, owner_id, url, preset, options_json, collection_id, status, "
+            " progress_pct, speed_text, eta_text, title, format_label, media_ids_json, "
+            " error_message, dedup_key, pause_reason, batch_id, queue_priority, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, 0, '', '', ?, ?, '[]', '', ?, ?, ?, ?, ?, ?)",
+            rows_to_insert,
+        )
 

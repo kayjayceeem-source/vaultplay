@@ -110,75 +110,7 @@ def extract_photo_exif(src_path: Path) -> dict[str, Any]:
             exif = im.getexif()
             if not exif:
                 return out
-            tag_names = ExifTags.TAGS
-            base: dict[str, Any] = {}
-            for k, v in exif.items():
-                base[tag_names.get(k, str(k))] = v
-
-            sub_exif: dict[str, Any] = {}
-            try:
-                ifd_exif = exif.get_ifd(ExifTags.IFD.Exif)
-                for k, v in ifd_exif.items():
-                    sub_exif[tag_names.get(k, str(k))] = v
-            except Exception:
-                pass
-
-            gps_info: dict[str, Any] = {}
-            try:
-                ifd_gps = exif.get_ifd(ExifTags.IFD.GPSInfo)
-                gps_names = ExifTags.GPSTAGS
-                for k, v in ifd_gps.items():
-                    gps_info[gps_names.get(k, str(k))] = v
-            except Exception:
-                pass
-
-            make = _clean_str(base.get("Make"), 60)
-            model = _clean_str(base.get("Model"), 80)
-            lens = _clean_str(sub_exif.get("LensModel") or base.get("LensModel"), 100)
-            if make:
-                out["camera_make"] = make
-            if model:
-                out["camera_model"] = model
-            if lens:
-                out["lens"] = lens
-
-            fl = _to_float(sub_exif.get("FocalLength") or base.get("FocalLength"))
-            if fl is not None and fl > 0:
-                out["focal_length"] = f"{fl:.1f}mm".replace(".0mm", "mm")
-
-            fnum = _to_float(sub_exif.get("FNumber") or base.get("FNumber"))
-            if fnum is not None and fnum > 0:
-                out["aperture"] = f"f/{fnum:.1f}".replace(".0", "")
-
-            exp = _to_float(sub_exif.get("ExposureTime") or base.get("ExposureTime"))
-            if exp is not None and exp > 0:
-                if exp < 1.0:
-                    denom = max(1, round(1.0 / exp))
-                    out["shutter_speed"] = f"1/{denom}s"
-                else:
-                    s = f"{exp:.2f}".rstrip("0").rstrip(".")
-                    out["shutter_speed"] = f"{s}s"
-
-            iso_raw = (
-                sub_exif.get("ISOSpeedRatings")
-                or sub_exif.get("PhotographicSensitivity")
-                or base.get("ISOSpeedRatings")
-            )
-            if isinstance(iso_raw, (tuple, list)) and iso_raw:
-                iso_raw = iso_raw[0]
-            iso_val = _to_float(iso_raw)
-            if iso_val is not None and 1 <= iso_val <= 10_000_000:
-                out["iso"] = int(round(iso_val))
-
-            taken_at = (
-                _parse_exif_datetime(sub_exif.get("DateTimeOriginal"))
-                or _parse_exif_datetime(sub_exif.get("DateTimeDigitized"))
-                or _parse_exif_datetime(base.get("DateTimeOriginal"))
-                or _parse_exif_datetime(base.get("DateTimeDigitized"))
-                or _parse_exif_datetime(base.get("DateTime"))
-            )
-            if taken_at:
-                out["taken_at"] = taken_at
+            gps_info = _extract_photo_exif_step(exif, out)
 
             lat = _dms_to_decimal(gps_info.get("GPSLatitude"), _clean_str(gps_info.get("GPSLatitudeRef"), 4))
             lon = _dms_to_decimal(gps_info.get("GPSLongitude"), _clean_str(gps_info.get("GPSLongitudeRef"), 4))
@@ -326,3 +258,77 @@ def ensure_media_exif(
         pass
 
     return extracted, taken_at, cam
+
+
+def _extract_photo_exif_step(exif, out):
+    tag_names = ExifTags.TAGS
+    base: dict[str, Any] = {}
+    for k, v in exif.items():
+        base[tag_names.get(k, str(k))] = v
+
+    sub_exif: dict[str, Any] = {}
+    try:
+        ifd_exif = exif.get_ifd(ExifTags.IFD.Exif)
+        for k, v in ifd_exif.items():
+            sub_exif[tag_names.get(k, str(k))] = v
+    except Exception:
+        pass
+
+    gps_info: dict[str, Any] = {}
+    try:
+        ifd_gps = exif.get_ifd(ExifTags.IFD.GPSInfo)
+        gps_names = ExifTags.GPSTAGS
+        for k, v in ifd_gps.items():
+            gps_info[gps_names.get(k, str(k))] = v
+    except Exception:
+        pass
+
+    make = _clean_str(base.get("Make"), 60)
+    model = _clean_str(base.get("Model"), 80)
+    lens = _clean_str(sub_exif.get("LensModel") or base.get("LensModel"), 100)
+    if make:
+        out["camera_make"] = make
+    if model:
+        out["camera_model"] = model
+    if lens:
+        out["lens"] = lens
+
+    fl = _to_float(sub_exif.get("FocalLength") or base.get("FocalLength"))
+    if fl is not None and fl > 0:
+        out["focal_length"] = f"{fl:.1f}mm".replace(".0mm", "mm")
+
+    fnum = _to_float(sub_exif.get("FNumber") or base.get("FNumber"))
+    if fnum is not None and fnum > 0:
+        out["aperture"] = f"f/{fnum:.1f}".replace(".0", "")
+
+    exp = _to_float(sub_exif.get("ExposureTime") or base.get("ExposureTime"))
+    if exp is not None and exp > 0:
+        if exp < 1.0:
+            denom = max(1, round(1.0 / exp))
+            out["shutter_speed"] = f"1/{denom}s"
+        else:
+            s = f"{exp:.2f}".rstrip("0").rstrip(".")
+            out["shutter_speed"] = f"{s}s"
+
+    iso_raw = (
+        sub_exif.get("ISOSpeedRatings")
+        or sub_exif.get("PhotographicSensitivity")
+        or base.get("ISOSpeedRatings")
+    )
+    if isinstance(iso_raw, (tuple, list)) and iso_raw:
+        iso_raw = iso_raw[0]
+    iso_val = _to_float(iso_raw)
+    if iso_val is not None and 1 <= iso_val <= 10_000_000:
+        out["iso"] = int(round(iso_val))
+
+    taken_at = (
+        _parse_exif_datetime(sub_exif.get("DateTimeOriginal"))
+        or _parse_exif_datetime(sub_exif.get("DateTimeDigitized"))
+        or _parse_exif_datetime(base.get("DateTimeOriginal"))
+        or _parse_exif_datetime(base.get("DateTimeDigitized"))
+        or _parse_exif_datetime(base.get("DateTime"))
+    )
+    if taken_at:
+        out["taken_at"] = taken_at
+    return gps_info
+

@@ -259,71 +259,7 @@ def _edit_photo_locked(
         with tempfile.TemporaryDirectory(prefix="vp-photo-", dir=str(tmp_base)) as tmpdir:
             os.chmod(tmpdir, 0o700)
             tmp_root = Path(tmpdir)
-            src_plain = tmp_root / f"src{out_ext}"
-            out_plain = tmp_root / f"out{out_ext}"
-            out_thumb = tmp_root / "thumb.jpg"
-
-            src_plain.write_bytes(decrypt_all(src_enc_path, master_key, owner_id, src_asset_id))
-
-            with Image.open(src_plain) as raw:
-                ensure_pixel_limit(raw)
-                # 1. Always normalize EXIF orientation BEFORE any transform/crop.
-                img = ImageOps.exif_transpose(raw)
-                img.load()
-
-            # 2. Blur FIRST, in source-image normalized coordinates (v1.2.2 H1).
-            #    The editor stores blur strokes/rects relative to the untransformed
-            #    source pixels, so rotate/flip/tilt/crop carry the blurred pixels
-            #    with them and the masked content can never shift out of the blur.
-            if blur is not None:
-                img = apply_gaussian_blur(
-                    img,
-                    strokes=blur.get("strokes") or [],
-                    rects=blur.get("rects") or [],
-                )
-
-            # 3. Match video editor transform order: rotate CW -> flip_h -> flip_v -> tilt -> crop
-            if rotate == 90:
-                img = img.transpose(Image.Transpose.ROTATE_270)
-            elif rotate == 180:
-                img = img.transpose(Image.Transpose.ROTATE_180)
-            elif rotate == 270:
-                img = img.transpose(Image.Transpose.ROTATE_90)
-
-            if flip_h:
-                img = img.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
-            if flip_v:
-                img = img.transpose(Image.Transpose.FLIP_TOP_BOTTOM)
-
-            if tilt is not None:
-                img = apply_perspective_tilt(
-                    img,
-                    straighten=float(tilt.get("straighten", 0.0)),
-                    horizontal=float(tilt.get("horizontal", 0.0)),
-                    vertical=float(tilt.get("vertical", 0.0)),
-                )
-
-            if crop is not None:
-                cx = float(crop["x"])
-                cy = float(crop["y"])
-                cw = float(crop["w"])
-                ch = float(crop["h"])
-                if cx < 0 or cy < 0 or cw < 0.05 or ch < 0.05 or cx + cw > 1.001 or cy + ch > 1.001:
-                    raise ValueError("크롭 영역이 유효 범위를 벗어났습니다.")
-                iw, ih = img.width, img.height
-                left = max(0, min(iw - 1, int(round(cx * iw))))
-                top = max(0, min(ih - 1, int(round(cy * ih))))
-                right = max(left + 1, min(iw, int(round((cx + cw) * iw))))
-                bottom = max(top + 1, min(ih, int(round((cy + ch) * ih))))
-                img = img.crop((left, top, right, bottom))
-
-            if color is not None:
-                img = apply_photo_color_grade(img, color)
-
-            out_w, out_h = int(img.width), int(img.height)
-            _save_edited_image(img, out_plain, mime_type)
-            _make_jpeg_thumb(img, out_thumb)
-            out_size = out_plain.stat().st_size
+            out_h, out_plain, out_size, out_thumb, out_w = __edit_photo_locked_part(blur, color, crop, flip_h, flip_v, master_key, mime_type, out_ext, owner_id, rotate, src_asset_id, src_enc_path, tilt, tmp_root)
             # Hash of the bytes actually stored, so overwrite dedupe matches them.
             out_sha256 = _sha256_file(out_plain)
 
@@ -439,3 +375,73 @@ def _edit_photo_locked(
 
 from .hooks import register_hook as _register_hook
 _register_hook("get_probe_and_thumb_photo", lambda: probe_and_thumb_photo)
+
+
+def __edit_photo_locked_part(blur, color, crop, flip_h, flip_v, master_key, mime_type, out_ext, owner_id, rotate, src_asset_id, src_enc_path, tilt, tmp_root):
+    src_plain = tmp_root / f"src{out_ext}"
+    out_plain = tmp_root / f"out{out_ext}"
+    out_thumb = tmp_root / "thumb.jpg"
+
+    src_plain.write_bytes(decrypt_all(src_enc_path, master_key, owner_id, src_asset_id))
+
+    with Image.open(src_plain) as raw:
+        ensure_pixel_limit(raw)
+        # 1. Always normalize EXIF orientation BEFORE any transform/crop.
+        img = ImageOps.exif_transpose(raw)
+        img.load()
+
+    # 2. Blur FIRST, in source-image normalized coordinates (v1.2.2 H1).
+    #    The editor stores blur strokes/rects relative to the untransformed
+    #    source pixels, so rotate/flip/tilt/crop carry the blurred pixels
+    #    with them and the masked content can never shift out of the blur.
+    if blur is not None:
+        img = apply_gaussian_blur(
+            img,
+            strokes=blur.get("strokes") or [],
+            rects=blur.get("rects") or [],
+        )
+
+    # 3. Match video editor transform order: rotate CW -> flip_h -> flip_v -> tilt -> crop
+    if rotate == 90:
+        img = img.transpose(Image.Transpose.ROTATE_270)
+    elif rotate == 180:
+        img = img.transpose(Image.Transpose.ROTATE_180)
+    elif rotate == 270:
+        img = img.transpose(Image.Transpose.ROTATE_90)
+
+    if flip_h:
+        img = img.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+    if flip_v:
+        img = img.transpose(Image.Transpose.FLIP_TOP_BOTTOM)
+
+    if tilt is not None:
+        img = apply_perspective_tilt(
+            img,
+            straighten=float(tilt.get("straighten", 0.0)),
+            horizontal=float(tilt.get("horizontal", 0.0)),
+            vertical=float(tilt.get("vertical", 0.0)),
+        )
+
+    if crop is not None:
+        cx = float(crop["x"])
+        cy = float(crop["y"])
+        cw = float(crop["w"])
+        ch = float(crop["h"])
+        if cx < 0 or cy < 0 or cw < 0.05 or ch < 0.05 or cx + cw > 1.001 or cy + ch > 1.001:
+            raise ValueError("크롭 영역이 유효 범위를 벗어났습니다.")
+        iw, ih = img.width, img.height
+        left = max(0, min(iw - 1, int(round(cx * iw))))
+        top = max(0, min(ih - 1, int(round(cy * ih))))
+        right = max(left + 1, min(iw, int(round((cx + cw) * iw))))
+        bottom = max(top + 1, min(ih, int(round((cy + ch) * ih))))
+        img = img.crop((left, top, right, bottom))
+
+    if color is not None:
+        img = apply_photo_color_grade(img, color)
+
+    out_w, out_h = int(img.width), int(img.height)
+    _save_edited_image(img, out_plain, mime_type)
+    _make_jpeg_thumb(img, out_thumb)
+    out_size = out_plain.stat().st_size
+    return out_h, out_plain, out_size, out_thumb, out_w
+

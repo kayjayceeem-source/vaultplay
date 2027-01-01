@@ -136,95 +136,8 @@ class EditParams:
 
 
 def validate_edit_params(raw: dict[str, Any], duration_sec: float) -> EditParams:
-    """Validate and normalize edit request parameters against source duration."""
-    rotate = int(raw.get("rotate") or 0)
-    if rotate not in (0, 90, 180, 270):
-        raise ValueError("회전 각도는 0, 90, 180, 270 중 하나여야 합니다.")
-
-    flip_h = bool(raw.get("flip_h", False))
-    flip_v = bool(raw.get("flip_v", False))
-    mute = bool(raw.get("mute", False))
-
-    save_mode = str(raw.get("save_mode") or "copy").strip().lower()
-    if save_mode not in ("copy", "replace"):
-        raise ValueError("저장 모드는 copy 또는 replace만 지원합니다.")
-
-    raw_trim_mode = raw.get("trim_mode")
-    if raw_trim_mode is None or str(raw_trim_mode).strip() == "":
-        # v1.6.0: Trim-only edits default to lossless stream copy (keyframe-aligned);
-        # any visual/audio/quality edit defaults to accurate H.264 MP4 re-encode.
-        _has_crop = raw.get("crop") is not None
-        _has_color = bool(raw.get("color")) and not is_neutral_color(raw.get("color"))
-        _has_blurs = bool(raw.get("timed_blurs"))
-        _q = str(raw.get("quality") or "original").strip().lower()
-        _trim_only = (
-            rotate == 0
-            and not flip_h
-            and not flip_v
-            and not mute
-            and not _has_crop
-            and not _has_color
-            and not _has_blurs
-            and _q == "original"
-        )
-        trim_mode = "lossless" if _trim_only else "accurate"
-    else:
-        trim_mode = str(raw_trim_mode).strip().lower()
-    if trim_mode not in ("accurate", "lossless"):
-        raise ValueError("트림 모드는 accurate 또는 lossless만 지원합니다.")
-
-    raw_start = raw.get("trim_start")
-    raw_end = raw.get("trim_end")
-    trim_start: float | None = None
-    trim_end: float | None = None
-    if raw_start is not None or raw_end is not None:
-        s = _finite(raw_start, "시작 시간") if raw_start is not None else 0.0
-        e = _finite(raw_end, "끝 시간") if raw_end is not None else duration_sec
-        if s < 0:
-            raise ValueError("시작 시간은 0 이상이어야 합니다.")
-        if duration_sec > 0 and e > duration_sec + 0.15:
-            raise ValueError("끝 시간은 영상 길이를 넘을 수 없습니다.")
-        if duration_sec > 0:
-            e = min(e, duration_sec)
-        if e - s < 0.1:
-            raise ValueError("트림 구간은 최소 0.1초 이상이어야 합니다.")
-        # Ignore full-length no-op trim.
-        if not (s <= 0.01 and duration_sec > 0 and abs(e - duration_sec) <= 0.05):
-            trim_start = round(s, 3)
-            trim_end = round(e, 3)
-
-    crop: CropRect | None = None
-    raw_crop = raw.get("crop")
-    if raw_crop is not None:
-        if not isinstance(raw_crop, dict):
-            raise ValueError("크롭 좌표 형식이 올바르지 않습니다.")
-        cx = _finite(raw_crop.get("x", 0.0), "크롭 x")
-        cy = _finite(raw_crop.get("y", 0.0), "크롭 y")
-        cw = _finite(raw_crop.get("w", 1.0), "크롭 w")
-        ch = _finite(raw_crop.get("h", 1.0), "크롭 h")
-        if cx < 0.0 or cx >= 1.0 or cy < 0.0 or cy >= 1.0:
-            raise ValueError("크롭 시작 좌표는 0 이상 1 미만이어야 합니다.")
-        if cw < 0.05 or cw > 1.0 or ch < 0.05 or ch > 1.0:
-            raise ValueError("크롭 크기는 0.05..1.0 범위여야 합니다.")
-        if cx + cw > 1.0001 or cy + ch > 1.0001:
-            raise ValueError("크롭 영역이 영상 범위를 벗어납니다.")
-        # Ignore full-frame no-op crop.
-        if not (cx <= 0.001 and cy <= 0.001 and cw >= 0.999 and ch >= 0.999):
-            crop = CropRect(
-                x=max(0.0, min(cx, 1.0)),
-                y=max(0.0, min(cy, 1.0)),
-                w=min(cw, 1.0 - cx),
-                h=min(ch, 1.0 - cy),
-            )
-
-    quality = str(raw.get("quality") or "original").strip().lower()
-    if quality not in QUALITY_CRF:
-        raise ValueError("화질은 original, high, balanced 중 하나여야 합니다.")
-
-    title_raw = raw.get("title")
-    title = str(title_raw).strip()[:240] if title_raw is not None and str(title_raw).strip() else None
-
-    segments_list: list[tuple[float, float]] = []
+    flip_h, flip_v, mute, rotate, save_mode, trim_mode = _validate_edit_params_sub2(raw)
+    crop, quality, segments_list, title, trim_end, trim_start = _validate_edit_params_sub(duration_sec, raw, trim_mode)
     raw_segments = raw.get("segments")
     if raw_segments is not None:
         if not isinstance(raw_segments, list):
@@ -503,104 +416,12 @@ def _build_ffmpeg_command(
     if has_trim:
         cmd.extend(["-ss", f"{params.trim_start:.3f}", "-to", f"{params.trim_end:.3f}"])
     cmd.extend(av1_input_decoder_args(src_codec))
-    cmd.extend(["-i", str(src_file)])
-
-    vfilters: list[str] = []
-    if params.rotate == 90:
-        vfilters.append("transpose=1")
-    elif params.rotate == 180:
-        vfilters.append("hflip,vflip")
-    elif params.rotate == 270:
-        vfilters.append("transpose=2")
-
-    if params.flip_h:
-        vfilters.append("hflip")
-    if params.flip_v:
-        vfilters.append("vflip")
-
-    if params.crop is not None:
-        c = params.crop
-        # Guarantee even dimensions >= 16px for h264 / yuv420p.
-        # Round to the nearest even pixel. Truncating turns tiny normalized-coordinate
-        # errors into a 2 px shift, which leaves a thin black line after removing bars.
-        # L3: rounding up can exceed an odd source size (641 -> 642), which makes crop fail.
-        # Cap each side at the largest even size that fits, then keep x+w / y+h inside the frame.
-        w_expr = rf"min(trunc(iw/2)*2\,max(16\,round(iw*{c.w:.6f}/2)*2))"
-        h_expr = rf"min(trunc(ih/2)*2\,max(16\,round(ih*{c.h:.6f}/2)*2))"
-        x_expr = rf"min(round(iw*{c.x:.6f}/2)*2\,iw-({w_expr}))"
-        y_expr = rf"min(round(ih*{c.y:.6f}/2)*2\,ih-({h_expr}))"
-        vfilters.append(f"crop={w_expr}:{h_expr}:{x_expr}:{y_expr}")
-    else:
-        # Ensure even dimensions even on odd-sized source clips.
-        vfilters.append("scale=trunc(iw/2)*2:trunc(ih/2)*2")
-
-    color_filters = build_ffmpeg_color_filters(params.color)
-    if color_filters:
-        vfilters.extend(color_filters)
-    if has_trim:
-        # v1.4.0: reset video PTS to 0.000s so accurate trims never start with a frozen/delayed frame.
-        vfilters.append("setpts=PTS-STARTPTS")
-
-    if params.timed_blurs:
-        p_probe = probe_video(src_file)
-        cw = p_probe.width if params.rotate not in (90, 270) else p_probe.height
-        ch = p_probe.height if params.rotate not in (90, 270) else p_probe.width
-        if params.crop is not None:
-            cw = max(16, int(cw * params.crop.w) - (int(cw * params.crop.w) % 2))
-            ch = max(16, int(ch * params.crop.h) - (int(ch * params.crop.h) % 2))
-        cw = max(16, cw - (cw % 2))
-        ch = max(16, ch - (ch % 2))
-        fc_lines: list[str] = []
-        base_chain = ",".join(vfilters) if vfilters else "scale=trunc(iw/2)*2:trunc(ih/2)*2"
-        fc_lines.append(f"[0:v]{base_chain},format=yuv420p[v_pre]")
-        tb_lines, tb_lbl = build_ffmpeg_timed_blur_chain("[v_pre]", "ed", list(params.timed_blurs), cw, ch)
-        fc_lines.extend(tb_lines)
-        cmd.extend(["-filter_complex", ";".join(fc_lines), "-map", tb_lbl])
-        if not params.mute:
-            cmd.extend(["-map", "0:a?"])
-    elif vfilters:
-        cmd.extend(["-vf", ",".join(vfilters)])
+    __build_ffmpeg_command_sub(cmd, has_trim, params, src_file)
 
     # v1.6.0: Cap output bitrate to source_video_bps * pixel_ratio * 1.1 so re-encoding
     # already-compressed Shorts/Web videos never balloons file size (e.g. 10MB -> 75MB).
     br_info = probe_stream_bitrates(src_file)
-    pixel_ratio = 1.0
-    if params.crop is not None:
-        pixel_ratio = max(0.1, min(1.0, float(params.crop.w) * float(params.crop.h)))
-    base_vbps = br_info["video_bps"]
-    if base_vbps <= 0:
-        base_vbps = _fallback_video_maxrate_bps(br_info["width"] or 1920, br_info["height"] or 1080)
-    maxrate_bps = max(400_000, int(round(base_vbps * pixel_ratio * 1.10)))
-    # I2: a corrupt or crafted bit_rate must not lift the cap without bound.
-    maxrate_bps = min(maxrate_bps, _absolute_video_maxrate_bps(br_info["width"] or 1920, br_info["height"] or 1080))
-    # F045: a 2x VBV buffer let short edited copies (a few seconds) overshoot the cap
-    # by ~1.38x source_bps * pixel_ratio. A 0.5x buffer keeps the overshoot near the cap
-    # (measured SSIM 0.990 vs 0.995 on a synthetic 720p clip).
-    bufsize_bps = max(200_000, maxrate_bps // 2)
-
-    use_nvenc = encoder == "h264_nvenc"
-    if use_nvenc:
-        cmd.extend([
-            "-c:v", "h264_nvenc",
-            *nvenc_gpu_args(),
-            "-preset", "p4",
-            "-rc", "vbr",
-            "-cq", str(QUALITY_NVENC_CQ.get(params.quality, 21)),
-            "-b:v", "0",
-            "-maxrate", str(maxrate_bps),
-            "-bufsize", str(bufsize_bps),
-            "-pix_fmt", "yuv420p",
-        ])
-    else:
-        cmd.extend([
-            "-c:v", "libx264",
-            "-preset", "veryfast",
-            "-crf", str(QUALITY_CRF.get(params.quality, 20)),
-            "-maxrate", str(maxrate_bps),
-            "-bufsize", str(bufsize_bps),
-            "-pix_fmt", "yuv420p",
-            "-threads", str(max(1, ffmpeg_threads)),
-        ])
+    use_nvenc = __build_ffmpeg_command_sub2(br_info, cmd, encoder, ffmpeg_threads, params)
     if has_trim:
         # Keep B-frames enabled for compression efficiency; force frame 0 as IDR keyframe
         # alongside setpts=PTS-STARTPTS + asetpts=PTS-STARTPTS + avoid_negative_ts make_zero.
@@ -871,3 +692,205 @@ nvenc_probe_cmd = _nvenc_probe_cmd
 # Public aliases for cross-module use
 absolute_video_maxrate_bps = _absolute_video_maxrate_bps
 fallback_video_maxrate_bps = _fallback_video_maxrate_bps
+
+
+def _validate_edit_params_sub(duration_sec, raw, trim_mode):
+    if trim_mode not in ("accurate", "lossless"):
+        raise ValueError("트림 모드는 accurate 또는 lossless만 지원합니다.")
+
+    raw_start = raw.get("trim_start")
+    raw_end = raw.get("trim_end")
+    trim_start: float | None = None
+    trim_end: float | None = None
+    if raw_start is not None or raw_end is not None:
+        s = _finite(raw_start, "시작 시간") if raw_start is not None else 0.0
+        e = _finite(raw_end, "끝 시간") if raw_end is not None else duration_sec
+        if s < 0:
+            raise ValueError("시작 시간은 0 이상이어야 합니다.")
+        if duration_sec > 0 and e > duration_sec + 0.15:
+            raise ValueError("끝 시간은 영상 길이를 넘을 수 없습니다.")
+        if duration_sec > 0:
+            e = min(e, duration_sec)
+        if e - s < 0.1:
+            raise ValueError("트림 구간은 최소 0.1초 이상이어야 합니다.")
+        # Ignore full-length no-op trim.
+        if not (s <= 0.01 and duration_sec > 0 and abs(e - duration_sec) <= 0.05):
+            trim_start = round(s, 3)
+            trim_end = round(e, 3)
+
+    crop: CropRect | None = None
+    raw_crop = raw.get("crop")
+    if raw_crop is not None:
+        if not isinstance(raw_crop, dict):
+            raise ValueError("크롭 좌표 형식이 올바르지 않습니다.")
+        cx = _finite(raw_crop.get("x", 0.0), "크롭 x")
+        cy = _finite(raw_crop.get("y", 0.0), "크롭 y")
+        cw = _finite(raw_crop.get("w", 1.0), "크롭 w")
+        ch = _finite(raw_crop.get("h", 1.0), "크롭 h")
+        if cx < 0.0 or cx >= 1.0 or cy < 0.0 or cy >= 1.0:
+            raise ValueError("크롭 시작 좌표는 0 이상 1 미만이어야 합니다.")
+        if cw < 0.05 or cw > 1.0 or ch < 0.05 or ch > 1.0:
+            raise ValueError("크롭 크기는 0.05..1.0 범위여야 합니다.")
+        if cx + cw > 1.0001 or cy + ch > 1.0001:
+            raise ValueError("크롭 영역이 영상 범위를 벗어납니다.")
+        # Ignore full-frame no-op crop.
+        if not (cx <= 0.001 and cy <= 0.001 and cw >= 0.999 and ch >= 0.999):
+            crop = CropRect(
+                x=max(0.0, min(cx, 1.0)),
+                y=max(0.0, min(cy, 1.0)),
+                w=min(cw, 1.0 - cx),
+                h=min(ch, 1.0 - cy),
+            )
+
+    quality = str(raw.get("quality") or "original").strip().lower()
+    if quality not in QUALITY_CRF:
+        raise ValueError("화질은 original, high, balanced 중 하나여야 합니다.")
+
+    title_raw = raw.get("title")
+    title = str(title_raw).strip()[:240] if title_raw is not None and str(title_raw).strip() else None
+
+    segments_list: list[tuple[float, float]] = []
+    return crop, quality, segments_list, title, trim_end, trim_start
+
+
+
+def __build_ffmpeg_command_sub(cmd, has_trim, params, src_file):
+    cmd.extend(["-i", str(src_file)])
+
+    vfilters: list[str] = []
+    if params.rotate == 90:
+        vfilters.append("transpose=1")
+    elif params.rotate == 180:
+        vfilters.append("hflip,vflip")
+    elif params.rotate == 270:
+        vfilters.append("transpose=2")
+
+    if params.flip_h:
+        vfilters.append("hflip")
+    if params.flip_v:
+        vfilters.append("vflip")
+
+    if params.crop is not None:
+        c = params.crop
+        # Guarantee even dimensions >= 16px for h264 / yuv420p.
+        # Round to the nearest even pixel. Truncating turns tiny normalized-coordinate
+        # errors into a 2 px shift, which leaves a thin black line after removing bars.
+        # L3: rounding up can exceed an odd source size (641 -> 642), which makes crop fail.
+        # Cap each side at the largest even size that fits, then keep x+w / y+h inside the frame.
+        w_expr = rf"min(trunc(iw/2)*2\,max(16\,round(iw*{c.w:.6f}/2)*2))"
+        h_expr = rf"min(trunc(ih/2)*2\,max(16\,round(ih*{c.h:.6f}/2)*2))"
+        x_expr = rf"min(round(iw*{c.x:.6f}/2)*2\,iw-({w_expr}))"
+        y_expr = rf"min(round(ih*{c.y:.6f}/2)*2\,ih-({h_expr}))"
+        vfilters.append(f"crop={w_expr}:{h_expr}:{x_expr}:{y_expr}")
+    else:
+        # Ensure even dimensions even on odd-sized source clips.
+        vfilters.append("scale=trunc(iw/2)*2:trunc(ih/2)*2")
+
+    color_filters = build_ffmpeg_color_filters(params.color)
+    if color_filters:
+        vfilters.extend(color_filters)
+    if has_trim:
+        # v1.4.0: reset video PTS to 0.000s so accurate trims never start with a frozen/delayed frame.
+        vfilters.append("setpts=PTS-STARTPTS")
+
+    if params.timed_blurs:
+        p_probe = probe_video(src_file)
+        cw = p_probe.width if params.rotate not in (90, 270) else p_probe.height
+        ch = p_probe.height if params.rotate not in (90, 270) else p_probe.width
+        if params.crop is not None:
+            cw = max(16, int(cw * params.crop.w) - (int(cw * params.crop.w) % 2))
+            ch = max(16, int(ch * params.crop.h) - (int(ch * params.crop.h) % 2))
+        cw = max(16, cw - (cw % 2))
+        ch = max(16, ch - (ch % 2))
+        fc_lines: list[str] = []
+        base_chain = ",".join(vfilters) if vfilters else "scale=trunc(iw/2)*2:trunc(ih/2)*2"
+        fc_lines.append(f"[0:v]{base_chain},format=yuv420p[v_pre]")
+        tb_lines, tb_lbl = build_ffmpeg_timed_blur_chain("[v_pre]", "ed", list(params.timed_blurs), cw, ch)
+        fc_lines.extend(tb_lines)
+        cmd.extend(["-filter_complex", ";".join(fc_lines), "-map", tb_lbl])
+        if not params.mute:
+            cmd.extend(["-map", "0:a?"])
+    elif vfilters:
+        cmd.extend(["-vf", ",".join(vfilters)])
+
+
+
+def _validate_edit_params_sub2(raw):
+    """Validate and normalize edit request parameters against source duration."""
+    rotate = int(raw.get("rotate") or 0)
+    if rotate not in (0, 90, 180, 270):
+        raise ValueError("회전 각도는 0, 90, 180, 270 중 하나여야 합니다.")
+
+    flip_h = bool(raw.get("flip_h", False))
+    flip_v = bool(raw.get("flip_v", False))
+    mute = bool(raw.get("mute", False))
+
+    save_mode = str(raw.get("save_mode") or "copy").strip().lower()
+    if save_mode not in ("copy", "replace"):
+        raise ValueError("저장 모드는 copy 또는 replace만 지원합니다.")
+
+    raw_trim_mode = raw.get("trim_mode")
+    if raw_trim_mode is None or str(raw_trim_mode).strip() == "":
+        # v1.6.0: Trim-only edits default to lossless stream copy (keyframe-aligned);
+        # any visual/audio/quality edit defaults to accurate H.264 MP4 re-encode.
+        _has_crop = raw.get("crop") is not None
+        _has_color = bool(raw.get("color")) and not is_neutral_color(raw.get("color"))
+        _has_blurs = bool(raw.get("timed_blurs"))
+        _q = str(raw.get("quality") or "original").strip().lower()
+        _trim_only = (
+            rotate == 0
+            and not flip_h
+            and not flip_v
+            and not mute
+            and not _has_crop
+            and not _has_color
+            and not _has_blurs
+            and _q == "original"
+        )
+        trim_mode = "lossless" if _trim_only else "accurate"
+    else:
+        trim_mode = str(raw_trim_mode).strip().lower()
+    return flip_h, flip_v, mute, rotate, save_mode, trim_mode
+
+
+
+def __build_ffmpeg_command_sub2(br_info, cmd, encoder, ffmpeg_threads, params):
+    pixel_ratio = 1.0
+    if params.crop is not None:
+        pixel_ratio = max(0.1, min(1.0, float(params.crop.w) * float(params.crop.h)))
+    base_vbps = br_info["video_bps"]
+    if base_vbps <= 0:
+        base_vbps = _fallback_video_maxrate_bps(br_info["width"] or 1920, br_info["height"] or 1080)
+    maxrate_bps = max(400_000, int(round(base_vbps * pixel_ratio * 1.10)))
+    # I2: a corrupt or crafted bit_rate must not lift the cap without bound.
+    maxrate_bps = min(maxrate_bps, _absolute_video_maxrate_bps(br_info["width"] or 1920, br_info["height"] or 1080))
+    # F045: a 2x VBV buffer let short edited copies (a few seconds) overshoot the cap
+    # by ~1.38x source_bps * pixel_ratio. A 0.5x buffer keeps the overshoot near the cap
+    # (measured SSIM 0.990 vs 0.995 on a synthetic 720p clip).
+    bufsize_bps = max(200_000, maxrate_bps // 2)
+
+    use_nvenc = encoder == "h264_nvenc"
+    if use_nvenc:
+        cmd.extend([
+            "-c:v", "h264_nvenc",
+            *nvenc_gpu_args(),
+            "-preset", "p4",
+            "-rc", "vbr",
+            "-cq", str(QUALITY_NVENC_CQ.get(params.quality, 21)),
+            "-b:v", "0",
+            "-maxrate", str(maxrate_bps),
+            "-bufsize", str(bufsize_bps),
+            "-pix_fmt", "yuv420p",
+        ])
+    else:
+        cmd.extend([
+            "-c:v", "libx264",
+            "-preset", "veryfast",
+            "-crf", str(QUALITY_CRF.get(params.quality, 20)),
+            "-maxrate", str(maxrate_bps),
+            "-bufsize", str(bufsize_bps),
+            "-pix_fmt", "yuv420p",
+            "-threads", str(max(1, ffmpeg_threads)),
+        ])
+    return use_nvenc
+

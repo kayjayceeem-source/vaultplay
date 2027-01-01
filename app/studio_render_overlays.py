@@ -334,25 +334,7 @@ def render_text_overlay_png(
 
 
 def probe_media(path: Path, *, is_image_hint: bool = False) -> MediaProbe:
-    """Inspect a local decrypted media file using ffprobe."""
-    proc = subprocess.run(
-        [
-            ffprobe_bin(),
-            "-v", "error",
-            "-show_streams",
-            "-show_format",
-            "-of", "json",
-            str(path),
-        ],
-        capture_output=True,
-        text=True,
-        timeout=25,
-        check=False,
-    )
-    if proc.returncode != 0:
-        logger.warning("Studio ffprobe failed for %s: %s", path, (proc.stderr or "").strip()[:2000])
-        raise StudioRenderError("미디어를 분석하지 못했습니다.")
-    info = json.loads(proc.stdout or "{}")
+    info = _probe_media_step(path)
     streams = info.get("streams") or []
     fmt = info.get("format") or {}
 
@@ -592,3 +574,27 @@ def render_audio_cutout(
 # Public aliases for cross-module use
 parse_hex_color = _parse_hex_color
 safe_float = _safe_float
+
+
+def _probe_media_step(path):
+    """Inspect a local decrypted media file using ffprobe."""
+    proc = subprocess.run(
+        [
+            ffprobe_bin(),
+            "-v", "error",
+            "-show_streams",
+            "-show_format",
+            "-of", "json",
+            str(path),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=25,
+        check=False,
+    )
+    if proc.returncode != 0:
+        logger.warning("Studio ffprobe failed for %s: %s", path, (proc.stderr or "").strip()[:2000])
+        raise StudioRenderError("미디어를 분석하지 못했습니다.")
+    info = json.loads(proc.stdout or "{}")
+    return info
+

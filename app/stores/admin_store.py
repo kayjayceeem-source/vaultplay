@@ -186,80 +186,7 @@ def admin_patch_user(
     settings = request.app.state.settings
     revoke_sessions = False
 
-    with db_conn(settings.db_path) as con:
-        row = con.execute(
-            "SELECT id, username, is_admin, is_active, created_at FROM users WHERE id = ?",
-            (uid,),
-        ).fetchone()
-        if row is None:
-            raise HTTPException(status_code=404, detail="사용자를 찾을 수 없습니다.")
-
-        if payload.is_active is False and uid == admin.id:
-            raise HTTPException(status_code=400, detail="본인 계정은 비활성화할 수 없습니다.")
-
-        if payload.is_admin is False or (payload.is_active is False and bool(row["is_admin"])):
-            other_admins = int(
-                con.execute(
-                    "SELECT COUNT(*) FROM users WHERE is_admin = 1 AND is_active = 1 AND id != ?",
-                    (uid,),
-                ).fetchone()[0]
-            )
-            if other_admins == 0:
-                raise HTTPException(
-                    status_code=400,
-                    detail="마지막 활성 관리자의 권한을 해제하거나 비활성화할 수 없습니다.",
-                )
-
-        if payload.is_active is not None:
-            con.execute(
-                "UPDATE users SET is_active = ? WHERE id = ?",
-                (1 if payload.is_active else 0, uid),
-            )
-            if not payload.is_active:
-                revoke_sessions = True
-
-        if payload.is_admin is not None:
-            con.execute(
-                "UPDATE users SET is_admin = ? WHERE id = ?",
-                (1 if payload.is_admin else 0, uid),
-            )
-
-        if payload.password is not None:
-            pw_hash = hash_password(payload.password)
-            con.execute(
-                "UPDATE users SET password_hash = ? WHERE id = ?",
-                (pw_hash, uid),
-            )
-            revoke_sessions = True
-
-        fields_set = payload.model_fields_set
-        if payload.quota_mode is not None:
-            if payload.quota_mode == "default":
-                set_user_quota(con, uid, mode="default")
-            elif payload.quota_mode == "unlimited":
-                set_user_quota(con, uid, mode="unlimited")
-            elif payload.quota_mode == "limit":
-                if not isinstance(payload.quota_mb, int) or payload.quota_mb <= 0 or payload.quota_mb > MAX_QUOTA_MB:
-                    raise HTTPException(status_code=422, detail=f"용량 한도(MB)는 1 이상 {MAX_QUOTA_MB:,} 이하의 정수여야 합니다.")
-                set_user_quota(con, uid, mode="limit", quota_mb=payload.quota_mb)
-        elif "quota_mb" in fields_set:
-            if payload.quota_mb is None:
-                set_user_quota(con, uid, mode="default")
-            elif payload.quota_mb == "unlimited" or payload.quota_mb == 0:
-                set_user_quota(con, uid, mode="unlimited")
-            elif isinstance(payload.quota_mb, int) and payload.quota_mb > 0:
-                set_user_quota(con, uid, mode="limit", quota_mb=payload.quota_mb)
-            else:
-                raise HTTPException(status_code=422, detail="올바른 용량 값을 입력해 주세요.")
-
-        updated_row = con.execute(
-            "SELECT id, username, is_admin, is_active, created_at FROM users WHERE id = ?",
-            (uid,),
-        ).fetchone()
-        user_out = _serialize_admin_user(con, updated_row)
-
-    if revoke_sessions:
-        revoke_user_sessions(settings.db_path, uid)
+    user_out = _admin_patch_user_step(admin, payload, revoke_sessions, settings, uid)
 
     response.headers.update(NO_STORE_HEADERS)
     return {"user": user_out}
@@ -478,3 +405,82 @@ def admin_put_adaptive_concurrency(
     overall_saved, jobs_saved = load_ceiling_overrides(db_path)
     CONTROLLER.apply_ceilings(overall_saved, jobs_saved)
     return _adaptive_payload()
+
+
+def _admin_patch_user_step(admin, payload, revoke_sessions, settings, uid):
+    with db_conn(settings.db_path) as con:
+        row = con.execute(
+            "SELECT id, username, is_admin, is_active, created_at FROM users WHERE id = ?",
+            (uid,),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="사용자를 찾을 수 없습니다.")
+
+        if payload.is_active is False and uid == admin.id:
+            raise HTTPException(status_code=400, detail="본인 계정은 비활성화할 수 없습니다.")
+
+        if payload.is_admin is False or (payload.is_active is False and bool(row["is_admin"])):
+            other_admins = int(
+                con.execute(
+                    "SELECT COUNT(*) FROM users WHERE is_admin = 1 AND is_active = 1 AND id != ?",
+                    (uid,),
+                ).fetchone()[0]
+            )
+            if other_admins == 0:
+                raise HTTPException(
+                    status_code=400,
+                    detail="마지막 활성 관리자의 권한을 해제하거나 비활성화할 수 없습니다.",
+                )
+
+        if payload.is_active is not None:
+            con.execute(
+                "UPDATE users SET is_active = ? WHERE id = ?",
+                (1 if payload.is_active else 0, uid),
+            )
+            if not payload.is_active:
+                revoke_sessions = True
+
+        if payload.is_admin is not None:
+            con.execute(
+                "UPDATE users SET is_admin = ? WHERE id = ?",
+                (1 if payload.is_admin else 0, uid),
+            )
+
+        if payload.password is not None:
+            pw_hash = hash_password(payload.password)
+            con.execute(
+                "UPDATE users SET password_hash = ? WHERE id = ?",
+                (pw_hash, uid),
+            )
+            revoke_sessions = True
+
+        fields_set = payload.model_fields_set
+        if payload.quota_mode is not None:
+            if payload.quota_mode == "default":
+                set_user_quota(con, uid, mode="default")
+            elif payload.quota_mode == "unlimited":
+                set_user_quota(con, uid, mode="unlimited")
+            elif payload.quota_mode == "limit":
+                if not isinstance(payload.quota_mb, int) or payload.quota_mb <= 0 or payload.quota_mb > MAX_QUOTA_MB:
+                    raise HTTPException(status_code=422, detail=f"용량 한도(MB)는 1 이상 {MAX_QUOTA_MB:,} 이하의 정수여야 합니다.")
+                set_user_quota(con, uid, mode="limit", quota_mb=payload.quota_mb)
+        elif "quota_mb" in fields_set:
+            if payload.quota_mb is None:
+                set_user_quota(con, uid, mode="default")
+            elif payload.quota_mb == "unlimited" or payload.quota_mb == 0:
+                set_user_quota(con, uid, mode="unlimited")
+            elif isinstance(payload.quota_mb, int) and payload.quota_mb > 0:
+                set_user_quota(con, uid, mode="limit", quota_mb=payload.quota_mb)
+            else:
+                raise HTTPException(status_code=422, detail="올바른 용량 값을 입력해 주세요.")
+
+        updated_row = con.execute(
+            "SELECT id, username, is_admin, is_active, created_at FROM users WHERE id = ?",
+            (uid,),
+        ).fetchone()
+        user_out = _serialize_admin_user(con, updated_row)
+
+    if revoke_sessions:
+        revoke_user_sessions(settings.db_path, uid)
+    return user_out
+

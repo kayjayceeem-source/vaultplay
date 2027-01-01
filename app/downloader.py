@@ -7,7 +7,20 @@ report a clean unavailable error.
 """
 
 from __future__ import annotations
-from .stores import download_store as dl_store
+from .stores.download_store import (
+    count_queued_jobs,
+    dw_recover_pending_jobs,
+    dw_pause_batch,
+    dw_resume_batch,
+    dw_cancel_batch,
+    dw_retry_failed_batch,
+    dw_prioritize_job,
+    dw_list_jobs_paginated,
+    dw_pause_job,
+    dw_resume_job,
+    dw_get_retry_jobs,
+    dw_cancel,
+)
 
 import concurrent.futures
 import json
@@ -475,7 +488,7 @@ class DownloadWorker:
         return status
 
     def recover_pending_jobs(self) -> int:
-        return dl_store.dw_recover_pending_jobs(self)
+        return dw_recover_pending_jobs(self)
 
     def _ensure_watchdog_thread(self) -> None:
         with self._lock:
@@ -522,7 +535,7 @@ class DownloadWorker:
             running = self._running_global
             paused_users = set(self._paused_users)
         with db_conn(self.settings.db_path) as con:
-            queued = dl_store.count_queued_jobs(con, paused_users)
+            queued = count_queued_jobs(con, paused_users)
         cooldown = self.get_youtube_cooldown_remaining()
         if queued <= 0 or running > 0 or cooldown > 0:
             return None
@@ -1018,19 +1031,19 @@ class DownloadWorker:
             return list_batch_jobs_paginated(con, owner_id, batch_id, status=status, limit=limit, offset=offset)
 
     def pause_batch(self, owner_id: int, batch_id: str) -> dict[str, Any]:
-        return dl_store.dw_pause_batch(self, owner_id, batch_id)
+        return dw_pause_batch(self, owner_id, batch_id)
 
     def resume_batch(self, owner_id: int, batch_id: str) -> dict[str, Any]:
-        return dl_store.dw_resume_batch(self, owner_id, batch_id)
+        return dw_resume_batch(self, owner_id, batch_id)
 
     def cancel_batch(self, owner_id: int, batch_id: str) -> dict[str, Any]:
-        return dl_store.dw_cancel_batch(self, owner_id, batch_id)
+        return dw_cancel_batch(self, owner_id, batch_id)
 
     def retry_failed_batch(self, owner_id: int, batch_id: str) -> dict[str, Any]:
-        return dl_store.dw_retry_failed_batch(self, owner_id, batch_id)
+        return dw_retry_failed_batch(self, owner_id, batch_id)
 
     def prioritize_job(self, owner_id: int, job_id: str) -> dict[str, Any]:
-        return dl_store.dw_prioritize_job(self, owner_id, job_id)
+        return dw_prioritize_job(self, owner_id, job_id)
 
     def list_jobs(self, owner_id: int, limit: int = 100) -> list[dict[str, Any]]:
         with db_conn(self.settings.db_path) as con:
@@ -1050,7 +1063,7 @@ class DownloadWorker:
         status: str = "all",
         group_batches: bool = False,
     ) -> dict[str, Any]:
-        return dl_store.dw_list_jobs_paginated(self, owner_id, limit=limit, offset=offset, status=status, group_batches=group_batches)
+        return dw_list_jobs_paginated(self, owner_id, limit=limit, offset=offset, status=status, group_batches=group_batches)
 
     def clear_by_status(self, owner_id: int, statuses: tuple[str, ...]) -> int:
         placeholders = ",".join("?" for _ in statuses)
@@ -1433,10 +1446,10 @@ class DownloadWorker:
         return {"ok": True, "all_paused": False, "resumed_count": len(to_submit)}
 
     def pause_job(self, owner_id: int, job_id: str) -> dict[str, Any]:
-        return dl_store.dw_pause_job(self, owner_id, job_id)
+        return dw_pause_job(self, owner_id, job_id)
 
     def resume_job(self, owner_id: int, job_id: str) -> dict[str, Any]:
-        return dl_store.dw_resume_job(self, owner_id, job_id)
+        return dw_resume_job(self, owner_id, job_id)
 
 
     def cancel_active(self, owner_id: int) -> int:
@@ -1456,7 +1469,7 @@ class DownloadWorker:
         return canceled
 
     def get_retry_jobs(self, owner_id: int, ids: list[str]) -> list[dict[str, Any]]:
-        return dl_store.dw_get_retry_jobs(self, owner_id, ids)
+        return dw_get_retry_jobs(self, owner_id, ids)
 
     def retry_failed(self, owner_id: int, errors: list[str] | None = None) -> list[dict[str, Any]]:
         with db_conn(self.settings.db_path) as con:
@@ -1476,7 +1489,7 @@ class DownloadWorker:
         return created
 
     def cancel(self, owner_id: int, job_id: str) -> dict[str, Any]:
-        return dl_store.dw_cancel(self, owner_id, job_id)
+        return dw_cancel(self, owner_id, job_id)
 
     def retry(self, owner_id: int, job_id: str) -> dict[str, Any]:
         with db_conn(self.settings.db_path) as con:
@@ -2073,50 +2086,7 @@ self, owner_id: int, job_id: str) -> bool:
                 media_ids: list[str] = []
                 first_title = ""
 
-                for fpath in files:
-                    if self._is_canceled(job_id) or self._is_paused(job_id):
-                        return
-                    fsize = fpath.stat().st_size
-                    # Opt 2: compute SHA-256 inline during LFME2 encryption (single disk read),
-                    # then check duplicate & enforce quota atomically inside serialized_quota_write.
-                    clean_name = _sanitize_source_name(fpath.name)
-                    mid = encrypt_and_register_video(
-                        settings=self.settings,
-                        master_key=self.master_key,
-                        owner_id=owner_id,
-                        src_path=fpath,
-                        source_name=clean_name,
-                        file_size=fsize,
-                        sha256_hex=None,
-                        default_channel="다운로드",
-                    )
-                    if not first_title:
-                        first_title = Path(clean_name).stem[:120]
-                    media_ids.append(mid)
-                    post_code = instagram_shortcode(url)
-                    if post_code:
-                        from .duplicates import extract_bracket_video_id
-                        child_id = extract_bracket_video_id(clean_name) or ""
-                        with db_write_conn(self.settings.db_path) as con:
-                            record_instagram_source(con, owner_id, post_code, mid, child_id)
-                    if self._on_media_ingested is not None:
-                        try:
-                            self._on_media_ingested(mid, owner_id)
-                        except Exception:
-                            pass
-
-                    with db_write_conn(self.settings.db_path) as con:
-                        trashed = con.execute(
-                            "SELECT 1 FROM media_items WHERE id = ? AND owner_id = ? AND deleted_at IS NOT NULL",
-                            (mid, owner_id),
-                        ).fetchone()
-                        if trashed is None:
-                            dl_col = ensure_named_collection(con, owner_id, DOWNLOAD_COLLECTION_NAME)
-                            link_media_to_collection(con, dl_col.id, mid)
-                            if collection_id:
-                                target = find_owned_collection(con, owner_id, collection_id)
-                                if target is not None and target.id != dl_col.id:
-                                    link_media_to_collection(con, target.id, mid)
+                first_title = self._ingest_downloaded_files(job_id, owner_id, url, options, collection_id, files, media_ids, first_title)
 
                 if not media_ids:
                     raise RuntimeError("저장할 수 있는 미디어 파일이 없습니다.")
@@ -2183,29 +2153,57 @@ self, owner_id: int, job_id: str) -> bool:
                 except Exception:
                     logger.exception("R1 reschedule check failed for job %s", job_id)
 
+    def _ingest_downloaded_files(self, job_id, owner_id, url, options, collection_id, files, media_ids, first_title):
+        for fpath in files:
+            if self._is_canceled(job_id) or self._is_paused(job_id):
+                return
+            fsize = fpath.stat().st_size
+            # Opt 2: compute SHA-256 inline during LFME2 encryption (single disk read),
+            # then check duplicate & enforce quota atomically inside serialized_quota_write.
+            clean_name = _sanitize_source_name(fpath.name)
+            mid = encrypt_and_register_video(
+                settings=self.settings,
+                master_key=self.master_key,
+                owner_id=owner_id,
+                src_path=fpath,
+                source_name=clean_name,
+                file_size=fsize,
+                sha256_hex=None,
+                default_channel="다운로드",
+            )
+            if not first_title:
+                first_title = Path(clean_name).stem[:120]
+            media_ids.append(mid)
+            post_code = instagram_shortcode(url)
+            if post_code:
+                from .duplicates import extract_bracket_video_id
+                child_id = extract_bracket_video_id(clean_name) or ""
+                with db_write_conn(self.settings.db_path) as con:
+                    record_instagram_source(con, owner_id, post_code, mid, child_id)
+            if self._on_media_ingested is not None:
+                try:
+                    self._on_media_ingested(mid, owner_id)
+                except Exception:
+                    pass
+
+            with db_write_conn(self.settings.db_path) as con:
+                trashed = con.execute(
+                    "SELECT 1 FROM media_items WHERE id = ? AND owner_id = ? AND deleted_at IS NOT NULL",
+                    (mid, owner_id),
+                ).fetchone()
+                if trashed is None:
+                    dl_col = ensure_named_collection(con, owner_id, DOWNLOAD_COLLECTION_NAME)
+                    link_media_to_collection(con, dl_col.id, mid)
+                    if collection_id:
+                        target = find_owned_collection(con, owner_id, collection_id)
+                        if target is not None and target.id != dl_col.id:
+                            link_media_to_collection(con, target.id, mid)
+        return first_title
+
     def _execute_ytdlp_download(self, job_id, owner_id, url, preset, options, out_dir, job_tmpdir, cookies_path, use_yt_batch, yt_cookies_always, instagram_held):
         try:
             if self._custom_runner is not None:
-                def _report_progress(pct: float, *, title: str | None = None, speed: str = "", eta: str = "") -> None:
-                    upd: dict[str, Any] = {"progress_pct": min(99.0, max(0.0, float(pct)))}
-                    if title:
-                        upd["title"] = str(title)[:120]
-                    if speed:
-                        upd["speed_text"] = str(speed)[:40]
-                    if eta:
-                        upd["eta_text"] = str(eta)[:40]
-                    self._update_job(job_id, **upd)
-                    self._canary_progress(job_id, float(pct))
-
-                self._custom_runner(
-                    job_id=job_id,
-                    url=url,
-                    preset=preset,
-                    options=options,
-                    out_dir=out_dir,
-                    is_canceled=lambda: self._is_canceled(job_id),
-                    report_progress=_report_progress,
-                )
+                self._run_custom_download(job_id, url, preset, out_dir, cookies_path, options)
             else:
                 with db_conn(self.settings.db_path) as con:
                     remaining_quota = get_remaining_quota_bytes(con, owner_id)
@@ -2268,6 +2266,28 @@ self, owner_id: int, job_id: str) -> bool:
                 cookies_path.unlink(missing_ok=True)
                 cookies_path = None
         return cookies_path, instagram_held
+
+    def _run_custom_download(self, job_id, url, preset, out_dir, cookies_path, options):
+        def _report_progress(pct: float, *, title: str | None = None, speed: str = "", eta: str = "") -> None:
+            upd: dict[str, Any] = {"progress_pct": min(99.0, max(0.0, float(pct)))}
+            if title:
+                upd["title"] = str(title)[:120]
+            if speed:
+                upd["speed_text"] = str(speed)[:40]
+            if eta:
+                upd["eta_text"] = str(eta)[:40]
+            self._update_job(job_id, **upd)
+            self._canary_progress(job_id, float(pct))
+
+        self._custom_runner(
+            job_id=job_id,
+            url=url,
+            preset=preset,
+            options=options,
+            out_dir=out_dir,
+            is_canceled=lambda: self._is_canceled(job_id),
+            report_progress=_report_progress,
+        )
 
     def _handle_job_exception(self, job_id, owner_id, url, url_info, exc):
         if not self._is_canceled(job_id) and not self._is_paused(job_id):

@@ -313,56 +313,7 @@ def build_ytdlp_command(
     if max_filesize_bytes is not None and max_filesize_bytes > 0:
         cmd.extend(["--max-filesize", str(int(max_filesize_bytes))])
 
-    if opts["allow_playlist"]:
-        cmd.append("--yes-playlist")
-        # max_items None/0 means unlimited: omit --playlist-end entirely.
-        if opts.get("max_items"):
-            cmd.extend(["--playlist-end", str(opts["max_items"])])
-        if opts["playlist_items"]:
-            cmd.extend(["--playlist-items", opts["playlist_items"]])
-    else:
-        cmd.append("--no-playlist")
-
-    if preset == "mp3":
-        cmd.extend([
-            "-x",
-            "--audio-format",
-            "mp3",
-            "--audio-quality",
-            opts["audio_bitrate"],
-        ])
-        if opts["embed_metadata"]:
-            cmd.append("--add-metadata")
-    elif preset == "audio_best":
-        cmd.extend(["-f", "ba/best"])
-        if opts["embed_metadata"]:
-            cmd.append("--add-metadata")
-    else:
-        codec_clause = _codec_filter_clause(opts["video_codec"])
-        height = HEIGHT_BY_PRESET.get(preset)
-        if height is not None:
-            fmt = (
-                f"bv*[height<={height}]{codec_clause}+ba/"
-                f"bv*[height<={height}]+ba/"
-                f"b[height<={height}]/best"
-            )
-        elif codec_clause:
-            fmt = f"bv*{codec_clause}+ba/bv*+ba/b"
-        else:
-            fmt = "bv*+ba/b"
-        cmd.extend(["-f", fmt])
-        if opts["container"] != "auto":
-            cmd.extend(["--merge-output-format", opts["container"]])
-        if opts["embed_metadata"]:
-            cmd.append("--add-metadata")
-
-    if opts["embed_subs"] and preset not in ("mp3", "audio_best"):
-        cmd.extend(["--write-subs", "--embed-subs"])
-        if opts["sub_langs"]:
-            cmd.extend(["--sub-langs", opts["sub_langs"]])
-
-    if opts["sponsorblock"] != "none":
-        cmd.extend(["--sponsorblock-remove", opts["sponsorblock"]])
+    _build_ytdlp_command_step(cmd, opts, preset)
 
     if cookies_path is not None:
         cmd.extend(["--cookies", str(cookies_path)])
@@ -871,3 +822,57 @@ parse_retry_after = _parse_retry_after
 sanitize_source_name = _sanitize_source_name
 serialize_job = _serialize_job
 sha256_file = _sha256_file
+
+
+def _build_ytdlp_command_step(cmd, opts, preset):
+    if opts["allow_playlist"]:
+        cmd.append("--yes-playlist")
+        # max_items None/0 means unlimited: omit --playlist-end entirely.
+        if opts.get("max_items"):
+            cmd.extend(["--playlist-end", str(opts["max_items"])])
+        if opts["playlist_items"]:
+            cmd.extend(["--playlist-items", opts["playlist_items"]])
+    else:
+        cmd.append("--no-playlist")
+
+    if preset == "mp3":
+        cmd.extend([
+            "-x",
+            "--audio-format",
+            "mp3",
+            "--audio-quality",
+            opts["audio_bitrate"],
+        ])
+        if opts["embed_metadata"]:
+            cmd.append("--add-metadata")
+    elif preset == "audio_best":
+        cmd.extend(["-f", "ba/best"])
+        if opts["embed_metadata"]:
+            cmd.append("--add-metadata")
+    else:
+        codec_clause = _codec_filter_clause(opts["video_codec"])
+        height = HEIGHT_BY_PRESET.get(preset)
+        if height is not None:
+            fmt = (
+                f"bv*[height<={height}]{codec_clause}+ba/"
+                f"bv*[height<={height}]+ba/"
+                f"b[height<={height}]/best"
+            )
+        elif codec_clause:
+            fmt = f"bv*{codec_clause}+ba/bv*+ba/b"
+        else:
+            fmt = "bv*+ba/b"
+        cmd.extend(["-f", fmt])
+        if opts["container"] != "auto":
+            cmd.extend(["--merge-output-format", opts["container"]])
+        if opts["embed_metadata"]:
+            cmd.append("--add-metadata")
+
+    if opts["embed_subs"] and preset not in ("mp3", "audio_best"):
+        cmd.extend(["--write-subs", "--embed-subs"])
+        if opts["sub_langs"]:
+            cmd.extend(["--sub-langs", opts["sub_langs"]])
+
+    if opts["sponsorblock"] != "none":
+        cmd.extend(["--sponsorblock-remove", opts["sponsorblock"]])
+

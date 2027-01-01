@@ -366,71 +366,7 @@ def extract_single_frame(
     frame_aid = f"frm_{uuid.uuid4().hex}"
     frame_dst = asset_path(settings.vault_dir, frame_aid)
     written_assets: list[Path] = []
-    lib_thumb_id = ""
-
-    # L1: at most 2 frame/contact-sheet/poster extractions run at once.
-    FRAME_EXTRACT_SLOTS.acquire()
-    try:
-        tmpdir = make_private_tempdir(settings, "vp-frame-")
-    except BaseException:
-        FRAME_EXTRACT_SLOTS.release()
-        raise
-    try:
-        tmp_root = Path(tmpdir)
-        plain_src = tmp_root / f"source{src_ext}"
-        out_png = tmp_root / "frame.png"
-        _decrypt_video_to_temp(enc_video, plain_src, master_key, user.id, video_aid)
-
-        cmd = [
-            ffmpeg_bin(), "-y", "-v", "error",
-            "-threads", str(max(1, settings.ffmpeg_threads)),
-            "-ss", f"{seek:.3f}",
-            *av1_input_decoder_args(str(media["codec"] or "")),
-            "-i", str(plain_src),
-            "-frames:v", "1",
-            str(out_png),
-        ]
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
-        if proc.returncode != 0 or not out_png.exists() or out_png.stat().st_size == 0:
-            fallback = [
-                ffmpeg_bin(), "-y", "-v", "error",
-                "-i", str(plain_src),
-                "-frames:v", "1",
-                str(out_png),
-            ]
-            proc2 = subprocess.run(fallback, capture_output=True, text=True, timeout=60)
-            if proc2.returncode != 0 or not out_png.exists() or out_png.stat().st_size == 0:
-                raise HTTPException(status_code=500, detail="프레임을 추출하지 못했습니다.")
-
-        w, h = _png_dimensions(out_png)
-        encrypt_file(out_png, frame_dst, master_key, user.id, frame_aid)
-        written_assets.append(frame_dst)
-
-        # v1.2.1.2: also keep the capture as a real Library photo (own encrypted copy,
-        # so deleting the frame record or the source video never breaks the photo).
-        library_media_id = uuid.uuid4().hex
-        lib_asset_id = f"vid_{uuid.uuid4().hex}"
-        lib_dst = asset_path(settings.vault_dir, lib_asset_id)
-        written_assets.append(lib_dst)
-        encrypt_file(out_png, lib_dst, master_key, user.id, lib_asset_id)
-        out_png_size = out_png.stat().st_size
-        lib_size = out_png_size
-        thumb_tmp = _make_library_thumb(out_png, tmp_root)
-        if thumb_tmp is not None:
-            lib_thumb_id = f"thb_{uuid.uuid4().hex}"
-            lib_thumb_dst = asset_path(settings.vault_dir, lib_thumb_id)
-            written_assets.append(lib_thumb_dst)
-            encrypt_file(thumb_tmp, lib_thumb_dst, master_key, user.id, lib_thumb_id)
-            lib_size += thumb_tmp.stat().st_size
-    except HTTPException:
-        _unlink_all(written_assets)
-        raise
-    except Exception as exc:
-        _unlink_all(written_assets)
-        raise HTTPException(status_code=500, detail="프레임 암호화에 실패했습니다.") from exc
-    finally:
-        shutil.rmtree(tmpdir, ignore_errors=True)
-        FRAME_EXTRACT_SLOTS.release()
+    h, lib_asset_id, lib_size, lib_thumb_id, library_media_id, out_png_size, w = _extract_single_frame_sub(enc_video, frame_aid, frame_dst, master_key, media, seek, settings, src_ext, user, video_aid, written_assets)
 
     now = utc_now_iso()
     ts_list = [round(seek, 2)]
@@ -661,6 +597,41 @@ def promote_frame_to_library(
     except VaultCryptoError as exc:
         raise HTTPException(status_code=404, detail="암호화된 프레임 파일을 열 수 없습니다.") from exc
 
+    existing, lib_row, library_media_id = _promote_frame_to_library_step(con, frame_id, master_key, png_bytes, row, settings, user)
+    return {
+        "library_media_id": library_media_id,
+        "media_item": _serialize_media(lib_row, [], []),
+        "promoted": not existing,
+    }
+
+
+def list_all_frames(
+    request: Request,
+    response: Response,
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict[str, Any]:
+    """All extracted frames/contact sheets owned by the caller (owner-scoped)."""
+    db_path: Path = request.app.state.settings.db_path
+    with db_conn(db_path) as con:
+        rows = con.execute(
+            "SELECT vf.*, m.title AS media_title, m.deleted_at AS media_deleted_at, "
+            "(lm.id IS NOT NULL AND lm.deleted_at IS NULL) AS library_alive "
+            "FROM video_frames vf JOIN media_items m ON m.id = vf.media_id "
+            "LEFT JOIN media_items lm ON lm.id = vf.library_media_id AND lm.owner_id = vf.owner_id "
+            "WHERE vf.owner_id = ? AND m.owner_id = ? AND m.deleted_at IS NULL "
+            "ORDER BY vf.created_at DESC, vf.id DESC",
+            (user.id, user.id),
+        ).fetchall()
+    items = []
+    for r in rows:
+        item = _serialize_frame(r)
+        item["media_title"] = str(r["media_title"] or "")
+        items.append(item)
+    response.headers.update(NO_STORE_HEADERS)
+    return {"items": items, "count": len(items)}
+
+
+def _promote_frame_to_library_step(con, frame_id, master_key, png_bytes, row, settings, user):
     written: list[Path] = []
     library_media_id = uuid.uuid4().hex
     tmpdir = make_private_tempdir(settings, "vp-frame-promote-")
@@ -735,34 +706,75 @@ def promote_frame_to_library(
         _unlink_all(written)
         raise
     notify_ai_media_changed(user.id)
-    return {
-        "library_media_id": library_media_id,
-        "media_item": _serialize_media(lib_row, [], []),
-        "promoted": not existing,
-    }
+    return existing, lib_row, library_media_id
 
 
-def list_all_frames(
-    request: Request,
-    response: Response,
-    user: AuthenticatedUser = Depends(require_user),
-) -> dict[str, Any]:
-    """All extracted frames/contact sheets owned by the caller (owner-scoped)."""
-    db_path: Path = request.app.state.settings.db_path
-    with db_conn(db_path) as con:
-        rows = con.execute(
-            "SELECT vf.*, m.title AS media_title, m.deleted_at AS media_deleted_at, "
-            "(lm.id IS NOT NULL AND lm.deleted_at IS NULL) AS library_alive "
-            "FROM video_frames vf JOIN media_items m ON m.id = vf.media_id "
-            "LEFT JOIN media_items lm ON lm.id = vf.library_media_id AND lm.owner_id = vf.owner_id "
-            "WHERE vf.owner_id = ? AND m.owner_id = ? AND m.deleted_at IS NULL "
-            "ORDER BY vf.created_at DESC, vf.id DESC",
-            (user.id, user.id),
-        ).fetchall()
-    items = []
-    for r in rows:
-        item = _serialize_frame(r)
-        item["media_title"] = str(r["media_title"] or "")
-        items.append(item)
-    response.headers.update(NO_STORE_HEADERS)
-    return {"items": items, "count": len(items)}
+
+def _extract_single_frame_sub(enc_video, frame_aid, frame_dst, master_key, media, seek, settings, src_ext, user, video_aid, written_assets):
+    lib_thumb_id = ""
+
+    # L1: at most 2 frame/contact-sheet/poster extractions run at once.
+    FRAME_EXTRACT_SLOTS.acquire()
+    try:
+        tmpdir = make_private_tempdir(settings, "vp-frame-")
+    except BaseException:
+        FRAME_EXTRACT_SLOTS.release()
+        raise
+    try:
+        tmp_root = Path(tmpdir)
+        plain_src = tmp_root / f"source{src_ext}"
+        out_png = tmp_root / "frame.png"
+        _decrypt_video_to_temp(enc_video, plain_src, master_key, user.id, video_aid)
+
+        cmd = [
+            ffmpeg_bin(), "-y", "-v", "error",
+            "-threads", str(max(1, settings.ffmpeg_threads)),
+            "-ss", f"{seek:.3f}",
+            *av1_input_decoder_args(str(media["codec"] or "")),
+            "-i", str(plain_src),
+            "-frames:v", "1",
+            str(out_png),
+        ]
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        if proc.returncode != 0 or not out_png.exists() or out_png.stat().st_size == 0:
+            fallback = [
+                ffmpeg_bin(), "-y", "-v", "error",
+                "-i", str(plain_src),
+                "-frames:v", "1",
+                str(out_png),
+            ]
+            proc2 = subprocess.run(fallback, capture_output=True, text=True, timeout=60)
+            if proc2.returncode != 0 or not out_png.exists() or out_png.stat().st_size == 0:
+                raise HTTPException(status_code=500, detail="프레임을 추출하지 못했습니다.")
+
+        w, h = _png_dimensions(out_png)
+        encrypt_file(out_png, frame_dst, master_key, user.id, frame_aid)
+        written_assets.append(frame_dst)
+
+        # v1.2.1.2: also keep the capture as a real Library photo (own encrypted copy,
+        # so deleting the frame record or the source video never breaks the photo).
+        library_media_id = uuid.uuid4().hex
+        lib_asset_id = f"vid_{uuid.uuid4().hex}"
+        lib_dst = asset_path(settings.vault_dir, lib_asset_id)
+        written_assets.append(lib_dst)
+        encrypt_file(out_png, lib_dst, master_key, user.id, lib_asset_id)
+        out_png_size = out_png.stat().st_size
+        lib_size = out_png_size
+        thumb_tmp = _make_library_thumb(out_png, tmp_root)
+        if thumb_tmp is not None:
+            lib_thumb_id = f"thb_{uuid.uuid4().hex}"
+            lib_thumb_dst = asset_path(settings.vault_dir, lib_thumb_id)
+            written_assets.append(lib_thumb_dst)
+            encrypt_file(thumb_tmp, lib_thumb_dst, master_key, user.id, lib_thumb_id)
+            lib_size += thumb_tmp.stat().st_size
+    except HTTPException:
+        _unlink_all(written_assets)
+        raise
+    except Exception as exc:
+        _unlink_all(written_assets)
+        raise HTTPException(status_code=500, detail="프레임 암호화에 실패했습니다.") from exc
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+        FRAME_EXTRACT_SLOTS.release()
+    return h, lib_asset_id, lib_size, lib_thumb_id, library_media_id, out_png_size, w
+

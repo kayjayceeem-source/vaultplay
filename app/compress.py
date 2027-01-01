@@ -189,21 +189,7 @@ def estimate_single_compression_sample(
         out_tmp = td_path / "sample.mp4"
         _decrypt_asset_private(src_enc, src_tmp, master_key, owner_id, video_asset_id)
 
-        target_v_bps = _reference_bitrate_bps(width, height, codec_norm)
-        if duration <= 4.0:
-            start_sec = None
-            sample_dur = None
-        else:
-            sample_dur = min(3.0, max(1.5, duration * 0.25))
-            start_sec = max(0.0, (duration - sample_dur) / 2.0)
-
-        ok, _enc = _reencode_same_resolution(
-            src_tmp, out_tmp,
-            width=width, height=height, codec=codec_norm, target_video_bps=target_v_bps,
-            start_sec=start_sec, duration_sec=sample_dur, timeout=30,
-        )
-        if out_tmp.exists():
-            out_tmp.chmod(0o600)  # ffmpeg creates the decrypted sample with the process umask
+        ok, sample_dur, start_sec = _estimate_single_compression_sample_step(codec_norm, duration, height, out_tmp, src_tmp, width)
         if not ok or not out_tmp.exists():
             return base
 
@@ -724,3 +710,23 @@ def _unlink_assets(settings: Settings, asset_ids: list[str]) -> None:
                 asset_path(settings.vault_dir, aid).unlink(missing_ok=True)
             except OSError:
                 pass
+
+
+def _estimate_single_compression_sample_step(codec_norm, duration, height, out_tmp, src_tmp, width):
+    target_v_bps = _reference_bitrate_bps(width, height, codec_norm)
+    if duration <= 4.0:
+        start_sec = None
+        sample_dur = None
+    else:
+        sample_dur = min(3.0, max(1.5, duration * 0.25))
+        start_sec = max(0.0, (duration - sample_dur) / 2.0)
+
+    ok, _enc = _reencode_same_resolution(
+        src_tmp, out_tmp,
+        width=width, height=height, codec=codec_norm, target_video_bps=target_v_bps,
+        start_sec=start_sec, duration_sec=sample_dur, timeout=30,
+    )
+    if out_tmp.exists():
+        out_tmp.chmod(0o600)  # ffmpeg creates the decrypted sample with the process umask
+    return ok, sample_dur, start_sec
+

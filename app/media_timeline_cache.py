@@ -711,86 +711,7 @@ def get_or_build_keyframes(
                 except Exception:
                     pass
 
-            with _resolve_staged_source(
-                staged_src=staged_src,
-                enc_path=enc_path,
-                asset_id=asset_id,
-                master_key=master_key,
-                owner_id=owner_id,
-                tmp_base=tmp_base,
-                suffix=".mp4",
-            ) as src:
-                dur = float(duration_sec or 0.0)
-                if dur <= 0.05:
-                    dur = _probe_duration_sec(src)
-
-                # LosslessCut / Shotcut packet-index keyframe scan (no video frame decode):
-                # accel-agi 180s 1080p: 0.593s frame-decode -> 0.103s packet-flags (5.8x faster).
-                pkt_cmd = [
-                    ffprobe_bin(),
-                    "-v", "error",
-                    "-select_streams", "v:0",
-                    "-show_entries", "packet=pts_time,dts_time,flags",
-                    "-of", "csv=p=0",
-                    str(src),
-                ]
-                proc = subprocess.run(pkt_cmd, capture_output=True, text=True, timeout=30, check=False)
-                seen: set[float] = set()
-                if proc.returncode == 0:
-                    for line in (proc.stdout or "").splitlines():
-                        parts = [p.strip() for p in line.strip().split(",")]
-                        if len(parts) < 3 or "K" not in parts[2]:
-                            continue
-                        for tok in (parts[0], parts[1]):
-                            if not tok or tok == "N/A":
-                                continue
-                            try:
-                                val = float(tok)
-                            except ValueError:
-                                continue
-                            if math.isfinite(val) and val >= 0.0:
-                                seen.add(round(val, 3))
-                                break
-                        if len(seen) >= MAX_KEYFRAMES:
-                            break
-                if not seen:
-                    # Fallback for containers without packet keyframe flags.
-                    cmd = [
-                        ffprobe_bin(),
-                        "-v", "error",
-                        "-select_streams", "v:0",
-                        "-skip_frame", "nokey",
-                        "-show_entries", "frame=best_effort_timestamp_time,pkt_pts_time",
-                        "-of", "csv=p=0",
-                        str(src),
-                    ]
-                    proc2 = subprocess.run(cmd, capture_output=True, text=True, timeout=30, check=False)
-                    if proc2.returncode == 0:
-                        for line in (proc2.stdout or "").splitlines():
-                            for tok in line.strip().split(","):
-                                tok = tok.strip()
-                                if not tok:
-                                    continue
-                                try:
-                                    val = float(tok)
-                                except ValueError:
-                                    continue
-                                if math.isfinite(val) and val >= 0.0:
-                                    seen.add(round(val, 3))
-                                    break
-                            if len(seen) >= MAX_KEYFRAMES:
-                                break
-                kfs = sorted(seen)
-                if not kfs:
-                    kfs = [0.0]
-                result = {
-                    "media_id": clean_id,
-                    "duration_sec": round(dur, 3),
-                    "keyframes": kfs,
-                }
-                if _staged_source_still_current(vault_dir, owner_id, clean_id, asset_id, db_path):
-                    _atomic_write_bytes(kf_path, json.dumps(result).encode("utf-8"), root)
-                return result
+            return _build_keyframes_locked(kf_path, staged_src, enc_path, asset_id, master_key, owner_id, tmp_base, duration_sec, clean_id, vault_dir, db_path, root)
 
 
 def _adaptive_filmstrip_slots():
@@ -798,3 +719,85 @@ def _adaptive_filmstrip_slots():
 
     CONTROLLER.notify_work()
     return CONTROLLER.filmstrip
+
+
+def _build_keyframes_locked(kf_path, staged_src, enc_path, asset_id, master_key, owner_id, tmp_base, duration_sec, clean_id, vault_dir, db_path, root):
+    with _resolve_staged_source(
+        staged_src=staged_src,
+        enc_path=enc_path,
+        asset_id=asset_id,
+        master_key=master_key,
+        owner_id=owner_id,
+        tmp_base=tmp_base,
+        suffix=".mp4",
+    ) as src:
+        dur = float(duration_sec or 0.0)
+        if dur <= 0.05:
+            dur = _probe_duration_sec(src)
+        # LosslessCut / Shotcut packet-index keyframe scan (no video frame decode):
+        # accel-agi 180s 1080p: 0.593s frame-decode -> 0.103s packet-flags (5.8x faster).
+        pkt_cmd = [
+            ffprobe_bin(),
+            "-v", "error",
+            "-select_streams", "v:0",
+            "-show_entries", "packet=pts_time,dts_time,flags",
+            "-of", "csv=p=0",
+            str(src),
+        ]
+        proc = subprocess.run(pkt_cmd, capture_output=True, text=True, timeout=30, check=False)
+        seen: set[float] = set()
+        if proc.returncode == 0:
+            for line in (proc.stdout or "").splitlines():
+                parts = [p.strip() for p in line.strip().split(",")]
+                if len(parts) < 3 or "K" not in parts[2]:
+                    continue
+                for tok in (parts[0], parts[1]):
+                    if not tok or tok == "N/A":
+                        continue
+                    try:
+                        val = float(tok)
+                    except ValueError:
+                        continue
+                    if math.isfinite(val) and val >= 0.0:
+                        seen.add(round(val, 3))
+                        break
+                if len(seen) >= MAX_KEYFRAMES:
+                    break
+        if not seen:
+            # Fallback for containers without packet keyframe flags.
+            cmd = [
+                ffprobe_bin(),
+                "-v", "error",
+                "-select_streams", "v:0",
+                "-skip_frame", "nokey",
+                "-show_entries", "frame=best_effort_timestamp_time,pkt_pts_time",
+                "-of", "csv=p=0",
+                str(src),
+            ]
+            proc2 = subprocess.run(cmd, capture_output=True, text=True, timeout=30, check=False)
+            if proc2.returncode == 0:
+                for line in (proc2.stdout or "").splitlines():
+                    for tok in line.strip().split(","):
+                        tok = tok.strip()
+                        if not tok:
+                            continue
+                        try:
+                            val = float(tok)
+                        except ValueError:
+                            continue
+                        if math.isfinite(val) and val >= 0.0:
+                            seen.add(round(val, 3))
+                            break
+                    if len(seen) >= MAX_KEYFRAMES:
+                        break
+        kfs = sorted(seen)
+        if not kfs:
+            kfs = [0.0]
+        result = {
+            "media_id": clean_id,
+            "duration_sec": round(dur, 3),
+            "keyframes": kfs,
+        }
+        if _staged_source_still_current(vault_dir, owner_id, clean_id, asset_id, db_path):
+            _atomic_write_bytes(kf_path, json.dumps(result).encode("utf-8"), root)
+        return result

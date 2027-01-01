@@ -724,36 +724,7 @@ class StudioWorker:
             thumb_jpg.unlink(missing_ok=True)
         size_bytes = src.stat().st_size
         try:
-            sha_hex = _sha256_file(src)
-            now = utc_now_iso()
-            width = int(meta.get("width") or 0)
-            height = int(meta.get("height") or 0)
-            fps = float(meta.get("fps") or 30.0)
-            codec = str(meta.get("codec") or "h264")
-            with serialized_quota_write(self.settings.db_path, owner_id, size_bytes + thumb_size) as con:
-                con.execute(
-                    "INSERT INTO media_items "
-                    "(id, owner_id, title, channel, description, duration_sec, width, height, "
-                    " fps, codec, mime_type, plain_size, video_asset_id, thumb_asset_id, "
-                    " preview_asset_id, source_name, source_sha256, parent_media_id, edited_at, "
-                    " deleted_at, favorite, created_at, ingested_at) "
-                    "VALUES (?, ?, ?, '편집실', '', ?, ?, ?, ?, ?, 'video/mp4', ?, ?, ?, '', ?, ?, NULL, ?, NULL, 0, ?, ?)",
-                    (
-                        new_id, owner_id, title, duration, width, height, fps, codec,
-                        size_bytes, new_vid_aid, new_thumb_aid,
-                        sanitize_export_filename(title, ".mp4"), sha_hex, now, now, now,
-                    ),
-                )
-                row = con.execute(
-                    "SELECT m.*, mp.title AS parent_title, wp.position_sec, wp.updated_at AS progress_updated_at "
-                    "FROM media_items m "
-                    "LEFT JOIN watch_progress wp ON wp.media_id = m.id AND wp.user_id = ? "
-                    "LEFT JOIN media_items mp ON mp.id = m.parent_media_id "
-                    "WHERE m.id = ? AND m.owner_id = ?",
-                    (owner_id, new_id, owner_id),
-                ).fetchone()
-                tags = _load_tags_map(con, [new_id]).get(new_id, [])
-                cols = _load_collections_map(con, [new_id]).get(new_id, [])
+            cols, row, tags, sha_hex = __save_preview_locked_part(duration, meta, new_id, new_thumb_aid, new_vid_aid, owner_id, self, size_bytes, src, thumb_size, title)
         except sqlite3.IntegrityError:
             # Same content already stored for this owner (e.g. saved earlier or by another job):
             # drop our freshly written files and answer with the existing library item.
@@ -836,72 +807,7 @@ class StudioWorker:
                         decrypted[mid] = dst
                         self._raise_if_canceled(job_id)
 
-                    clip_specs: list[dict[str, Any]] = []
-                    for c in req.clips:
-                        meta = media_map[c.media_id]
-                        mime = str(meta.get("mime_type") or "")
-                        seg_spec = {
-                            "in_sec": c.in_sec,
-                            "out_sec": c.out_sec,
-                            "speed": c.speed,
-                            "volume": c.volume,
-                            "muted": c.muted,
-                            "subtitle": c.subtitle.model_dump() if c.subtitle else None,
-                            "cut_ranges": [{"start": r.start, "end": r.end} for r in c.cut_ranges],
-                            "aspect_ratio": req.aspect_ratio,
-                            "fill_mode": req.fill_mode,
-                            "quality": req.quality,
-                            "resolution": req.resolution,
-                            "rotate": c.rotate,
-                            "flip_h": c.flip_h,
-                            "flip_v": c.flip_v,
-                            "crop": c.crop.model_dump() if c.crop else None,
-                        }
-                        pre_path = None
-                        if self.warmup_cache is not None:
-                            pre_p = self.warmup_cache.get_segment(owner_id, compute_segment_key(owner_id, c.media_id, seg_spec), expected_version=media_version_token(meta))
-                            if pre_p is not None and pre_p.exists():
-                                pre_path = str(pre_p)
-                        clip_specs.append({
-                            "path": str(decrypted[c.media_id]),
-                            "cached_probe": cached_probes.get(c.media_id),
-                            "prerendered_path": pre_path,
-                            "is_image": mime.startswith("image/"),
-                            "in_sec": c.in_sec,
-                            "out_sec": c.out_sec,
-                            "speed": c.speed,
-                            "volume": c.volume,
-                            "muted": c.muted,
-                            "photo_duration": c.photo_duration,
-                            "gentle_zoom": c.gentle_zoom,
-                            "transition": c.transition,
-                            "transition_duration": c.transition_duration,
-                            "subtitle": c.subtitle.model_dump() if c.subtitle else None,
-                            "cut_ranges": [{"start": r.start, "end": r.end} for r in c.cut_ranges],
-                            "rotate": c.rotate,
-                            "flip_h": c.flip_h,
-                            "flip_v": c.flip_v,
-                            "crop": c.crop.model_dump() if c.crop else None,
-                            "fill_x": c.fill_x,
-                            "fill_y": c.fill_y,
-                            "color": c.color.model_dump() if c.color else None,
-                            "timed_blurs": [tb.model_dump() for tb in c.timed_blurs],
-                        })
-
-                    audio_specs: list[dict[str, Any]] = []
-                    for a in req.audio_clips:
-                        audio_specs.append({
-                            "path": str(decrypted[a.media_id]),
-                            "in_sec": a.in_sec,
-                            "out_sec": a.out_sec,
-                            "volume": a.volume,
-                            "muted": a.muted,
-                            "fade_in": a.fade_in,
-                            "fade_out": a.fade_out,
-                            "transition": a.transition,
-                            "transition_duration": a.transition_duration,
-                            "cut_ranges": [{"start": r.start, "end": r.end} for r in a.cut_ranges],
-                        })
+                    audio_specs, clip_specs = __run_job_part(cached_probes, decrypted, media_map, meta, mime, owner_id, req, self)
 
                     out_mp4 = work_dir / "studio_export.mp4"
                     with self._lock:
@@ -1005,80 +911,7 @@ class StudioWorker:
     def _finalize_studio_job(self, job_id, owner_id, req, out_mp4, ver, work_dir, written_assets):
         if req.mode == "save":
             new_id = uuid.uuid4().hex
-            new_vid_aid = uuid.uuid4().hex
-            new_vid_dst = asset_path(self.settings.vault_dir, new_vid_aid)
-            encrypt_file(out_mp4, new_vid_dst, self.master_key, owner_id, new_vid_aid)
-            written_assets.append(new_vid_dst)
-
-            thumb_jpg = work_dir / "thumb.jpg"
-            new_thumb_aid = ""
-            thumb_size = 0
-            try:
-                generate_thumb(
-                    out_mp4,
-                    thumb_jpg,
-                    ver.duration_sec,
-                    at_sec=min(1.0, max(0.0, ver.duration_sec * 0.2)),
-                    threads=self.settings.ffmpeg_threads,
-                )
-                if thumb_jpg.is_file() and thumb_jpg.stat().st_size > 0:
-                    new_thumb_aid = f"thb_{uuid.uuid4().hex}"
-                    thumb_dst = asset_path(self.settings.vault_dir, new_thumb_aid)
-                    encrypt_file(thumb_jpg, thumb_dst, self.master_key, owner_id, new_thumb_aid)
-                    written_assets.append(thumb_dst)
-                    thumb_size = thumb_jpg.stat().st_size
-            except Exception:
-                new_thumb_aid = ""
-                thumb_size = 0
-
-            sha_hex = _sha256_file(out_mp4)
-            now = utc_now_iso()
-            clean_title = self._job_title(job_id) or derive_export_title(req)
-            src_name = sanitize_export_filename(clean_title, ".mp4")
-            with serialized_quota_write(self.settings.db_path, owner_id, ver.size_bytes + thumb_size) as con:
-                con.execute(
-                    "INSERT INTO media_items "
-                    "(id, owner_id, title, channel, description, duration_sec, width, height, "
-                    " fps, codec, mime_type, plain_size, video_asset_id, thumb_asset_id, "
-                    " preview_asset_id, source_name, source_sha256, parent_media_id, edited_at, "
-                    " deleted_at, favorite, created_at, ingested_at) "
-                    "VALUES (?, ?, ?, '편집실', '', ?, ?, ?, ?, ?, 'video/mp4', ?, ?, ?, '', ?, ?, NULL, ?, NULL, 0, ?, ?)",
-                    (
-                        new_id,
-                        owner_id,
-                        clean_title,
-                        ver.duration_sec,
-                        ver.width,
-                        ver.height,
-                        ver.fps,
-                        ver.video_codec,
-                        ver.size_bytes,
-                        new_vid_aid,
-                        new_thumb_aid,
-                        src_name,
-                        sha_hex,
-                        now,
-                        now,
-                        now,
-                    ),
-                )
-                row = con.execute(
-                    "SELECT m.*, mp.title AS parent_title, wp.position_sec, wp.updated_at AS progress_updated_at "
-                    "FROM media_items m "
-                    "LEFT JOIN watch_progress wp ON wp.media_id = m.id AND wp.user_id = ? "
-                    "LEFT JOIN media_items mp ON mp.id = m.parent_media_id "
-                    "WHERE m.id = ? AND m.owner_id = ?",
-                    (owner_id, new_id, owner_id),
-                ).fetchone()
-                tags = _load_tags_map(con, [new_id]).get(new_id, [])
-                cols = _load_collections_map(con, [new_id]).get(new_id, [])
-            written_assets.clear()
-            self._set_job(
-                job_id,
-                status="done",
-                progress=100,
-                result_media=_serialize_media(row, tags, cols),
-            )
+            __finalize_studio_job_part(job_id, new_id, out_mp4, owner_id, req, self, ver, work_dir, written_assets)
         else:
             # mode == "download" or "preview": keep the MP4 in a minimal temp dir (bounded per user).
             dl_dir = Path(tempfile.mkdtemp(dir=self.settings.tmp_dir, prefix="vp-stdl-"))
@@ -1166,3 +999,187 @@ def _derive_export_base_title(req: "StudioRenderRequest") -> str:
             if clip_title:
                 return clip_title[:120]
     return "편집실 영상"
+
+
+def __save_preview_locked_part(duration, meta, new_id, new_thumb_aid, new_vid_aid, owner_id, self, size_bytes, src, thumb_size, title):
+    sha_hex = _sha256_file(src)
+    now = utc_now_iso()
+    width = int(meta.get("width") or 0)
+    height = int(meta.get("height") or 0)
+    fps = float(meta.get("fps") or 30.0)
+    codec = str(meta.get("codec") or "h264")
+    with serialized_quota_write(self.settings.db_path, owner_id, size_bytes + thumb_size) as con:
+        con.execute(
+            "INSERT INTO media_items "
+            "(id, owner_id, title, channel, description, duration_sec, width, height, "
+            " fps, codec, mime_type, plain_size, video_asset_id, thumb_asset_id, "
+            " preview_asset_id, source_name, source_sha256, parent_media_id, edited_at, "
+            " deleted_at, favorite, created_at, ingested_at) "
+            "VALUES (?, ?, ?, '편집실', '', ?, ?, ?, ?, ?, 'video/mp4', ?, ?, ?, '', ?, ?, NULL, ?, NULL, 0, ?, ?)",
+            (
+                new_id, owner_id, title, duration, width, height, fps, codec,
+                size_bytes, new_vid_aid, new_thumb_aid,
+                sanitize_export_filename(title, ".mp4"), sha_hex, now, now, now,
+            ),
+        )
+        row = con.execute(
+            "SELECT m.*, mp.title AS parent_title, wp.position_sec, wp.updated_at AS progress_updated_at "
+            "FROM media_items m "
+            "LEFT JOIN watch_progress wp ON wp.media_id = m.id AND wp.user_id = ? "
+            "LEFT JOIN media_items mp ON mp.id = m.parent_media_id "
+            "WHERE m.id = ? AND m.owner_id = ?",
+            (owner_id, new_id, owner_id),
+        ).fetchone()
+        tags = _load_tags_map(con, [new_id]).get(new_id, [])
+        cols = _load_collections_map(con, [new_id]).get(new_id, [])
+    return cols, row, tags, sha_hex
+
+
+
+def __finalize_studio_job_part(job_id, new_id, out_mp4, owner_id, req, self, ver, work_dir, written_assets):
+    new_vid_aid = uuid.uuid4().hex
+    new_vid_dst = asset_path(self.settings.vault_dir, new_vid_aid)
+    encrypt_file(out_mp4, new_vid_dst, self.master_key, owner_id, new_vid_aid)
+    written_assets.append(new_vid_dst)
+
+    thumb_jpg = work_dir / "thumb.jpg"
+    new_thumb_aid = ""
+    thumb_size = 0
+    try:
+        generate_thumb(
+            out_mp4,
+            thumb_jpg,
+            ver.duration_sec,
+            at_sec=min(1.0, max(0.0, ver.duration_sec * 0.2)),
+            threads=self.settings.ffmpeg_threads,
+        )
+        if thumb_jpg.is_file() and thumb_jpg.stat().st_size > 0:
+            new_thumb_aid = f"thb_{uuid.uuid4().hex}"
+            thumb_dst = asset_path(self.settings.vault_dir, new_thumb_aid)
+            encrypt_file(thumb_jpg, thumb_dst, self.master_key, owner_id, new_thumb_aid)
+            written_assets.append(thumb_dst)
+            thumb_size = thumb_jpg.stat().st_size
+    except Exception:
+        new_thumb_aid = ""
+        thumb_size = 0
+
+    sha_hex = _sha256_file(out_mp4)
+    now = utc_now_iso()
+    clean_title = self._job_title(job_id) or derive_export_title(req)
+    src_name = sanitize_export_filename(clean_title, ".mp4")
+    with serialized_quota_write(self.settings.db_path, owner_id, ver.size_bytes + thumb_size) as con:
+        con.execute(
+            "INSERT INTO media_items "
+            "(id, owner_id, title, channel, description, duration_sec, width, height, "
+            " fps, codec, mime_type, plain_size, video_asset_id, thumb_asset_id, "
+            " preview_asset_id, source_name, source_sha256, parent_media_id, edited_at, "
+            " deleted_at, favorite, created_at, ingested_at) "
+            "VALUES (?, ?, ?, '편집실', '', ?, ?, ?, ?, ?, 'video/mp4', ?, ?, ?, '', ?, ?, NULL, ?, NULL, 0, ?, ?)",
+            (
+                new_id,
+                owner_id,
+                clean_title,
+                ver.duration_sec,
+                ver.width,
+                ver.height,
+                ver.fps,
+                ver.video_codec,
+                ver.size_bytes,
+                new_vid_aid,
+                new_thumb_aid,
+                src_name,
+                sha_hex,
+                now,
+                now,
+                now,
+            ),
+        )
+        row = con.execute(
+            "SELECT m.*, mp.title AS parent_title, wp.position_sec, wp.updated_at AS progress_updated_at "
+            "FROM media_items m "
+            "LEFT JOIN watch_progress wp ON wp.media_id = m.id AND wp.user_id = ? "
+            "LEFT JOIN media_items mp ON mp.id = m.parent_media_id "
+            "WHERE m.id = ? AND m.owner_id = ?",
+            (owner_id, new_id, owner_id),
+        ).fetchone()
+        tags = _load_tags_map(con, [new_id]).get(new_id, [])
+        cols = _load_collections_map(con, [new_id]).get(new_id, [])
+    written_assets.clear()
+    self._set_job(
+        job_id,
+        status="done",
+        progress=100,
+        result_media=_serialize_media(row, tags, cols),
+    )
+
+
+
+def __run_job_part(cached_probes, decrypted, media_map, meta, mime, owner_id, req, self):
+    clip_specs: list[dict[str, Any]] = []
+    for c in req.clips:
+        meta = media_map[c.media_id]
+        mime = str(meta.get("mime_type") or "")
+        seg_spec = {
+            "in_sec": c.in_sec,
+            "out_sec": c.out_sec,
+            "speed": c.speed,
+            "volume": c.volume,
+            "muted": c.muted,
+            "subtitle": c.subtitle.model_dump() if c.subtitle else None,
+            "cut_ranges": [{"start": r.start, "end": r.end} for r in c.cut_ranges],
+            "aspect_ratio": req.aspect_ratio,
+            "fill_mode": req.fill_mode,
+            "quality": req.quality,
+            "resolution": req.resolution,
+            "rotate": c.rotate,
+            "flip_h": c.flip_h,
+            "flip_v": c.flip_v,
+            "crop": c.crop.model_dump() if c.crop else None,
+        }
+        pre_path = None
+        if self.warmup_cache is not None:
+            pre_p = self.warmup_cache.get_segment(owner_id, compute_segment_key(owner_id, c.media_id, seg_spec), expected_version=media_version_token(meta))
+            if pre_p is not None and pre_p.exists():
+                pre_path = str(pre_p)
+        clip_specs.append({
+            "path": str(decrypted[c.media_id]),
+            "cached_probe": cached_probes.get(c.media_id),
+            "prerendered_path": pre_path,
+            "is_image": mime.startswith("image/"),
+            "in_sec": c.in_sec,
+            "out_sec": c.out_sec,
+            "speed": c.speed,
+            "volume": c.volume,
+            "muted": c.muted,
+            "photo_duration": c.photo_duration,
+            "gentle_zoom": c.gentle_zoom,
+            "transition": c.transition,
+            "transition_duration": c.transition_duration,
+            "subtitle": c.subtitle.model_dump() if c.subtitle else None,
+            "cut_ranges": [{"start": r.start, "end": r.end} for r in c.cut_ranges],
+            "rotate": c.rotate,
+            "flip_h": c.flip_h,
+            "flip_v": c.flip_v,
+            "crop": c.crop.model_dump() if c.crop else None,
+            "fill_x": c.fill_x,
+            "fill_y": c.fill_y,
+            "color": c.color.model_dump() if c.color else None,
+            "timed_blurs": [tb.model_dump() for tb in c.timed_blurs],
+        })
+
+    audio_specs: list[dict[str, Any]] = []
+    for a in req.audio_clips:
+        audio_specs.append({
+            "path": str(decrypted[a.media_id]),
+            "in_sec": a.in_sec,
+            "out_sec": a.out_sec,
+            "volume": a.volume,
+            "muted": a.muted,
+            "fade_in": a.fade_in,
+            "fade_out": a.fade_out,
+            "transition": a.transition,
+            "transition_duration": a.transition_duration,
+            "cut_ranges": [{"start": r.start, "end": r.end} for r in a.cut_ranges],
+        })
+    return audio_specs, clip_specs
+

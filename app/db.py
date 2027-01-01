@@ -678,80 +678,7 @@ def _relax_source_sha256_not_null(db_path: Path) -> None:
         sha = next((r for r in info if str(r["name"]) == "source_sha256"), None)
         if sha is None or int(sha["notnull"]) == 0:
             return
-        columns = [str(r["name"]) for r in info]
-        defs: list[str] = []
-        for r in info:
-            name = str(r["name"])
-            decl = f"{_quote_ident(name)} {r['type'] or ''}".strip()
-            if int(r["pk"]):
-                decl += " PRIMARY KEY"
-            elif int(r["notnull"]) and name != "source_sha256":
-                decl += " NOT NULL"
-            if r["dflt_value"] is not None and name != "source_sha256":
-                decl += f" DEFAULT {r['dflt_value']}"
-            defs.append(decl)
-        # Keep every declared foreign key (owner, parent) exactly as before.
-        for fk in con.execute("PRAGMA foreign_key_list(media_items)").fetchall():
-            target = f"REFERENCES {_quote_ident(str(fk['table']))}({_quote_ident(str(fk['to']))})"
-            if fk["on_delete"] and str(fk["on_delete"]) != "NO ACTION":
-                target += f" ON DELETE {fk['on_delete']}"
-            if fk["on_update"] and str(fk["on_update"]) != "NO ACTION":
-                target += f" ON UPDATE {fk['on_update']}"
-            col = str(fk["from"])
-            for i, r in enumerate(info):
-                if str(r["name"]) == col:
-                    defs[i] += " " + target
-        index_sql = [
-            str(r["sql"])
-            for r in con.execute(
-                "SELECT sql FROM sqlite_master WHERE type = 'index' "
-                "AND tbl_name = 'media_items' AND sql IS NOT NULL"
-            ).fetchall()
-        ]
-        col_list = ", ".join(_quote_ident(c) for c in columns)
-
-        con.execute("PRAGMA foreign_keys=OFF")
-        try:
-            con.execute("BEGIN IMMEDIATE")
-            con.execute("DROP TABLE IF EXISTS media_items__mig")
-            con.execute("CREATE TABLE media_items__mig (" + ", ".join(defs) + ")")
-            con.execute(
-                f"INSERT INTO media_items__mig ({col_list}) "
-                f"SELECT {col_list} FROM media_items"
-            )
-            before = con.execute("SELECT COUNT(*) FROM media_items").fetchone()[0]
-            after = con.execute("SELECT COUNT(*) FROM media_items__mig").fetchone()[0]
-            if before != after:
-                raise RuntimeError("media_items migration row count mismatch")
-            # SQLite revalidates other triggers during RENAME. Preserve and
-            # restore dependent triggers. Triggers on media_items are recreated later.
-            trigger_rows = [
-                (str(r["name"]), str(r["sql"]))
-                for r in con.execute(
-                    "SELECT name, tbl_name, sql FROM sqlite_master "
-                    "WHERE type = 'trigger' AND sql IS NOT NULL ORDER BY rowid"
-                ).fetchall()
-                if str(r["tbl_name"]) != "media_items"
-                and re.search(r"\bmedia_items\b", str(r["sql"]), re.IGNORECASE)
-            ]
-            for name, _ in trigger_rows:
-                con.execute(f"DROP TRIGGER {_quote_ident(name)}")
-            con.execute("DROP TABLE media_items")
-            con.execute("ALTER TABLE media_items__mig RENAME TO media_items")
-            for sql in index_sql:
-                con.execute(sql)
-            for _, sql in trigger_rows:
-                con.execute(sql)
-            con.execute("COMMIT")
-        except Exception:
-            if con.in_transaction:
-                con.execute("ROLLBACK")
-            raise
-        finally:
-            con.execute("PRAGMA foreign_keys=ON")
-        problems = con.execute("PRAGMA foreign_key_check").fetchall()
-        if problems:
-            raise RuntimeError("media_items migration left foreign key violations")
+        __relax_source_sha256_not_null_step(con, info)
     finally:
         con.close()
 
@@ -790,76 +717,7 @@ def _ensure_source_sha256_unique_index(con: sqlite3.Connection) -> None:
 
 
 def _migrate_schema(con: sqlite3.Connection) -> None:
-    """Apply non-destructive idempotent migrations for pre-v0.2.0 databases."""
-    # v1.2.1.2: captured frames link to the Library photo created from them.
-    frame_cols = {str(r["name"]) for r in con.execute("PRAGMA table_info(video_frames)").fetchall()}
-    if frame_cols and "library_media_id" not in frame_cols:
-        con.execute("ALTER TABLE video_frames ADD COLUMN library_media_id TEXT")
-    # v1.1.0: saved baseline per Studio project + project link per export job.
-    proj_cols = {str(r["name"]) for r in con.execute("PRAGMA table_info(studio_projects)").fetchall()}
-    if proj_cols and "saved_snapshot_json" not in proj_cols:
-        con.execute("ALTER TABLE studio_projects ADD COLUMN saved_snapshot_json TEXT")
-    if proj_cols and "saved_at" not in proj_cols:
-        con.execute("ALTER TABLE studio_projects ADD COLUMN saved_at TEXT")
-    job_cols = {str(r["name"]) for r in con.execute("PRAGMA table_info(studio_jobs)").fetchall()}
-    if job_cols and "project_id" not in job_cols:
-        con.execute("ALTER TABLE studio_jobs ADD COLUMN project_id TEXT")
-
-    user_cols = {
-        str(r["name"])
-        for r in con.execute("PRAGMA table_info(users)").fetchall()
-    }
-    if "is_active" not in user_cols:
-        con.execute("ALTER TABLE users ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1")
-
-    cols = {
-        str(r["name"])
-        for r in con.execute("PRAGMA table_info(media_items)").fetchall()
-    }
-    if "proxy_relpath" not in cols:
-        con.execute("ALTER TABLE media_items ADD COLUMN proxy_relpath TEXT")
-    if "proxy_size_bytes" not in cols:
-        con.execute("ALTER TABLE media_items ADD COLUMN proxy_size_bytes INTEGER")
-    recover_compressed = "compress_settled_asset_id" not in cols
-    if "compress_settled_asset_id" not in cols:
-        # v1.7.2: video asset id of an edit copy after the bloated-edit compression ran on it.
-        # While it equals video_asset_id, the copy is not offered for compression again.
-        con.execute("ALTER TABLE media_items ADD COLUMN compress_settled_asset_id TEXT")
-    if "parent_media_id" not in cols:
-        con.execute(
-            "ALTER TABLE media_items ADD COLUMN parent_media_id TEXT "
-            "REFERENCES media_items(id) ON DELETE SET NULL"
-        )
-    if "edited_at" not in cols:
-        con.execute("ALTER TABLE media_items ADD COLUMN edited_at TEXT")
-    if "deleted_at" not in cols:
-        con.execute("ALTER TABLE media_items ADD COLUMN deleted_at TEXT")
-    if "preview_summary" not in cols:
-        # v0.2.3: 1 when the sm preview is the summary-style clip; 0 = legacy, upgraded lazily.
-        con.execute("ALTER TABLE media_items ADD COLUMN preview_summary INTEGER NOT NULL DEFAULT 0")
-    if "taken_at" not in cols:
-        con.execute("ALTER TABLE media_items ADD COLUMN taken_at TEXT")
-    if "exif_json" not in cols:
-        con.execute("ALTER TABLE media_items ADD COLUMN exif_json TEXT NOT NULL DEFAULT '{}'")
-    if "camera_model" not in cols:
-        con.execute("ALTER TABLE media_items ADD COLUMN camera_model TEXT NOT NULL DEFAULT ''")
-    _added_face_scanned = False
-    if "face_scanned_at" not in cols:
-        con.execute("ALTER TABLE media_items ADD COLUMN face_scanned_at TEXT")
-        _added_face_scanned = True
-    # F014: Backfill face_scanned_at for already-processed items so first boot
-    # never re-scans the entire existing library.
-    con.execute(
-        "UPDATE media_items SET face_scanned_at = COALESCE(ingested_at, created_at) "
-        "WHERE face_scanned_at IS NULL "
-        "  AND id IN (SELECT DISTINCT media_id FROM media_faces)"
-    )
-    if _added_face_scanned:
-        con.execute(
-            "UPDATE media_items SET face_scanned_at = COALESCE(ingested_at, created_at) "
-            "WHERE face_scanned_at IS NULL "
-            "  AND owner_id IN (SELECT DISTINCT owner_id FROM media_faces)"
-        )
+    cols, recover_compressed = __migrate_schema_sub(con)
     # F141: Indexed source_video_id column for fast duplicate [video_id] lookups.
     if "source_video_id" not in cols:
         con.execute("ALTER TABLE media_items ADD COLUMN source_video_id TEXT NOT NULL DEFAULT ''")
@@ -921,75 +779,7 @@ def _migrate_schema(con: sqlite3.Connection) -> None:
         )
 
     # Upgrade download_jobs CHECK constraint if it lacks 'paused' (v1.0.0 Pause All).
-    dj_sql_row = con.execute(
-        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'download_jobs'"
-    ).fetchone()
-    dj_sql = str(dj_sql_row["sql"]) if dj_sql_row and dj_sql_row["sql"] else ""
-    if dj_sql and "'paused'" not in dj_sql:
-        con.execute(
-            """
-            CREATE TABLE download_jobs_new (
-                id TEXT PRIMARY KEY,
-                owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-                url TEXT NOT NULL,
-                preset TEXT NOT NULL DEFAULT 'best',
-                options_json TEXT NOT NULL DEFAULT '{}',
-                collection_id TEXT REFERENCES collections(id) ON DELETE SET NULL,
-                status TEXT NOT NULL DEFAULT 'queued'
-                    CHECK(status IN ('queued', 'paused', 'sleeping', 'downloading', 'ingesting', 'done', 'failed', 'canceled')),
-                progress_pct REAL NOT NULL DEFAULT 0,
-                speed_text TEXT NOT NULL DEFAULT '',
-                eta_text TEXT NOT NULL DEFAULT '',
-                title TEXT NOT NULL DEFAULT '',
-                format_label TEXT NOT NULL DEFAULT '',
-                media_ids_json TEXT NOT NULL DEFAULT '[]',
-                error_message TEXT NOT NULL DEFAULT '',
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            )
-            """
-        )
-        con.execute(
-            "INSERT INTO download_jobs_new "
-            "(id, owner_id, url, preset, options_json, collection_id, status, "
-            " progress_pct, speed_text, eta_text, title, format_label, "
-            " media_ids_json, error_message, created_at, updated_at) "
-            "SELECT id, owner_id, url, preset, options_json, collection_id, status, "
-            " progress_pct, speed_text, eta_text, title, format_label, "
-            " media_ids_json, error_message, created_at, updated_at "
-            "FROM download_jobs"
-        )
-        con.execute("DROP TABLE download_jobs")
-        con.execute("ALTER TABLE download_jobs_new RENAME TO download_jobs")
-        con.execute(
-            "CREATE INDEX IF NOT EXISTS idx_download_jobs_owner_created "
-            "ON download_jobs(owner_id, created_at DESC)"
-        )
-        con.execute(
-            "CREATE INDEX IF NOT EXISTS idx_download_jobs_owner_status "
-            "ON download_jobs(owner_id, status, created_at DESC)"
-        )
-
-
-    # Old databases receive the referenced columns earlier in this migration.
-    if recover_compressed:
-        # Recover earlier default-mode compressions: compressed copies keep the _compressed.mp4 name.
-        # Overwrites before v1.7.2 left no history; one more run settles those.
-        con.execute(
-            "UPDATE media_items SET compress_settled_asset_id = video_asset_id "
-            "WHERE mime_type = 'video/mp4' AND parent_media_id IS NOT NULL "
-            "  AND source_name LIKE '%\\_compressed.mp4' ESCAPE '\\'"
-        )
-        con.execute(
-            "UPDATE media_items AS src SET compress_settled_asset_id = src.video_asset_id "
-            "WHERE src.compress_settled_asset_id IS NULL AND EXISTS ("
-            "  SELECT 1 FROM media_items cp WHERE cp.parent_media_id = src.id "
-            "    AND cp.owner_id = src.owner_id AND cp.deleted_at IS NULL "
-            "    AND cp.compress_settled_asset_id = cp.video_asset_id "
-            "    AND cp.source_name LIKE '%\\_compressed.mp4' ESCAPE '\\' "
-            "    AND (src.edited_at IS NULL OR src.edited_at <= cp.created_at)"
-            ")"
-        )
+    __migrate_schema_part(con, recover_compressed)
 
 
 
@@ -1145,80 +935,7 @@ def init_db(db_path: Path) -> None:
             "CREATE INDEX IF NOT EXISTS idx_watch_progress_user_media "
             "ON watch_progress(user_id, media_id)"
         )
-        con.execute(
-            "CREATE INDEX IF NOT EXISTS idx_media_tags_media_id "
-            "ON media_tags(media_id)"
-        )
-        # v1.3.0 M2A: indexes on migrated metadata columns (always created AFTER _migrate_schema)
-        con.execute(
-            "CREATE INDEX IF NOT EXISTS idx_media_owner_taken "
-            "ON media_items(owner_id, deleted_at, taken_at DESC)"
-        )
-        # v1.7.2 first load: matches the default "newest" order
-        # COALESCE(NULLIF(taken_at, ''), ingested_at) DESC, ingested_at DESC, id DESC
-        # so keyset pages read in index order without a temp B-tree sort.
-        # v1.7.2: persisted per-person media/face counts for the People list.
-        # dirty is set by triggers on media_faces and media_items changes.
-        con.execute(
-            """
-            CREATE TABLE IF NOT EXISTS people_list_counts (
-                person_id TEXT PRIMARY KEY REFERENCES people(id) ON DELETE CASCADE,
-                owner_id INTEGER NOT NULL,
-                media_count INTEGER NOT NULL DEFAULT 0,
-                face_count INTEGER NOT NULL DEFAULT 0,
-                dirty INTEGER NOT NULL DEFAULT 1
-            )
-            """
-        )
-        con.execute(
-            "CREATE INDEX IF NOT EXISTS idx_people_list_counts_owner "
-            "ON people_list_counts(owner_id, dirty)"
-        )
-        for trg, event in (
-            ("trg_plc_faces_insert", "AFTER INSERT ON media_faces"),
-            ("trg_plc_faces_delete", "AFTER DELETE ON media_faces"),
-        ):
-            ref = "NEW" if "insert" in trg else "OLD"
-            con.execute(
-                f"CREATE TRIGGER IF NOT EXISTS {trg} {event} "
-                f"WHEN {ref}.person_id IS NOT NULL BEGIN "
-                f"UPDATE people_list_counts SET dirty = 1 WHERE person_id = {ref}.person_id; END"
-            )
-        con.execute(
-            """
-            CREATE TRIGGER IF NOT EXISTS trg_plc_faces_update AFTER UPDATE ON media_faces
-            BEGIN
-                UPDATE people_list_counts SET dirty = 1
-                WHERE person_id IN (OLD.person_id, NEW.person_id);
-            END
-            """
-        )
-        con.execute(
-            """
-            CREATE TRIGGER IF NOT EXISTS trg_plc_media_trash AFTER UPDATE OF deleted_at ON media_items
-            WHEN OLD.deleted_at IS NOT NEW.deleted_at
-            BEGIN
-                UPDATE people_list_counts SET dirty = 1 WHERE person_id IN (
-                    SELECT person_id FROM media_faces WHERE media_id = NEW.id AND person_id IS NOT NULL
-                );
-            END
-            """
-        )
-        con.execute(
-            """
-            CREATE TRIGGER IF NOT EXISTS trg_plc_media_delete BEFORE DELETE ON media_items
-            BEGIN
-                UPDATE people_list_counts SET dirty = 1 WHERE person_id IN (
-                    SELECT person_id FROM media_faces WHERE media_id = OLD.id AND person_id IS NOT NULL
-                );
-            END
-            """
-        )
-        con.execute(
-            "CREATE INDEX IF NOT EXISTS idx_media_owner_del_sortdate "
-            "ON media_items(owner_id, deleted_at, "
-            "COALESCE(NULLIF(taken_at, ''), ingested_at) DESC, ingested_at DESC, id DESC)"
-        )
+        _init_db_step(con)
         con.execute(
             "CREATE INDEX IF NOT EXISTS idx_media_owner_camera "
             "ON media_items(owner_id, deleted_at, camera_model)"
@@ -1242,3 +959,307 @@ notify_events = _notify_events
 def set_forward_commit(fn):
     global _forward_commit
     _forward_commit = fn
+
+
+def __relax_source_sha256_not_null_step(con, info):
+    columns = [str(r["name"]) for r in info]
+    defs: list[str] = []
+    for r in info:
+        name = str(r["name"])
+        decl = f"{_quote_ident(name)} {r['type'] or ''}".strip()
+        if int(r["pk"]):
+            decl += " PRIMARY KEY"
+        elif int(r["notnull"]) and name != "source_sha256":
+            decl += " NOT NULL"
+        if r["dflt_value"] is not None and name != "source_sha256":
+            decl += f" DEFAULT {r['dflt_value']}"
+        defs.append(decl)
+    # Keep every declared foreign key (owner, parent) exactly as before.
+    for fk in con.execute("PRAGMA foreign_key_list(media_items)").fetchall():
+        target = f"REFERENCES {_quote_ident(str(fk['table']))}({_quote_ident(str(fk['to']))})"
+        if fk["on_delete"] and str(fk["on_delete"]) != "NO ACTION":
+            target += f" ON DELETE {fk['on_delete']}"
+        if fk["on_update"] and str(fk["on_update"]) != "NO ACTION":
+            target += f" ON UPDATE {fk['on_update']}"
+        col = str(fk["from"])
+        for i, r in enumerate(info):
+            if str(r["name"]) == col:
+                defs[i] += " " + target
+    index_sql = [
+        str(r["sql"])
+        for r in con.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'index' "
+            "AND tbl_name = 'media_items' AND sql IS NOT NULL"
+        ).fetchall()
+    ]
+    col_list = ", ".join(_quote_ident(c) for c in columns)
+
+    con.execute("PRAGMA foreign_keys=OFF")
+    try:
+        con.execute("BEGIN IMMEDIATE")
+        con.execute("DROP TABLE IF EXISTS media_items__mig")
+        con.execute("CREATE TABLE media_items__mig (" + ", ".join(defs) + ")")
+        con.execute(
+            f"INSERT INTO media_items__mig ({col_list}) "
+            f"SELECT {col_list} FROM media_items"
+        )
+        before = con.execute("SELECT COUNT(*) FROM media_items").fetchone()[0]
+        after = con.execute("SELECT COUNT(*) FROM media_items__mig").fetchone()[0]
+        if before != after:
+            raise RuntimeError("media_items migration row count mismatch")
+        # SQLite revalidates other triggers during RENAME. Preserve and
+        # restore dependent triggers. Triggers on media_items are recreated later.
+        trigger_rows = [
+            (str(r["name"]), str(r["sql"]))
+            for r in con.execute(
+                "SELECT name, tbl_name, sql FROM sqlite_master "
+                "WHERE type = 'trigger' AND sql IS NOT NULL ORDER BY rowid"
+            ).fetchall()
+            if str(r["tbl_name"]) != "media_items"
+            and re.search(r"\bmedia_items\b", str(r["sql"]), re.IGNORECASE)
+        ]
+        for name, _ in trigger_rows:
+            con.execute(f"DROP TRIGGER {_quote_ident(name)}")
+        con.execute("DROP TABLE media_items")
+        con.execute("ALTER TABLE media_items__mig RENAME TO media_items")
+        for sql in index_sql:
+            con.execute(sql)
+        for _, sql in trigger_rows:
+            con.execute(sql)
+        con.execute("COMMIT")
+    except Exception:
+        if con.in_transaction:
+            con.execute("ROLLBACK")
+        raise
+    finally:
+        con.execute("PRAGMA foreign_keys=ON")
+    problems = con.execute("PRAGMA foreign_key_check").fetchall()
+    if problems:
+        raise RuntimeError("media_items migration left foreign key violations")
+
+
+
+def _init_db_step(con):
+    con.execute(
+        "CREATE INDEX IF NOT EXISTS idx_media_tags_media_id "
+        "ON media_tags(media_id)"
+    )
+    # v1.3.0 M2A: indexes on migrated metadata columns (always created AFTER _migrate_schema)
+    con.execute(
+        "CREATE INDEX IF NOT EXISTS idx_media_owner_taken "
+        "ON media_items(owner_id, deleted_at, taken_at DESC)"
+    )
+    # v1.7.2 first load: matches the default "newest" order
+    # COALESCE(NULLIF(taken_at, ''), ingested_at) DESC, ingested_at DESC, id DESC
+    # so keyset pages read in index order without a temp B-tree sort.
+    # v1.7.2: persisted per-person media/face counts for the People list.
+    # dirty is set by triggers on media_faces and media_items changes.
+    con.execute(
+        """
+        CREATE TABLE IF NOT EXISTS people_list_counts (
+            person_id TEXT PRIMARY KEY REFERENCES people(id) ON DELETE CASCADE,
+            owner_id INTEGER NOT NULL,
+            media_count INTEGER NOT NULL DEFAULT 0,
+            face_count INTEGER NOT NULL DEFAULT 0,
+            dirty INTEGER NOT NULL DEFAULT 1
+        )
+        """
+    )
+    con.execute(
+        "CREATE INDEX IF NOT EXISTS idx_people_list_counts_owner "
+        "ON people_list_counts(owner_id, dirty)"
+    )
+    for trg, event in (
+        ("trg_plc_faces_insert", "AFTER INSERT ON media_faces"),
+        ("trg_plc_faces_delete", "AFTER DELETE ON media_faces"),
+    ):
+        ref = "NEW" if "insert" in trg else "OLD"
+        con.execute(
+            f"CREATE TRIGGER IF NOT EXISTS {trg} {event} "
+            f"WHEN {ref}.person_id IS NOT NULL BEGIN "
+            f"UPDATE people_list_counts SET dirty = 1 WHERE person_id = {ref}.person_id; END"
+        )
+    con.execute(
+        """
+        CREATE TRIGGER IF NOT EXISTS trg_plc_faces_update AFTER UPDATE ON media_faces
+        BEGIN
+            UPDATE people_list_counts SET dirty = 1
+            WHERE person_id IN (OLD.person_id, NEW.person_id);
+        END
+        """
+    )
+    con.execute(
+        """
+        CREATE TRIGGER IF NOT EXISTS trg_plc_media_trash AFTER UPDATE OF deleted_at ON media_items
+        WHEN OLD.deleted_at IS NOT NEW.deleted_at
+        BEGIN
+            UPDATE people_list_counts SET dirty = 1 WHERE person_id IN (
+                SELECT person_id FROM media_faces WHERE media_id = NEW.id AND person_id IS NOT NULL
+            );
+        END
+        """
+    )
+    con.execute(
+        """
+        CREATE TRIGGER IF NOT EXISTS trg_plc_media_delete BEFORE DELETE ON media_items
+        BEGIN
+            UPDATE people_list_counts SET dirty = 1 WHERE person_id IN (
+                SELECT person_id FROM media_faces WHERE media_id = OLD.id AND person_id IS NOT NULL
+            );
+        END
+        """
+    )
+    con.execute(
+        "CREATE INDEX IF NOT EXISTS idx_media_owner_del_sortdate "
+        "ON media_items(owner_id, deleted_at, "
+        "COALESCE(NULLIF(taken_at, ''), ingested_at) DESC, ingested_at DESC, id DESC)"
+    )
+
+
+
+def __migrate_schema_part(con, recover_compressed):
+    dj_sql_row = con.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'download_jobs'"
+    ).fetchone()
+    dj_sql = str(dj_sql_row["sql"]) if dj_sql_row and dj_sql_row["sql"] else ""
+    if dj_sql and "'paused'" not in dj_sql:
+        con.execute(
+            """
+            CREATE TABLE download_jobs_new (
+                id TEXT PRIMARY KEY,
+                owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                url TEXT NOT NULL,
+                preset TEXT NOT NULL DEFAULT 'best',
+                options_json TEXT NOT NULL DEFAULT '{}',
+                collection_id TEXT REFERENCES collections(id) ON DELETE SET NULL,
+                status TEXT NOT NULL DEFAULT 'queued'
+                    CHECK(status IN ('queued', 'paused', 'sleeping', 'downloading', 'ingesting', 'done', 'failed', 'canceled')),
+                progress_pct REAL NOT NULL DEFAULT 0,
+                speed_text TEXT NOT NULL DEFAULT '',
+                eta_text TEXT NOT NULL DEFAULT '',
+                title TEXT NOT NULL DEFAULT '',
+                format_label TEXT NOT NULL DEFAULT '',
+                media_ids_json TEXT NOT NULL DEFAULT '[]',
+                error_message TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        con.execute(
+            "INSERT INTO download_jobs_new "
+            "(id, owner_id, url, preset, options_json, collection_id, status, "
+            " progress_pct, speed_text, eta_text, title, format_label, "
+            " media_ids_json, error_message, created_at, updated_at) "
+            "SELECT id, owner_id, url, preset, options_json, collection_id, status, "
+            " progress_pct, speed_text, eta_text, title, format_label, "
+            " media_ids_json, error_message, created_at, updated_at "
+            "FROM download_jobs"
+        )
+        con.execute("DROP TABLE download_jobs")
+        con.execute("ALTER TABLE download_jobs_new RENAME TO download_jobs")
+        con.execute(
+            "CREATE INDEX IF NOT EXISTS idx_download_jobs_owner_created "
+            "ON download_jobs(owner_id, created_at DESC)"
+        )
+        con.execute(
+            "CREATE INDEX IF NOT EXISTS idx_download_jobs_owner_status "
+            "ON download_jobs(owner_id, status, created_at DESC)"
+        )
+
+
+    # Old databases receive the referenced columns earlier in this migration.
+    if recover_compressed:
+        # Recover earlier default-mode compressions: compressed copies keep the _compressed.mp4 name.
+        # Overwrites before v1.7.2 left no history; one more run settles those.
+        con.execute(
+            "UPDATE media_items SET compress_settled_asset_id = video_asset_id "
+            "WHERE mime_type = 'video/mp4' AND parent_media_id IS NOT NULL "
+            "  AND source_name LIKE '%\\_compressed.mp4' ESCAPE '\\'"
+        )
+        con.execute(
+            "UPDATE media_items AS src SET compress_settled_asset_id = src.video_asset_id "
+            "WHERE src.compress_settled_asset_id IS NULL AND EXISTS ("
+            "  SELECT 1 FROM media_items cp WHERE cp.parent_media_id = src.id "
+            "    AND cp.owner_id = src.owner_id AND cp.deleted_at IS NULL "
+            "    AND cp.compress_settled_asset_id = cp.video_asset_id "
+            "    AND cp.source_name LIKE '%\\_compressed.mp4' ESCAPE '\\' "
+            "    AND (src.edited_at IS NULL OR src.edited_at <= cp.created_at)"
+            ")"
+        )
+
+
+
+def __migrate_schema_sub(con):
+    """Apply non-destructive idempotent migrations for pre-v0.2.0 databases."""
+    # v1.2.1.2: captured frames link to the Library photo created from them.
+    frame_cols = {str(r["name"]) for r in con.execute("PRAGMA table_info(video_frames)").fetchall()}
+    if frame_cols and "library_media_id" not in frame_cols:
+        con.execute("ALTER TABLE video_frames ADD COLUMN library_media_id TEXT")
+    # v1.1.0: saved baseline per Studio project + project link per export job.
+    proj_cols = {str(r["name"]) for r in con.execute("PRAGMA table_info(studio_projects)").fetchall()}
+    if proj_cols and "saved_snapshot_json" not in proj_cols:
+        con.execute("ALTER TABLE studio_projects ADD COLUMN saved_snapshot_json TEXT")
+    if proj_cols and "saved_at" not in proj_cols:
+        con.execute("ALTER TABLE studio_projects ADD COLUMN saved_at TEXT")
+    job_cols = {str(r["name"]) for r in con.execute("PRAGMA table_info(studio_jobs)").fetchall()}
+    if job_cols and "project_id" not in job_cols:
+        con.execute("ALTER TABLE studio_jobs ADD COLUMN project_id TEXT")
+
+    user_cols = {
+        str(r["name"])
+        for r in con.execute("PRAGMA table_info(users)").fetchall()
+    }
+    if "is_active" not in user_cols:
+        con.execute("ALTER TABLE users ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1")
+
+    cols = {
+        str(r["name"])
+        for r in con.execute("PRAGMA table_info(media_items)").fetchall()
+    }
+    if "proxy_relpath" not in cols:
+        con.execute("ALTER TABLE media_items ADD COLUMN proxy_relpath TEXT")
+    if "proxy_size_bytes" not in cols:
+        con.execute("ALTER TABLE media_items ADD COLUMN proxy_size_bytes INTEGER")
+    recover_compressed = "compress_settled_asset_id" not in cols
+    if "compress_settled_asset_id" not in cols:
+        # v1.7.2: video asset id of an edit copy after the bloated-edit compression ran on it.
+        # While it equals video_asset_id, the copy is not offered for compression again.
+        con.execute("ALTER TABLE media_items ADD COLUMN compress_settled_asset_id TEXT")
+    if "parent_media_id" not in cols:
+        con.execute(
+            "ALTER TABLE media_items ADD COLUMN parent_media_id TEXT "
+            "REFERENCES media_items(id) ON DELETE SET NULL"
+        )
+    if "edited_at" not in cols:
+        con.execute("ALTER TABLE media_items ADD COLUMN edited_at TEXT")
+    if "deleted_at" not in cols:
+        con.execute("ALTER TABLE media_items ADD COLUMN deleted_at TEXT")
+    if "preview_summary" not in cols:
+        # v0.2.3: 1 when the sm preview is the summary-style clip; 0 = legacy, upgraded lazily.
+        con.execute("ALTER TABLE media_items ADD COLUMN preview_summary INTEGER NOT NULL DEFAULT 0")
+    if "taken_at" not in cols:
+        con.execute("ALTER TABLE media_items ADD COLUMN taken_at TEXT")
+    if "exif_json" not in cols:
+        con.execute("ALTER TABLE media_items ADD COLUMN exif_json TEXT NOT NULL DEFAULT '{}'")
+    if "camera_model" not in cols:
+        con.execute("ALTER TABLE media_items ADD COLUMN camera_model TEXT NOT NULL DEFAULT ''")
+    _added_face_scanned = False
+    if "face_scanned_at" not in cols:
+        con.execute("ALTER TABLE media_items ADD COLUMN face_scanned_at TEXT")
+        _added_face_scanned = True
+    # F014: Backfill face_scanned_at for already-processed items so first boot
+    # never re-scans the entire existing library.
+    con.execute(
+        "UPDATE media_items SET face_scanned_at = COALESCE(ingested_at, created_at) "
+        "WHERE face_scanned_at IS NULL "
+        "  AND id IN (SELECT DISTINCT media_id FROM media_faces)"
+    )
+    if _added_face_scanned:
+        con.execute(
+            "UPDATE media_items SET face_scanned_at = COALESCE(ingested_at, created_at) "
+            "WHERE face_scanned_at IS NULL "
+            "  AND owner_id IN (SELECT DISTINCT owner_id FROM media_faces)"
+        )
+    return cols, recover_compressed
+

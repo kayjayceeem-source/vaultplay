@@ -138,72 +138,7 @@ def _sanitize_probe_payload(data: dict[str, Any], source_url: str, capped_max: i
     uploader = str(data.get("uploader") or data.get("channel") or "").strip()[:120]
 
     items: list[dict[str, Any]] = []
-    if is_playlist:
-        for idx, raw in enumerate(entries[:capped_max], start=1):
-            if not isinstance(raw, dict):
-                continue
-            eid = str(raw.get("id") or "").strip()[:80]
-            item_url = _safe_http_url(
-                raw.get("webpage_url") or raw.get("url"),
-                parent_is_youtube=parent_is_yt,
-                entry_id=eid,
-            )
-            if not item_url:
-                continue
-            dur = raw.get("duration")
-            try:
-                dur_sec = max(0.0, float(dur)) if dur is not None else 0.0
-            except (TypeError, ValueError):
-                dur_sec = 0.0
-            thumb = ""
-            raw_thumb = raw.get("thumbnail")
-            if isinstance(raw_thumb, str) and raw_thumb.startswith(("http://", "https://")):
-                thumb = raw_thumb[:1024]
-            elif isinstance(raw.get("thumbnails"), list) and raw["thumbnails"]:
-                last_t = raw["thumbnails"][-1]
-                if isinstance(last_t, dict):
-                    tu = str(last_t.get("url") or "")
-                    if tu.startswith(("http://", "https://")):
-                        thumb = tu[:1024]
-            items.append(
-                {
-                    "index": idx,
-                    "id": eid or str(idx),
-                    "title": str(raw.get("title") or f"항목 {idx}").strip()[:200],
-                    "duration_sec": round(dur_sec, 1),
-                    "url": item_url,
-                    "thumbnail_url": thumb,
-                }
-            )
-        raw_total = data.get("playlist_count")
-        try:
-            total_count = int(raw_total) if raw_total is not None else len(items)
-        except (TypeError, ValueError):
-            total_count = len(items)
-        truncated = total_count > len(items) or len(entries) >= capped_max
-    else:
-        eid = str(data.get("id") or "1").strip()[:80]
-        item_url = _safe_http_url(data.get("webpage_url") or source_url, parent_is_youtube=parent_is_yt, entry_id=eid) or source_url
-        dur = data.get("duration")
-        try:
-            dur_sec = max(0.0, float(dur)) if dur is not None else 0.0
-        except (TypeError, ValueError):
-            dur_sec = 0.0
-        thumb = str(data.get("thumbnail") or "")
-        if not thumb.startswith(("http://", "https://")):
-            thumb = ""
-        items.append(
-            {
-                "index": 1,
-                "id": eid,
-                "title": title or "단일 미디어",
-                "duration_sec": round(dur_sec, 1),
-                "url": item_url,
-                "thumbnail_url": thumb[:1024],
-            }
-        )
-        total_count = 1
-        truncated = False
+    total_count, truncated = __sanitize_probe_payload_blk(capped_max, data, entries, is_playlist, items, parent_is_yt, source_url, title)
 
     return {
         "is_playlist": is_playlist and len(items) > 1,
@@ -351,3 +286,74 @@ def probe_download_url(
         return sanitized
     finally:
         _release_probe_slot(owner_id)
+
+
+def __sanitize_probe_payload_blk(capped_max, data, entries, is_playlist, items, parent_is_yt, source_url, title):
+    if is_playlist:
+        for idx, raw in enumerate(entries[:capped_max], start=1):
+            if not isinstance(raw, dict):
+                continue
+            eid = str(raw.get("id") or "").strip()[:80]
+            item_url = _safe_http_url(
+                raw.get("webpage_url") or raw.get("url"),
+                parent_is_youtube=parent_is_yt,
+                entry_id=eid,
+            )
+            if not item_url:
+                continue
+            dur = raw.get("duration")
+            try:
+                dur_sec = max(0.0, float(dur)) if dur is not None else 0.0
+            except (TypeError, ValueError):
+                dur_sec = 0.0
+            thumb = ""
+            raw_thumb = raw.get("thumbnail")
+            if isinstance(raw_thumb, str) and raw_thumb.startswith(("http://", "https://")):
+                thumb = raw_thumb[:1024]
+            elif isinstance(raw.get("thumbnails"), list) and raw["thumbnails"]:
+                last_t = raw["thumbnails"][-1]
+                if isinstance(last_t, dict):
+                    tu = str(last_t.get("url") or "")
+                    if tu.startswith(("http://", "https://")):
+                        thumb = tu[:1024]
+            items.append(
+                {
+                    "index": idx,
+                    "id": eid or str(idx),
+                    "title": str(raw.get("title") or f"항목 {idx}").strip()[:200],
+                    "duration_sec": round(dur_sec, 1),
+                    "url": item_url,
+                    "thumbnail_url": thumb,
+                }
+            )
+        raw_total = data.get("playlist_count")
+        try:
+            total_count = int(raw_total) if raw_total is not None else len(items)
+        except (TypeError, ValueError):
+            total_count = len(items)
+        truncated = total_count > len(items) or len(entries) >= capped_max
+    else:
+        eid = str(data.get("id") or "1").strip()[:80]
+        item_url = _safe_http_url(data.get("webpage_url") or source_url, parent_is_youtube=parent_is_yt, entry_id=eid) or source_url
+        dur = data.get("duration")
+        try:
+            dur_sec = max(0.0, float(dur)) if dur is not None else 0.0
+        except (TypeError, ValueError):
+            dur_sec = 0.0
+        thumb = str(data.get("thumbnail") or "")
+        if not thumb.startswith(("http://", "https://")):
+            thumb = ""
+        items.append(
+            {
+                "index": 1,
+                "id": eid,
+                "title": title or "단일 미디어",
+                "duration_sec": round(dur_sec, 1),
+                "url": item_url,
+                "thumbnail_url": thumb[:1024],
+            }
+        )
+        total_count = 1
+        truncated = False
+    return total_count, truncated
+

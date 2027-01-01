@@ -299,24 +299,7 @@ def list_keywords(
     limit: int = Query(default=24, ge=1, le=60),
     user: AuthenticatedUser = Depends(require_user),
 ) -> dict:
-    """Return top #hashtags, explicit tags, and frequent title keywords for library filter chips."""
-    db_path: Path = request.app.state.settings.db_path
-    with db_conn(db_path) as con:
-        media_rows = con.execute(
-            "SELECT title, description FROM media_items "
-            "WHERE owner_id = ? AND deleted_at IS NULL",
-            (user.id,),
-        ).fetchall()
-        tag_rows = con.execute(
-            "SELECT t.name, COUNT(m.id) AS cnt "
-            "FROM tags t "
-            "JOIN media_tags mt ON mt.tag_id = t.id "
-            "JOIN media_items m ON m.id = mt.media_id AND m.deleted_at IS NULL "
-            "WHERE t.owner_id = ? "
-            "GROUP BY t.id HAVING cnt > 0 "
-            "ORDER BY cnt DESC, t.name ASC",
-            (user.id,),
-        ).fetchall()
+    media_rows, tag_rows = _list_keywords_step(request, user)
 
     hashtag_counts: Counter[str] = Counter()
     hashtag_display: dict[str, str] = {}
@@ -522,3 +505,26 @@ def add_collection_items_bulk(
             )
     response.headers.update(NO_STORE_HEADERS)
     return {"ok": True, "collection_id": collection_id, "added": len(valid_ids)}
+
+
+def _list_keywords_step(request, user):
+    """Return top #hashtags, explicit tags, and frequent title keywords for library filter chips."""
+    db_path: Path = request.app.state.settings.db_path
+    with db_conn(db_path) as con:
+        media_rows = con.execute(
+            "SELECT title, description FROM media_items "
+            "WHERE owner_id = ? AND deleted_at IS NULL",
+            (user.id,),
+        ).fetchall()
+        tag_rows = con.execute(
+            "SELECT t.name, COUNT(m.id) AS cnt "
+            "FROM tags t "
+            "JOIN media_tags mt ON mt.tag_id = t.id "
+            "JOIN media_items m ON m.id = mt.media_id AND m.deleted_at IS NULL "
+            "WHERE t.owner_id = ? "
+            "GROUP BY t.id HAVING cnt > 0 "
+            "ORDER BY cnt DESC, t.name ASC",
+            (user.id,),
+        ).fetchall()
+    return media_rows, tag_rows
+

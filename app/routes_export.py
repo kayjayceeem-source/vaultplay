@@ -75,60 +75,7 @@ def export_zip(
     settings = request.app.state.settings
     master_key: bytes = request.app.state.master_key
 
-    zip_name = "vaultplay-export.zip"
-    rows = []
-    with db_conn(settings.db_path) as con:
-        if payload.collection_id:
-            col = con.execute(
-                "SELECT id, name FROM collections WHERE id = ? AND owner_id = ?",
-                (payload.collection_id, user.id),
-            ).fetchone()
-            if col is None:
-                raise HTTPException(status_code=404, detail="컬렉션을 찾을 수 없습니다.")
-            zip_name = sanitize_zip_filename(f"{col['name']}.zip", fallback_ext=".zip")
-            rows = con.execute(
-                "SELECT m.id, m.title, m.source_name, m.video_asset_id, m.plain_size "
-                "FROM media_items m "
-                "JOIN collection_items ci ON ci.media_id = m.id AND ci.collection_id = ? "
-                "WHERE m.owner_id = ? AND m.deleted_at IS NULL "
-                "ORDER BY ci.position ASC, ci.added_at ASC "
-                "LIMIT ?",
-                (payload.collection_id, user.id, MAX_ZIP_ITEMS + 1),
-            ).fetchall()
-        elif payload.filter == "edited" and not payload.media_ids:
-            zip_name = "vaultplay-edited.zip"
-            rows = con.execute(
-                "SELECT id, title, source_name, video_asset_id, plain_size "
-                "FROM media_items "
-                "WHERE owner_id = ? AND deleted_at IS NULL "
-                "AND (parent_media_id IS NOT NULL OR edited_at IS NOT NULL) "
-                "ORDER BY ingested_at DESC LIMIT ?",
-                (user.id, MAX_ZIP_ITEMS + 1),
-            ).fetchall()
-        else:
-            unique_ids = list(dict.fromkeys(mid.strip() for mid in payload.media_ids if mid and mid.strip()))
-            if not unique_ids:
-                raise HTTPException(status_code=400, detail="다운로드할 영상을 1개 이상 선택해 주세요.")
-            if len(unique_ids) > MAX_ZIP_ITEMS:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"한 번에 최대 {MAX_ZIP_ITEMS}개까지 ZIP으로 내보낼 수 있습니다.",
-                )
-            placeholders = ",".join("?" for _ in unique_ids)
-            rows = con.execute(
-                f"SELECT id, title, source_name, video_asset_id, plain_size "
-                f"FROM media_items "
-                f"WHERE owner_id = ? AND deleted_at IS NULL AND id IN ({placeholders})",
-                [user.id] + unique_ids,
-            ).fetchall()
-
-    if not rows:
-        raise HTTPException(status_code=400, detail="내보낼 수 있는 영상이 없습니다.")
-    if len(rows) > MAX_ZIP_ITEMS:
-        raise HTTPException(
-            status_code=400,
-            detail=f"한 번에 최대 {MAX_ZIP_ITEMS}개까지 ZIP으로 내보낼 수 있습니다.",
-        )
+    rows, zip_name = _export_zip_step(payload, settings, user)
 
     raw_names: list[str] = []
     valid_rows = []
@@ -545,3 +492,62 @@ async def upload_media(
         )
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def _export_zip_step(payload, settings, user):
+    zip_name = "vaultplay-export.zip"
+    rows = []
+    with db_conn(settings.db_path) as con:
+        if payload.collection_id:
+            col = con.execute(
+                "SELECT id, name FROM collections WHERE id = ? AND owner_id = ?",
+                (payload.collection_id, user.id),
+            ).fetchone()
+            if col is None:
+                raise HTTPException(status_code=404, detail="컬렉션을 찾을 수 없습니다.")
+            zip_name = sanitize_zip_filename(f"{col['name']}.zip", fallback_ext=".zip")
+            rows = con.execute(
+                "SELECT m.id, m.title, m.source_name, m.video_asset_id, m.plain_size "
+                "FROM media_items m "
+                "JOIN collection_items ci ON ci.media_id = m.id AND ci.collection_id = ? "
+                "WHERE m.owner_id = ? AND m.deleted_at IS NULL "
+                "ORDER BY ci.position ASC, ci.added_at ASC "
+                "LIMIT ?",
+                (payload.collection_id, user.id, MAX_ZIP_ITEMS + 1),
+            ).fetchall()
+        elif payload.filter == "edited" and not payload.media_ids:
+            zip_name = "vaultplay-edited.zip"
+            rows = con.execute(
+                "SELECT id, title, source_name, video_asset_id, plain_size "
+                "FROM media_items "
+                "WHERE owner_id = ? AND deleted_at IS NULL "
+                "AND (parent_media_id IS NOT NULL OR edited_at IS NOT NULL) "
+                "ORDER BY ingested_at DESC LIMIT ?",
+                (user.id, MAX_ZIP_ITEMS + 1),
+            ).fetchall()
+        else:
+            unique_ids = list(dict.fromkeys(mid.strip() for mid in payload.media_ids if mid and mid.strip()))
+            if not unique_ids:
+                raise HTTPException(status_code=400, detail="다운로드할 영상을 1개 이상 선택해 주세요.")
+            if len(unique_ids) > MAX_ZIP_ITEMS:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"한 번에 최대 {MAX_ZIP_ITEMS}개까지 ZIP으로 내보낼 수 있습니다.",
+                )
+            placeholders = ",".join("?" for _ in unique_ids)
+            rows = con.execute(
+                f"SELECT id, title, source_name, video_asset_id, plain_size "
+                f"FROM media_items "
+                f"WHERE owner_id = ? AND deleted_at IS NULL AND id IN ({placeholders})",
+                [user.id] + unique_ids,
+            ).fetchall()
+
+    if not rows:
+        raise HTTPException(status_code=400, detail="내보낼 수 있는 영상이 없습니다.")
+    if len(rows) > MAX_ZIP_ITEMS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"한 번에 최대 {MAX_ZIP_ITEMS}개까지 ZIP으로 내보낼 수 있습니다.",
+        )
+    return rows, zip_name
+

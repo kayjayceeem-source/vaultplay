@@ -1053,39 +1053,7 @@ class AdaptiveController:
             targets[job] = nxt
 
         # 2. UI latency guard (Gradient2) on the background total.
-        long_rtt, short_rtt = ui_rtts()
-        gradient = gradient2(long_rtt, short_rtt)
-        # A change of a few milliseconds is not a slow UI. Apply the latency
-        # gradient only after UI requests use at least half of their time budget.
-        if short_rtt is None or short_rtt < UI_P95_BUDGET_MS / 2:
-            gradient = 1.0
-        total = sum(targets[j] for j, g in self.gates.items() if g.depth > 0)
-        budget_total = gradient_limit(total, gradient) if total else 0
-        if self.cap is not None and budget_total:
-            budget_total = min(self.cap, budget_total)
-
-        # 3. Shared budget per resource, split by queue depth.
-        # Only split a shared budget when the UI is actually slower (gradient < 1)
-        # or a user cap bounds the total. Without pressure every job keeps the
-        # slots hill climbing / the hardware start gave it.
-        active_resources = (
-            {JOB_RESOURCE[j] for j, g in self.gates.items() if g.depth > 0}
-            if (gradient < 1.0 or self.cap is not None)
-            else set()
-        )
-        per_resource = budget_total / max(1, len(active_resources))
-        for res in active_resources:
-            members = {j: self.gates[j].depth for j in self.gates if JOB_RESOURCE[j] == res}
-            res_budget = min(sum(targets[j] for j in members if members[j] > 0), int(round(per_resource)) or 1)
-            split = split_by_queue_depth(max(1, res_budget), members)
-            for j, n in split.items():
-                if members[j] > 0:
-                    limited = max(1, min(targets[j], n)) if n else 1
-                    # Like TCP AIMD, restore slots after UI congestion clears,
-                    # even when the remaining running jobs are below the limit.
-                    if gradient < 1.0 and limited < targets[j] and limited < self.ceilings[j]:
-                        self._backed_off.add(j)
-                    targets[j] = limited
+        gradient, n = _step_step(self, targets)
 
         for job, gate in self.gates.items():
             n = max(FLOOR_SLOTS, targets[job])
@@ -1212,3 +1180,41 @@ def load_ceiling_overrides(db_path) -> tuple[int | None, dict[str, int]]:
 
 from .hooks import register_hook as _register_hook
 _register_hook("ffmpeg_limit", lambda: CONTROLLER.ffmpeg_limit())
+
+
+def _step_step(self, targets):
+    long_rtt, short_rtt = ui_rtts()
+    gradient = gradient2(long_rtt, short_rtt)
+    # A change of a few milliseconds is not a slow UI. Apply the latency
+    # gradient only after UI requests use at least half of their time budget.
+    if short_rtt is None or short_rtt < UI_P95_BUDGET_MS / 2:
+        gradient = 1.0
+    total = sum(targets[j] for j, g in self.gates.items() if g.depth > 0)
+    budget_total = gradient_limit(total, gradient) if total else 0
+    if self.cap is not None and budget_total:
+        budget_total = min(self.cap, budget_total)
+
+    # 3. Shared budget per resource, split by queue depth.
+    # Only split a shared budget when the UI is actually slower (gradient < 1)
+    # or a user cap bounds the total. Without pressure every job keeps the
+    # slots hill climbing / the hardware start gave it.
+    active_resources = (
+        {JOB_RESOURCE[j] for j, g in self.gates.items() if g.depth > 0}
+        if (gradient < 1.0 or self.cap is not None)
+        else set()
+    )
+    per_resource = budget_total / max(1, len(active_resources))
+    for res in active_resources:
+        members = {j: self.gates[j].depth for j in self.gates if JOB_RESOURCE[j] == res}
+        res_budget = min(sum(targets[j] for j in members if members[j] > 0), int(round(per_resource)) or 1)
+        split = split_by_queue_depth(max(1, res_budget), members)
+        for j, n in split.items():
+            if members[j] > 0:
+                limited = max(1, min(targets[j], n)) if n else 1
+                # Like TCP AIMD, restore slots after UI congestion clears,
+                # even when the remaining running jobs are below the limit.
+                if gradient < 1.0 and limited < targets[j] and limited < self.ceilings[j]:
+                    self._backed_off.add(j)
+                targets[j] = limited
+    return gradient, n
+

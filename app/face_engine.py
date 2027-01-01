@@ -524,80 +524,7 @@ def detect_and_store_faces_for_frames(
             max_distance=float(video_max_distance if video_max_distance is not None else dedup_max_distance),
         )
 
-    now = utc_now_iso()
-    prepared: list[dict[str, Any]] = []
-    new_assets: list[str] = []
-    for cand in deduped[:32]:  # hard cap per media item
-        crop_jpeg = _crop_face_jpeg(cand["rgb"], cand["bbox_x"], cand["bbox_y"], cand["bbox_w"], cand["bbox_h"])
-        thumb_asset_id = store_encrypted_face_crop(vault_dir, tmp_dir, master_key, owner_id, crop_jpeg)
-        new_assets.append(thumb_asset_id)
-        prepared.append({
-            "id": uuid.uuid4().hex,
-            "media_id": media_id,
-            "bbox_x": cand["bbox_x"],
-            "bbox_y": cand["bbox_y"],
-            "bbox_w": cand["bbox_w"],
-            "bbox_h": cand["bbox_h"],
-            "score": cand["score"],
-            "quality_score": cand["quality_score"],
-            "thumb_asset_id": thumb_asset_id,
-            "embedding": cand["embedding"],
-        })
-
-    old_assets: list[str] = []
-    committed = False
-    ready = False
-    try:
-        with db_conn(db_path) as con:
-            con.execute("BEGIN IMMEDIATE")
-            current = con.execute(
-                "SELECT video_asset_id, deleted_at, face_scanned_at FROM media_items WHERE id = ? AND owner_id = ?",
-                (media_id, int(owner_id)),
-            ).fetchone()
-            stale = (
-                current is None
-                or current["deleted_at"] is not None
-                or str(current["video_asset_id"] or "") != str(expected_asset_id or "")
-            )
-            # A background scan must not replace faces (and their people) saved by another scan.
-            if only_if_unscanned and current is not None and current["face_scanned_at"] is not None:
-                stale = True
-            if not stale and expected_reset_gen is not None:
-                # L1: a face reset that happened after this scan started invalidates the result.
-                if read_face_reset_gen(con, int(owner_id)) != int(expected_reset_gen):
-                    stale = True
-            if not stale:
-                old_rows = con.execute(
-                    "SELECT id, thumb_asset_id FROM media_faces WHERE media_id = ? AND owner_id = ? AND is_manual = 0",
-                    (media_id, int(owner_id)),
-                ).fetchall()
-                old_assets = [str(r["thumb_asset_id"]) for r in old_rows if r["thumb_asset_id"]]
-                con.execute(
-                    "DELETE FROM media_faces WHERE media_id = ? AND owner_id = ? AND is_manual = 0",
-                    (media_id, int(owner_id)),
-                )
-                for f in prepared:
-                    con.execute(
-                        "INSERT INTO media_faces("
-                        "  id, media_id, owner_id, person_id, bbox_x, bbox_y, bbox_w, bbox_h, "
-                        "  score, quality_score, embedding, thumb_asset_id, is_manual, created_at, updated_at"
-                        ") VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)",
-                        (
-                            f["id"], media_id, int(owner_id),
-                            f["bbox_x"], f["bbox_y"], f["bbox_w"], f["bbox_h"],
-                            f["score"], f["quality_score"], f["embedding"], f["thumb_asset_id"], now, now,
-                        ),
-                    )
-                # Persist face_scanned_at even when 0 faces were found so restarts never re-scan 0-face items.
-                con.execute(
-                    "UPDATE media_items SET face_scanned_at = ? WHERE id = ? AND owner_id = ?",
-                    (now, media_id, int(owner_id)),
-                )
-                ready = True
-        committed = ready
-    finally:
-        if not committed:
-            _unlink_face_crops(vault_dir, new_assets)
+    committed, old_assets, prepared = _detect_and_store_faces_for_frames_sub(cand, con, db_path, deduped, expected_asset_id, expected_reset_gen, master_key, media_id, only_if_unscanned, owner_id, tmp_dir, vault_dir)
 
     if not committed:
         return []
@@ -904,27 +831,7 @@ def compute_merge_suggestions_uncached(
     if not distance_parts:
         return []
 
-    distances = np.concatenate(distance_parts)
-    left = np.concatenate(left_parts)
-    right = np.concatenate(right_parts)
-    for h in _closest_merge_candidates(distances, limit):
-        info_a = centroids[int(left[h])][1]
-        info_b = centroids[int(right[h])][1]
-        dist = float(distances[h])
-        if info_b["name"] and not info_a["name"]:
-            target_info, source_info = info_b, info_a
-        else:
-            target_info, source_info = info_a, info_b
-        suggestions.append({
-            "target_id": target_info["id"],
-            "target_name": target_info["name"],
-            "target_count": len(target_info["vecs"]),
-            "source_id": source_info["id"],
-            "source_name": source_info["name"],
-            "source_count": len(source_info["vecs"]),
-            "distance": round(dist, 4),
-            "similarity": round(max(0.0, 1.0 - dist), 4),
-        })
+    _compute_merge_suggestions_uncached_step(centroids, distance_parts, left_parts, limit, right_parts, suggestions)
     suggestions.sort(key=lambda s: s["distance"])
     return suggestions[:limit]
 
@@ -1125,3 +1032,107 @@ def purge_owner_faces(db_path: Path, vault_dir: Path, owner_id: int) -> int:
 
 # Public aliases for cross-module use
 closest_merge_candidates = _closest_merge_candidates
+
+
+def _compute_merge_suggestions_uncached_step(centroids, distance_parts, left_parts, limit, right_parts, suggestions):
+    distances = np.concatenate(distance_parts)
+    left = np.concatenate(left_parts)
+    right = np.concatenate(right_parts)
+    for h in _closest_merge_candidates(distances, limit):
+        info_a = centroids[int(left[h])][1]
+        info_b = centroids[int(right[h])][1]
+        dist = float(distances[h])
+        if info_b["name"] and not info_a["name"]:
+            target_info, source_info = info_b, info_a
+        else:
+            target_info, source_info = info_a, info_b
+        suggestions.append({
+            "target_id": target_info["id"],
+            "target_name": target_info["name"],
+            "target_count": len(target_info["vecs"]),
+            "source_id": source_info["id"],
+            "source_name": source_info["name"],
+            "source_count": len(source_info["vecs"]),
+            "distance": round(dist, 4),
+            "similarity": round(max(0.0, 1.0 - dist), 4),
+        })
+
+
+
+def _detect_and_store_faces_for_frames_sub(cand, con, db_path, deduped, expected_asset_id, expected_reset_gen, master_key, media_id, only_if_unscanned, owner_id, tmp_dir, vault_dir):
+    now = utc_now_iso()
+    prepared: list[dict[str, Any]] = []
+    new_assets: list[str] = []
+    for cand in deduped[:32]:  # hard cap per media item
+        crop_jpeg = _crop_face_jpeg(cand["rgb"], cand["bbox_x"], cand["bbox_y"], cand["bbox_w"], cand["bbox_h"])
+        thumb_asset_id = store_encrypted_face_crop(vault_dir, tmp_dir, master_key, owner_id, crop_jpeg)
+        new_assets.append(thumb_asset_id)
+        prepared.append({
+            "id": uuid.uuid4().hex,
+            "media_id": media_id,
+            "bbox_x": cand["bbox_x"],
+            "bbox_y": cand["bbox_y"],
+            "bbox_w": cand["bbox_w"],
+            "bbox_h": cand["bbox_h"],
+            "score": cand["score"],
+            "quality_score": cand["quality_score"],
+            "thumb_asset_id": thumb_asset_id,
+            "embedding": cand["embedding"],
+        })
+
+    old_assets: list[str] = []
+    committed = False
+    ready = False
+    try:
+        with db_conn(db_path) as con:
+            con.execute("BEGIN IMMEDIATE")
+            current = con.execute(
+                "SELECT video_asset_id, deleted_at, face_scanned_at FROM media_items WHERE id = ? AND owner_id = ?",
+                (media_id, int(owner_id)),
+            ).fetchone()
+            stale = (
+                current is None
+                or current["deleted_at"] is not None
+                or str(current["video_asset_id"] or "") != str(expected_asset_id or "")
+            )
+            # A background scan must not replace faces (and their people) saved by another scan.
+            if only_if_unscanned and current is not None and current["face_scanned_at"] is not None:
+                stale = True
+            if not stale and expected_reset_gen is not None:
+                # L1: a face reset that happened after this scan started invalidates the result.
+                if read_face_reset_gen(con, int(owner_id)) != int(expected_reset_gen):
+                    stale = True
+            if not stale:
+                old_rows = con.execute(
+                    "SELECT id, thumb_asset_id FROM media_faces WHERE media_id = ? AND owner_id = ? AND is_manual = 0",
+                    (media_id, int(owner_id)),
+                ).fetchall()
+                old_assets = [str(r["thumb_asset_id"]) for r in old_rows if r["thumb_asset_id"]]
+                con.execute(
+                    "DELETE FROM media_faces WHERE media_id = ? AND owner_id = ? AND is_manual = 0",
+                    (media_id, int(owner_id)),
+                )
+                for f in prepared:
+                    con.execute(
+                        "INSERT INTO media_faces("
+                        "  id, media_id, owner_id, person_id, bbox_x, bbox_y, bbox_w, bbox_h, "
+                        "  score, quality_score, embedding, thumb_asset_id, is_manual, created_at, updated_at"
+                        ") VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)",
+                        (
+                            f["id"], media_id, int(owner_id),
+                            f["bbox_x"], f["bbox_y"], f["bbox_w"], f["bbox_h"],
+                            f["score"], f["quality_score"], f["embedding"], f["thumb_asset_id"], now, now,
+                        ),
+                    )
+                # Persist face_scanned_at even when 0 faces were found so restarts never re-scan 0-face items.
+                con.execute(
+                    "UPDATE media_items SET face_scanned_at = ? WHERE id = ? AND owner_id = ?",
+                    (now, media_id, int(owner_id)),
+                )
+                ready = True
+        committed = ready
+    finally:
+        if not committed:
+            _unlink_face_crops(vault_dir, new_assets)
+    return committed, old_assets, prepared
+

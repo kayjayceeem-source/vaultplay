@@ -231,23 +231,7 @@ def _try_smart_cut_in(
         if middle_end <= middle_start + _KEYFRAME_EPS:
             return False
 
-        parts: list[Path] = []
-        crf = QUALITY_CRF.get(params.quality, 20)
-        maxrate, bufsize = _bitrate_cap(src)
-        if not start_on_key:
-            head = work / "head.ts"
-            _encode_boundary(src, head, start, next_after_start, crf, maxrate, bufsize, ffmpeg_threads, timeout)
-            parts.append(head)
-        mid = work / "mid.ts"
-        _run(
-            [
-                ffmpeg_bin(), "-nostdin", "-y", "-loglevel", "error",
-                "-ss", f"{middle_start:.6f}", "-to", f"{middle_end:.6f}", "-i", str(src),
-                "-map", "0:v:0", "-an", "-c:v", "copy", "-f", "mpegts", str(mid),
-            ],
-            timeout,
-        )
-        parts.append(mid)
+        bufsize, crf, maxrate, parts = __try_smart_cut_in_step(ffmpeg_threads, middle_end, middle_start, next_after_start, params, src, start, start_on_key, timeout, work)
         end_on_key = any(abs(pts - end) <= _KEYFRAME_EPS for pts, _dts in keys)
         if not end_on_key:
             tail = work / "tail.ts"
@@ -296,3 +280,25 @@ def _try_smart_cut_in(
 KEYFRAME_EPS = _KEYFRAME_EPS
 bitrate_cap = _bitrate_cap
 keyframes = _keyframes
+
+
+def __try_smart_cut_in_step(ffmpeg_threads, middle_end, middle_start, next_after_start, params, src, start, start_on_key, timeout, work):
+    parts: list[Path] = []
+    crf = QUALITY_CRF.get(params.quality, 20)
+    maxrate, bufsize = _bitrate_cap(src)
+    if not start_on_key:
+        head = work / "head.ts"
+        _encode_boundary(src, head, start, next_after_start, crf, maxrate, bufsize, ffmpeg_threads, timeout)
+        parts.append(head)
+    mid = work / "mid.ts"
+    _run(
+        [
+            ffmpeg_bin(), "-nostdin", "-y", "-loglevel", "error",
+            "-ss", f"{middle_start:.6f}", "-to", f"{middle_end:.6f}", "-i", str(src),
+            "-map", "0:v:0", "-an", "-c:v", "copy", "-f", "mpegts", str(mid),
+        ],
+        timeout,
+    )
+    parts.append(mid)
+    return bufsize, crf, maxrate, parts
+

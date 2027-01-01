@@ -392,15 +392,7 @@ class StudioWarmupCache:
                 stale = not self._gen_matches(user_id, gen)
             if mk is None or self._stop_event.is_set() or stale:
                 return
-            self.settings.tmp_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-            self._ensure_private_root()
-            udir = self._user_dir(user_id)
-            udir.mkdir(parents=True, exist_ok=True, mode=0o700)
-            try:
-                os.chmod(self.root_dir, 0o700)
-                os.chmod(udir, 0o700)
-            except OSError:
-                pass
+            udir = __warm_one_step(self, user_id)
 
             ext = _ext_for_meta(row)
             aid = str(row["video_asset_id"])
@@ -841,3 +833,17 @@ class StudioWarmupCache:
             path.unlink(missing_ok=True)
         except OSError:
             pass
+
+
+def __warm_one_step(self, user_id):
+    self.settings.tmp_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    self._ensure_private_root()
+    udir = self._user_dir(user_id)
+    udir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    try:
+        os.chmod(self.root_dir, 0o700)
+        os.chmod(udir, 0o700)
+    except OSError:
+        pass
+    return udir
+
