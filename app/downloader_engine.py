@@ -145,14 +145,18 @@ def validate_download_url(
     if any(ch in url for ch in ("\r", "\n", "\x00")):
         raise URLValidationError("URL에 허용되지 않는 제어 문자가 포함되어 있습니다.")
 
-    parsed = urllib.parse.urlsplit(url)
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        parsed_host = parsed.hostname
+    except ValueError as exc:
+        raise URLValidationError("올바른 URL을 입력해 주세요.") from exc
     scheme = (parsed.scheme or "").lower()
     if scheme not in ("http", "https"):
         raise URLValidationError("http:// 또는 https:// 링크만 다운로드할 수 있습니다.")
     if parsed.username is not None or parsed.password is not None:
         raise URLValidationError("인증 정보가 포함된 URL은 허용되지 않습니다.")
 
-    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    host = (parsed_host or "").strip().lower().rstrip(".")
     if not host:
         raise URLValidationError("URL에 호스트 이름이 없습니다.")
     if host in _FORBIDDEN_HOSTNAMES or host.endswith(".local") or host.endswith(".internal"):
@@ -187,7 +191,7 @@ def validate_download_url(
     try:
         try:
             infos = resolve_fn(host, port, type=socket.SOCK_STREAM)
-        except OSError as exc:
+        except (OSError, UnicodeError) as exc:
             raise URLValidationError("호스트 이름을 확인할 수 없습니다.") from exc
         if not infos:
             raise URLValidationError("호스트 이름을 확인할 수 없습니다.")
