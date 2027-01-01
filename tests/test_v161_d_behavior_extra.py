@@ -354,6 +354,9 @@ def test_d3_d4_timeline_zoom_behavior_playwright(tmp_path: Path):
         assert abs(st["start"] - _expected_pct(trim_start, st)) < 0.02, st
 
         # Another UI sync (committing the trim end input) must not move handles back to unzoomed positions.
+        # Pause playback so the measured video time cannot advance between playhead updates.
+        page.evaluate("() => document.getElementById('qlVideoEl').pause()")
+        page.wait_for_function("() => { const v = document.getElementById('qlVideoEl'); return v.paused && !v.seeking; }")
         page.locator("#edTrimEndInput").click()
         page.keyboard.press("Enter")
         page.wait_for_timeout(400)
