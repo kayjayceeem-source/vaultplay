@@ -1244,7 +1244,10 @@
     }
 
     function bindWheelZoom(viewportEl, getTarget, getExtra, isEnabled) {
+      var isVideoVp = !!(viewportEl && viewportEl.closest && viewportEl.closest(".ql-video-stage"));
+      var isPhoneViewport = function () { return window.innerWidth <= 768; };
       viewportEl.addEventListener("wheel", function (e) {
+        if (isVideoVp && isPhoneViewport()) return;
         if (!isEnabled() || e.ctrlKey || e.metaKey) return;
         e.preventDefault();
         var factor = e.deltaY < 0 ? 1.16 : (1 / 1.16);
@@ -1252,12 +1255,14 @@
       }, { passive: false });
 
       viewportEl.addEventListener("dblclick", function (e) {
+        if (isVideoVp && isPhoneViewport()) return;
         if (!isEnabled()) return;
         if (zoom.scale > 1.05) resetZoom();
         else zoomAtPoint(viewportEl, getTarget(), 2.2, e.clientX, e.clientY, getExtra());
       });
 
       viewportEl.addEventListener("pointerdown", function (e) {
+        if (isVideoVp && isPhoneViewport()) return;
         if (!isEnabled() || zoom.scale <= 1.02) return;
         if (e.target.closest && e.target.closest(".ed-crop-box, .crop-h")) return;
         zoom.dragging = true;

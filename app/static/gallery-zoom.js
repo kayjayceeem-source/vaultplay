@@ -50,7 +50,7 @@
         if (isFinite(parsed)) return clampCols(parsed);
       }
     } catch (_e) {}
-    return window.innerWidth <= 720 ? 3 : DEFAULT_COLS;
+    return window.innerWidth <= 768 ? 5 : DEFAULT_COLS;
   }
 
   currentCols = loadSaved();
@@ -68,6 +68,8 @@
     if (!grid) return;
     var cols = clampCols(currentCols);
     grid.style.setProperty("--grid-cols", String(cols));
+    var mobileCols = cols <= 4 ? 2 : (cols <= 7 ? 3 : 4);
+    grid.style.setProperty("--mobile-grid-cols", String(mobileCols));
     grid.setAttribute("data-grid-cols", String(cols));
     var rowH = Math.round(Math.max(150, Math.min(350, 400 - cols * 30)));
     grid.style.setProperty("--justified-row-h", rowH + "px");

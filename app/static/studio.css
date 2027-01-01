@@ -2143,8 +2143,8 @@
 
 /* v1.2.0: Studio Viewport Fit Guarantee (zero page scroll on 1280x720 .. 1920x1080) */
 .studio-view:not([hidden]) {
-  height: calc(100dvh - var(--topbar-h, 58px));
-  max-height: calc(100dvh - var(--topbar-h, 58px));
+  height: 100dvh;
+  max-height: 100dvh;
   padding: 10px 18px 12px;
   overflow: hidden;
   display: flex;
@@ -3700,4 +3700,491 @@ html[data-theme="light"] .studio-view .st-primary-btn:disabled {
   .studio-view .st-title-input {
     min-width: 120px;
   }
+}
+
+
+/* ===== v1.7.3: Proportional TV/High-DPI Studio Layout + Collapsible/Resizable Timeline =====
+   Windows 150-300% display scaling produces short CSS viewports (e.g. 1280x600..720 or 960x540).
+   Video preview always gets vertical priority (>=52% height); timeline scales proportionally with clamp(). */
+.studio-view:not([hidden]) {
+  --st-topbar-h: clamp(36px, 5.4dvh, 48px);
+  --st-transport-h: clamp(28px, 4.2dvh, 36px);
+  --st-toolbar-h: clamp(34px, 5.2dvh, 44px);
+  --st-lane-video: clamp(34px, 6.0dvh, 60px);
+  --st-lane-audio: clamp(24px, 4.0dvh, 38px);
+  --st-lane-sub: clamp(24px, 3.6dvh, 32px);
+  --st-timeline-max-h: clamp(128px, 32dvh, 260px);
+}
+
+.studio-view .st-topbar {
+  min-height: var(--st-topbar-h);
+  padding: clamp(4px, 0.7dvh, 8px) 12px;
+  gap: 8px;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.studio-view .st-topbar-left,
+.studio-view .st-topbar-right {
+  flex-wrap: nowrap;
+  flex: 0 0 auto;
+  gap: 6px;
+}
+
+.studio-view .st-topbar .st-pill-btn,
+.studio-view .st-topbar .st-ghost-btn,
+.studio-view .st-topbar .st-primary-btn {
+  height: clamp(28px, 3.8dvh, 34px);
+  padding: 0 11px;
+  font-size: clamp(11.5px, 1.4dvh, 13px);
+}
+
+.studio-view .st-title-input {
+  min-width: 110px;
+  max-width: clamp(140px, 20vw, 260px);
+  padding: 4px 10px;
+  font-size: clamp(13px, 1.6dvh, 15px);
+}
+
+/* Override the v1.6.4 wrap rule so narrow/scaled desktop/TV viewports never double the topbar height */
+@media (max-width: 1180px) {
+  .studio-view .st-topbar {
+    flex-wrap: nowrap !important;
+    overflow-x: auto !important;
+  }
+  .studio-view .st-topbar-left,
+  .studio-view .st-topbar-right {
+    flex-wrap: nowrap !important;
+    flex: 0 0 auto !important;
+  }
+}
+
+.studio-view .st-nle-preview-wrap {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.studio-view .st-nle-stage {
+  flex: 1 1 0;
+  min-height: 150px;
+  max-height: none;
+}
+
+.studio-view .st-nle-stage .st-stage-frame {
+  width: 100%;
+  height: 100%;
+  max-width: 100%;
+  max-height: 100%;
+}
+
+.studio-view .st-nle-stage .st-stage-frame.ratio-9-16 {
+  width: auto;
+  max-width: 100%;
+  height: 100%;
+  aspect-ratio: 9 / 16;
+}
+
+.studio-view .st-nle-transport {
+  height: var(--st-transport-h);
+  min-height: var(--st-transport-h);
+  padding: 0 12px;
+  gap: 8px;
+}
+
+.studio-view .st-nle-resizer {
+  flex: 0 0 auto;
+  height: 8px;
+  cursor: row-resize;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #101218;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  touch-action: none;
+  user-select: none;
+}
+.studio-view .st-nle-resizer::after {
+  content: "";
+  width: 36px;
+  height: 3px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.22);
+  transition: background 0.14s ease, width 0.14s ease;
+}
+.studio-view .st-nle-resizer:hover::after,
+.studio-view .st-nle-resizer.dragging::after {
+  background: rgba(96, 165, 250, 0.85);
+  width: 56px;
+}
+
+.studio-view .st-nle-timeline {
+  flex: 0 1 auto;
+  max-height: var(--st-timeline-max-h);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  min-height: 0;
+}
+
+.studio-view .st-nle-timeline.collapsed {
+  max-height: var(--st-toolbar-h) !important;
+}
+
+.studio-view .st-nle-timeline.collapsed .st-nle-body {
+  display: none !important;
+}
+
+.studio-view .st-nle-body {
+  flex: 1 1 auto;
+  min-height: 0 !important;
+  max-height: none;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
+}
+
+.studio-view .st-nle-h-row.video,
+.studio-view .st-nle-lane.video {
+  height: var(--st-lane-video);
+}
+.studio-view .st-nle-clip {
+  top: 3px;
+  height: calc(var(--st-lane-video) - 6px);
+}
+.studio-view .st-nle-h-row.audio,
+.studio-view .st-nle-lane.audio {
+  height: var(--st-lane-audio);
+}
+.studio-view .st-nle-audio-clip {
+  top: 3px;
+  height: calc(var(--st-lane-audio) - 6px);
+}
+.studio-view .st-nle-h-row.overlay,
+.studio-view .st-nle-lane.overlay,
+.studio-view .st-nle-h-row.blur,
+.studio-view .st-nle-lane.blur {
+  height: var(--st-lane-sub);
+}
+
+.studio-view .st-nle-toolbar {
+  height: var(--st-toolbar-h);
+  min-height: var(--st-toolbar-h);
+  padding: 0 12px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  flex-wrap: nowrap;
+  gap: 6px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+}
+.studio-view .st-nle-tb-group {
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+  gap: 5px;
+}
+.studio-view .st-nle-tb-group:last-child {
+  margin-left: auto;
+  padding-right: 4px;
+}
+.studio-view .st-nle-zoom {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+.studio-view .st-nle-zoom input {
+  width: 68px;
+}
+@media (max-width: 1280px) {
+  .studio-view .st-nle-tb-btn {
+    padding: 0 8px;
+    font-size: 11.5px;
+  }
+}
+@media (max-height: 640px) {
+  .studio-view:not([hidden]) {
+    --st-topbar-h: 36px;
+    --st-transport-h: 30px;
+    --st-toolbar-h: 36px;
+    --st-lane-video: 34px;
+    --st-lane-audio: 24px;
+    --st-lane-sub: 24px;
+    --st-timeline-max-h: 204px;
+  }
+  .studio-view .st-nle-h-ruler,
+  .studio-view .st-nle-ruler {
+    height: 22px;
+  }
+}
+
+.studio-view .st-nle-tb-btn {
+  height: clamp(26px, 3.6dvh, 30px);
+}
+
+.st-tl-toggle-btn {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: #d1d5db;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.st-tl-toggle-btn:hover {
+  background: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+}
+html[data-theme="light"] .studio-view .st-nle-resizer {
+  background: #eceff4;
+  border-top-color: rgba(15, 23, 42, 0.1);
+}
+html[data-theme="light"] .studio-view .st-nle-resizer::after {
+  background: rgba(15, 23, 42, 0.25);
+}
+html[data-theme="light"] .st-tl-toggle-btn {
+  background: rgba(15, 23, 42, 0.06);
+  border-color: rgba(15, 23, 42, 0.16);
+  color: #1f2937;
+}
+
+
+/* ===== v1.7.3: Shared Interactive Box (Blur Boxes + Multiple PNG Image Overlays) ===== */
+.st-timed-blur-preview-layer {
+  position: absolute;
+  pointer-events: none;
+  z-index: 6;
+}
+.st-timed-blur-box {
+  position: absolute;
+  pointer-events: auto;
+  border: 1.5px dashed rgba(255, 255, 255, 0.85);
+  border-radius: 6px;
+  background: rgba(20, 24, 34, 0.25);
+  cursor: move;
+  box-sizing: border-box;
+  touch-action: none;
+  user-select: none;
+  outline: none;
+}
+.st-timed-blur-box.selected,
+.st-timed-blur-box:focus-visible {
+  border: 2px solid #60a5fa;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.65), 0 0 0 3px rgba(96, 165, 250, 0.35);
+  z-index: 9;
+}
+.st-timed-blur-box.is-dragging,
+.st-timed-blur-box.is-resizing,
+.st-ov-img-box.is-dragging,
+.st-ov-img-box.is-resizing {
+  border-color: #38bdf8;
+}
+
+.st-overlay-stage-layer {
+  position: absolute;
+  pointer-events: none;
+  z-index: 7;
+}
+.st-ov-img-box {
+  position: absolute;
+  pointer-events: auto;
+  box-sizing: border-box;
+  cursor: move;
+  touch-action: none;
+  user-select: none;
+  outline: none;
+  border: 1.5px solid transparent;
+  border-radius: 4px;
+}
+.st-ov-img-box:hover {
+  border-color: rgba(255, 255, 255, 0.65);
+}
+.st-ov-img-box.selected,
+.st-ov-img-box:focus-visible {
+  border: 2px solid #60a5fa;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6), 0 0 0 3px rgba(96, 165, 250, 0.32);
+}
+.st-ov-img-box .st-ov-img-el {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: fill;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+/* 8 Resize Handles (4 corners + 4 edges) with generous >=28px touch hit area */
+.st-ibox-handle {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 2px solid #2563eb;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.55);
+  z-index: 12;
+  opacity: 0;
+  transition: opacity 0.12s ease, transform 0.12s ease;
+  touch-action: none;
+}
+.st-ibox-handle::after {
+  content: "";
+  position: absolute;
+  inset: -10px;
+}
+.st-timed-blur-box:hover .st-ibox-handle,
+.st-timed-blur-box.selected .st-ibox-handle,
+.st-timed-blur-box:focus-within .st-ibox-handle,
+.st-ov-img-box:hover .st-ibox-handle,
+.st-ov-img-box.selected .st-ibox-handle,
+.st-ov-img-box:focus-within .st-ibox-handle {
+  opacity: 1;
+}
+@media (pointer: coarse) {
+  .st-ibox-handle {
+    width: 16px;
+    height: 16px;
+    opacity: 0.92;
+  }
+  .st-ibox-handle::after {
+    inset: -14px;
+  }
+}
+.st-ibox-h-nw { left: -6px; top: -6px; cursor: nwse-resize; }
+.st-ibox-h-ne { right: -6px; top: -6px; cursor: nesw-resize; }
+.st-ibox-h-sw { left: -6px; bottom: -6px; cursor: nesw-resize; }
+.st-ibox-h-se { right: -6px; bottom: -6px; cursor: nwse-resize; }
+.st-ibox-h-n  { left: 50%; top: -6px; transform: translateX(-50%); cursor: ns-resize; border-radius: 4px; width: 18px; height: 8px; }
+.st-ibox-h-s  { left: 50%; bottom: -6px; transform: translateX(-50%); cursor: ns-resize; border-radius: 4px; width: 18px; height: 8px; }
+.st-ibox-h-w  { left: -6px; top: 50%; transform: translateY(-50%); cursor: ew-resize; border-radius: 4px; width: 8px; height: 18px; }
+.st-ibox-h-e  { right: -6px; top: 50%; transform: translateY(-50%); cursor: ew-resize; border-radius: 4px; width: 8px; height: 18px; }
+
+/* Overlay Layers List inside Popover (z-order, duplicate, delete) */
+.st-ov-layer-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 190px;
+  overflow-y: auto;
+  margin-top: 8px;
+}
+.st-ov-layer-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 7px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid transparent;
+  font-size: 12px;
+  cursor: pointer;
+}
+.st-ov-layer-row.selected {
+  border-color: #60a5fa;
+  background: rgba(59, 130, 246, 0.18);
+}
+.st-ov-layer-badge {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(148, 163, 184, 0.22);
+  color: #e2e8f0;
+  flex-shrink: 0;
+}
+.st-ov-layer-badge.img {
+  background: rgba(56, 189, 248, 0.22);
+  color: #7dd3fc;
+}
+.st-ov-layer-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.st-ov-layer-act {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.st-ov-mini-btn {
+  min-width: 24px;
+  height: 24px;
+  padding: 0 5px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: #e5e7eb;
+  font-size: 11px;
+  cursor: pointer;
+}
+.st-ov-mini-btn:hover { background: rgba(255, 255, 255, 0.18); }
+.st-ov-mini-btn.danger { color: #fca5a5; }
+
+/* v1.7.3: Desktop Studio hides global .topbar, so use full 100dvh! */
+@media (min-width: 769px) {
+  .app-shell.studio-mode .studio-view:not([hidden]) {
+    height: 100dvh !important;
+    max-height: 100dvh !important;
+  }
+}
+
+@media (max-height: 560px) {
+  .studio-view:not([hidden]) {
+    --st-topbar-h: 32px;
+    --st-transport-h: 26px;
+    --st-toolbar-h: 32px;
+    --st-lane-video: 28px;
+    --st-lane-audio: 20px;
+    --st-lane-sub: 20px;
+  }
+  .studio-view .st-nle-timeline {
+    min-height: 0 !important;
+    max-height: 114px !important;
+  }
+  .studio-view .st-topbar {
+    padding: 2px 10px !important;
+    min-height: 32px !important;
+  }
+}
+
+/* v1.7.3: Studio Emoji Sticker Grid & Cover-Fill Reposition Cursor */
+.st-emoji-grid {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 5px;
+  margin-top: 6px;
+}
+.st-emoji-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 36px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.06);
+  cursor: pointer;
+  padding: 0;
+  transition: background 0.12s ease, transform 0.1s ease;
+}
+.st-emoji-btn:hover {
+  background: rgba(255, 255, 255, 0.18);
+  transform: scale(1.06);
+}
+.st-stage-frame.fill-cover {
+  cursor: grab;
+}
+.st-stage-frame.fill-cover:active {
+  cursor: grabbing;
 }

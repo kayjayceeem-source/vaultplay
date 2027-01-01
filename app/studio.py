@@ -39,6 +39,7 @@ from .studio_projects import (
 )
 from .ram_staging import make_studio_export_staging_dir
 from .studio_warmup import compute_ffmpeg_threads, compute_segment_key, media_version_token
+from .studio_overlay_assets import resolve_user_overlay_png
 from .studio_render import (
     MAX_CUT_RANGES_PER_CLIP,
     StudioRenderCanceled,
@@ -98,17 +99,25 @@ class ClipCrop(BaseModel):
     h: float = Field(default=1.0, ge=0.05, le=1.0, allow_inf_nan=False)
 
 
+MAX_STUDIO_IMAGE_OVERLAYS = 20
+
+
 class StudioOverlay(BaseModel):
     model_config = ConfigDict(allow_inf_nan=False, extra="forbid")
 
     kind: Literal["text", "image"] = "text"
     text: str = Field(default="", max_length=160)
     media_id: Optional[str] = Field(default=None, max_length=80)
+    overlay_asset_id: Optional[str] = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     start_sec: float = Field(default=0.0, ge=0.0, le=MAX_STUDIO_TOTAL_SEC, allow_inf_nan=False)
     end_sec: float = Field(default=3.0, gt=0.0, le=MAX_STUDIO_TOTAL_SEC, allow_inf_nan=False)
     x: float = Field(default=0.5, ge=0.0, le=1.0, allow_inf_nan=False)
     y: float = Field(default=0.5, ge=0.0, le=1.0, allow_inf_nan=False)
+    w: Optional[float] = Field(default=None, ge=0.02, le=1.0, allow_inf_nan=False)
+    h: Optional[float] = Field(default=None, ge=0.02, le=1.0, allow_inf_nan=False)
     scale: float = Field(default=1.0, ge=0.15, le=3.5, allow_inf_nan=False)
+    z_index: int = Field(default=0, ge=0, le=1000)
+    keep_aspect: bool = True
     color: str = Field(default="#ffffff", pattern=r"^#[0-9a-fA-F]{6}$")
     opacity: float = Field(default=1.0, ge=0.05, le=1.0, allow_inf_nan=False)
 
@@ -116,8 +125,8 @@ class StudioOverlay(BaseModel):
     def _check_overlay(self) -> "StudioOverlay":
         if self.end_sec <= self.start_sec:
             raise ValueError("오버레이 종료 시간은 시작 시간보다 커야 합니다.")
-        if self.kind == "image" and not (self.media_id or "").strip():
-            raise ValueError("이미지 오버레이에는 미디어 ID가 필요합니다.")
+        if self.kind == "image" and not (self.media_id or "").strip() and not (self.overlay_asset_id or "").strip():
+            raise ValueError("이미지 오버레이에는 미디어 ID 또는 PNG 에셋 ID가 필요합니다.")
         return self
 
 
@@ -140,6 +149,8 @@ class StudioVideoClip(BaseModel):
     flip_h: bool = False
     flip_v: bool = False
     crop: Optional[ClipCrop] = None
+    fill_x: float = Field(default=0.5, ge=0.0, le=1.0, allow_inf_nan=False)
+    fill_y: float = Field(default=0.5, ge=0.0, le=1.0, allow_inf_nan=False)
     color: Optional[ColorGradePayload] = None
     timed_blurs: list[TimedBlurRegion] = Field(default_factory=list, max_length=MAX_TIMED_BLUR_REGIONS)
 
@@ -193,8 +204,9 @@ class StudioRenderRequest(BaseModel):
     audio_clips: list[StudioAudioClip] = Field(default_factory=list, max_length=MAX_STUDIO_CLIPS)
     overlays: list[StudioOverlay] = Field(default_factory=list, max_length=30)
     aspect_ratio: Literal["auto", "source", "original", "16:9", "9:16", "1:1", "4:3"] = "16:9"
-    fill_mode: Literal["blur", "letterbox"] = "blur"
+    fill_mode: Literal["blur", "letterbox", "cover"] = "blur"
     bgm_ducking: bool = False
+    audio_cleanup: bool = False
     original_volume: float = Field(default=1.0, ge=0.0, le=2.0, allow_inf_nan=False)
     bgm_volume: float = Field(default=0.8, ge=0.0, le=2.0, allow_inf_nan=False)
     quality: Literal["high", "standard", "compact"] = "standard"
@@ -232,6 +244,9 @@ class StudioRenderRequest(BaseModel):
                 est += c.photo_duration
         if est > MAX_STUDIO_TOTAL_SEC:
             raise ValueError(f"전체 편집 길이는 최대 {int(MAX_STUDIO_TOTAL_SEC)}초를 넘을 수 없습니다.")
+        img_ov_count = sum(1 for o in self.overlays if o.kind == "image")
+        if img_ov_count > MAX_STUDIO_IMAGE_OVERLAYS:
+            raise ValueError(f"이미지 오버레이는 최대 {MAX_STUDIO_IMAGE_OVERLAYS}개까지 추가할 수 있습니다.")
         return self
 
 
@@ -412,6 +427,8 @@ class StudioWorker:
                 mime = str(found[o.media_id].get("mime_type") or "")
                 if not mime.lower().startswith("image/"):
                     raise ValueError("Image overlay requires an image media item")
+            if o.kind == "image" and o.overlay_asset_id:
+                resolve_user_overlay_png(self.settings.vault_dir, owner_id, o.overlay_asset_id)
         # Ensure video clips aren't audio-only
         for c in req.clips:
             mime = str(found[c.media_id].get("mime_type") or "")
@@ -863,6 +880,8 @@ class StudioWorker:
                             "flip_h": c.flip_h,
                             "flip_v": c.flip_v,
                             "crop": c.crop.model_dump() if c.crop else None,
+                            "fill_x": c.fill_x,
+                            "fill_y": c.fill_y,
                             "color": c.color.model_dump() if c.color else None,
                             "timed_blurs": [tb.model_dump() for tb in c.timed_blurs],
                         })
@@ -894,12 +913,21 @@ class StudioWorker:
                             "end_sec": ov.end_sec,
                             "x": ov.x,
                             "y": ov.y,
+                            "w": ov.w,
+                            "h": ov.h,
                             "scale": ov.scale,
+                            "z_index": ov.z_index,
+                            "keep_aspect": ov.keep_aspect,
                             "color": ov.color,
                             "opacity": ov.opacity,
                         }
-                        if ov.kind == "image" and ov.media_id and ov.media_id in decrypted:
-                            item["path"] = str(decrypted[ov.media_id])
+                        if ov.kind == "image":
+                            if ov.overlay_asset_id:
+                                item["path"] = str(
+                                    resolve_user_overlay_png(self.settings.vault_dir, job.owner_id, ov.overlay_asset_id)
+                                )
+                            elif ov.media_id and ov.media_id in decrypted:
+                                item["path"] = str(decrypted[ov.media_id])
                         overlay_specs.append(item)
 
                     ver = render_studio_project(
@@ -909,6 +937,7 @@ class StudioWorker:
                         aspect_ratio=req.aspect_ratio,
                         fill_mode=req.fill_mode,
                         bgm_ducking=req.bgm_ducking,
+                        audio_cleanup=req.audio_cleanup,
                         original_volume=req.original_volume,
                         bgm_volume=req.bgm_volume,
                         quality=req.quality,

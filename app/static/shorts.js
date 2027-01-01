@@ -543,6 +543,40 @@
         wheelLockUntil = now + 260;
         navigate(dir);
       }, { passive: false });
+
+      // v1.7.3: Vertical touch swipe for mobile Shorts (YouTube Mobile convention: swipe up = next, down = prev)
+      var touchStartY = 0;
+      var touchStartX = 0;
+      var touchStartTs = 0;
+      var touchActive = false;
+      stageEl.addEventListener("touchstart", function (ev) {
+        if (!viewEl || viewEl.hidden || !ev.touches || ev.touches.length !== 1) return;
+        if (controls && (controls.dialogOpen() || controls.externalOverlayOpen())) return;
+        var tgt = ev.target;
+        if (tgt && tgt.closest && tgt.closest("button, input, textarea, select, [role='slider']")) return;
+        var sx = ev.touches[0].clientX;
+        // Leave 32px edge margins free for iOS Safari / Android browser back-swipe navigation
+        if (sx < 32 || sx > (window.innerWidth - 32)) return;
+        touchStartY = ev.touches[0].clientY;
+        touchStartX = sx;
+        touchStartTs = Date.now();
+        touchActive = true;
+      }, { passive: true });
+      stageEl.addEventListener("touchend", function (ev) {
+        if (!touchActive || !ev.changedTouches || !ev.changedTouches.length) return;
+        touchActive = false;
+        var dy = ev.changedTouches[0].clientY - touchStartY;
+        var dx = ev.changedTouches[0].clientX - touchStartX;
+        var dt = Math.max(1, Date.now() - touchStartTs);
+        // Require clear vertical swipe (>=50px or fast flick >=34px in <220ms) so horizontal nav never conflicts
+        if (Math.abs(dy) < 34 || Math.abs(dy) < Math.abs(dx) * 1.5) return;
+        if (Math.abs(dy) < 50 && dt > 220) return;
+        var now = Date.now();
+        if (now < wheelLockUntil) return;
+        wheelLockUntil = now + 260;
+        navigate(dy < 0 ? 1 : -1);
+      }, { passive: true });
+      stageEl.addEventListener("touchcancel", function () { touchActive = false; }, { passive: true });
     }
     function shortcutKey(ev) {
       var key = String(ev.key || "").toLowerCase();

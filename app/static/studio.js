@@ -23,10 +23,13 @@
   var projectsListLoading = false;
   var activeExportJobsByProject = {};
   var selectedOverlayUid = null;
+  var selectedBlurIndex = -1;
   var pendingOverlayLane = null;
   var activeModal = null;
   var activeWaveSurfer = null;
-  var stageMode = "video"; // "video" | "audio" — "audio" docks the waveform editor above the timeline
+  var stageMode = "video";
+  var timelineCollapsed = false;
+  var timelineCustomMaxH = null; // "video" | "audio" — "audio" docks the waveform editor above the timeline
   var audioEditSnapshot = null; // v1.3.1: audio clip values captured when the waveform editor opens (for 취소)
 
   // v1.3.1: crisp inline SVG transport icons. Text glyphs like "❚❚" render as stacked
@@ -878,15 +881,22 @@
       layer.className = "st-timed-blur-preview-layer";
       frame.appendChild(layer);
     }
+    if (window.VP_STUDIO_BOX) {
+      window.VP_STUDIO_BOX.syncLayerToContentRect(layer, frame);
+    }
+    // Never clobber DOM while user is actively dragging/resizing a blur box
+    if (layer.querySelector(".is-dragging, .is-resizing")) return;
+
     var blurs = (clip && Array.isArray(clip.timed_blurs)) ? clip.timed_blurs : [];
     var t = Number(clipLocalSec || 0);
-    var activeBlurs = [];
-    var keyParts = [clip ? String(clip.uid || "") : ""];
+    var activeEntries = [];
+    var keyParts = [clip ? String(clip.uid || "") : "", String(selectedBlurIndex)];
     for (var bi = 0; bi < blurs.length; bi++) {
       var tb = blurs[bi];
-      if (t >= Number(tb.start || 0) && t <= Number(tb.end || 0)) {
-        activeBlurs.push(tb);
+      if (t >= Number(tb.start || 0) - 0.05 && t <= Number(tb.end || 0) + 0.05) {
+        activeEntries.push({ tb: tb, idx: bi });
         keyParts.push([
+          bi,
           tb.mode === "mosaic" ? "m" : "b",
           (Number(tb.x || 0) * 100).toFixed(2),
           (Number(tb.y || 0) * 100).toFixed(2),
@@ -900,16 +910,89 @@
     if (layer.dataset.blurSig === blurSig) return;
     layer.dataset.blurSig = blurSig;
     layer.textContent = "";
-    activeBlurs.forEach(function (tb) {
+
+    var guideV = document.createElement("div");
+    guideV.className = "st-snap-guide vertical";
+    guideV.hidden = true;
+    var guideH = document.createElement("div");
+    guideH.className = "st-snap-guide horizontal";
+    guideH.hidden = true;
+    layer.appendChild(guideV);
+    layer.appendChild(guideH);
+
+    activeEntries.forEach(function (entry) {
+      var tb = entry.tb;
+      var bi = entry.idx;
       var box = document.createElement("div");
-      box.className = "st-timed-blur-box " + (tb.mode === "mosaic" ? "mosaic" : "blur");
-      box.style.left = (Number(tb.x || 0) * 100).toFixed(2) + "%";
-      box.style.top = (Number(tb.y || 0) * 100).toFixed(2) + "%";
-      box.style.width = (Number(tb.w || 0.2) * 100).toFixed(2) + "%";
-      box.style.height = (Number(tb.h || 0.2) * 100).toFixed(2) + "%";
+      box.className = "st-timed-blur-box " + (tb.mode === "mosaic" ? "mosaic" : "blur") + (selectedBlurIndex === bi ? " selected" : "");
+      box.setAttribute("data-testid", "studio-blur-box");
+      box.setAttribute("data-blur-index", String(bi));
+      box.setAttribute("aria-label", (tb.mode === "mosaic" ? "모자이크" : "블러") + " 영역 " + (bi + 1));
+      var rect = {
+        x: Number(tb.x !== undefined ? tb.x : 0.25),
+        y: Number(tb.y !== undefined ? tb.y : 0.25),
+        w: Number(tb.w !== undefined ? tb.w : 0.35),
+        h: Number(tb.h !== undefined ? tb.h : 0.3),
+      };
+      if (window.VP_STUDIO_BOX) {
+        window.VP_STUDIO_BOX.applyBoxCss(box, rect);
+      } else {
+        box.style.left = (rect.x * 100).toFixed(2) + "%";
+        box.style.top = (rect.y * 100).toFixed(2) + "%";
+        box.style.width = (rect.w * 100).toFixed(2) + "%";
+        box.style.height = (rect.h * 100).toFixed(2) + "%";
+      }
       var px = Math.max(4, Math.min(28, Number(tb.strength || 16)));
       box.style.backdropFilter = "blur(" + px + "px)";
       box.style.webkitBackdropFilter = "blur(" + px + "px)";
+
+      if (window.VP_STUDIO_BOX) {
+        window.VP_STUDIO_BOX.attachBoxInteraction({
+          boxEl: box,
+          layerEl: layer,
+          frameEl: frame,
+          testIdPrefix: "studio-blur-box-" + bi,
+          keepAspect: false,
+          minSize: 0.04,
+          guideV: guideV,
+          guideH: guideH,
+          getRect: function () {
+            return { x: Number(tb.x || 0), y: Number(tb.y || 0), w: Number(tb.w || 0.2), h: Number(tb.h || 0.2) };
+          },
+          setRect: function (r) {
+            tb.x = Number(r.x.toFixed(4));
+            tb.y = Number(r.y.toFixed(4));
+            tb.w = Number(r.w.toFixed(4));
+            tb.h = Number(r.h.toFixed(4));
+          },
+          onSelect: function () {
+            if (selectedBlurIndex !== bi) {
+              selectedBlurIndex = bi;
+              layer.querySelectorAll(".st-timed-blur-box").forEach(function (el) {
+                el.classList.toggle("selected", el === box);
+              });
+            }
+          },
+          onCommit: function (r) {
+            pushUndo();
+            tb.x = Number(r.x.toFixed(4));
+            tb.y = Number(r.y.toFixed(4));
+            tb.w = Number(r.w.toFixed(4));
+            tb.h = Number(r.h.toFixed(4));
+            layer.dataset.blurSig = "";
+            persistDraft();
+          },
+          onDelete: function () {
+            if (!clip || !Array.isArray(clip.timed_blurs)) return;
+            pushUndo();
+            clip.timed_blurs.splice(bi, 1);
+            selectedBlurIndex = -1;
+            layer.dataset.blurSig = "";
+            persistDraft();
+            render();
+          },
+        });
+      }
       layer.appendChild(box);
     });
   }
@@ -2986,23 +3069,76 @@
   }
   function applyClipTransformLive(clip, frameEl) {
     if (!frameEl || !clip) return;
-    var mediaEl = frameEl.querySelector("video, img.st-preview-photo");
-    if (!mediaEl) return;
+    var mediaEls = frameEl.querySelectorAll("video, img.st-preview-photo");
+    if (!mediaEls.length) return;
+    var isCover = (project.fillMode === "cover");
+    var fx = Number.isFinite(Number(clip.fill_x)) ? Math.max(0, Math.min(1, Number(clip.fill_x))) : 0.5;
+    var fy = Number.isFinite(Number(clip.fill_y)) ? Math.max(0, Math.min(1, Number(clip.fill_y))) : 0.5;
+    frameEl.classList.toggle("fill-cover", isCover);
     var parts = [];
     var rot = ((Number(clip.rotate) || 0) % 360 + 360) % 360;
     if (rot) parts.push("rotate(" + rot + "deg)");
-    if (clip.flip_h || clip.flip_v) {
-      parts.push("scale(" + (clip.flip_h ? -1 : 1) + "," + (clip.flip_v ? -1 : 1) + ")");
+    var sx = clip.flip_h ? -1 : 1;
+    var sy = clip.flip_v ? -1 : 1;
+    if (clip.is_photo && clip.gentle_zoom) {
+      sx *= 1.06;
+      sy *= 1.06;
     }
-    mediaEl.style.transform = parts.join(" ");
+    if (sx !== 1 || sy !== 1) parts.push("scale(" + sx + "," + sy + ")");
+    var tfStr = parts.join(" ");
+    var clipPathStr = "";
     if (clip.crop && typeof clip.crop === "object") {
       var top = (Number(clip.crop.y) || 0) * 100;
       var left = (Number(clip.crop.x) || 0) * 100;
       var right = Math.max(0, 100 - left - (Number(clip.crop.w) || 1) * 100);
       var bottom = Math.max(0, 100 - top - (Number(clip.crop.h) || 1) * 100);
-      mediaEl.style.clipPath = "inset(" + top.toFixed(2) + "% " + right.toFixed(2) + "% " + bottom.toFixed(2) + "% " + left.toFixed(2) + "%)";
-    } else {
-      mediaEl.style.clipPath = "";
+      clipPathStr = "inset(" + top.toFixed(2) + "% " + right.toFixed(2) + "% " + bottom.toFixed(2) + "% " + left.toFixed(2) + "%)";
+    }
+    mediaEls.forEach(function (mediaEl) {
+      var fit = isCover ? "cover" : "contain";
+      var position = isCover ? (Math.round(fx * 100) + "% " + Math.round(fy * 100) + "%") : "50% 50%";
+      if (mediaEl.style.objectFit !== fit) mediaEl.style.objectFit = fit;
+      if (mediaEl.style.objectPosition !== position) mediaEl.style.objectPosition = position;
+      if (mediaEl.style.transform !== tfStr) mediaEl.style.transform = tfStr;
+      mediaEl.style.clipPath = clipPathStr;
+    });
+    // Cover-mode panning is initialized only when that mode is used.
+    if (isCover && !frameEl._kpCoverDragBound) {
+      frameEl._kpCoverDragBound = true;
+      var pan = null;
+      frameEl.addEventListener("pointerdown", function (ev) {
+        if (project.fillMode !== "cover" || ev.button !== 0) return;
+        if (ev.target && ev.target.closest && ev.target.closest(".st-timed-blur-box, .st-ov-img-box, .st-ov-text-box, button")) return;
+        var activeClip = getSelectedVideoClip() || project.clips[0];
+        if (!activeClip) return;
+        ev.preventDefault();
+        var fr = frameEl.getBoundingClientRect();
+        pan = {
+          clip: activeClip,
+          startX: ev.clientX,
+          startY: ev.clientY,
+          fx0: Number.isFinite(Number(activeClip.fill_x)) ? Number(activeClip.fill_x) : 0.5,
+          fy0: Number.isFinite(Number(activeClip.fill_y)) ? Number(activeClip.fill_y) : 0.5,
+          w: Math.max(100, fr.width),
+          h: Math.max(100, fr.height),
+        };
+        if (frameEl.setPointerCapture) { try { frameEl.setPointerCapture(ev.pointerId); } catch (_e) {} }
+      });
+      frameEl.addEventListener("pointermove", function (ev) {
+        if (!pan) return;
+        var dx = (ev.clientX - pan.startX) / pan.w;
+        var dy = (ev.clientY - pan.startY) / pan.h;
+        pan.clip.fill_x = Number(Math.max(0, Math.min(1, pan.fx0 - dx)).toFixed(4));
+        pan.clip.fill_y = Number(Math.max(0, Math.min(1, pan.fy0 - dy)).toFixed(4));
+        applyClipTransformLive(pan.clip, frameEl);
+      });
+      function endPan() {
+        if (!pan) return;
+        pan = null;
+        persistDraft();
+      }
+      frameEl.addEventListener("pointerup", endPan);
+      frameEl.addEventListener("pointercancel", endPan);
     }
   }
 
@@ -3018,6 +3154,87 @@
     });
     if (best === null) return { value: value, guide: null };
     return { value: best, guide: best };
+  }
+
+  var STUDIO_EMOJI_STICKERS = [
+    { id: "grin", label: "😀" }, { id: "joy", label: "😂" }, { id: "heart", label: "❤️" },
+    { id: "fire", label: "🔥" }, { id: "star", label: "⭐" }, { id: "thumbsup", label: "👍" },
+    { id: "tada", label: "🎉" }, { id: "clap", label: "👏" }, { id: "bulb", label: "💡" },
+    { id: "check", label: "✅" }, { id: "music", label: "🎵" }, { id: "rocket", label: "🚀" },
+  ];
+
+  async function extractCurrentFrameToLibrary(insertFreezeSec) {
+    var sel = getSelectedVideoClip() || project.clips[0];
+    if (!sel || sel.is_photo) {
+      toast("영상 클립을 선택한 상태에서 실행하세요", true);
+      return null;
+    }
+    var acc = 0;
+    for (var i = 0; i < project.clips.length; i++) {
+      if (project.clips[i] === sel) break;
+      acc += clipDuration(project.clips[i]);
+    }
+    var localSec = Math.max(0, playheadSec - acc);
+    var srcSec = Math.max(0, Number(sel.in_sec || 0) + localSec * Number(sel.speed || 1));
+    var api = window.VP_API || window.VaultPlayAPI;
+    var csrf = (api && api.getCsrfToken) ? api.getCsrfToken() : "";
+    try {
+      var resp = await fetch("/api/v1/media/" + encodeURIComponent(sel.media_id) + "/frames/extract", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+        body: JSON.stringify({ at_sec: Number(srcSec.toFixed(2)) }),
+      });
+      var data = await resp.json().catch(function () { return {}; });
+      if (!resp.ok || !data.media_item) {
+        toast((data && data.detail) || "장면 추출에 실패했습니다", true);
+        return null;
+      }
+      var item = data.media_item;
+      if (insertFreezeSec && insertFreezeSec > 0) {
+        pushUndo();
+        var freezeClip = makeVideoClip(item);
+        freezeClip.is_photo = true;
+        freezeClip.photo_duration = Number(insertFreezeSec);
+        freezeClip.duration_sec = Number(insertFreezeSec);
+        freezeClip.out_sec = Number(insertFreezeSec);
+        freezeClip.title = (sel.title || "영상") + " (정지 " + insertFreezeSec + "초)";
+        var clipIdx = project.clips.indexOf(sel);
+        var dur = clipDuration(sel);
+        if (localSec > 0.25 && localSec < dur - 0.25) {
+          var splitAt = Number((Number(sel.in_sec || 0) + localSec * Number(sel.speed || 1)).toFixed(3));
+          var secondHalf = JSON.parse(JSON.stringify(sel));
+          secondHalf.uid = "vc_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7);
+          secondHalf.in_sec = splitAt;
+          sel.out_sec = splitAt;
+          project.clips.splice(clipIdx + 1, 0, freezeClip, secondHalf);
+        } else {
+          project.clips.splice(clipIdx + 1, 0, freezeClip);
+        }
+        selected = { track: "video", uid: freezeClip.uid };
+        persistDraft();
+        render();
+        toast("정지 화면(" + insertFreezeSec + "초)을 삽입했습니다");
+      } else {
+        toast("현재 장면을 보관함에 사진으로 저장했습니다");
+      }
+      return item;
+    } catch (_e) {
+      toast("장면 추출 중 오류가 발생했습니다", true);
+      return null;
+    }
+  }
+
+  async function insertEmojiStickerOverlay(stickerId) {
+    try {
+      var resp = await fetch("/static/stickers/emoji/" + encodeURIComponent(stickerId) + ".png", { credentials: "same-origin" });
+      if (!resp.ok) throw new Error("스티커를 불러오지 못했습니다");
+      var blob = await resp.blob();
+      var file = new File([blob], "emoji_" + stickerId + ".png", { type: "image/png" });
+      await uploadPngOverlayFile(file);
+    } catch (e) {
+      toast((e && e.message) || "이모지 스티커 추가 실패", true);
+    }
   }
 
   function safeOverlayColor(color) {
@@ -3308,10 +3525,45 @@
         pop.appendChild(colorRow);
       }
 
-      pop.appendChild(makeRangeRow("크기", "stOvScaleRange", 0.3, 3.0, 0.05, Number(ov.scale) || 1, function (v) {
-        ov.scale = Number(v.toFixed(2));
-        refreshLayer();
-      }));
+      if (ov.kind === "image") {
+        var imgOptRow = document.createElement("div");
+        imgOptRow.className = "st-pop-opt-row";
+        var aspBtn = document.createElement("button");
+        aspBtn.type = "button";
+        aspBtn.className = "st-pop-chip" + (ov.keep_aspect !== false ? " active" : "");
+        aspBtn.textContent = ov.keep_aspect !== false ? "비율 고정 켜짐" : "비율 자유";
+        aspBtn.addEventListener("click", function () {
+          ov.keep_aspect = ov.keep_aspect === false;
+          aspBtn.classList.toggle("active", ov.keep_aspect !== false);
+          aspBtn.textContent = ov.keep_aspect !== false ? "비율 고정 켜짐" : "비율 자유";
+          refreshLayer();
+        });
+        var zUp = document.createElement("button");
+        zUp.type = "button";
+        zUp.className = "st-pop-chip";
+        zUp.textContent = "▲ 앞으로";
+        zUp.addEventListener("click", function () { moveOverlayZOrder(ov.uid, 1); });
+        var zDn = document.createElement("button");
+        zDn.type = "button";
+        zDn.className = "st-pop-chip";
+        zDn.textContent = "▼ 뒤로";
+        zDn.addEventListener("click", function () { moveOverlayZOrder(ov.uid, -1); });
+        var dupOv = document.createElement("button");
+        dupOv.type = "button";
+        dupOv.className = "st-pop-chip";
+        dupOv.textContent = "복제";
+        dupOv.addEventListener("click", function () { closePopover(); duplicateOverlayByUid(ov.uid); });
+        imgOptRow.appendChild(aspBtn);
+        imgOptRow.appendChild(zUp);
+        imgOptRow.appendChild(zDn);
+        imgOptRow.appendChild(dupOv);
+        pop.appendChild(imgOptRow);
+      } else {
+        pop.appendChild(makeRangeRow("크기", "stOvScaleRange", 0.3, 3.0, 0.05, Number(ov.scale) || 1, function (v) {
+          ov.scale = Number(v.toFixed(2));
+          refreshLayer();
+        }));
+      }
       pop.appendChild(makeRangeRow("투명도", "stOvOpacityRange", 0.1, 1, 0.05, overlayOpacity(ov), function (v) {
         ov.opacity = Number(v.toFixed(2));
         refreshLayer();
@@ -3478,6 +3730,151 @@
     return box;
   }
 
+  var MAX_IMAGE_OVERLAYS = 20;
+
+  function nextOverlayZIndex() {
+    var maxZ = 0;
+    (project.overlays || []).forEach(function (o) {
+      var z = Number(o && o.z_index);
+      if (isFinite(z) && z > maxZ) maxZ = z;
+    });
+    return maxZ + 1;
+  }
+
+  function addUploadedPngOverlay(assetInfo) {
+    if (!project.clips.length) {
+      toast("먼저 영상이나 사진 클립을 추가해 주세요", true);
+      return null;
+    }
+    if (!Array.isArray(project.overlays)) project.overlays = [];
+    if (project.overlays.length >= 30) {
+      toast("오버레이는 최대 30개까지 추가할 수 있어요", true);
+      return null;
+    }
+    var imgCount = project.overlays.filter(function (o) { return o && o.kind === "image"; }).length;
+    if (imgCount >= MAX_IMAGE_OVERLAYS) {
+      toast("이미지 오버레이는 최대 " + MAX_IMAGE_OVERLAYS + "개까지 추가할 수 있어요", true);
+      return null;
+    }
+    pushUndo();
+    var total = totalTimelineDuration();
+    var st = Math.max(0, Math.min(Math.max(0, total - 0.5), playheadSec));
+    var en = Math.min(total || 4, st + Math.min(4, Math.max(1.5, total - st)));
+    var natW = Number(assetInfo.width) || 200;
+    var natH = Number(assetInfo.height) || 200;
+    var aspect = natW / Math.max(1, natH);
+    var frameAspect = project.aspectRatio === "9:16" ? (9 / 16) : (project.aspectRatio === "1:1" ? 1 : (project.aspectRatio === "4:3" ? 4 / 3 : 16 / 9));
+    var w = 0.28;
+    var h = Number(Math.max(0.06, Math.min(0.65, (w * frameAspect) / aspect)).toFixed(4));
+    if (h > 0.6) {
+      h = 0.6;
+      w = Number(Math.max(0.06, Math.min(0.7, (h * aspect) / frameAspect)).toFixed(4));
+    }
+    var ov = {
+      uid: "ov_" + Math.random().toString(36).slice(2, 10),
+      kind: "image",
+      overlay_asset_id: assetInfo.asset_id,
+      media_id: null,
+      title: assetInfo.filename || "PNG 오버레이",
+      stream_url: assetInfo.url,
+      thumb_url: assetInfo.url,
+      start_sec: Number(st.toFixed(2)),
+      end_sec: Number(Math.max(st + 0.5, en).toFixed(2)),
+      x: 0.5,
+      y: 0.5,
+      w: w,
+      h: h,
+      natural_aspect: Number(aspect.toFixed(4)),
+      keep_aspect: true,
+      z_index: nextOverlayZIndex(),
+      scale: 1.0,
+      opacity: 1.0,
+    };
+    project.overlays.push(ov);
+    selectedOverlayUid = ov.uid;
+    persistDraft();
+    render();
+    return ov;
+  }
+
+  function uploadPngOverlayFile(file) {
+    if (!file) return Promise.resolve(null);
+    var fd = new FormData();
+    fd.append("file", file, file.name || "overlay.png");
+    var hdrs = {};
+    if (window.VP_API && typeof window.VP_API.getCsrfToken === "function") {
+      var tok = window.VP_API.getCsrfToken();
+      if (tok) hdrs["X-CSRF-Token"] = tok;
+    }
+    return fetch("/api/v1/studio/overlays/png", {
+      method: "POST",
+      headers: hdrs,
+      body: fd,
+      credentials: "same-origin",
+    }).then(function (r) {
+      if (!r.ok) {
+        return r.json().catch(function () { return {}; }).then(function (d) {
+          throw new Error(d.detail || "PNG 업로드 실패");
+        });
+      }
+      return r.json();
+    }).then(function (info) {
+      var ov = addUploadedPngOverlay(info);
+      if (ov) toast("투명 PNG 오버레이를 추가했어요");
+      return ov;
+    }).catch(function (err) {
+      toast(err.message || "PNG 업로드에 실패했어요", true);
+      return null;
+    });
+  }
+
+  function moveOverlayZOrder(uid, delta) {
+    var ovs = Array.isArray(project.overlays) ? project.overlays : [];
+    if (ovs.length < 2) return;
+    // Normalize z_index sequentially first
+    var sorted = ovs.slice().sort(function (a, b) {
+      return (Number(a.z_index) || 0) - (Number(b.z_index) || 0);
+    });
+    sorted.forEach(function (o, i) { o.z_index = i + 1; });
+    var idx = sorted.findIndex(function (o) { return o.uid === uid; });
+    if (idx < 0) return;
+    var targetIdx = Math.max(0, Math.min(sorted.length - 1, idx + delta));
+    if (targetIdx === idx) return;
+    pushUndo();
+    var tmpZ = sorted[idx].z_index;
+    sorted[idx].z_index = sorted[targetIdx].z_index;
+    sorted[targetIdx].z_index = tmpZ;
+    persistDraft();
+    render();
+  }
+
+  function duplicateOverlayByUid(uid) {
+    var ov = (project.overlays || []).find(function (o) { return o && o.uid === uid; });
+    if (!ov) return null;
+    if ((project.overlays || []).length >= 30) {
+      toast("오버레이는 최대 30개까지 추가할 수 있어요", true);
+      return null;
+    }
+    if (ov.kind === "image") {
+      var imgCount = project.overlays.filter(function (o) { return o && o.kind === "image"; }).length;
+      if (imgCount >= MAX_IMAGE_OVERLAYS) {
+        toast("이미지 오버레이는 최대 " + MAX_IMAGE_OVERLAYS + "개까지 추가할 수 있어요", true);
+        return null;
+      }
+    }
+    pushUndo();
+    var copy = JSON.parse(JSON.stringify(ov));
+    copy.uid = "ov_" + Math.random().toString(36).slice(2, 10);
+    copy.x = Number(Math.min(0.9, (Number(ov.x) || 0.5) + 0.04).toFixed(4));
+    copy.y = Number(Math.min(0.9, (Number(ov.y) || 0.5) + 0.04).toFixed(4));
+    copy.z_index = nextOverlayZIndex();
+    project.overlays.push(copy);
+    selectedOverlayUid = copy.uid;
+    persistDraft();
+    render();
+    return copy;
+  }
+
   function renderOverlayStageLayer(frameEl) {
     if (!frameEl) return;
     var existing = frameEl.querySelector(".st-overlay-stage-layer");
@@ -3488,6 +3885,9 @@
     var layer = document.createElement("div");
     layer.className = "st-overlay-stage-layer";
     layer.id = "stOverlayStageLayer";
+    if (window.VP_STUDIO_BOX) {
+      window.VP_STUDIO_BOX.syncLayerToContentRect(layer, frameEl);
+    }
 
     // Snap guide lines (shown only while dragging an overlay onto a grid line).
     var guideV = document.createElement("div");
@@ -3499,34 +3899,124 @@
     layer.appendChild(guideV);
     layer.appendChild(guideH);
 
-    ovs.forEach(function (ov) {
+    // Sort by ascending z_index so higher z_index renders on top (matching ffmpeg render order)
+    var sorted = ovs.slice().sort(function (a, b) {
+      return (Number(a.z_index) || 0) - (Number(b.z_index) || 0);
+    });
+
+    sorted.forEach(function (ov, sortIdx) {
       var visible = playheadSec >= (Number(ov.start_sec) || 0) - 0.05 && playheadSec <= (Number(ov.end_sec) || 9999) + 0.05;
+      var zStyle = String(10 + (Number(ov.z_index) || sortIdx));
+
+      // Image overlay: uses shared VP_STUDIO_BOX component (same move/resize/nudge engine as Blur Boxes)
+      if (ov.kind === "image" && window.VP_STUDIO_BOX) {
+        var w = Number(ov.w) || Number(Math.max(0.08, Math.min(0.85, 0.28 * (Number(ov.scale) || 1))).toFixed(4));
+        var h = Number(ov.h) || w;
+        ov.w = w;
+        ov.h = h;
+        var box = document.createElement("div");
+        box.className = "st-ov-img-box" + (selectedOverlayUid === ov.uid ? " selected" : "");
+        box.setAttribute("data-overlay-uid", ov.uid);
+        box.setAttribute("data-overlay-kind", "image");
+        box.setAttribute("data-testid", "studio-image-overlay-box");
+        box.style.zIndex = zStyle;
+        box.style.opacity = String(overlayOpacity(ov));
+        box.hidden = !visible && selectedOverlayUid !== ov.uid;
+
+        var img = document.createElement("img");
+        img.className = "st-ov-img-el";
+        img.src = ov.stream_url || ov.thumb_url || (ov.overlay_asset_id ? "/api/v1/studio/overlays/png/" + ov.overlay_asset_id : "");
+        img.alt = ov.title || "이미지 오버레이";
+        img.draggable = false;
+        img.addEventListener("load", function () {
+          if (!ov.natural_aspect && img.naturalWidth > 0 && img.naturalHeight > 0) {
+            ov.natural_aspect = Number((img.naturalWidth / img.naturalHeight).toFixed(4));
+          }
+        });
+        box.appendChild(img);
+
+        var initRect = window.VP_STUDIO_BOX.clampRect({
+          x: (ov.x !== undefined ? Number(ov.x) : 0.5) - w / 2,
+          y: (ov.y !== undefined ? Number(ov.y) : 0.5) - h / 2,
+          w: w,
+          h: h,
+        }, 0.04);
+        window.VP_STUDIO_BOX.applyBoxCss(box, initRect);
+
+        window.VP_STUDIO_BOX.attachBoxInteraction({
+          boxEl: box,
+          layerEl: layer,
+          frameEl: frameEl,
+          testIdPrefix: "studio-img-ov-" + ov.uid,
+          keepAspect: function () { return ov.keep_aspect !== false; },
+          aspectRatio: function () { return Number(ov.natural_aspect) || 0; },
+          minSize: 0.04,
+          guideV: guideV,
+          guideH: guideH,
+          getRect: function () {
+            var cw = Number(ov.w) || 0.25;
+            var ch = Number(ov.h) || 0.25;
+            return {
+              x: (ov.x !== undefined ? Number(ov.x) : 0.5) - cw / 2,
+              y: (ov.y !== undefined ? Number(ov.y) : 0.5) - ch / 2,
+              w: cw,
+              h: ch,
+            };
+          },
+          setRect: function (r) {
+            ov.w = Number(r.w.toFixed(4));
+            ov.h = Number(r.h.toFixed(4));
+            ov.x = Number((r.x + r.w / 2).toFixed(4));
+            ov.y = Number((r.y + r.h / 2).toFixed(4));
+          },
+          onSelect: function () {
+            if (selectedOverlayUid !== ov.uid) {
+              selectedOverlayUid = ov.uid;
+              layer.querySelectorAll(".st-ov-img-box, .st-ov-item").forEach(function (el) {
+                el.classList.toggle("selected", el === box);
+              });
+            }
+          },
+          onCommit: function (r) {
+            pushUndo();
+            ov.w = Number(r.w.toFixed(4));
+            ov.h = Number(r.h.toFixed(4));
+            ov.x = Number((r.x + r.w / 2).toFixed(4));
+            ov.y = Number((r.y + r.h / 2).toFixed(4));
+            persistDraft();
+          },
+          onTap: function () {
+            var anchor = document.getElementById("stOverlayPopBtn");
+            if (anchor) openOverlayInspectorPopover(anchor, ov.uid, false);
+          },
+          onDelete: function () {
+            selectedOverlayUid = ov.uid;
+            deleteSelectedOverlay();
+          },
+        });
+
+        layer.appendChild(box);
+        return;
+      }
+
+      // Text overlay (separate layer type; existing behavior preserved)
       var box = document.createElement("div");
-      box.className = "st-ov-item" + (ov.kind === "text" ? " is-text" : " is-image") + (selectedOverlayUid === ov.uid ? " selected" : "");
+      box.className = "st-ov-item is-text" + (selectedOverlayUid === ov.uid ? " selected" : "");
       box.setAttribute("data-overlay-uid", ov.uid);
+      box.setAttribute("data-overlay-kind", "text");
       box.style.left = ((ov.x !== undefined ? ov.x : 0.5) * 100).toFixed(2) + "%";
       box.style.top = ((ov.y !== undefined ? ov.y : 0.5) * 100).toFixed(2) + "%";
+      box.style.zIndex = zStyle;
       box.hidden = !visible && selectedOverlayUid !== ov.uid;
 
-      if (ov.kind === "text") {
-        var span = document.createElement("span");
-        span.className = "st-ov-text-pill";
-        span.style.fontSize = Math.round(18 * Math.max(0.3, Math.min(3.5, Number(ov.scale) || 1))) + "px";
-        span.textContent = ov.text || "텍스트";
-        span.style.color = safeOverlayColor(ov.color);
-        box.appendChild(span);
-      } else {
-        var img = document.createElement("img");
-        img.className = "st-ov-img";
-        img.src = ov.stream_url || ov.thumb_url || "";
-        img.alt = ov.title || "오버레이";
-        img.draggable = false;
-        img.style.width = Math.round(120 * Math.max(0.25, Math.min(3.0, Number(ov.scale) || 1))) + "px";
-        box.appendChild(img);
-      }
+      var span = document.createElement("span");
+      span.className = "st-ov-text-pill";
+      span.style.fontSize = Math.round(18 * Math.max(0.3, Math.min(3.5, Number(ov.scale) || 1))) + "px";
+      span.textContent = ov.text || "텍스트";
+      span.style.color = safeOverlayColor(ov.color);
+      box.appendChild(span);
       box.style.opacity = String(overlayOpacity(ov));
 
-      // Corner drag handle for smooth resizing!
       var rHandle = document.createElement("span");
       rHandle.className = "st-ov-resize-handle";
       rHandle.title = "드래그하여 크기 조절";
@@ -3542,13 +4032,8 @@
         function onRMove(me) {
           var delta = ((me.clientX - startX) + (me.clientY - startY)) / 140;
           ov.scale = Number(Math.max(0.3, Math.min(3.0, startScale + delta)).toFixed(2));
-          if (ov.kind === "text") {
-            var sp = box.querySelector(".st-ov-text-pill");
-            if (sp) sp.style.fontSize = Math.round(18 * ov.scale) + "px";
-          } else {
-            var im = box.querySelector(".st-ov-img");
-            if (im) im.style.width = Math.round(120 * ov.scale) + "px";
-          }
+          var sp = box.querySelector(".st-ov-text-pill");
+          if (sp) sp.style.fontSize = Math.round(18 * ov.scale) + "px";
         }
         function onRUp() {
           window.removeEventListener("pointermove", onRMove);
@@ -3560,14 +4045,13 @@
       });
       box.appendChild(rHandle);
 
-      // Drag anywhere inside video frame to move (x, y normalized 0..1)
       box.addEventListener("pointerdown", function (ev) {
         if (ev.target === rHandle) return;
         ev.stopPropagation();
         ev.preventDefault();
         selectedOverlayUid = ov.uid;
         box.classList.add("selected");
-        var rect = frameEl.getBoundingClientRect();
+        var rect = layer.getBoundingClientRect();
         var startX = ev.clientX;
         var startY = ev.clientY;
         var origX = ov.x !== undefined ? Number(ov.x) : 0.5;
@@ -3577,7 +4061,6 @@
           if (rect.width <= 0 || rect.height <= 0) return;
           var rawX = Math.max(0.02, Math.min(0.98, origX + (me.clientX - startX) / rect.width));
           var rawY = Math.max(0.02, Math.min(0.98, origY + (me.clientY - startY) / rect.height));
-          // Alt = free placement (temporarily disable magnetic grid snap).
           var sx = me.altKey ? { value: rawX, guide: null } : snapToGrid(rawX, rect.width);
           var sy = me.altKey ? { value: rawY, guide: null } : snapToGrid(rawY, rect.height);
           ov.x = Number(sx.value.toFixed(4));
@@ -3649,6 +4132,8 @@
           rotate: (((Number(c.rotate) || 0) % 360) + 360) % 360,
           flip_h: !!c.flip_h,
           flip_v: !!c.flip_v,
+          fill_x: Number((c.fill_x !== undefined ? c.fill_x : 0.5).toFixed(4)),
+          fill_y: Number((c.fill_y !== undefined ? c.fill_y : 0.5).toFixed(4)),
           crop: c.crop && typeof c.crop === "object"
             ? {
                 x: Number((c.crop.x || 0).toFixed(4)),
@@ -3683,17 +4168,23 @@
         };
       }),
       overlays: (project.overlays || []).filter(function (o) {
-        return o && (o.kind === "image" ? !!o.media_id : !!(o.text && o.text.trim()));
-      }).map(function (o) {
+        return o && (o.kind === "image" ? !!(o.media_id || o.overlay_asset_id) : !!(o.text && o.text.trim()));
+      }).map(function (o, idx) {
+        var isImg = o.kind === "image";
         return {
-          kind: o.kind === "image" ? "image" : "text",
-          text: o.kind === "image" ? "" : String(o.text || "").trim().slice(0, 160),
-          media_id: o.kind === "image" ? o.media_id : null,
+          kind: isImg ? "image" : "text",
+          text: isImg ? "" : String(o.text || "").trim().slice(0, 160),
+          media_id: isImg ? (o.media_id || null) : null,
+          overlay_asset_id: isImg ? (o.overlay_asset_id || null) : null,
           start_sec: Number(Math.max(0, Number(o.start_sec) || 0).toFixed(2)),
           end_sec: Number(Math.max((Number(o.start_sec) || 0) + 0.1, Number(o.end_sec) || 3).toFixed(2)),
           x: Number(Math.max(0, Math.min(1, o.x !== undefined ? Number(o.x) : 0.5)).toFixed(4)),
           y: Number(Math.max(0, Math.min(1, o.y !== undefined ? Number(o.y) : 0.5)).toFixed(4)),
+          w: isImg && o.w ? Number(Math.max(0.02, Math.min(1, Number(o.w))).toFixed(4)) : null,
+          h: isImg && o.h ? Number(Math.max(0.02, Math.min(1, Number(o.h))).toFixed(4)) : null,
           scale: Number(Math.max(0.15, Math.min(3.5, Number(o.scale) || 1)).toFixed(2)),
+          z_index: Number.isFinite(Number(o.z_index)) ? Math.max(0, Math.min(1000, Math.round(Number(o.z_index)))) : idx,
+          keep_aspect: o.keep_aspect !== false,
           color: safeOverlayColor(o.color),
           opacity: Number(overlayOpacity(o).toFixed(2)),
         };
@@ -3714,6 +4205,7 @@
       aspect_ratio: project.aspectRatio || "16:9",
       fill_mode: project.fillMode || "blur",
       bgm_ducking: !!project.bgmDucking,
+      audio_cleanup: !!project.audioCleanup,
       original_volume: Number((project.originalVolume !== undefined ? project.originalVolume : 1).toFixed(2)),
       bgm_volume: Number((project.bgmVolume !== undefined ? project.bgmVolume : 0.8).toFixed(2)),
       quality: project.quality || "standard",
@@ -4663,9 +5155,25 @@
         subOv.hidden = true;
         nleRefs.subtitleEl = subOv;
         frame.appendChild(subOv);
+        stage.appendChild(frame);
         applyClipTransformLive(activeVisual, frame);
         renderOverlayStageLayer(frame);
-        stage.appendChild(frame);
+        if (window.VP_STUDIO_BOX) {
+          var syncBothLayers = function () {
+            if (!frame.isConnected) return;
+            var ovL = frame.querySelector(".st-overlay-stage-layer");
+            var blL = frame.querySelector(".st-timed-blur-preview-layer");
+            if (ovL) window.VP_STUDIO_BOX.syncLayerToContentRect(ovL, frame);
+            if (blL) window.VP_STUDIO_BOX.syncLayerToContentRect(blL, frame);
+          };
+          if (typeof ResizeObserver === "function") {
+            var ro = new ResizeObserver(syncBothLayers);
+            ro.observe(frame);
+          }
+          frame.querySelectorAll("video").forEach(function (v) {
+            v.addEventListener("loadedmetadata", syncBothLayers, { once: true });
+          });
+        }
       } else {
         var emp = document.createElement("div");
         emp.className = "st-stage-empty";
@@ -4723,8 +5231,77 @@
       trans.appendChild(playBtn);
       trans.appendChild(nextBtn);
       trans.appendChild(tc);
+
+      var tlToggle = document.createElement("button");
+      tlToggle.type = "button";
+      tlToggle.className = "st-tl-toggle-btn";
+      tlToggle.setAttribute("data-testid", "studio-timeline-toggle");
+      tlToggle.setAttribute("aria-expanded", timelineCollapsed ? "false" : "true");
+      tlToggle.textContent = timelineCollapsed ? "▴ 타임라인 펼치기" : "▾ 타임라인 접기";
+      tlToggle.title = "타임라인 접기 / 펼치기 (영상 화면 넓히기)";
+      tlToggle.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        timelineCollapsed = !timelineCollapsed;
+        var nleEl = shell.querySelector(".st-nle-timeline");
+        if (nleEl) nleEl.classList.toggle("collapsed", timelineCollapsed);
+        tlToggle.setAttribute("aria-expanded", timelineCollapsed ? "false" : "true");
+        tlToggle.textContent = timelineCollapsed ? "▴ 타임라인 펼치기" : "▾ 타임라인 접기";
+      });
+      trans.appendChild(tlToggle);
+
       mon.appendChild(trans);
     shell.appendChild(mon);
+
+    // Drag splitter between preview stage and timeline (lets TV/scaled users resize freely)
+    var resizer = document.createElement("div");
+    resizer.className = "st-nle-resizer";
+    resizer.setAttribute("role", "separator");
+    resizer.setAttribute("aria-orientation", "horizontal");
+    resizer.setAttribute("aria-label", "타임라인 높이 조절");
+    resizer.title = "드래그하여 타임라인 높이 조절 (더블클릭 초기화)";
+    resizer.addEventListener("dblclick", function () {
+      timelineCustomMaxH = null;
+      timelineCollapsed = false;
+      var nleEl = shell.querySelector(".st-nle-timeline");
+      if (nleEl) {
+        nleEl.classList.remove("collapsed");
+        nleEl.style.removeProperty("--st-timeline-max-h");
+        nleEl.style.removeProperty("max-height");
+      }
+      tlToggle.setAttribute("aria-expanded", "true");
+      tlToggle.textContent = "▾ 타임라인 접기";
+    });
+    resizer.addEventListener("pointerdown", function (ev) {
+      ev.preventDefault();
+      var nleEl = shell.querySelector(".st-nle-timeline");
+      if (!nleEl) return;
+      if (timelineCollapsed) {
+        timelineCollapsed = false;
+        nleEl.classList.remove("collapsed");
+        tlToggle.setAttribute("aria-expanded", "true");
+        tlToggle.textContent = "▾ 타임라인 접기";
+      }
+      resizer.classList.add("dragging");
+      try { resizer.setPointerCapture(ev.pointerId); } catch (_) {}
+      var startY = ev.clientY;
+      var startH = nleEl.getBoundingClientRect().height;
+      var maxAllowed = Math.max(140, Math.round(window.innerHeight * 0.45));
+      function onMove(me) {
+        var nextH = Math.max(84, Math.min(maxAllowed, Math.round(startH + (startY - me.clientY))));
+        timelineCustomMaxH = nextH;
+        nleEl.style.maxHeight = nextH + "px";
+      }
+      function onUp() {
+        resizer.classList.remove("dragging");
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onUp);
+      }
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onUp);
+    });
+    shell.appendChild(resizer);
 
     if (ytState.open) shell.appendChild(buildYoutubeInlineBar());
 
@@ -4733,7 +5310,8 @@
 
     // 3. Unified NLE Multi-Track Timeline (Seamlessly attached to the Preview Frame!)
     var nle = document.createElement("section");
-    nle.className = "st-nle-timeline";
+    nle.className = "st-nle-timeline" + (timelineCollapsed ? " collapsed" : "");
+    if (timelineCustomMaxH && !timelineCollapsed) nle.style.maxHeight = timelineCustomMaxH + "px";
     nle.setAttribute("aria-label", "타임라인");
 
     var body = document.createElement("div");
@@ -5381,6 +5959,22 @@
           r.appendChild(val);
           pop.appendChild(r);
         });
+        var applyAllColorBtn = document.createElement("button");
+        applyAllColorBtn.type = "button";
+        applyAllColorBtn.className = "st-pop-chip";
+        applyAllColorBtn.setAttribute("data-testid", "st-color-apply-all");
+        applyAllColorBtn.style.marginTop = "8px";
+        applyAllColorBtn.style.width = "100%";
+        applyAllColorBtn.textContent = "모든 클립에 색보정 적용 (" + project.clips.length + "개)";
+        applyAllColorBtn.addEventListener("click", function () {
+          pushUndo();
+          var snapshot = JSON.parse(JSON.stringify(selClip.color || {}));
+          project.clips.forEach(function (c) { c.color = JSON.parse(JSON.stringify(snapshot)); });
+          persistDraft();
+          toast("모든 클립(" + project.clips.length + "개)에 색보정을 적용했습니다");
+          render();
+        });
+        pop.appendChild(applyAllColorBtn);
       });
     });
     left.appendChild(colorBtn);
@@ -5607,6 +6201,200 @@
     });
     left.appendChild(muteBtn);
 
+    var audToolsBtn = document.createElement("button");
+    audToolsBtn.type = "button";
+    audToolsBtn.id = "stAudioToolsBtn";
+    audToolsBtn.setAttribute("data-testid", "st-audio-tools-btn");
+    audToolsBtn.className = "st-nle-tb-btn" + ((project.bgmDucking || project.audioCleanup) ? " active" : "");
+    audToolsBtn.textContent = "🎚 소리";
+    audToolsBtn.title = "배경음 자동 줄이기 · 소리 정리 · 침묵 자동 자르기";
+    audToolsBtn.disabled = !project.clips.length;
+    audToolsBtn.addEventListener("click", function (ev) {
+      ev.stopPropagation();
+      openAbovePopover(audToolsBtn, "audio-tools", function (pop) {
+        pop.id = "stNlePopover";
+        var hdr = document.createElement("div");
+        hdr.className = "st-pop-head";
+        hdr.textContent = "소리 도구";
+        pop.appendChild(hdr);
+
+        function makeToggle(label, checked, testId, onChange) {
+          var row = document.createElement("label");
+          row.className = "st-pop-opt-row";
+          row.style.cursor = "pointer";
+          var sp = document.createElement("span");
+          sp.className = "st-pop-opt-lbl";
+          sp.style.color = "#e5e7eb";
+          sp.textContent = label;
+          var cb = document.createElement("input");
+          cb.type = "checkbox";
+          cb.checked = !!checked;
+          cb.setAttribute("data-testid", testId);
+          cb.addEventListener("change", function () { onChange(cb.checked); });
+          row.appendChild(sp);
+          row.appendChild(cb);
+          return row;
+        }
+
+        pop.appendChild(makeToggle("말할 때 배경음 자동 줄이기", !!project.bgmDucking, "st-bgm-ducking-toggle", function (v) {
+          pushUndo();
+          project.bgmDucking = v;
+          persistDraft();
+          audToolsBtn.classList.toggle("active", !!(project.bgmDucking || project.audioCleanup));
+        }));
+        pop.appendChild(makeToggle("소리 정리 (잡음 제거 · 볼륨 맞춤)", !!project.audioCleanup, "st-audio-cleanup-toggle", function (v) {
+          pushUndo();
+          project.audioCleanup = v;
+          persistDraft();
+          audToolsBtn.classList.toggle("active", !!(project.bgmDucking || project.audioCleanup));
+        }));
+
+        var sep = document.createElement("div");
+        sep.style.cssText = "height:1px;background:rgba(255,255,255,0.1);margin:8px 0;";
+        pop.appendChild(sep);
+
+        var silBox = document.createElement("div");
+        var silBtn = document.createElement("button");
+        silBtn.type = "button";
+        silBtn.className = "st-pop-chip";
+        silBtn.style.width = "100%";
+        silBtn.setAttribute("data-testid", "st-detect-silence-btn");
+        silBtn.textContent = "침묵 자동 찾기 (긴 무음 구간 감지)";
+        silBtn.disabled = !selClip || selClip.is_photo;
+        var silResults = document.createElement("div");
+        silResults.style.marginTop = "6px";
+        silBtn.addEventListener("click", async function () {
+          if (!selClip || selClip.is_photo) return;
+          silBtn.disabled = true;
+          silBtn.textContent = "침묵 분석 중...";
+          silResults.innerHTML = "";
+          try {
+            var api = window.VP_API || window.VaultPlayAPI;
+            var csrf = (api && api.getCsrfToken) ? api.getCsrfToken() : "";
+            var resp = await fetch("/api/studio/detect-silence", {
+              method: "POST",
+              credentials: "same-origin",
+              headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+              body: JSON.stringify({
+                media_id: selClip.media_id,
+                noise_db: -32,
+                min_duration: 0.6,
+                in_sec: Number(selClip.in_sec || 0),
+                out_sec: selClip.out_sec ? Number(selClip.out_sec) : null,
+              }),
+            });
+            var initData = await resp.json().catch(function () { return {}; });
+            if (!resp.ok) throw new Error(initData.detail || "침묵 감지에 실패했습니다");
+            var data = initData;
+            if (initData.status === "running" && initData.job_id) {
+              var jid = initData.job_id;
+              data = await new Promise(function (resolve, reject) {
+                var done = false;
+                var unsub = null;
+                var timer = setTimeout(async function () {
+                  if (done) return;
+                  try {
+                    var r2 = await fetch("/api/studio/detect-silence/" + encodeURIComponent(jid), { credentials: "same-origin" });
+                    var d2 = await r2.json().catch(function () { return {}; });
+                    if (!done && d2 && d2.status && d2.status !== "running") {
+                      done = true;
+                      if (unsub) unsub();
+                      resolve(d2);
+                      return;
+                    }
+                  } catch (_e) {}
+                  if (!done) {
+                    done = true;
+                    if (unsub) unsub();
+                    reject(new Error("침묵 감지 시간 초과"));
+                  }
+                }, 25000);
+                if (window.VP_EVENTS && typeof window.VP_EVENTS.subscribe === "function") {
+                  unsub = window.VP_EVENTS.subscribe(function (ev) {
+                    if (done || !ev) return;
+                    var list = Array.isArray(ev.events) ? ev.events : [ev];
+                    for (var k = 0; k < list.length; k++) {
+                      var item = list[k];
+                      if (item && item.type === "studio_silence_done" && item.entity_id === jid) {
+                        done = true;
+                        clearTimeout(timer);
+                        if (unsub) unsub();
+                        resolve(item.result || {});
+                        return;
+                      }
+                    }
+                  });
+                }
+                // Check once after 600ms in case job finished before SSE subscription attached
+                setTimeout(async function () {
+                  if (done) return;
+                  try {
+                    var r1 = await fetch("/api/studio/detect-silence/" + encodeURIComponent(jid), { credentials: "same-origin" });
+                    var d1 = await r1.json().catch(function () { return {}; });
+                    if (!done && d1 && d1.status && d1.status !== "running") {
+                      done = true;
+                      clearTimeout(timer);
+                      if (unsub) unsub();
+                      resolve(d1);
+                    }
+                  } catch (_e) {}
+                }, 600);
+              });
+              if (data.status === "error" || data.ok === false) {
+                throw new Error(data.error || "침묵 감지에 실패했습니다");
+              }
+            }
+            var ivs = Array.isArray(data.intervals) ? data.intervals : [];
+            if (!ivs.length) {
+              var emp = document.createElement("div");
+              emp.className = "st-pop-note";
+              emp.textContent = "자를 만한 긴 침묵 구간이 없습니다.";
+              silResults.appendChild(emp);
+            } else {
+              var summary = document.createElement("div");
+              summary.className = "st-pop-note";
+              summary.setAttribute("data-testid", "st-silence-summary");
+              summary.textContent = "침묵 " + ivs.length + "곳 발견 · 총 " + Number(data.total_saved_sec || 0).toFixed(1) + "초 절약";
+              silResults.appendChild(summary);
+              var applyBtn = document.createElement("button");
+              applyBtn.type = "button";
+              applyBtn.className = "st-pop-chip active";
+              applyBtn.style.width = "100%";
+              applyBtn.style.marginTop = "6px";
+              applyBtn.setAttribute("data-testid", "st-apply-silence-cuts-btn");
+              applyBtn.textContent = "침묵 " + ivs.length + "곳 자르기 적용";
+              applyBtn.addEventListener("click", function () {
+                pushUndo();
+                var maxCuts = Number(data.max_cuts) || 20;
+                var existing = Array.isArray(selClip.cut_ranges) ? selClip.cut_ranges.slice() : [];
+                ivs.forEach(function (iv) {
+                  if (existing.length < maxCuts) existing.push({ start: iv.start, end: iv.end });
+                });
+                selClip.cut_ranges = existing;
+                persistDraft();
+                closePopover();
+                render();
+                toast("침묵 " + ivs.length + "곳을 잘라냈습니다");
+              });
+              silResults.appendChild(applyBtn);
+            }
+          } catch (err) {
+            var eDiv = document.createElement("div");
+            eDiv.className = "st-pop-note";
+            eDiv.textContent = (err && err.message) || "침묵 감지 오류";
+            silResults.appendChild(eDiv);
+          } finally {
+            silBtn.disabled = false;
+            silBtn.textContent = "침묵 다시 찾기";
+          }
+        });
+        silBox.appendChild(silBtn);
+        silBox.appendChild(silResults);
+        pop.appendChild(silBox);
+      });
+    });
+    left.appendChild(audToolsBtn);
+
     // v1.2.1.3 "T 텍스트": adds a real text overlay on the overlay layer (preview + overlay
     // track), selects it, and opens its editor so the text can be typed and dragged right away.
     var subBtn = document.createElement("button");
@@ -5739,6 +6527,53 @@
           row2.appendChild(cb);
         });
         pop.appendChild(row2);
+
+        var kbRow = document.createElement("label");
+        kbRow.className = "st-pop-opt-row";
+        kbRow.style.cursor = "pointer";
+        kbRow.style.marginTop = "8px";
+        var kbLbl = document.createElement("span");
+        kbLbl.className = "st-pop-opt-lbl";
+        kbLbl.style.color = "#e5e7eb";
+        kbLbl.textContent = "사진 천천히 확대 (Ken Burns)";
+        var kbCb = document.createElement("input");
+        kbCb.type = "checkbox";
+        kbCb.checked = !!selClip.gentle_zoom;
+        kbCb.setAttribute("data-testid", "st-gentle-zoom-toggle");
+        kbCb.addEventListener("change", function () {
+          pushUndo();
+          selClip.gentle_zoom = kbCb.checked;
+          persistDraft();
+          if (nleRefs.stageFrame) applyClipTransformLive(selClip, nleRefs.stageFrame);
+        });
+        kbRow.appendChild(kbLbl);
+        kbRow.appendChild(kbCb);
+        pop.appendChild(kbRow);
+
+        var frLbl = document.createElement("div");
+        frLbl.className = "st-pop-opt-lbl";
+        frLbl.style.marginTop = "8px";
+        frLbl.textContent = "장면 · 정지 화면";
+        pop.appendChild(frLbl);
+        var frRow = document.createElement("div");
+        frRow.className = "st-pop-presets";
+        var freezeBtn = document.createElement("button");
+        freezeBtn.type = "button";
+        freezeBtn.className = "st-pop-chip";
+        freezeBtn.setAttribute("data-testid", "st-freeze-frame-btn");
+        freezeBtn.textContent = "정지 화면 삽입 (3초)";
+        freezeBtn.disabled = !!selClip.is_photo;
+        freezeBtn.addEventListener("click", function () { closePopover(); extractCurrentFrameToLibrary(3); });
+        var saveFrBtn = document.createElement("button");
+        saveFrBtn.type = "button";
+        saveFrBtn.className = "st-pop-chip";
+        saveFrBtn.setAttribute("data-testid", "st-save-frame-btn");
+        saveFrBtn.textContent = "장면 사진 저장";
+        saveFrBtn.disabled = !!selClip.is_photo;
+        saveFrBtn.addEventListener("click", function () { closePopover(); extractCurrentFrameToLibrary(0); });
+        frRow.appendChild(freezeBtn);
+        frRow.appendChild(saveFrBtn);
+        pop.appendChild(frRow);
       });
     });
     left.appendChild(xfBtn);
@@ -5793,6 +6628,27 @@
           });
           pop.appendChild(ob);
         });
+        var applyAllTransBtn = document.createElement("button");
+        applyAllTransBtn.type = "button";
+        applyAllTransBtn.className = "st-pop-chip";
+        applyAllTransBtn.setAttribute("data-testid", "st-transition-apply-all");
+        applyAllTransBtn.style.marginTop = "8px";
+        applyAllTransBtn.style.width = "100%";
+        applyAllTransBtn.textContent = "모든 클립에 전환 적용 (" + project.clips.length + "개)";
+        applyAllTransBtn.addEventListener("click", function () {
+          pushUndo();
+          var trId = targetClip.transition || "cut";
+          var trDur = trId === "cut" ? 0 : (targetClip.transition_duration || 0.6);
+          project.clips.forEach(function (c) {
+            c.transition = trId;
+            c.transition_duration = trDur;
+          });
+          persistDraft();
+          closePopover();
+          render();
+          toast("모든 클립에 전환 효과를 적용했습니다");
+        });
+        pop.appendChild(applyAllTransBtn);
       });
     });
     left.appendChild(transBtn);
@@ -5825,18 +6681,139 @@
           closePopover();
           addTextOverlay("텍스트 오버레이");
         });
+        var addPngB = document.createElement("button");
+        addPngB.type = "button";
+        addPngB.id = "stUploadPngOverlayBtn";
+        addPngB.setAttribute("data-testid", "studio-upload-png-overlay");
+        addPngB.className = "st-pop-chip";
+        addPngB.textContent = "+ 투명 PNG 업로드";
+        var pngInput = document.createElement("input");
+        pngInput.type = "file";
+        pngInput.accept = "image/png";
+        pngInput.hidden = true;
+        pngInput.setAttribute("data-testid", "studio-png-file-input");
+        pngInput.addEventListener("change", function () {
+          var f = pngInput.files && pngInput.files[0];
+          pngInput.value = "";
+          if (f) {
+            closePopover();
+            uploadPngOverlayFile(f);
+          }
+        });
+        addPngB.addEventListener("click", function () { pngInput.click(); });
+
         var addImgB = document.createElement("button");
         addImgB.type = "button";
         addImgB.id = "stAddImgOverlayBtn";
         addImgB.className = "st-pop-chip";
-        addImgB.textContent = "+ 이미지 오버레이";
+        addImgB.textContent = "+ 보관함 이미지";
         addImgB.addEventListener("click", function () {
           closePopover();
           openStudioPickerWindow("image");
         });
         row.appendChild(addTxtB);
+        row.appendChild(addPngB);
         row.appendChild(addImgB);
+        pop.appendChild(pngInput);
         pop.appendChild(row);
+
+        var emLbl = document.createElement("div");
+        emLbl.className = "st-pop-opt-lbl";
+        emLbl.style.marginTop = "8px";
+        emLbl.textContent = "이모지 스티커 (클릭 시 투명 PNG 추가)";
+        pop.appendChild(emLbl);
+        var emGrid = document.createElement("div");
+        emGrid.className = "st-emoji-grid";
+        emGrid.setAttribute("data-testid", "st-emoji-picker");
+        STUDIO_EMOJI_STICKERS.forEach(function (st) {
+          var eb = document.createElement("button");
+          eb.type = "button";
+          eb.className = "st-emoji-btn";
+          eb.title = st.label;
+          eb.setAttribute("data-testid", "st-emoji-sticker-" + st.id);
+          var im = document.createElement("img");
+          im.src = "/static/stickers/emoji/" + st.id + ".png";
+          im.alt = st.label;
+          im.width = 24;
+          im.height = 24;
+          eb.appendChild(im);
+          eb.addEventListener("click", function () {
+            closePopover();
+            insertEmojiStickerOverlay(st.id);
+          });
+          emGrid.appendChild(eb);
+        });
+        pop.appendChild(emGrid);
+
+        // Layers list sorted top-to-bottom by z_index (matching CapCut/Clipchamp/Resolve convention)
+        var allOvs = (project.overlays || []).slice().sort(function (a, b) {
+          return (Number(b.z_index) || 0) - (Number(a.z_index) || 0);
+        });
+        if (allOvs.length) {
+          var list = document.createElement("div");
+          list.className = "st-ov-layer-list";
+          list.setAttribute("data-testid", "studio-overlay-layers");
+          allOvs.forEach(function (ovItem) {
+            var lr = document.createElement("div");
+            lr.className = "st-ov-layer-row" + (selectedOverlayUid === ovItem.uid ? " selected" : "");
+            lr.setAttribute("data-overlay-uid", ovItem.uid);
+            lr.addEventListener("click", function () {
+              selectedOverlayUid = ovItem.uid;
+              persistDraft();
+              render();
+            });
+            var badge = document.createElement("span");
+            badge.className = "st-ov-layer-badge" + (ovItem.kind === "image" ? " img" : "");
+            badge.textContent = ovItem.kind === "image" ? "이미지" : "텍스트";
+            var nm = document.createElement("span");
+            nm.className = "st-ov-layer-name";
+            nm.textContent = ovItem.kind === "image" ? (ovItem.title || "PNG 이미지") : (ovItem.text || "텍스트");
+            var acts = document.createElement("span");
+            acts.className = "st-ov-layer-act";
+            [["▲", "앞으로", 1], ["▼", "뒤로", -1]].forEach(function (cfg) {
+              var zb = document.createElement("button");
+              zb.type = "button";
+              zb.className = "st-ov-mini-btn";
+              zb.textContent = cfg[0];
+              zb.title = cfg[1];
+              zb.setAttribute("aria-label", cfg[1]);
+              zb.addEventListener("click", function (cev) {
+                cev.stopPropagation();
+                moveOverlayZOrder(ovItem.uid, cfg[2]);
+              });
+              acts.appendChild(zb);
+            });
+            var dupB = document.createElement("button");
+            dupB.type = "button";
+            dupB.className = "st-ov-mini-btn";
+            dupB.textContent = "복제";
+            dupB.addEventListener("click", function (cev) {
+              cev.stopPropagation();
+              duplicateOverlayByUid(ovItem.uid);
+            });
+            var rmB = document.createElement("button");
+            rmB.type = "button";
+            rmB.className = "st-ov-mini-btn danger";
+            rmB.textContent = "×";
+            rmB.title = "삭제";
+            rmB.setAttribute("aria-label", "오버레이 삭제");
+            rmB.addEventListener("click", function (cev) {
+              cev.stopPropagation();
+              pushUndo();
+              project.overlays = (project.overlays || []).filter(function (x) { return x.uid !== ovItem.uid; });
+              if (selectedOverlayUid === ovItem.uid) selectedOverlayUid = null;
+              persistDraft();
+              render();
+            });
+            acts.appendChild(dupB);
+            acts.appendChild(rmB);
+            lr.appendChild(badge);
+            lr.appendChild(nm);
+            lr.appendChild(acts);
+            list.appendChild(lr);
+          });
+          pop.appendChild(list);
+        }
 
         var selOv = (project.overlays || []).find(function (x) { return x.uid === selectedOverlayUid; }) || (project.overlays || [])[0];
         if (selOv) {
@@ -5948,21 +6925,55 @@
         pop.appendChild(hdr);
         var row = document.createElement("div");
         row.className = "st-pop-presets";
-        ["source", "16:9", "9:16", "1:1"].forEach(function (ar) {
+        ["source", "16:9", "9:16", "1:1", "4:3"].forEach(function (ar) {
           var ab = document.createElement("button");
           ab.type = "button";
           ab.className = "st-pop-chip" + (project.aspectRatio === ar ? " active" : "");
+          ab.setAttribute("data-testid", "st-aspect-" + ar.replace(":", "x"));
           ab.textContent = ar === "source" ? "원본" : ar;
           ab.addEventListener("click", function () {
             pushUndo();
             project.aspectRatio = ar;
             persistDraft();
-            closePopover();
             render();
           });
           row.appendChild(ab);
         });
         pop.appendChild(row);
+
+        var fmLbl = document.createElement("div");
+        fmLbl.className = "st-pop-opt-lbl";
+        fmLbl.style.marginTop = "10px";
+        fmLbl.textContent = "화면 채우기";
+        pop.appendChild(fmLbl);
+        var fmRow = document.createElement("div");
+        fmRow.className = "st-pop-presets";
+        [
+          { id: "blur", label: "흐림 배경" },
+          { id: "cover", label: "화면 꽉 채우기" },
+          { id: "letterbox", label: "검은 여백" },
+        ].forEach(function (fm) {
+          var fb = document.createElement("button");
+          fb.type = "button";
+          fb.className = "st-pop-chip" + ((project.fillMode || "blur") === fm.id ? " active" : "");
+          fb.setAttribute("data-testid", "st-fill-mode-" + fm.id);
+          fb.textContent = fm.label;
+          fb.addEventListener("click", function () {
+            pushUndo();
+            project.fillMode = fm.id;
+            persistDraft();
+            closePopover();
+            render();
+          });
+          fmRow.appendChild(fb);
+        });
+        pop.appendChild(fmRow);
+        if ((project.fillMode || "blur") === "cover") {
+          var panNote = document.createElement("div");
+          panNote.className = "st-pop-note";
+          panNote.textContent = "미리보기 화면을 드래그해 위치를 조절할 수 있습니다.";
+          pop.appendChild(panNote);
+        }
       });
     });
     right.appendChild(aspBtn);

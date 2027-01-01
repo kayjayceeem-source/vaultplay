@@ -337,7 +337,12 @@ def read_events(app, user: AuthenticatedUser, cursor: int | None,
                 "type": typ,
                 "entity_id": eid,
             }
-            if typ.startswith("media_"):
+            if typ == "studio_silence_done":
+                try:
+                    data["result"] = json.loads(extra) if extra else {}
+                except Exception:
+                    data["result"] = {}
+            elif typ.startswith("media_"):
                 data["item"] = None if typ == "media_removed" else get_media_delta(con, owner, eid)
             elif typ in ("download_changed", "download_removed"):
                 from .downloader_engine import _serialize_job

@@ -1319,6 +1319,7 @@
       { file: "studio.css", as: "style" },
       { file: "vendor/wavesurfer/wavesurfer.min.js", as: "script" },
       { file: "vendor/wavesurfer/regions.min.js", as: "script" },
+      { file: "studio-overlay-box.js", as: "script" },
       { file: "studio.js", as: "script" },
     ];
     // v1.6.2: <link rel=preload> warned when Studio was never opened; fetch warms the HTTP cache quietly.
@@ -1356,10 +1357,17 @@
       l.setAttribute("data-studio-css", "1");
       document.head.appendChild(l);
     }
-    studioLoadPromise = loadScriptOnce(studioAssetUrl("vendor/wavesurfer/wavesurfer.min.js"))
-      .then(function () { return loadScriptOnce(studioAssetUrl("vendor/wavesurfer/regions.min.js")); })
-      .then(function () { return loadScriptOnce(studioAssetUrl("studio.js")); })
-      .then(function () { return loadScriptOnce(studioAssetUrl("studio-picker.js")); })
+    // Download together; async=false (set by loadScriptOnce) preserves execution order.
+    var studioScripts = [
+      "vendor/wavesurfer/wavesurfer.min.js",
+      "vendor/wavesurfer/regions.min.js",
+      "studio-overlay-box.js",
+      "studio.js",
+      "studio-picker.js"
+    ];
+    studioLoadPromise = Promise.all(studioScripts.map(function (file) {
+      return loadScriptOnce(studioAssetUrl(file));
+    }))
       .then(function () { return window.VP_STUDIO; })
       .catch(function (err) {
         studioLoadPromise = null;
@@ -3486,6 +3494,7 @@
 
   var shortsReturnView = "library";
 
+  var sidebarNavCache = null;
   function switchView(nextView, opts) {
     if (!(opts && opts.fromPop) && nextView !== state.view && window.UIKit && window.UIKit.nav) {
       window.UIKit.nav.pushState("view:" + nextView);
@@ -3523,12 +3532,37 @@
     clearSelection();
     closeMobileSidebar();
 
-    document.querySelectorAll(".sidebar .nav-item[data-view]").forEach(function (btn) {
+    var navButtons = sidebarNavCache || (sidebarNavCache = document.querySelectorAll(".sidebar .nav-item[data-view]"));
+    navButtons.forEach(function (btn) {
       var isAct = btn.getAttribute("data-view") === nextView;
-      btn.classList.toggle("active", isAct);
-      if (isAct) btn.setAttribute("aria-current", "page");
-      else btn.removeAttribute("aria-current");
+      if (btn.classList.contains("active") !== isAct) btn.classList.toggle("active", isAct);
+      var current = btn.getAttribute("aria-current");
+      if (isAct && current !== "page") btn.setAttribute("aria-current", "page");
+      else if (!isAct && current !== null) btn.removeAttribute("aria-current");
     });
+    if (window.innerWidth <= 768 && mobileBottomNavBtns.length) {
+      for (var mi = 0; mi < mobileBottomNavBtns.length; mi++) {
+        var mbtn = mobileBottomNavBtns[mi];
+        var isAct = mbtn.getAttribute("data-view") === nextView;
+        mbtn.classList.toggle("active", isAct);
+        if (isAct) mbtn.setAttribute("aria-current", "page");
+        else mbtn.removeAttribute("aria-current");
+      }
+    }
+
+    // v1.7.3: Auto-collapse left sidebar in Studio below 1400px width (instant, zero 220ms transition lag)
+    if (nextView === "studio") {
+      if (window.innerWidth > 768 && window.innerWidth < 1400 && !appShell.classList.contains("sidebar-collapsed")) {
+        studioAutoCollapsedSidebar = true;
+        appShell.classList.add("studio-sidebar-instant", "sidebar-collapsed");
+        requestAnimationFrame(function () { appShell.classList.remove("studio-sidebar-instant"); });
+      }
+    } else if (studioAutoCollapsedSidebar) {
+      studioAutoCollapsedSidebar = false;
+      appShell.classList.add("studio-sidebar-instant");
+      appShell.classList.remove("sidebar-collapsed");
+      requestAnimationFrame(function () { appShell.classList.remove("studio-sidebar-instant"); });
+    }
 
     appShell.classList.toggle("studio-mode", nextView === "studio");
     libraryView.hidden = !(nextView === "library" || nextView === "edited");
@@ -3667,6 +3701,30 @@
       switchView(btn.getAttribute("data-view"));
     });
   });
+  var studioAutoCollapsedSidebar = false;
+  var mobileBottomNavBtns = Array.prototype.slice.call(
+    document.querySelectorAll(".mobile-bottom-nav .mobile-nav-item[data-view]")
+  );
+  mobileBottomNavBtns.forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      switchView(btn.getAttribute("data-view"));
+    });
+  });
+  // v1.7.3: Log-freely mobile shell zoom guard (prevent iOS Safari pinch/gesture zoom on shell)
+  ["gesturestart", "gesturechange", "gestureend"].forEach(function (evName) {
+    document.addEventListener(evName, function (ev) {
+      if (ev.target && ev.target.closest && ev.target.closest(".ql-photo-stage")) return;
+      ev.preventDefault();
+    }, { passive: false });
+  });
+  var mobileMoreBtn = document.getElementById("mobileMoreBtn");
+  if (mobileMoreBtn) {
+    mobileMoreBtn.addEventListener("click", function () {
+      if (sidebar && sidebar.classList.contains("open")) closeMobileSidebar();
+      else if (typeof openMobileSidebar === "function") openMobileSidebar();
+      else if (mobileMenuBtn) mobileMenuBtn.click();
+    });
+  }
 
   document.querySelectorAll("[data-filter-kind]").forEach(function (btn) {
     btn.addEventListener("click", function () {

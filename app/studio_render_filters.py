@@ -202,8 +202,25 @@ def _atempo_chain(speed: float) -> str:
     return ",".join(parts)
 
 
-def _fit_filter(src_label: str, idx: int, W: int, H: int, fill_mode: str) -> tuple[list[str], str]:
-    """Scale + fill a video stream to WxH with blur-pad or letterbox."""
+def _fit_filter(
+    src_label: str,
+    idx: int,
+    W: int,
+    H: int,
+    fill_mode: str,
+    fill_x: float = 0.5,
+    fill_y: float = 0.5,
+) -> tuple[list[str], str]:
+    """Scale + fill a video stream to WxH with blur-pad, cover-crop, or letterbox."""
+    if fill_mode == "cover":
+        fx = max(0.0, min(1.0, float(fill_x)))
+        fy = max(0.0, min(1.0, float(fill_y)))
+        lines = [
+            f"{src_label}scale=w='iw*sar':h=ih,setsar=1,"
+            f"scale={W}:{H}:force_original_aspect_ratio=increase,"
+            f"crop={W}:{H}:'max(0,(iw-{W})*{fx:.4f})':'max(0,(ih-{H})*{fy:.4f})',setsar=1[fit_{idx}]"
+        ]
+        return lines, f"[fit_{idx}]"
     if fill_mode == "blur":
         lines = [
             f"{src_label}scale=w='iw*sar':h=ih,setsar=1,split=2[bg_{idx}][fg_{idx}]",
