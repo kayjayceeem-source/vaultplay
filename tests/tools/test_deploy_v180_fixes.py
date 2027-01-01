@@ -144,12 +144,11 @@ def test_files_deleted_since_previous_release_are_removed(env: Env):
 
 def test_rollback_restores_files_deleted_by_deploy(env: Env):
     _with_deleted_file(env)
+    (env.live / ".health-bad").write_text("")  # before the snapshot: creating it changes the root mtime
     before = snapshot(env.live)
-    (env.live / ".health-bad").write_text("")
     r = env.run()
     assert "ROLLBACK OK" in r.stdout, r.stdout + r.stderr
     after = snapshot(env.live)
-    after.pop(".health-bad", None)
     assert_rolled_back(before, after)
     assert (env.live / "tools/old_tool.py").read_text() == "OLD TOOL\n"
 
