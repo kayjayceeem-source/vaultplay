@@ -38,7 +38,7 @@ def test_v150_ui_kit_single_source_of_truth_and_zero_legacy_buttons():
     assert "/static/ui-kit/components.css" in html
     assert "/static/ui-kit/ui-kit.js" in html
     assert "kp-components.css" not in html
-    assert ">v1.7.3<" in html
+    assert ">v1.8.0<" in html
 
     # Zero legacy bespoke button classes in HTML, CSS, or first-party JS
     legacy_re = re.compile(
