@@ -111,12 +111,12 @@ def kp_env(tmp_path: Path):
 # ===== 1. BRAND & VERSION =====
 
 def test_brand_and_version(kp_env):
-    assert __version__ == "1.7.2.1"
+    assert __version__ == "1.7.3"
     assert APP_NAME == "KeepPlay"
     client = kp_env["client"]
     h = client.get("/healthz")
     assert h.status_code == 200
-    assert h.json() == {"ok": True, "version": "1.7.2.1"}
+    assert h.json() == {"ok": True, "version": "1.7.3"}
     idx = client.get("/")
     assert idx.status_code == 200
     assert "<title>KeepPlay</title>" in idx.text

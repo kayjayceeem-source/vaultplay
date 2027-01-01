@@ -1,6 +1,6 @@
 """VaultPlay package."""
 
-__version__ = "1.7.2.1"
+__version__ = "1.7.3"
 
 # v1.7.1 review H1: every ffmpeg child passes the shared admission gate.
 from .ffmpeg_admission import install_ffmpeg_admission as _install_ffmpeg_admission
