@@ -4151,6 +4151,17 @@ html[data-theme="light"] .st-tl-toggle-btn {
   }
 }
 
+/* Short, narrow windows wrap the top bar; recover preview height from spacing. */
+@media (min-width: 769px) and (max-width: 1180px) and (max-height: 560px) {
+  .studio-view:not([hidden]) {
+    gap: 4px;
+  }
+  .studio-view .st-topbar {
+    margin-bottom: 0;
+    gap: 2px 6px;
+  }
+}
+
 @media (max-height: 560px) {
   .studio-view:not([hidden]) {
     --st-topbar-h: 32px;
