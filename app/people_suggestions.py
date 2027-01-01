@@ -901,4 +901,4 @@ def get_stored_merge_suggestions(
 
 
 from .hooks import register_hook as _register_hook
-_register_hook("get_stored_merge_suggestions", get_stored_merge_suggestions)
+_register_hook("get_stored_merge_suggestions", lambda: get_stored_merge_suggestions)
