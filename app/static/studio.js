@@ -3200,7 +3200,7 @@
       var item = data.media_item;
       if (insertFreezeSec && insertFreezeSec > 0) {
         pushUndo();
-        var freezeClip = makeVideoClipFromItem(item);
+        var freezeClip = makeVideoClip(item);
         freezeClip.is_photo = true;
         freezeClip.photo_duration = Number(insertFreezeSec);
         freezeClip.duration_sec = Number(insertFreezeSec);
@@ -3218,7 +3218,7 @@
         } else {
           project.clips.splice(clipIdx + 1, 0, freezeClip);
         }
-        selectedClipUid = freezeClip.uid;
+        selected = { track: "video", uid: freezeClip.uid };
         persistDraft();
         render();
         toast("정지 화면(" + insertFreezeSec + "초)을 삽입했습니다");
@@ -6290,8 +6290,67 @@
                 out_sec: selClip.out_sec ? Number(selClip.out_sec) : null,
               }),
             });
-            var data = await resp.json().catch(function () { return {}; });
-            if (!resp.ok) throw new Error(data.detail || "침묵 감지에 실패했습니다");
+            var initData = await resp.json().catch(function () { return {}; });
+            if (!resp.ok) throw new Error(initData.detail || "침묵 감지에 실패했습니다");
+            var data = initData;
+            if (initData.status === "running" && initData.job_id) {
+              var jid = initData.job_id;
+              data = await new Promise(function (resolve, reject) {
+                var done = false;
+                var unsub = null;
+                var timer = setTimeout(async function () {
+                  if (done) return;
+                  try {
+                    var r2 = await fetch("/api/studio/detect-silence/" + encodeURIComponent(jid), { credentials: "same-origin" });
+                    var d2 = await r2.json().catch(function () { return {}; });
+                    if (!done && d2 && d2.status && d2.status !== "running") {
+                      done = true;
+                      if (unsub) unsub();
+                      resolve(d2);
+                      return;
+                    }
+                  } catch (_e) {}
+                  if (!done) {
+                    done = true;
+                    if (unsub) unsub();
+                    reject(new Error("침묵 감지 시간 초과"));
+                  }
+                }, 25000);
+                if (window.VP_EVENTS && typeof window.VP_EVENTS.subscribe === "function") {
+                  unsub = window.VP_EVENTS.subscribe(function (ev) {
+                    if (done || !ev) return;
+                    var list = Array.isArray(ev.events) ? ev.events : [ev];
+                    for (var k = 0; k < list.length; k++) {
+                      var item = list[k];
+                      if (item && item.type === "studio_silence_done" && item.entity_id === jid) {
+                        done = true;
+                        clearTimeout(timer);
+                        if (unsub) unsub();
+                        resolve(item.result || {});
+                        return;
+                      }
+                    }
+                  });
+                }
+                // Check once after 600ms in case job finished before SSE subscription attached
+                setTimeout(async function () {
+                  if (done) return;
+                  try {
+                    var r1 = await fetch("/api/studio/detect-silence/" + encodeURIComponent(jid), { credentials: "same-origin" });
+                    var d1 = await r1.json().catch(function () { return {}; });
+                    if (!done && d1 && d1.status && d1.status !== "running") {
+                      done = true;
+                      clearTimeout(timer);
+                      if (unsub) unsub();
+                      resolve(d1);
+                    }
+                  } catch (_e) {}
+                }, 600);
+              });
+              if (data.status === "error" || data.ok === false) {
+                throw new Error(data.error || "침묵 감지에 실패했습니다");
+              }
+            }
             var ivs = Array.isArray(data.intervals) ? data.intervals : [];
             if (!ivs.length) {
               var emp = document.createElement("div");

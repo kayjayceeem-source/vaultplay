@@ -643,6 +643,135 @@ class DetectSilenceRequest(BaseModel):
     out_sec: Optional[float] = Field(default=None, gt=0.0)
 
 
+_SILENCE_SLOTS = __import__("threading").BoundedSemaphore(2)
+_SILENCE_LOCK = __import__("threading").Lock()
+_SILENCE_JOBS: dict[str, dict[str, Any]] = {}
+
+
+def _run_silence_job(
+    *,
+    job_id: str,
+    owner_id: int,
+    settings: Any,
+    master_key: bytes,
+    video_asset_id: str,
+    dur: float,
+    lo: float,
+    hi: float,
+    noise_db: float,
+    min_duration: float,
+) -> None:
+    import json as _json
+    import re as _re
+    import shutil as _shutil
+    import subprocess as _subprocess
+    from pathlib import Path as _Path
+    from .config import make_private_tempdir
+    from .crypto import decrypt_range, read_header
+    from .ffmpeg_bin import ffmpeg_bin
+    from .ingest import asset_path
+    from .studio import MAX_CUT_RANGES_PER_CLIP
+
+    result: dict[str, Any] = {"ok": False, "status": "error", "error": "침묵 감지 실패", "intervals": [], "total_saved_sec": 0.0, "max_cuts": MAX_CUT_RANGES_PER_CLIP}
+    enc = asset_path(settings.vault_dir, video_asset_id)
+    _SILENCE_SLOTS.acquire()
+    tmpdir: Optional[_Path] = None
+    try:
+        if not enc.exists():
+            result["error"] = "미디어 파일을 찾을 수 없습니다."
+        else:
+            tmpdir = _Path(make_private_tempdir(settings, "vp-silence-"))
+            src = tmpdir / "src.media"
+            hdr = read_header(enc)
+            with src.open("wb") as fh:
+                if hdr.plain_size > 0:
+                    for chunk in decrypt_range(enc, 0, hdr.plain_size - 1, master_key, owner_id, video_asset_id):
+                        fh.write(chunk)
+            # Audio-only (-vn): skip video decoding for speed and low CPU
+            cmd = [
+                ffmpeg_bin(), "-hide_banner", "-nostats",
+                "-i", str(src),
+                "-vn",
+                "-af", f"silencedetect=noise={noise_db:.1f}dB:d={min_duration:.2f}",
+                "-f", "null", "-",
+            ]
+            proc = _subprocess.run(cmd, capture_output=True, text=True, timeout=90, check=False)
+            stderr = proc.stderr or ""
+            intervals: list[dict[str, float]] = []
+            re_start = _re.compile(r"silence_start:\s*([0-9.]+)")
+            re_end = _re.compile(r"silence_end:\s*([0-9.]+)")
+            cur_start: Optional[float] = None
+            for line in stderr.splitlines():
+                ms = re_start.search(line)
+                if ms:
+                    try:
+                        cur_start = float(ms.group(1))
+                    except ValueError:
+                        cur_start = None
+                    continue
+                me = re_end.search(line)
+                if me and cur_start is not None:
+                    try:
+                        en = float(me.group(1))
+                    except ValueError:
+                        cur_start = None
+                        continue
+                    s_pad = max(lo, cur_start) + 0.08
+                    e_pad = (min(hi, en) if hi > 0 else en) - 0.08
+                    if e_pad - s_pad >= max(0.25, min_duration * 0.5):
+                        intervals.append({
+                            "start": round(s_pad, 2),
+                            "end": round(e_pad, 2),
+                            "duration": round(e_pad - s_pad, 2),
+                        })
+                    cur_start = None
+            if cur_start is not None and hi > 0:
+                s_pad = max(lo, cur_start) + 0.08
+                e_pad = hi - 0.08
+                if e_pad - s_pad >= max(0.25, min_duration * 0.5):
+                    intervals.append({
+                        "start": round(s_pad, 2),
+                        "end": round(e_pad, 2),
+                        "duration": round(e_pad - s_pad, 2),
+                    })
+            truncated = len(intervals) > MAX_CUT_RANGES_PER_CLIP
+            if truncated:
+                intervals = sorted(intervals, key=lambda x: x["duration"], reverse=True)[:MAX_CUT_RANGES_PER_CLIP]
+                intervals.sort(key=lambda x: x["start"])
+            result = {
+                "ok": True,
+                "status": "done",
+                "intervals": intervals,
+                "total_saved_sec": round(sum(x["duration"] for x in intervals), 2),
+                "max_cuts": MAX_CUT_RANGES_PER_CLIP,
+                "truncated": truncated,
+            }
+    except _subprocess.TimeoutExpired:
+        result["error"] = "침묵 감지 시간이 초과되었습니다."
+    except Exception:
+        result["error"] = "침묵 감지 중 오류가 발생했습니다."
+    finally:
+        if tmpdir is not None:
+            _shutil.rmtree(tmpdir, ignore_errors=True)
+        _SILENCE_SLOTS.release()
+
+    with _SILENCE_LOCK:
+        _SILENCE_JOBS[job_id] = {"owner_id": owner_id, **result}
+        if len(_SILENCE_JOBS) > 128:
+            oldest = next(iter(_SILENCE_JOBS))
+            _SILENCE_JOBS.pop(oldest, None)
+
+    # Push result to the user over unified SSE stream
+    try:
+        with db_conn(settings.db_path) as con:
+            con.execute(
+                "INSERT INTO user_events(owner_id, type, entity_id, extra) VALUES (?, 'studio_silence_done', ?, ?)",
+                (owner_id, job_id, _json.dumps(result, ensure_ascii=False)),
+            )
+    except Exception:
+        pass
+
+
 @router.post("/api/studio/detect-silence")
 def api_studio_detect_silence(
     payload: DetectSilenceRequest,
@@ -650,16 +779,10 @@ def api_studio_detect_silence(
     response: Response,
     user: AuthenticatedUser = Depends(require_user),
 ) -> dict[str, Any]:
-    """Detect silent spans in a user-owned media item using ffmpeg silencedetect."""
-    import re
-    import shutil
-    import subprocess
-    from pathlib import Path
-    from .crypto import decrypt_file
+    """Enqueue audio-only (-vn) silence detection off the request thread; pushes result via SSE."""
+    import threading
+    import uuid
     from .ingest import asset_path
-    from .media import ffmpeg_bin
-    from .studio import MAX_CUT_RANGES_PER_CLIP
-    from .tempdir import make_private_tempdir
 
     response.headers.update(NO_STORE_HEADERS)
     settings = request.app.state.settings
@@ -675,83 +798,47 @@ def api_studio_detect_silence(
     if row is None:
         raise HTTPException(status_code=404, detail="미디어를 찾을 수 없습니다.")
 
+    video_aid = str(row["video_asset_id"])
+    if not asset_path(settings.vault_dir, video_aid).exists():
+        raise HTTPException(status_code=404, detail="미디어 파일을 찾을 수 없습니다.")
+
     dur = float(row["duration_sec"] or 0.0)
     lo = max(0.0, float(payload.in_sec))
     hi = min(dur, float(payload.out_sec)) if (payload.out_sec is not None and dur > 0) else (float(payload.out_sec) if payload.out_sec else dur)
-    enc = asset_path(settings.vault_dir, str(row["video_asset_id"]))
-    if not enc.exists():
-        raise HTTPException(status_code=404, detail="미디어 파일을 찾을 수 없습니다.")
+    job_id = uuid.uuid4().hex
+    with _SILENCE_LOCK:
+        _SILENCE_JOBS[job_id] = {"owner_id": user.id, "ok": True, "status": "running"}
 
-    tmpdir = Path(make_private_tempdir(settings, "vp-silence-"))
-    try:
-        src = tmpdir / "src.media"
-        decrypt_file(enc, src, request.app.state.master_key, user.id, str(row["video_asset_id"]))
-        cmd = [
-            ffmpeg_bin(), "-hide_banner", "-nostats",
-            "-i", str(src),
-            "-af", f"silencedetect=noise={payload.noise_db:.1f}dB:d={payload.min_duration:.2f}",
-            "-f", "null", "-",
-        ]
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=False)
-        stderr = proc.stderr or ""
-    except subprocess.TimeoutExpired as exc:
-        raise HTTPException(status_code=504, detail="침묵 감지 시간이 초과되었습니다.") from exc
-    finally:
-        shutil.rmtree(tmpdir, ignore_errors=True)
+    t = threading.Thread(
+        target=_run_silence_job,
+        kwargs={
+            "job_id": job_id,
+            "owner_id": user.id,
+            "settings": settings,
+            "master_key": request.app.state.master_key,
+            "video_asset_id": video_aid,
+            "dur": dur,
+            "lo": lo,
+            "hi": hi,
+            "noise_db": float(payload.noise_db),
+            "min_duration": float(payload.min_duration),
+        },
+        daemon=True,
+    )
+    t.start()
+    return {"ok": True, "job_id": job_id, "status": "running"}
 
-    starts: list[float] = []
-    intervals: list[dict[str, float]] = []
-    re_start = re.compile(r"silence_start:\s*([0-9.]+)")
-    re_end = re.compile(r"silence_end:\s*([0-9.]+)")
-    cur_start: Optional[float] = None
-    for line in stderr.splitlines():
-        ms = re_start.search(line)
-        if ms:
-            try:
-                cur_start = float(ms.group(1))
-                starts.append(cur_start)
-            except ValueError:
-                cur_start = None
-            continue
-        me = re_end.search(line)
-        if me and cur_start is not None:
-            try:
-                en = float(me.group(1))
-            except ValueError:
-                cur_start = None
-                continue
-            s_clamped = max(lo, cur_start)
-            e_clamped = min(hi, en) if hi > 0 else en
-            # Keep a tiny 0.08s breath pad so cuts sound natural
-            s_pad = s_clamped + 0.08
-            e_pad = e_clamped - 0.08
-            if e_pad - s_pad >= max(0.25, payload.min_duration * 0.5):
-                intervals.append({
-                    "start": round(s_pad, 2),
-                    "end": round(e_pad, 2),
-                    "duration": round(e_pad - s_pad, 2),
-                })
-            cur_start = None
-    if cur_start is not None and hi > 0:
-        s_pad = max(lo, cur_start) + 0.08
-        e_pad = hi - 0.08
-        if e_pad - s_pad >= max(0.25, payload.min_duration * 0.5):
-            intervals.append({
-                "start": round(s_pad, 2),
-                "end": round(e_pad, 2),
-                "duration": round(e_pad - s_pad, 2),
-            })
 
-    # Respect per-clip cut limit by keeping longest silent spans first, then sorting chronologically
-    truncated = len(intervals) > MAX_CUT_RANGES_PER_CLIP
-    if truncated:
-        intervals = sorted(intervals, key=lambda x: x["duration"], reverse=True)[:MAX_CUT_RANGES_PER_CLIP]
-        intervals.sort(key=lambda x: x["start"])
-    total_saved = round(sum(x["duration"] for x in intervals), 2)
-    return {
-        "ok": True,
-        "intervals": intervals,
-        "total_saved_sec": total_saved,
-        "max_cuts": MAX_CUT_RANGES_PER_CLIP,
-        "truncated": truncated,
-    }
+@router.get("/api/studio/detect-silence/{job_id}")
+def api_studio_detect_silence_status(
+    job_id: str,
+    request: Request,
+    response: Response,
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict[str, Any]:
+    response.headers.update(NO_STORE_HEADERS)
+    with _SILENCE_LOCK:
+        rec = _SILENCE_JOBS.get(job_id)
+    if not rec or int(rec.get("owner_id", -1)) != user.id:
+        raise HTTPException(status_code=404, detail="침묵 감지 작업을 찾을 수 없습니다.")
+    return {k: v for k, v in rec.items() if k != "owner_id"}
