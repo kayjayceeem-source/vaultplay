@@ -577,6 +577,7 @@ class ProxyWorker:
         # decides how many proxies run at once, so size the pool to the CPU.
         self.workers = max(1, settings.proxy_workers, os.cpu_count() or 1)
         self._wake = threading.Event()
+        self._db_scan_needed = True
         self._stop = threading.Event()
         self._threads: list[threading.Thread] = []
         self._lock = threading.Lock()
@@ -597,6 +598,7 @@ class ProxyWorker:
         ]
         for t in self._threads:
             t.start()
+        self._db_scan_needed = True
         self._wake.set()
 
     def stop(self) -> None:
@@ -627,6 +629,9 @@ class ProxyWorker:
                     continue
                 self._in_flight.add(mid)
                 return mid
+        with self._lock:
+            if not self._db_scan_needed:
+                return None
         with self._lock, db_conn(self.settings.db_path) as con:
             rows = con.execute(
                 "SELECT id FROM media_items WHERE proxy_relpath IS NULL AND deleted_at IS NULL AND mime_type NOT LIKE 'image/%' "
@@ -638,6 +643,7 @@ class ProxyWorker:
                     continue
                 self._in_flight.add(mid)
                 return mid
+            self._db_scan_needed = False
         return None
 
     def _prefer_longest_queued(self, mid: str) -> str:
@@ -689,7 +695,7 @@ class ProxyWorker:
         while not self._stop.is_set():
             mid = self._claim_next()
             if mid is None:
-                self._wake.wait(timeout=30.0)
+                self._wake.wait(timeout=600.0)
                 self._wake.clear()
                 continue
             try:

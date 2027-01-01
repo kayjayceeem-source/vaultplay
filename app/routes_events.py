@@ -505,3 +505,7 @@ async def stream_events(
             "X-Accel-Buffering": "no",
         },
     )
+
+
+from .db import register_commit_listener as _register_commit_listener
+_register_commit_listener(notify_commit)

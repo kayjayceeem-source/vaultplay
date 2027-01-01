@@ -467,6 +467,7 @@ def open_connection(db_path: Path) -> sqlite3.Connection:
     con.execute("PRAGMA busy_timeout=30000")
     con.execute("PRAGMA temp_store=MEMORY")
     con.execute("PRAGMA cache_size=-32000")
+    con.execute("PRAGMA mmap_size=268435456")
     if needs_init:
         _restrict_db_permissions(db_path)
         # Stat after init: SQLite may have just created the file.
@@ -481,31 +482,114 @@ def open_connection(db_path: Path) -> sqlite3.Connection:
     return con
 
 
+_THREAD_CONNS = threading.local()
+_MAX_CACHED_CONNS_PER_THREAD = 4
+
+
+def close_thread_connections() -> None:
+    """Close any thread-local cached SQLite connections for the current thread."""
+    cache: dict | None = getattr(_THREAD_CONNS, "cache", None)
+    if not cache:
+        return
+    for entry in list(cache.values()):
+        try:
+            entry[0].close()
+        except Exception:
+            pass
+    cache.clear()
+
+
+def _borrow_thread_connection(db_path: Path) -> tuple[sqlite3.Connection, bool, tuple | None]:
+    """Return (conn, is_cached, cache_key). Re-entrant calls get a fresh non-cached conn."""
+    file_key = _db_file_key(db_path)
+    if file_key is None:
+        return open_connection(db_path), False, None
+    cache: dict[tuple, list] | None = getattr(_THREAD_CONNS, "cache", None)
+    if cache is None:
+        cache = {}
+        _THREAD_CONNS.cache = cache
+    entry = cache.get(file_key)
+    if entry is not None:
+        con, in_use = entry
+        if in_use:
+            return open_connection(db_path), False, None
+        entry[1] = True
+        return con, True, file_key
+    # Evict stale entries for the same resolved path (file replaced) or oldest if over cap
+    resolved = file_key[0]
+    for old_k in [k for k in cache if k[0] == resolved and not cache[k][1]]:
+        try:
+            cache.pop(old_k)[0].close()
+        except Exception:
+            pass
+    while len(cache) >= _MAX_CACHED_CONNS_PER_THREAD:
+        evict_k = next((k for k, v in cache.items() if not v[1]), None)
+        if evict_k is None:
+            break
+        try:
+            cache.pop(evict_k)[0].close()
+        except Exception:
+            pass
+    con = open_connection(db_path)
+    # Re-stat in case open_connection just created the DB file
+    actual_key = _db_file_key(db_path) or file_key
+    cache[actual_key] = [con, True]
+    return con, True, actual_key
+
+
 @contextmanager
 def db_conn(db_path: Path) -> Iterator[sqlite3.Connection]:
-    """Context manager guaranteeing commit/rollback and connection close."""
-    con = open_connection(db_path)
+    """Context manager guaranteeing commit/rollback with thread-local connection reuse."""
+    con, cached, cache_key = _borrow_thread_connection(db_path)
+    before_changes = con.total_changes
+    broken = False
     try:
         yield con
-        changed = con.total_changes
+        changed = con.total_changes - before_changes
         con.commit()
-        if changed:
+        if changed > 0:
             _notify_events(db_path)
-    except Exception:
-        con.rollback()
+    except Exception as exc:
+        try:
+            con.rollback()
+        except Exception:
+            broken = True
+        if isinstance(exc, (sqlite3.ProgrammingError, sqlite3.DatabaseError)):
+            broken = True
         raise
     finally:
-        con.close()
+        if cached and cache_key is not None:
+            cache = getattr(_THREAD_CONNS, "cache", None)
+            if broken:
+                if cache is not None:
+                    cache.pop(cache_key, None)
+                try:
+                    con.close()
+                except Exception:
+                    pass
+            elif cache is not None and cache_key in cache:
+                cache[cache_key][1] = False
+        else:
+            con.close()
 
 
 # Set only inside the ingest child, which forwards commits to its parent.
 _forward_commit = None
+_COMMIT_LISTENERS: list[Callable[[Path], None]] = []
+
+
+def register_commit_listener(fn: Callable[[Path], None]) -> None:
+    """Register a callback invoked after a DB transaction commits changes."""
+    if fn not in _COMMIT_LISTENERS:
+        _COMMIT_LISTENERS.append(fn)
 
 
 def _notify_events(db_path: Path) -> None:
-    from .routes_events import notify_commit
-
-    notify_commit(db_path)
+    for fn in list(_COMMIT_LISTENERS):
+        try:
+            fn(db_path)
+        except Exception:
+            pass
     if _forward_commit is not None:
         _forward_commit()
 

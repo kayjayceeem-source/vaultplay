@@ -509,9 +509,32 @@ class DownloadWorker:
             self._watchdog_thread = threading.Thread(target=self._watchdog_loop, name="kp-dl-watchdog", daemon=True)
             self._watchdog_thread.start()
 
+    def _wake_watchdog(self) -> None:
+        ev = getattr(self, "_watchdog_wake", None)
+        if ev is not None:
+            ev.set()
+
+    def _has_active_work(self) -> bool:
+        with self._slot_cond:
+            return bool(
+                self._running_global > 0
+                or any(self._queued_by_user.values())
+                or self._sleeping_jobs
+            )
+
     def _watchdog_loop(self) -> None:
+        if not hasattr(self, "_watchdog_wake"):
+            self._watchdog_wake = threading.Event()
         stalled_since: float | None = None
-        while not self._stop_event.wait(10.0):
+        while not self._stop_event.is_set():
+            if not self._has_active_work():
+                self._watchdog_wake.wait(timeout=600.0)
+                self._watchdog_wake.clear()
+                if self._stop_event.is_set() or not self._has_active_work():
+                    stalled_since = None
+                    continue
+            if self._stop_event.wait(10.0):
+                break
             try:
                 stalled_since = self._watchdog_check(stalled_since)
             except Exception:
@@ -543,6 +566,7 @@ class DownloadWorker:
         logger.warning("download watchdog: %s queued jobs but none running for %.0fs; state=%s", queued, now - stalled_since, snap)
         self._requeue_orphaned_queued()
         self._ensure_dispatch_thread()
+        self._wake_watchdog()
         with self._slot_cond:
             self._slot_cond.notify_all()
         return None
@@ -583,6 +607,7 @@ class DownloadWorker:
 
     def stop(self, timeout: float = 5.0) -> None:
         self._stop_event.set()
+        self._wake_watchdog()
         with self._slot_cond:
             procs = list(self._procs.values())
             self._slot_cond.notify_all()

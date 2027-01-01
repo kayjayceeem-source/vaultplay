@@ -449,7 +449,7 @@ class AISearchEngine:
         except (AttributeError, OSError):
             pass
         while not self._stop_event.is_set():
-            self._wake_event.wait(timeout=15.0)
+            self._wake_event.wait(timeout=600.0)
             self._wake_event.clear()
             if self._stop_event.is_set() or self.master_key is None:
                 break

@@ -1,7 +1,7 @@
 {
   "modules": 92,
   "import_edges_top": 366,
-  "import_edges_with_lazy": 461,
+  "import_edges_with_lazy": 460,
   "max_import_depth_top": 13,
   "longest_import_chain_top": [
     "app.__main__",
@@ -80,7 +80,7 @@
     "app.config": 0,
     "app.cookie_pick": 0,
     "app.crypto": 1,
-    "app.db": 7,
+    "app.db": 6,
     "app.download_batches": 6,
     "app.download_errors": 0,
     "app.download_probe": 3,
@@ -159,16 +159,16 @@
     "app.ytdlp_venv": 0,
     "app.zipstream": 0
   },
-  "lazy_imports_in_functions": 167,
+  "lazy_imports_in_functions": 166,
   "files_over_500": 31,
   "files_over_500_list": {
-    "app/downloader.py": 2788,
+    "app/downloader.py": 2813,
     "app/routes_media.py": 1630,
     "app/ai_search.py": 1428,
     "app/ingest.py": 1326,
+    "app/db.py": 1234,
     "app/adaptive_controller.py": 1215,
     "app/studio.py": 1164,
-    "app/db.py": 1150,
     "app/face_engine.py": 1121,
     "app/editor.py": 1027,
     "app/downloader_engine.py": 954,
@@ -180,8 +180,8 @@
     "app/studio_render.py": 796,
     "app/routes_extras.py": 793,
     "app/crypto.py": 788,
+    "app/proxy.py": 729,
     "app/compress.py": 726,
-    "app/proxy.py": 723,
     "app/routes_downloads.py": 685,
     "app/studio_projects.py": 684,
     "app/semantic_search.py": 643,
@@ -191,10 +191,10 @@
     "app/routes_export.py": 547,
     "app/routes_library.py": 538,
     "app/routes_system.py": 525,
-    "app/routes_events.py": 507,
+    "app/routes_events.py": 511,
     "app/downloader_options.py": 503
   },
-  "total_lines": 43226,
+  "total_lines": 43345,
   "functions_over_80": 74,
   "longest_function_lines": 593,
   "longest_functions": [
@@ -211,7 +211,7 @@
     {
       "lines": 428,
       "function": "app.downloader:_run_job",
-      "line": 2360
+      "line": 2385
     },
     {
       "lines": 383,
@@ -246,7 +246,7 @@
     {
       "lines": 201,
       "function": "app.db:_migrate_schema",
-      "line": 708
+      "line": 792
     }
   ],
   "cross_module_private_uses": 86,
@@ -256,7 +256,7 @@
     "audio_extract.py:26 from app.routes_media import _serialize_media",
     "compress.py:633 from app.staging import _decrypt_asset_private",
     "download_batches.py:20 from app.downloader_engine import _serialize_job",
-    "downloader.py:2729 from app.instagram_batch import _pause_instagram_jobs",
+    "downloader.py:2754 from app.instagram_batch import _pause_instagram_jobs",
     "downloader.py:82 from app.downloader_engine import _codec_filter_clause",
     "downloader.py:82 from app.downloader_engine import _collect_downloaded_files",
     "downloader.py:82 from app.downloader_engine import _dir_size_bytes",
