@@ -21,17 +21,6 @@ from .downloader import DownloadWorker
 from .editor import EditWorker
 from .ingest import IngestWorker
 from .proxy import ProxyWorker
-from .routes_admin import router as admin_router
-from .routes_auth import router as auth_router
-from .routes_downloads import router as downloads_router
-from .routes_edit import router as edit_router
-from .routes_export import router as export_router
-from .routes_extras import router as extras_router
-from .routes_library import router as library_router
-from .routes_compress import router as compress_router
-from .routes_media import router as media_router
-from .routes_studio import router as studio_router
-from .routes_system import router as system_router
 from .studio import StudioWorker
 
 
@@ -48,8 +37,6 @@ def _is_bulk_transfer(request: Request) -> bool:
     return any(marker in path for marker in _BULK_TRANSFER_MARKERS[1:])
 from .studio_warmup import StudioWarmupCache
 from .ai_search import AISearchEngine
-from .routes_ai import router as ai_router
-from .routes_people import router as people_router
 from .semantic_search import SemanticSearchService
 from .static_assets import VersionedStaticFiles, compute_asset_token, inject_asset_token
 from .thumb_cache import ThumbLRUCache
@@ -248,22 +235,9 @@ def create_app(
     def healthz() -> dict:
         return {"ok": True, "version": __version__}
 
-    app.include_router(system_router)
-    app.include_router(auth_router)
-    app.include_router(compress_router)
-    app.include_router(media_router)
-    app.include_router(library_router)
-    app.include_router(edit_router)
-    app.include_router(studio_router)
-    app.include_router(export_router)
-    app.include_router(extras_router)
-    app.include_router(downloads_router)
-    app.include_router(admin_router)
-    app.include_router(ai_router)
-    app.include_router(people_router)
-    from .routes_events import router as events_router
+    from .registries.routes import mount_all_routers
 
-    app.include_router(events_router)
+    mount_all_routers(app)
 
     if STATIC_DIR.exists():
         app.mount(

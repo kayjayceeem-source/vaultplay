@@ -132,10 +132,10 @@ def list_media(
         where.append("m.deleted_at IS NOT NULL")
     else:
         where.append("m.deleted_at IS NULL")
-        if filter == "edited":
-            where.append("(m.parent_media_id IS NOT NULL OR m.edited_at IS NOT NULL)")
-        elif filter == "originals":
-            where.append("m.parent_media_id IS NULL")
+        from .registries.library_filters import get_library_filter_sql
+        _filter_sql = get_library_filter_sql(filter)
+        if _filter_sql:
+            where.append(_filter_sql)
     joins = [
         "LEFT JOIN watch_progress wp ON wp.media_id = m.id AND wp.user_id = ?",
         "LEFT JOIN media_items mp ON mp.id = m.parent_media_id",

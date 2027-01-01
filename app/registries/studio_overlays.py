@@ -1,0 +1,60 @@
+"""Registry for Studio overlay types (text, subtitle, image, blur, etc.).
+
+To add a new Studio overlay type, call `register_overlay_type(...)` with a
+validator and optional render/filter hooks.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Callable
+
+
+@dataclass(frozen=True)
+class StudioOverlaySpec:
+    kind: str
+    validate: Callable[[dict[str, Any]], dict[str, Any]]
+    render_asset: Callable[..., Any] | None = None
+    build_filter: Callable[..., str] | None = None
+    description: str = ""
+
+
+_OVERLAYS: dict[str, StudioOverlaySpec] = {}
+
+
+def register_overlay_type(
+    kind: str,
+    *,
+    validate: Callable[[dict[str, Any]], dict[str, Any]],
+    render_asset: Callable[..., Any] | None = None,
+    build_filter: Callable[..., str] | None = None,
+    description: str = "",
+) -> StudioOverlaySpec:
+    key = kind.strip().lower()
+    spec = StudioOverlaySpec(
+        kind=key,
+        validate=validate,
+        render_asset=render_asset,
+        build_filter=build_filter,
+        description=description,
+    )
+    _OVERLAYS[key] = spec
+    return spec
+
+
+def get_overlay_spec(kind: str) -> StudioOverlaySpec | None:
+    return _OVERLAYS.get((kind or "").strip().lower())
+
+
+def list_overlay_types() -> list[StudioOverlaySpec]:
+    return list(_OVERLAYS.values())
+
+
+def _passthrough_validator(item: dict[str, Any]) -> dict[str, Any]:
+    return dict(item)
+
+
+# Built-in Studio overlay types
+register_overlay_type("text", validate=_passthrough_validator, description="Styled text box overlay")
+register_overlay_type("subtitle", validate=_passthrough_validator, description="Timed subtitle/caption overlay")
+register_overlay_type("image", validate=_passthrough_validator, description="PNG/image sticker overlay")
+register_overlay_type("blur", validate=_passthrough_validator, description="Timed rectangular blur region")
