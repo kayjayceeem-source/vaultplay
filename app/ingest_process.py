@@ -393,6 +393,10 @@ def child_main() -> None:
         os._exit(0)
 
 
+from .hooks import register_hook as _register_hook
+_register_hook("get_ingest_manager_for", lambda: manager_for)
+
+
 if __name__ == "__main__":
     child_main()
 

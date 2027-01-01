@@ -65,7 +65,15 @@ def is_image_ext(ext: str) -> bool:
 def is_audio_ext(ext: str) -> bool:
     return ext.lower() in AUDIO_EXTS
 
-from .ffmpeg_bin import av1_input_decoder_args, detect_av1_decoder  # noqa: F401
+from .ffmpeg_bin import detect_av1_decoder  # noqa: F401
+
+
+def av1_input_decoder_args(codec: str | None) -> list[str]:
+    """Return ['-c:v', 'libdav1d'] before -i for AV1 streams."""
+    if (codec or "").strip().lower() != "av1":
+        return []
+    dec = detect_av1_decoder()
+    return ["-c:v", dec] if dec else []
 
 
 @dataclass(frozen=True)

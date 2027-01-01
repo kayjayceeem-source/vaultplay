@@ -30,6 +30,7 @@ def test_cursor_pages_skip_counts_and_new_first_page_recounts(vp_env, monkeypatc
             q for q in queries
             if "COUNT(*) FROM media_items" in q
             or "AS d FROM media_items" in q
+            or "AS trash_count" in q
         ]
 
     first = client.get("/api/v1/media", params={"paged": 1, "limit": 10})
@@ -37,7 +38,7 @@ def test_cursor_pages_skip_counts_and_new_first_page_recounts(vp_env, monkeypatc
     first = first.json()
     assert first["matched_total"] == 25
     assert sum(first["date_counts"].values()) == 25
-    assert len(counts()) == 4
+    assert len(counts()) == 3
 
     queries.clear()
     second = client.get("/api/v1/media", params={"cursor": first["next_cursor"], "limit": 10})
