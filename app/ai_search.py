@@ -841,7 +841,7 @@ class AISearchEngine:
                 video_retry_frame=retry_missing_frame,
             )
 
-        __detect_faces_slotted_step(is_video, media_id, owner_id, self)
+        _detect_faces_slotted_step(is_video, media_id, owner_id, self)
         if auto_cluster and faces:
             cluster_owner_faces(
                 self.settings.db_path,
@@ -1434,7 +1434,7 @@ from .hooks import add_listener as _add_listener
 _add_listener("ai_media_changed", notify_ai_media_changed)
 
 
-def __detect_faces_slotted_step(is_video, media_id, owner_id, self):
+def _detect_faces_slotted_step(is_video, media_id, owner_id, self):
     if is_video:
         with db_conn(self.settings.db_path) as con:
             con.execute(

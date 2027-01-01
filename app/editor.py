@@ -558,7 +558,7 @@ class EditWorker:
                         return False
 
                     self._update_job(job_id, owner_id, progress=95)
-                    old_asset_ids_to_unlink, old_preview_cache_paths, result_media_id, vault_dir = __run_job_sub(out_ext, out_probe, out_size, owner_id, params, plain_out, preview_out, self, source_media_id, src, thumb_out, written_assets)
+                    old_asset_ids_to_unlink, old_preview_cache_paths, result_media_id, vault_dir = _run_job_sub(out_ext, out_probe, out_size, owner_id, params, plain_out, preview_out, self, source_media_id, src, thumb_out, written_assets)
                     # v1.6.2 N1: legacy compressed copies may share thumb/preview assets; keep files another row uses.
                     if old_asset_ids_to_unlink:
                         from .asset_refs import asset_is_referenced, unlink_unreferenced_assets
@@ -1011,7 +1011,7 @@ from .hooks import register_hook as _register_hook
 _register_hook("get_resolve_video_encoder", lambda: resolve_video_encoder)
 
 
-def __run_job_sub(out_ext, out_probe, out_size, owner_id, params, plain_out, preview_out, self, source_media_id, src, thumb_out, written_assets):
+def _run_job_sub(out_ext, out_probe, out_size, owner_id, params, plain_out, preview_out, self, source_media_id, src, thumb_out, written_assets):
     new_video_aid = f"vid_{uuid.uuid4().hex}"
     new_thumb_aid = f"thb_{uuid.uuid4().hex}"
     new_preview_aid = f"prv_{uuid.uuid4().hex}"

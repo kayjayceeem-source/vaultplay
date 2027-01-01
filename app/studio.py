@@ -724,7 +724,7 @@ class StudioWorker:
             thumb_jpg.unlink(missing_ok=True)
         size_bytes = src.stat().st_size
         try:
-            cols, row, tags, sha_hex = __save_preview_locked_part(duration, meta, new_id, new_thumb_aid, new_vid_aid, owner_id, self, size_bytes, src, thumb_size, title)
+            cols, row, tags, sha_hex = _save_preview_locked_part(duration, meta, new_id, new_thumb_aid, new_vid_aid, owner_id, self, size_bytes, src, thumb_size, title)
         except sqlite3.IntegrityError:
             # Same content already stored for this owner (e.g. saved earlier or by another job):
             # drop our freshly written files and answer with the existing library item.
@@ -807,7 +807,7 @@ class StudioWorker:
                         decrypted[mid] = dst
                         self._raise_if_canceled(job_id)
 
-                    audio_specs, clip_specs = __run_job_part(cached_probes, decrypted, media_map, meta, mime, owner_id, req, self)
+                    audio_specs, clip_specs = _run_job_part(cached_probes, decrypted, media_map, meta, mime, owner_id, req, self)
 
                     out_mp4 = work_dir / "studio_export.mp4"
                     with self._lock:
@@ -911,7 +911,7 @@ class StudioWorker:
     def _finalize_studio_job(self, job_id, owner_id, req, out_mp4, ver, work_dir, written_assets):
         if req.mode == "save":
             new_id = uuid.uuid4().hex
-            __finalize_studio_job_part(job_id, new_id, out_mp4, owner_id, req, self, ver, work_dir, written_assets)
+            _finalize_studio_job_part(job_id, new_id, out_mp4, owner_id, req, self, ver, work_dir, written_assets)
         else:
             # mode == "download" or "preview": keep the MP4 in a minimal temp dir (bounded per user).
             dl_dir = Path(tempfile.mkdtemp(dir=self.settings.tmp_dir, prefix="vp-stdl-"))
@@ -1001,7 +1001,7 @@ def _derive_export_base_title(req: "StudioRenderRequest") -> str:
     return "편집실 영상"
 
 
-def __save_preview_locked_part(duration, meta, new_id, new_thumb_aid, new_vid_aid, owner_id, self, size_bytes, src, thumb_size, title):
+def _save_preview_locked_part(duration, meta, new_id, new_thumb_aid, new_vid_aid, owner_id, self, size_bytes, src, thumb_size, title):
     sha_hex = _sha256_file(src)
     now = utc_now_iso()
     width = int(meta.get("width") or 0)
@@ -1036,7 +1036,7 @@ def __save_preview_locked_part(duration, meta, new_id, new_thumb_aid, new_vid_ai
 
 
 
-def __finalize_studio_job_part(job_id, new_id, out_mp4, owner_id, req, self, ver, work_dir, written_assets):
+def _finalize_studio_job_part(job_id, new_id, out_mp4, owner_id, req, self, ver, work_dir, written_assets):
     new_vid_aid = uuid.uuid4().hex
     new_vid_dst = asset_path(self.settings.vault_dir, new_vid_aid)
     encrypt_file(out_mp4, new_vid_dst, self.master_key, owner_id, new_vid_aid)
@@ -1114,7 +1114,7 @@ def __finalize_studio_job_part(job_id, new_id, out_mp4, owner_id, req, self, ver
 
 
 
-def __run_job_part(cached_probes, decrypted, media_map, meta, mime, owner_id, req, self):
+def _run_job_part(cached_probes, decrypted, media_map, meta, mime, owner_id, req, self):
     clip_specs: list[dict[str, Any]] = []
     for c in req.clips:
         meta = media_map[c.media_id]

@@ -416,12 +416,12 @@ def _build_ffmpeg_command(
     if has_trim:
         cmd.extend(["-ss", f"{params.trim_start:.3f}", "-to", f"{params.trim_end:.3f}"])
     cmd.extend(av1_input_decoder_args(src_codec))
-    __build_ffmpeg_command_sub(cmd, has_trim, params, src_file)
+    _build_ffmpeg_command_sub(cmd, has_trim, params, src_file)
 
     # v1.6.0: Cap output bitrate to source_video_bps * pixel_ratio * 1.1 so re-encoding
     # already-compressed Shorts/Web videos never balloons file size (e.g. 10MB -> 75MB).
     br_info = probe_stream_bitrates(src_file)
-    use_nvenc = __build_ffmpeg_command_sub2(br_info, cmd, encoder, ffmpeg_threads, params)
+    use_nvenc = _build_ffmpeg_command_sub2(br_info, cmd, encoder, ffmpeg_threads, params)
     if has_trim:
         # Keep B-frames enabled for compression efficiency; force frame 0 as IDR keyframe
         # alongside setpts=PTS-STARTPTS + asetpts=PTS-STARTPTS + avoid_negative_ts make_zero.
@@ -754,7 +754,7 @@ def _validate_edit_params_sub(duration_sec, raw, trim_mode):
 
 
 
-def __build_ffmpeg_command_sub(cmd, has_trim, params, src_file):
+def _build_ffmpeg_command_sub(cmd, has_trim, params, src_file):
     cmd.extend(["-i", str(src_file)])
 
     vfilters: list[str] = []
@@ -854,7 +854,7 @@ def _validate_edit_params_sub2(raw):
 
 
 
-def __build_ffmpeg_command_sub2(br_info, cmd, encoder, ffmpeg_threads, params):
+def _build_ffmpeg_command_sub2(br_info, cmd, encoder, ffmpeg_threads, params):
     pixel_ratio = 1.0
     if params.crop is not None:
         pixel_ratio = max(0.1, min(1.0, float(params.crop.w) * float(params.crop.h)))

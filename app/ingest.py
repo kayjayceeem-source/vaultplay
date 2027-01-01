@@ -756,7 +756,7 @@ def _encrypt_and_register_image(
                 p.unlink(missing_ok=True)
             return dup_existing
 
-        raced_dup = __encrypt_and_register_image_sub(channel, done_at, file_size, job_id, media_id, mime_type, owner_id, probe, settings, sha256_hex, source_name, src_path, thumb_asset_id, title, video_asset_id)
+        raced_dup = _encrypt_and_register_image_sub(channel, done_at, file_size, job_id, media_id, mime_type, owner_id, probe, settings, sha256_hex, source_name, src_path, thumb_asset_id, title, video_asset_id)
         if raced_dup is not None:
             for p in written_assets:
                 p.unlink(missing_ok=True)
@@ -894,7 +894,7 @@ def _encrypt_and_register_audio(
                 p.unlink(missing_ok=True)
             return dup_existing
 
-        raced_dup = __encrypt_and_register_audio_part(audio_asset_id, channel, done_at, file_size, job_id, media_id, mime_type, owner_id, probe, settings, sha256_hex, source_name, thumb_asset_id, title)
+        raced_dup = _encrypt_and_register_audio_part(audio_asset_id, channel, done_at, file_size, job_id, media_id, mime_type, owner_id, probe, settings, sha256_hex, source_name, thumb_asset_id, title)
         if raced_dup is not None:
             for p in written_assets:
                 p.unlink(missing_ok=True)
@@ -1229,7 +1229,7 @@ def _generate_thumb_and_preview_step(cmd, out_mp4, pass_fds, segments):
 
 
 
-def __encrypt_and_register_audio_part(audio_asset_id, channel, done_at, file_size, job_id, media_id, mime_type, owner_id, probe, settings, sha256_hex, source_name, thumb_asset_id, title):
+def _encrypt_and_register_audio_part(audio_asset_id, channel, done_at, file_size, job_id, media_id, mime_type, owner_id, probe, settings, sha256_hex, source_name, thumb_asset_id, title):
     raced_dup: str | None = None
     with serialized_quota_write(settings.db_path, owner_id, file_size) as con:
         # Re-check inside the per-user BEGIN IMMEDIATE section so concurrent identical
@@ -1276,7 +1276,7 @@ def __encrypt_and_register_audio_part(audio_asset_id, channel, done_at, file_siz
 
 
 
-def __encrypt_and_register_image_sub(channel, done_at, file_size, job_id, media_id, mime_type, owner_id, probe, settings, sha256_hex, source_name, src_path, thumb_asset_id, title, video_asset_id):
+def _encrypt_and_register_image_sub(channel, done_at, file_size, job_id, media_id, mime_type, owner_id, probe, settings, sha256_hex, source_name, src_path, thumb_asset_id, title, video_asset_id):
     raced_dup: str | None = None
     with serialized_quota_write(settings.db_path, owner_id, file_size) as con:
         # Re-check inside the per-user BEGIN IMMEDIATE section so concurrent identical

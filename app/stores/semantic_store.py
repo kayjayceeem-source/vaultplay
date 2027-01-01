@@ -627,3 +627,7 @@ class SemanticSearchService:
             "total_count": total,
             "vector_backend": self.vector_index.backend,
         }
+
+
+default_http_post = _default_http_post
+pack_vector = _pack_vector

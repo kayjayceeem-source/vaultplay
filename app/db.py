@@ -678,7 +678,7 @@ def _relax_source_sha256_not_null(db_path: Path) -> None:
         sha = next((r for r in info if str(r["name"]) == "source_sha256"), None)
         if sha is None or int(sha["notnull"]) == 0:
             return
-        __relax_source_sha256_not_null_step(con, info)
+        _relax_source_sha256_not_null_step(con, info)
     finally:
         con.close()
 
@@ -717,7 +717,7 @@ def _ensure_source_sha256_unique_index(con: sqlite3.Connection) -> None:
 
 
 def _migrate_schema(con: sqlite3.Connection) -> None:
-    cols, recover_compressed = __migrate_schema_sub(con)
+    cols, recover_compressed = _migrate_schema_sub(con)
     # F141: Indexed source_video_id column for fast duplicate [video_id] lookups.
     if "source_video_id" not in cols:
         con.execute("ALTER TABLE media_items ADD COLUMN source_video_id TEXT NOT NULL DEFAULT ''")
@@ -779,7 +779,7 @@ def _migrate_schema(con: sqlite3.Connection) -> None:
         )
 
     # Upgrade download_jobs CHECK constraint if it lacks 'paused' (v1.0.0 Pause All).
-    __migrate_schema_part(con, recover_compressed)
+    _migrate_schema_part(con, recover_compressed)
 
 
 
@@ -961,7 +961,7 @@ def set_forward_commit(fn):
     _forward_commit = fn
 
 
-def __relax_source_sha256_not_null_step(con, info):
+def _relax_source_sha256_not_null_step(con, info):
     columns = [str(r["name"]) for r in info]
     defs: list[str] = []
     for r in info:
@@ -1117,7 +1117,7 @@ def _init_db_step(con):
 
 
 
-def __migrate_schema_part(con, recover_compressed):
+def _migrate_schema_part(con, recover_compressed):
     dj_sql_row = con.execute(
         "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'download_jobs'"
     ).fetchone()
@@ -1190,7 +1190,7 @@ def __migrate_schema_part(con, recover_compressed):
 
 
 
-def __migrate_schema_sub(con):
+def _migrate_schema_sub(con):
     """Apply non-destructive idempotent migrations for pre-v0.2.0 databases."""
     # v1.2.1.2: captured frames link to the Library photo created from them.
     frame_cols = {str(r["name"]) for r in con.execute("PRAGMA table_info(video_frames)").fetchall()}

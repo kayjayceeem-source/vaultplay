@@ -231,7 +231,7 @@ def _try_smart_cut_in(
         if middle_end <= middle_start + _KEYFRAME_EPS:
             return False
 
-        bufsize, crf, maxrate, parts = __try_smart_cut_in_step(ffmpeg_threads, middle_end, middle_start, next_after_start, params, src, start, start_on_key, timeout, work)
+        bufsize, crf, maxrate, parts = _try_smart_cut_in_step(ffmpeg_threads, middle_end, middle_start, next_after_start, params, src, start, start_on_key, timeout, work)
         end_on_key = any(abs(pts - end) <= _KEYFRAME_EPS for pts, _dts in keys)
         if not end_on_key:
             tail = work / "tail.ts"
@@ -282,7 +282,7 @@ bitrate_cap = _bitrate_cap
 keyframes = _keyframes
 
 
-def __try_smart_cut_in_step(ffmpeg_threads, middle_end, middle_start, next_after_start, params, src, start, start_on_key, timeout, work):
+def _try_smart_cut_in_step(ffmpeg_threads, middle_end, middle_start, next_after_start, params, src, start, start_on_key, timeout, work):
     parts: list[Path] = []
     crf = QUALITY_CRF.get(params.quality, 20)
     maxrate, bufsize = _bitrate_cap(src)

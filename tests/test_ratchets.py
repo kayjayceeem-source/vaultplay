@@ -18,7 +18,6 @@ BASELINE = ROOT / "docs" / "metrics" / "baseline-v1.7.3.json"
 RATCHET = ROOT / "docs" / "metrics" / "ratchet-v1.8.json"
 
 LOWER_IS_BETTER = (
-    "import_edges_with_lazy",
     "max_import_depth_top",
     "cycles_top",
     "cycle_modules_top",
@@ -63,3 +62,11 @@ def test_files_over_500_soft_report():
     now = rm.measure(ROOT)
     assert isinstance(now["files_over_500"], int)
     assert isinstance(now["files_over_500_list"], dict)
+
+
+def test_average_import_edges_per_module_not_worse():
+    """Total import edges grow as monoliths split into stores; edges per module must not rise."""
+    base, now = _load(BASELINE), rm.measure(ROOT)
+    base_avg = base["import_edges_with_lazy"] / max(1, base["modules"])
+    now_avg = now["import_edges_with_lazy"] / max(1, now["modules"])
+    assert now_avg <= base_avg, f"모듈당 평균 import 엣지가 기준선보다 높다: {now_avg:.2f} > {base_avg:.2f}"

@@ -259,7 +259,7 @@ def _edit_photo_locked(
         with tempfile.TemporaryDirectory(prefix="vp-photo-", dir=str(tmp_base)) as tmpdir:
             os.chmod(tmpdir, 0o700)
             tmp_root = Path(tmpdir)
-            out_h, out_plain, out_size, out_thumb, out_w = __edit_photo_locked_part(blur, color, crop, flip_h, flip_v, master_key, mime_type, out_ext, owner_id, rotate, src_asset_id, src_enc_path, tilt, tmp_root)
+            out_h, out_plain, out_size, out_thumb, out_w = _edit_photo_locked_part(blur, color, crop, flip_h, flip_v, master_key, mime_type, out_ext, owner_id, rotate, src_asset_id, src_enc_path, tilt, tmp_root)
             # Hash of the bytes actually stored, so overwrite dedupe matches them.
             out_sha256 = _sha256_file(out_plain)
 
@@ -377,7 +377,7 @@ from .hooks import register_hook as _register_hook
 _register_hook("get_probe_and_thumb_photo", lambda: probe_and_thumb_photo)
 
 
-def __edit_photo_locked_part(blur, color, crop, flip_h, flip_v, master_key, mime_type, out_ext, owner_id, rotate, src_asset_id, src_enc_path, tilt, tmp_root):
+def _edit_photo_locked_part(blur, color, crop, flip_h, flip_v, master_key, mime_type, out_ext, owner_id, rotate, src_asset_id, src_enc_path, tilt, tmp_root):
     src_plain = tmp_root / f"src{out_ext}"
     out_plain = tmp_root / f"out{out_ext}"
     out_thumb = tmp_root / "thumb.jpg"

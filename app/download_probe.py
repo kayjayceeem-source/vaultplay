@@ -138,7 +138,7 @@ def _sanitize_probe_payload(data: dict[str, Any], source_url: str, capped_max: i
     uploader = str(data.get("uploader") or data.get("channel") or "").strip()[:120]
 
     items: list[dict[str, Any]] = []
-    total_count, truncated = __sanitize_probe_payload_blk(capped_max, data, entries, is_playlist, items, parent_is_yt, source_url, title)
+    total_count, truncated = _sanitize_probe_payload_blk(capped_max, data, entries, is_playlist, items, parent_is_yt, source_url, title)
 
     return {
         "is_playlist": is_playlist and len(items) > 1,
@@ -288,7 +288,7 @@ def probe_download_url(
         _release_probe_slot(owner_id)
 
 
-def __sanitize_probe_payload_blk(capped_max, data, entries, is_playlist, items, parent_is_yt, source_url, title):
+def _sanitize_probe_payload_blk(capped_max, data, entries, is_playlist, items, parent_is_yt, source_url, title):
     if is_playlist:
         for idx, raw in enumerate(entries[:capped_max], start=1):
             if not isinstance(raw, dict):

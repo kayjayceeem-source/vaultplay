@@ -392,7 +392,7 @@ class StudioWarmupCache:
                 stale = not self._gen_matches(user_id, gen)
             if mk is None or self._stop_event.is_set() or stale:
                 return
-            udir = __warm_one_step(self, user_id)
+            udir = _warm_one_step(self, user_id)
 
             ext = _ext_for_meta(row)
             aid = str(row["video_asset_id"])
@@ -835,7 +835,7 @@ class StudioWarmupCache:
             pass
 
 
-def __warm_one_step(self, user_id):
+def _warm_one_step(self, user_id):
     self.settings.tmp_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     self._ensure_private_root()
     udir = self._user_dir(user_id)
