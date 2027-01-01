@@ -44,6 +44,7 @@ class RetryEnv:
         self.finish = threading.Event()
         self.calls = {}
         self.limit_triggered = False
+        self.limit_first_retry = False
         self.lock = threading.Lock()
         self.rate_sleep_sec = 30.0
         self.base = tmp_path / "retry_base.mp4"
@@ -103,18 +104,18 @@ class RetryEnv:
             raise RuntimeError(PRIVATE)
         with self.lock:
             self.calls[idx] = self.calls.get(idx, 0) + 1
+            call = self.calls[idx]
         # Let the test observe the waiting state on the server as well.
         self.proceed.wait(20)
         mapped = (5 - idx) if self.batch and self.count == 6 else idx
-        # Dispatch order varies under load. Trigger the limit from whichever retry
-        # runs first, so the two worker slots cannot be filled by jobs that wait
-        # for the test to observe a limit that has not happened yet.
-        with self.lock:
-            trigger_limit = self.count == 6 and not self.limit_triggered
-            if trigger_limit:
+        if self.limit_first_retry:
+            # Dispatch order varies. Use whichever retry runs first so both worker
+            # slots cannot fill with jobs waiting for a limit that has not occurred.
+            with self.lock:
+                trigger_limit = not self.limit_triggered
                 self.limit_triggered = True
-        if self.count != 6 and mapped == 0 and self.calls[idx] == 1:
-            trigger_limit = True
+        else:
+            trigger_limit = mapped == 0 and call == 1
         if trigger_limit:
             raise RuntimeError(RATE)
         report_progress(42, title=f"샘플 영상 {idx+1}")
@@ -269,6 +270,7 @@ def test_six_download_retries_show_immediate_progress_and_result(tmp_path, monke
     batch = scope == "batch"
     with _Server(tmp_path) as srv, sync_playwright() as p:
         env = RetryEnv(srv, tmp_path, monkeypatch, batch=batch)
+        env.limit_first_retry = True
         browser = _launch(p)
         folder = os.environ.get("KP_RETRY_SHOTS")
         options = {"viewport": {"width": 1440, "height": 1100}}
