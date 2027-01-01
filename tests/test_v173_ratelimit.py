@@ -89,16 +89,26 @@ def test_clock_one_probe_and_parallel_failures_do_not_escalate():
     assert not clock.is_limited()
 
 
-def test_pace_budget_halves_on_limit_and_concurrency_cap():
-    now = [0.0]
-    pace = YoutubePace(lambda: now[0], rng=lambda a, b: a)
-    assert pace.budget == 250
+def test_pace_is_uncapped_until_limit_and_learns_rate():
+    now = [100.0]
+    pace = YoutubePace(lambda: now[0], rng=lambda a, b: a, wall_clock=lambda: now[0])
+    assert pace.budget is None
     assert pace.concurrency() == 2
     pace.note_limit()
-    assert pace.budget == 125
-    assert pace.concurrency() == 1
+    assert pace.budget is None  # no observed rate: do not invent a cap
+    for _ in range(300):
+        pace.note_completion()
     pace.note_limit()
-    assert pace.budget == 62
+    assert pace.budget == 240
+    assert pace.concurrency() == 2
+    pace.note_recovered()
+    assert pace.budget == 240
+    now[0] += 3599
+    assert pace.budget == 240
+    now[0] += 1
+    assert pace.budget == 264
+    now[0] += 9 * 3600
+    assert pace.budget is None
 
 
 def test_global_probe_spacing_after_fix(iso):
@@ -201,14 +211,18 @@ def test_instagram_backoff_starts_at_60():
     assert gate.note_block("login") == 1800
 
 
-def test_pace_restores_budget_when_probe_succeeds(iso):
+def test_learned_pace_survives_success_and_restart(iso):
     w = DownloadWorker(iso["settings"], iso["key"], runner=lambda **kw: None)
+    assert w._yt_pace.budget is None
+    for _ in range(100):
+        w._yt_pace.note_completion()
     w._record_youtube_rate_limit("http_429")
-    assert w._yt_pace.budget == 125
-    assert w._yt_pace.concurrency() == 1
+    assert w._yt_pace.budget == 80
+    w._record_youtube_rate_limit("http_429")  # same episode
+    assert w._yt_pace.budget == 80
     w._clear_youtube_rate_limit()
     assert not w._yt_clock.is_limited()
-    assert w._yt_pace.budget == 250
-    assert w._yt_pace.concurrency() == 2
-    w._clear_youtube_rate_limit()
-    assert w._yt_pace.budget == 250
+    assert w._yt_pace.budget == 80
+    restarted = DownloadWorker(iso["settings"], iso["key"], runner=lambda **kw: None)
+    assert restarted._yt_pace.budget in (79, 80)
+    assert restarted._yt_pace.concurrency() == 2

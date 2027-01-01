@@ -347,7 +347,12 @@ class DownloadWorker:
         self._yt_backoff_step: int = 0
         # v1.7.3: one clock for all YouTube jobs, and a sustained pace.
         self._yt_clock = YoutubeLimitClock(self._now_fn, SLEEP_TIME_SCALE)
-        self._yt_pace = YoutubePace(time.monotonic, SLEEP_TIME_SCALE)
+        self._yt_pace = YoutubePace(
+            time.monotonic,
+            SLEEP_TIME_SCALE,
+            settings=settings,
+            bulk_gap=lambda: BULK_DISPATCH_JITTER_SEC,
+        )
         self._yt_restart_probe_pending = False
         self._max_global, self._max_per_user = self._load_concurrency_settings()
         # Keep ThreadPoolExecutor wide enough (12) so runtime concurrency tuning applies immediately.
@@ -2428,6 +2433,7 @@ self, owner_id: int, job_id: str) -> bool:
                     if not self._yt_pace.acquire(
                         lambda: self._is_canceled(job_id) or self._is_paused(job_id),
                         self._stop_event,
+                        bulk=self._should_use_youtube_batch_pacing(url_info, options),
                     ):
                         return
                     yt_paced = True
@@ -2605,6 +2611,7 @@ self, owner_id: int, job_id: str) -> bool:
                     return
 
                 if url_info.get("is_youtube"):
+                    self._yt_pace.note_completion()
                     self._clear_youtube_rate_limit()
                 elif instagram_held:
                     from .instagram_limits import GATE
