@@ -136,19 +136,32 @@ def create_app(
         studio_warmup.start()
         studio_worker.start()
         download_worker.start()
+        from .worker import BackgroundWorkerProcess
+        bg_worker = BackgroundWorkerProcess(cfg, key)
+        _app.state.bg_worker = bg_worker
+        use_separate_worker = bool(
+            getattr(_app.state, "separate_worker", False)
+            or getattr(_app.state, "separate_ingest", False)
+        )
         if cfg.enable_worker and not _app.state.vault_locked:
             worker.start()
-            proxy_worker.start()
             semantic_service.start()
-            ai_engine.start()
-            # Boot-unlocked event: drain existing unscanned items for every account.
-            ai_engine.notify_all_owners()
+            if use_separate_worker and bg_worker.start():
+                ai_engine._external_worker = bg_worker
+                proxy_worker._external_worker = bg_worker
+                bg_worker.notify_ai_all()
+            else:
+                proxy_worker.start()
+                ai_engine.start()
+                # Boot-unlocked event: drain existing unscanned items for every account.
+                ai_engine.notify_all_owners()
         try:
             yield
         finally:
             event_hub = getattr(_app.state, "event_hub", None)
             if event_hub is not None:
                 event_hub.close_all()
+            bg_worker.stop()
             ai_engine.stop()
             semantic_service.stop()
             worker.stop()

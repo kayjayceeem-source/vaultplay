@@ -611,6 +611,10 @@ class ProxyWorker:
             t.join(timeout=10)
 
     def notify(self, media_id: str | None = None) -> None:
+        ext = getattr(self, "_external_worker", None)
+        if ext is not None and ext.is_running():
+            ext.notify_proxy(media_id)
+            return
         if media_id:
             with self._lock:
                 self._failed.discard(media_id)

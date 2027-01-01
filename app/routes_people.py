@@ -73,6 +73,12 @@ def list_people(
 ) -> dict[str, Any]:
     _require_unlocked(request)
     db_path = request.app.state.settings.db_path
+    from .ram_cache import READ_CACHE
+    cache_key = (int(user.id), bool(include_hidden), bool(include_all), limit, int(offset))
+    hit, cached_payload = READ_CACHE.get(db_path, "list_people", cache_key)
+    if hit:
+        response.headers.update(NO_STORE_HEADERS)
+        return cached_payload
     ai_cfg = get_ai_settings(db_path, user.id)
     min_faces = int(ai_cfg["face_min_faces"])
 
@@ -158,7 +164,7 @@ def list_people(
         }
         named = [p for p in named if p["id"] in page_ids]
         unnamed = [p for p in unnamed if p["id"] in page_ids]
-    return {
+    payload = {
         "named": named,
         "unnamed": unnamed,
         **page_info,
@@ -167,6 +173,8 @@ def list_people(
         "merge_suggestions": suggestions,
         "min_faces": min_faces,
     }
+    READ_CACHE.put(db_path, "list_people", cache_key, payload)
+    return payload
 
 
 @router.get("/people/{person_id}")

@@ -415,6 +415,10 @@ class AISearchEngine:
 
     def notify_owner(self, owner_id: int, *, reset_attempts: bool = True) -> None:
         """Queue owner_id for a background drain. External events retry earlier failures."""
+        ext = getattr(self, "_external_worker", None)
+        if ext is not None and ext.is_running():
+            ext.notify_ai(int(owner_id))
+            return
         oid = int(owner_id)
         with self._lock:
             if reset_attempts:
@@ -427,6 +431,10 @@ class AISearchEngine:
 
     def notify_all_owners(self) -> None:
         """Queue every account (startup/unlock backfill of existing unscanned items)."""
+        ext = getattr(self, "_external_worker", None)
+        if ext is not None and ext.is_running():
+            ext.notify_ai_all()
+            return
         if self.master_key is None:
             return
         try:

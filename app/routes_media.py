@@ -119,6 +119,12 @@ def list_media(
     user: AuthenticatedUser = Depends(require_user),
 ) -> dict:
     db_path: Path = request.app.state.settings.db_path
+    from .ram_cache import READ_CACHE
+    _media_cache_key = (int(user.id), str(request.url.query)) if not q else None
+    if _media_cache_key is not None:
+        _hit, _cached = READ_CACHE.get(db_path, "list_media", _media_cache_key)
+        if _hit:
+            return _cached
     where = ["m.owner_id = ?"]
     params: list = [user.id]
     if trashed:
@@ -470,7 +476,10 @@ def list_media(
         result["next_cursor"] = next_cursor
         result["has_more"] = next_cursor is not None
         result["date_counts"] = date_counts
-    return result
+    _result = result
+    if _media_cache_key is not None:
+        READ_CACHE.put(db_path, "list_media", _media_cache_key, _result)
+    return _result
 
 def _local_day_counts(
     con: Any,
