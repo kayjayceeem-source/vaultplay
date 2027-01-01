@@ -632,3 +632,126 @@ def remove_studio_overlay_png(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     response.headers.update(NO_STORE_HEADERS)
     return {"ok": True}
+
+
+class DetectSilenceRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    media_id: str = Field(min_length=1, max_length=80)
+    noise_db: float = Field(default=-32.0, ge=-60.0, le=-10.0)
+    min_duration: float = Field(default=0.6, ge=0.2, le=10.0)
+    in_sec: float = Field(default=0.0, ge=0.0)
+    out_sec: Optional[float] = Field(default=None, gt=0.0)
+
+
+@router.post("/api/studio/detect-silence")
+def api_studio_detect_silence(
+    payload: DetectSilenceRequest,
+    request: Request,
+    response: Response,
+    user: AuthenticatedUser = Depends(require_user),
+) -> dict[str, Any]:
+    """Detect silent spans in a user-owned media item using ffmpeg silencedetect."""
+    import re
+    import shutil
+    import subprocess
+    from pathlib import Path
+    from .crypto import decrypt_file
+    from .ingest import asset_path
+    from .media import ffmpeg_bin
+    from .studio import MAX_CUT_RANGES_PER_CLIP
+    from .tempdir import make_private_tempdir
+
+    response.headers.update(NO_STORE_HEADERS)
+    settings = request.app.state.settings
+    if getattr(request.app.state, "vault_locked", False):
+        raise HTTPException(status_code=503, detail="보관함이 잠겨 있습니다.")
+
+    with db_conn(settings.db_path) as con:
+        row = con.execute(
+            "SELECT id, video_asset_id, duration_sec, mime_type FROM media_items "
+            "WHERE id = ? AND owner_id = ? AND deleted_at IS NULL",
+            (payload.media_id, user.id),
+        ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="미디어를 찾을 수 없습니다.")
+
+    dur = float(row["duration_sec"] or 0.0)
+    lo = max(0.0, float(payload.in_sec))
+    hi = min(dur, float(payload.out_sec)) if (payload.out_sec is not None and dur > 0) else (float(payload.out_sec) if payload.out_sec else dur)
+    enc = asset_path(settings.vault_dir, str(row["video_asset_id"]))
+    if not enc.exists():
+        raise HTTPException(status_code=404, detail="미디어 파일을 찾을 수 없습니다.")
+
+    tmpdir = Path(make_private_tempdir(settings, "vp-silence-"))
+    try:
+        src = tmpdir / "src.media"
+        decrypt_file(enc, src, request.app.state.master_key, user.id, str(row["video_asset_id"]))
+        cmd = [
+            ffmpeg_bin(), "-hide_banner", "-nostats",
+            "-i", str(src),
+            "-af", f"silencedetect=noise={payload.noise_db:.1f}dB:d={payload.min_duration:.2f}",
+            "-f", "null", "-",
+        ]
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=False)
+        stderr = proc.stderr or ""
+    except subprocess.TimeoutExpired as exc:
+        raise HTTPException(status_code=504, detail="침묵 감지 시간이 초과되었습니다.") from exc
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+    starts: list[float] = []
+    intervals: list[dict[str, float]] = []
+    re_start = re.compile(r"silence_start:\s*([0-9.]+)")
+    re_end = re.compile(r"silence_end:\s*([0-9.]+)")
+    cur_start: Optional[float] = None
+    for line in stderr.splitlines():
+        ms = re_start.search(line)
+        if ms:
+            try:
+                cur_start = float(ms.group(1))
+                starts.append(cur_start)
+            except ValueError:
+                cur_start = None
+            continue
+        me = re_end.search(line)
+        if me and cur_start is not None:
+            try:
+                en = float(me.group(1))
+            except ValueError:
+                cur_start = None
+                continue
+            s_clamped = max(lo, cur_start)
+            e_clamped = min(hi, en) if hi > 0 else en
+            # Keep a tiny 0.08s breath pad so cuts sound natural
+            s_pad = s_clamped + 0.08
+            e_pad = e_clamped - 0.08
+            if e_pad - s_pad >= max(0.25, payload.min_duration * 0.5):
+                intervals.append({
+                    "start": round(s_pad, 2),
+                    "end": round(e_pad, 2),
+                    "duration": round(e_pad - s_pad, 2),
+                })
+            cur_start = None
+    if cur_start is not None and hi > 0:
+        s_pad = max(lo, cur_start) + 0.08
+        e_pad = hi - 0.08
+        if e_pad - s_pad >= max(0.25, payload.min_duration * 0.5):
+            intervals.append({
+                "start": round(s_pad, 2),
+                "end": round(e_pad, 2),
+                "duration": round(e_pad - s_pad, 2),
+            })
+
+    # Respect per-clip cut limit by keeping longest silent spans first, then sorting chronologically
+    truncated = len(intervals) > MAX_CUT_RANGES_PER_CLIP
+    if truncated:
+        intervals = sorted(intervals, key=lambda x: x["duration"], reverse=True)[:MAX_CUT_RANGES_PER_CLIP]
+        intervals.sort(key=lambda x: x["start"])
+    total_saved = round(sum(x["duration"] for x in intervals), 2)
+    return {
+        "ok": True,
+        "intervals": intervals,
+        "total_saved_sec": total_saved,
+        "max_cuts": MAX_CUT_RANGES_PER_CLIP,
+        "truncated": truncated,
+    }

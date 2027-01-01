@@ -149,6 +149,8 @@ class StudioVideoClip(BaseModel):
     flip_h: bool = False
     flip_v: bool = False
     crop: Optional[ClipCrop] = None
+    fill_x: float = Field(default=0.5, ge=0.0, le=1.0, allow_inf_nan=False)
+    fill_y: float = Field(default=0.5, ge=0.0, le=1.0, allow_inf_nan=False)
     color: Optional[ColorGradePayload] = None
     timed_blurs: list[TimedBlurRegion] = Field(default_factory=list, max_length=MAX_TIMED_BLUR_REGIONS)
 
@@ -202,8 +204,9 @@ class StudioRenderRequest(BaseModel):
     audio_clips: list[StudioAudioClip] = Field(default_factory=list, max_length=MAX_STUDIO_CLIPS)
     overlays: list[StudioOverlay] = Field(default_factory=list, max_length=30)
     aspect_ratio: Literal["auto", "source", "original", "16:9", "9:16", "1:1", "4:3"] = "16:9"
-    fill_mode: Literal["blur", "letterbox"] = "blur"
+    fill_mode: Literal["blur", "letterbox", "cover"] = "blur"
     bgm_ducking: bool = False
+    audio_cleanup: bool = False
     original_volume: float = Field(default=1.0, ge=0.0, le=2.0, allow_inf_nan=False)
     bgm_volume: float = Field(default=0.8, ge=0.0, le=2.0, allow_inf_nan=False)
     quality: Literal["high", "standard", "compact"] = "standard"
@@ -877,6 +880,8 @@ class StudioWorker:
                             "flip_h": c.flip_h,
                             "flip_v": c.flip_v,
                             "crop": c.crop.model_dump() if c.crop else None,
+                            "fill_x": c.fill_x,
+                            "fill_y": c.fill_y,
                             "color": c.color.model_dump() if c.color else None,
                             "timed_blurs": [tb.model_dump() for tb in c.timed_blurs],
                         })
@@ -932,6 +937,7 @@ class StudioWorker:
                         aspect_ratio=req.aspect_ratio,
                         fill_mode=req.fill_mode,
                         bgm_ducking=req.bgm_ducking,
+                        audio_cleanup=req.audio_cleanup,
                         original_volume=req.original_volume,
                         bgm_volume=req.bgm_volume,
                         quality=req.quality,

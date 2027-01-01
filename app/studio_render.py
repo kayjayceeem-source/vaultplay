@@ -76,9 +76,11 @@ def _can_fast_cut(
     resolution: str = "original",
     fps: str | int = "original",
     codec: str = "h264",
+    fill_mode: str = "blur",
+    audio_cleanup: bool = False,
 ) -> bool:
     """True when export is a pure cut/trim/split/middle-cut eligible for stream-copy."""
-    if not clips or audio_clips or overlays or bgm_ducking:
+    if not clips or audio_clips or overlays or bgm_ducking or audio_cleanup or fill_mode == "cover":
         return False
     if (resolution or "").lower() not in ("", "auto", "original"):
         return False
@@ -236,6 +238,7 @@ def render_studio_project(
     fill_mode: str,
     bgm_ducking: bool,
     original_volume: float,
+    audio_cleanup: bool = False,
     bgm_volume: float,
     quality: str,
     resolution: str = "",
@@ -285,7 +288,7 @@ def render_studio_project(
         return pre_ver
 
     # v1.2.0 Fast-Cut path: lossless stream-copy for pure cut/trim/split/middle-cut with automatic fallback
-    if _can_fast_cut(clips, probes, audio_clips, aspect_ratio, bgm_ducking, original_volume, overlays=overlays, resolution=resolution, fps=fps, codec=codec):
+    if _can_fast_cut(clips, probes, audio_clips, aspect_ratio, bgm_ducking, original_volume, overlays=overlays, resolution=resolution, fps=fps, codec=codec, fill_mode=fill_mode, audio_cleanup=audio_cleanup):
         fast_ver = _try_fast_cut_render(
             clips=clips,
             probes=probes,
@@ -473,7 +476,7 @@ def render_studio_project(
         if p.is_image:
             xf_lines, xf_lbl = _transform_filter(f"[{in_idx}:v]", i, c)
             graph.extend(xf_lines)
-            fit_lines, fit_lbl = _fit_filter(xf_lbl, i, W, H, fill_mode)
+            fit_lines, fit_lbl = _fit_filter(xf_lbl, i, W, H, fill_mode, float(c.get("fill_x", 0.5)), float(c.get("fill_y", 0.5)))
             graph.extend(fit_lines)
             if c.get("gentle_zoom"):
                 # Smooth 8% zoom-in over the photo's exact frame count
@@ -510,7 +513,7 @@ def render_studio_project(
                 )
             xf_lines, xf_lbl = _transform_filter(f"[vtrim_{i}]", i, c)
             graph.extend(xf_lines)
-            fit_lines, fit_lbl = _fit_filter(xf_lbl, i, W, H, fill_mode)
+            fit_lines, fit_lbl = _fit_filter(xf_lbl, i, W, H, fill_mode, float(c.get("fill_x", 0.5)), float(c.get("fill_y", 0.5)))
             graph.extend(fit_lines)
             graph.append(
                 f"{fit_lbl}fps={fps},format=yuv420p,"
@@ -643,7 +646,8 @@ def render_studio_project(
     # 6. BGM track normalization, sequential join, fade in/out, and optional auto-ducking
     orig_vol = max(0.0, min(2.0, float(original_volume)))
     bgm_master_vol = max(0.0, min(2.0, float(bgm_volume)))
-    graph.append(f"{cur_a}volume={orig_vol:.4f},atrim=duration={total_dur:.6f},asetpts=PTS-STARTPTS[orig]")
+    cleanup_flt = ",afftdn=nf=-25,loudnorm=I=-16:TP=-1.5:LRA=11" if audio_cleanup else ""
+    graph.append(f"{cur_a}volume={orig_vol:.4f}{cleanup_flt},atrim=duration={total_dur:.6f},asetpts=PTS-STARTPTS[orig]")
 
     if audio_clips:
         bgm_durs: list[float] = []
