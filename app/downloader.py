@@ -80,6 +80,12 @@ from .upload_collections import (
     link_media_to_collection,
 )
 
+from .youtube_rate_limit import (
+    YoutubeLimitClock,
+    YoutubePace,
+    classify_youtube_limit,
+    status_message as youtube_status_message,
+)
 from .download_errors import (
     DownloadToolUnavailable,
     classify_download_error,
@@ -154,6 +160,24 @@ WAKE_POLL_SEC = _env_float("KEEPPLAY_DL_WAKE_POLL", 2.0)
 # Small randomized gap between consecutive bulk dispatches from the same user.
 BULK_DISPATCH_JITTER_SEC = (_env_float("KEEPPLAY_DL_JITTER_MIN", 1.0), _env_float("KEEPPLAY_DL_JITTER_MAX", 3.0))
 DEFAULT_DL_MAX_PER_USER = _AUTO_WORKERS["max_user_download_jobs"]
+
+SETTING_YOUTUBE_COOKIES_MODE = "youtube_cookies_mode"
+
+
+def youtube_cookies_mode(settings) -> str:
+    """Single switch for YouTube cookies: 'fallback' (default) or 'always'.
+
+    Environment KEEPPLAY_YOUTUBE_COOKIES wins, then the app setting of the same
+    name. Kaycee decided (2026-12-31) to keep fallback: cookies only when blocked.
+    """
+    raw = os.environ.get("KEEPPLAY_YOUTUBE_COOKIES", "").strip().lower()
+    if raw not in ("always", "fallback"):
+        try:
+            with db_conn(settings.db_path) as con:
+                raw = str(get_app_setting(con, SETTING_YOUTUBE_COOKIES_MODE, "") or "").strip().lower()
+        except Exception:
+            raw = ""
+    return "always" if raw == "always" else "fallback"
 DEFAULT_INGEST_MAX = _AUTO_WORKERS["ingest_workers"]
 
 _PROGRESS_RE = re.compile(
@@ -321,6 +345,15 @@ class DownloadWorker:
         self._yt_batch_sem = threading.Semaphore(1)
         self._yt_cooldown_until: float = 0.0
         self._yt_backoff_step: int = 0
+        # v1.7.3: one clock for all YouTube jobs, and a sustained pace.
+        self._yt_clock = YoutubeLimitClock(self._now_fn, SLEEP_TIME_SCALE)
+        self._yt_pace = YoutubePace(
+            time.monotonic,
+            SLEEP_TIME_SCALE,
+            settings=settings,
+            bulk_gap=lambda: BULK_DISPATCH_JITTER_SEC,
+        )
+        self._yt_restart_probe_pending = False
         self._max_global, self._max_per_user = self._load_concurrency_settings()
         # Keep ThreadPoolExecutor wide enough (12) so runtime concurrency tuning applies immediately.
         self._pool = concurrent.futures.ThreadPoolExecutor(
@@ -359,23 +392,44 @@ class DownloadWorker:
             self._slot_cond.notify_all()
 
     def get_youtube_cooldown_remaining(self) -> float:
-        with self._lock:
-            rem = self._yt_cooldown_until - self._now_fn()
-            return max(0.0, rem)
+        return self._yt_clock.remaining()
 
-    def _record_youtube_rate_limit(self) -> float:
-        with self._lock:
-            idx = min(self._yt_backoff_step, len(self._cooldown_schedule) - 1)
-            delay = float(self._cooldown_schedule[idx])
-            self._yt_backoff_step = min(self._yt_backoff_step + 1, len(self._cooldown_schedule))
-            self._yt_cooldown_until = self._now_fn() + delay
-            logger.info("youtube 429 cooldown set delay=%.1fs", delay)
-            return delay
+    def _record_youtube_rate_limit(self, kind: str = "http_429", retry_after: float | None = None) -> float:
+        was_limited = self._yt_clock.is_limited()
+        delay = self._yt_clock.note_limit(kind, retry_after)
+        if not was_limited:
+            # Halve the hourly budget once per blocking episode, not on every failed probe.
+            self._yt_pace.note_limit()
+        snap = self._yt_clock.snapshot()
+        logger.info(
+            "youtube limit kind=%s step=%s wait=%.1fs hourly_budget=%s",
+            kind, snap["step"], delay, self._yt_pace.budget,
+        )
+        self._refresh_youtube_sleep_status()
+        return delay
 
     def _clear_youtube_rate_limit(self) -> None:
-        with self._lock:
-            self._yt_backoff_step = 0
-            self._yt_cooldown_until = 0.0
+        if self._yt_clock.note_success():
+            self._yt_pace.note_recovered()
+
+    def _youtube_wait_message(self) -> str:
+        snap = self._yt_clock.snapshot()
+        return youtube_status_message(snap["kind"], snap["remaining_sec"])
+
+    def _youtube_probe_iso(self) -> str:
+        rem = self._yt_clock.remaining()
+        return datetime.fromtimestamp(time.time() + rem, timezone.utc).isoformat(timespec="seconds")
+
+    def _refresh_youtube_sleep_status(self) -> None:
+        """Show the global wait on every sleeping YouTube job (DB update pushes SSE)."""
+        if not self._yt_clock.is_limited():
+            return
+        with db_write_conn(self.settings.db_path) as con:
+            con.execute(
+                "UPDATE download_jobs SET wake_at = ?, error_message = ?, updated_at = ? "
+                "WHERE status = 'sleeping' AND pause_reason = 'auto_rate_limit'",
+                (self._youtube_probe_iso(), self._youtube_wait_message(), utc_now_iso()),
+            )
 
     def set_runner(self, runner: Callable[..., None] | None) -> None:
         self._custom_runner = runner
@@ -458,6 +512,8 @@ class DownloadWorker:
             self._schedule_job(job_id, owner_id, url, preset, opts, row["collection_id"], url_info)
             recovered += 1
         if sleeping is not None:
+            # After a restart the clock is unknown: send one probe, not every job.
+            self._yt_restart_probe_pending = True
             self._ensure_wake_thread()
         if recovered:
             logger.info("download queue recovered after restart jobs=%s", recovered)
@@ -1216,17 +1272,7 @@ class DownloadWorker:
         url_info = detect_url_kind(url)
         col_id = row["collection_id"]
 
-        # Promote to canary if YouTube cooldown is active so '먼저 받기' immediately probes 1x
-        if url_info.get("is_youtube"):
-            rem = self.get_youtube_cooldown_remaining()
-            if rem > 0:
-                with self._lock:
-                    self._canary_job_id = job_id
-                    self._canary_verified = False
-                logger.info(
-                    "download canary promoted via prioritize_job job=%s owner=%s cooldown_rem=%.1fs",
-                    job_id, owner_id, rem,
-                )
+        # v1.7.3: '먼저 받기' moves the job first, but never probes YouTube before the global wait.
 
         # Move to index 0 (or insert at index 0 if sleeping/paused wasn't in _pending_by_user)
         with self._slot_cond:
@@ -1395,8 +1441,8 @@ class DownloadWorker:
                 if owner_id in self._paused_users:
                     return
             attempts = int(row["sleep_attempts"] or 0) + 1
-            delay = self._sleep_delay_for(attempts, retry_after)
-            wake_at = datetime.fromtimestamp(time.time() + delay, timezone.utc).isoformat(timespec="seconds")
+            # v1.7.3: every sleeping YouTube job shows the same global probe time.
+            wake_at = self._youtube_probe_iso()
             con.execute(
                 "UPDATE download_jobs SET status = 'sleeping', pause_reason = 'auto_rate_limit', "
                 "sleep_attempts = ?, wake_at = ?, speed_text = '', eta_text = '', error_message = ?, updated_at = ? "
@@ -1404,7 +1450,7 @@ class DownloadWorker:
                 (
                     attempts,
                     wake_at,
-                    "YouTube 속도 제한(429)으로 잠시 휴식 중입니다. 시간이 지나면 1개를 먼저 시험해 보고 다시 시작합니다.",
+                    self._youtube_wait_message(),
                     utc_now_iso(),
                     job_id,
                 ),
@@ -1443,25 +1489,82 @@ class DownloadWorker:
             if left is None and canary is None:
                 return
 
+    def _wake_due_instagram(self) -> None:
+        """Requeue Instagram jobs that slept for a rate limit once the backoff ended."""
+        from .instagram_limits import GATE
+
+        if GATE.cooldown_remaining() > 0:
+            return
+        with db_write_conn(self.settings.db_path) as con:
+            rows = con.execute(
+                "SELECT id, owner_id, url, preset, options_json, collection_id FROM download_jobs "
+                "WHERE status = 'sleeping' AND pause_reason = 'instagram_backoff' ORDER BY created_at ASC"
+            ).fetchall()
+            if not rows:
+                return
+            con.execute(
+                "UPDATE download_jobs SET status = 'queued', wake_at = NULL, pause_reason = NULL, "
+                "error_message = '', updated_at = ? WHERE status = 'sleeping' AND pause_reason = 'instagram_backoff'",
+                (utc_now_iso(),),
+            )
+        for r in rows:
+            jid = str(r["id"])
+            owner = int(r["owner_id"])
+            with self._lock:
+                if owner in self._paused_users:
+                    continue
+            try:
+                opts = normalize_options(str(r["preset"]), json.loads(r["options_json"] or "{}"))
+            except (ValueError, json.JSONDecodeError):
+                opts = normalize_options(str(r["preset"]), {})
+            with self._slot_cond:
+                self._sleeping_jobs.discard(jid)
+                self._queued_by_user.setdefault(owner, set()).add(jid)
+            self._schedule_job(jid, owner, str(r["url"]), str(r["preset"]), opts, r["collection_id"], detect_url_kind(str(r["url"])))
+        logger.info("instagram backoff ended; requeued jobs=%s", len(rows))
+
     def wake_due_canary(self) -> Optional[str]:
-        """Wake exactly ONE sleeping job (canary) whose wake_at has passed."""
+        """Wake exactly ONE sleeping YouTube job, and only when the global clock allows a probe.
+
+        Per-job wake_at is display only. The global clock decides, so many sleeping
+        jobs can never cause probes more often than one per global wait.
+        """
+        self._wake_due_instagram()
+        clock = self._yt_clock
         with self._lock:
             if self._canary_job_id is not None:
                 return None
-        now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        if clock.probe_running():
+            return None
+        if clock.is_limited():
+            if clock.remaining() > 0:
+                return None
+        elif not self._yt_restart_probe_pending:
+            return None
         with db_write_conn(self.settings.db_path) as con:
             row = con.execute(
                 "SELECT id, owner_id, url, preset, options_json, collection_id FROM download_jobs "
-                "WHERE status = 'sleeping' AND (wake_at IS NULL OR wake_at <= ?) "
-                "ORDER BY wake_at ASC, created_at ASC LIMIT 1",
-                (now_iso,),
+                "WHERE status = 'sleeping' AND COALESCE(pause_reason, '') = 'auto_rate_limit' "
+                "ORDER BY queue_priority DESC, created_at ASC LIMIT 1"
             ).fetchone()
             if row is None:
+                self._yt_restart_probe_pending = False
                 return None
+            jid_candidate = str(row["id"])
+            if clock.is_limited():
+                if not clock.claim_probe(jid_candidate):
+                    return None
+            else:
+                self._yt_restart_probe_pending = False
+                with self._lock:
+                    self._yt_clock.limited = True
+                    self._yt_clock.probe_job = jid_candidate
+                    self._yt_clock.probe_at = self._now_fn()
             jid = str(row["id"])
             owner = int(row["owner_id"])
             with self._lock:
                 if owner in self._paused_users:
+                    clock.release_probe(jid)
                     return None
                 self._canary_job_id = jid
                 self._canary_verified = False
@@ -1490,6 +1593,7 @@ class DownloadWorker:
                 return
             self._canary_verified = True
             logger.info("download canary progress verified job=%s pct=%.1f", job_id, pct)
+        self._clear_youtube_rate_limit()
         self._wake_remaining_sleeping()
 
     def _canary_finished(self, job_id: str, success: bool) -> None:
@@ -1501,13 +1605,15 @@ class DownloadWorker:
             self._canary_job_id = None
             self._canary_verified = False
         if verified:
+            self._clear_youtube_rate_limit()
             self._wake_remaining_sleeping(reset_backoff=True)
 
     def _wake_remaining_sleeping(self, reset_backoff: bool = False) -> None:
         with db_write_conn(self.settings.db_path) as con:
             rows = con.execute(
                 "SELECT id, owner_id, url, preset, options_json, collection_id FROM download_jobs "
-                "WHERE status = 'sleeping' ORDER BY created_at ASC"
+                "WHERE status = 'sleeping' AND COALESCE(pause_reason, '') = 'auto_rate_limit' "
+                "ORDER BY created_at ASC"
             ).fetchall()
             ids = [str(r["id"]) for r in rows]
             if ids:
@@ -1558,14 +1664,18 @@ class DownloadWorker:
             self._canary_finished(job_id, True)
             return
         if status in ("failed",):
+            # v1.7.3: a probe that failed for a non-limit reason (e.g. format) stays
+            # failed; release the probe so the next waiting job can be tried.
             with self._lock:
                 self._canary_job_id = None
-            self._sleep_for_rate_limit(owner_id, job_id)
+            self._yt_clock.release_probe(job_id)
+            self._ensure_wake_thread()
             return
         # canceled or otherwise ended: release canary role so another can be tried
         with self._lock:
             self._canary_job_id = None
             self._canary_verified = False
+        self._yt_clock.release_probe(job_id)
 
     def pause_all(self, owner_id: int) -> dict[str, Any]:
         """Pause all queued/downloading jobs for owner_id and block new dispatches."""
@@ -1742,16 +1852,7 @@ class DownloadWorker:
                 self._active_yt_jobs.add(job_id)
             self._slot_cond.notify_all()
 
-        if url_info.get("is_youtube"):
-            rem = self.get_youtube_cooldown_remaining()
-            if rem > 0:
-                with self._lock:
-                    self._canary_job_id = job_id
-                    self._canary_verified = False
-                logger.info(
-                    "download canary promoted via resume_job job=%s owner=%s cooldown_rem=%.1fs",
-                    job_id, owner_id, rem,
-                )
+        # v1.7.3: a manual resume never bypasses the global YouTube wait.
         self._schedule_job(job_id, owner_id, url, preset, opts, col_id, url_info)
         return _serialize_job(updated)
 
@@ -2297,6 +2398,7 @@ self, owner_id: int, job_id: str) -> bool:
             # The dispatcher reserves the slot before submitting, so protect it from here on.
             acquired_slot = bool(slot_acquired)
             acquired_yt_sem = False
+            yt_paced = False
             try:
                 job_tmpdir = make_download_staging_dir(self.settings, prefix="vp-dl-")
                 out_dir = job_tmpdir / "out"
@@ -2312,23 +2414,46 @@ self, owner_id: int, job_id: str) -> bool:
                     raise RuntimeError("볼트가 잠겨 있어 다운로드를 암호화할 수 없습니다.")
 
                 # Smart YouTube 429 cooldown check
-                if url_info.get("is_youtube") and options.get("smart_pacing", True):
-                    rem = self.get_youtube_cooldown_remaining()
+                yt_paced = False
+                if url_info.get("is_youtube"):
+                    clock = self._yt_clock
                     with self._lock:
                         is_canary = self._canary_job_id == job_id
-                    # The canary is the probe itself, so it must run even while the cooldown is active.
-                    if rem > 0 and not is_canary:
-                        self._auto_pause_for_rate_limit(owner_id, job_id)
+                    blocked = clock.is_limited() and not (is_canary and clock.is_probe(job_id))
+                    if blocked and clock.probe_running() is False and clock.remaining() <= 0 and not is_canary:
+                        # The wait is over and no probe runs: this job becomes the single probe.
+                        if clock.claim_probe(job_id):
+                            with self._lock:
+                                self._canary_job_id = job_id
+                                self._canary_verified = False
+                            blocked = False
+                    if blocked:
+                        self._sleep_for_rate_limit(owner_id, job_id)
+                        return
+                    if not self._yt_pace.acquire(
+                        lambda: self._is_canceled(job_id) or self._is_paused(job_id),
+                        self._stop_event,
+                        bulk=self._should_use_youtube_batch_pacing(url_info, options),
+                    ):
+                        return
+                    yt_paced = True
+                    # A limit may have started while this job waited for its pace slot.
+                    if clock.is_limited() and not clock.is_probe(job_id):
+                        self._yt_pace.release()
+                        yt_paced = False
+                        self._sleep_for_rate_limit(owner_id, job_id)
                         return
 
                 use_yt_batch = self._should_use_youtube_batch_pacing(url_info, options)
-                if use_yt_batch:
+                # The global YouTube pace already enforces concurrency 1-2 and the
+                # 5-10 s gap. Do not stack the legacy single-job jitter on top.
+                if use_yt_batch and not yt_paced:
                     self._yt_batch_sem.acquire()
                     acquired_yt_sem = True
                     if self._is_canceled(job_id) or self._is_paused(job_id):
                         return
 
-                if use_yt_batch:
+                if use_yt_batch and not yt_paced:
                     # Small randomized jitter between consecutive bulk dispatches from the same user.
                     with self._lock:
                         last = self._last_dispatch_by_user.get(owner_id)
@@ -2357,7 +2482,12 @@ self, owner_id: int, job_id: str) -> bool:
 
                 # Ignore the old per-download use_cookies flag. Instagram gets
                 # matching stored cookies up front; other sites start without them.
-                if prefers_cookies_up_front(url) and self.master_key is not None:
+                # v1.7.3: one setting decides YouTube cookie use. Default "fallback"
+                # keeps today's behavior (cookies only after an auth-like failure).
+                yt_cookies_always = (
+                    url_info.get("is_youtube") and youtube_cookies_mode(self.settings) == "always"
+                )
+                if (prefers_cookies_up_front(url) or yt_cookies_always) and self.master_key is not None:
                     cookies_path = materialize_user_cookies(
                         self.settings, self.master_key, owner_id, job_tmpdir
                     )
@@ -2377,6 +2507,11 @@ self, owner_id: int, job_id: str) -> bool:
                     if GATE.cooldown_remaining() > 0:
                         reason = GATE.cooldown_reason() or "rate_limit"
                         from .instagram_listing import ERROR_MESSAGES
+                        if reason == "rate_limit":
+                            from .instagram_batch import sleep_instagram_jobs_for_limit
+                            sleep_instagram_jobs_for_limit(self, job_id, GATE.cooldown_remaining())
+                            self._ensure_wake_thread()
+                            return
                         self._update_job(
                             job_id,
                             status="paused",
@@ -2476,10 +2611,19 @@ self, owner_id: int, job_id: str) -> bool:
                     return
 
                 if url_info.get("is_youtube"):
+                    self._yt_pace.note_completion()
                     self._clear_youtube_rate_limit()
+                elif instagram_held:
+                    from .instagram_limits import GATE
+                    GATE.note_success()
 
                 if disk_space_low(self.settings.vault_dir):
                     raise RuntimeError(DISK_LOW_MESSAGE)
+
+                # The network download is finished; local encryption need not hold a YouTube slot.
+                if yt_paced:
+                    self._yt_pace.release()
+                    yt_paced = False
 
                 files = _collect_downloaded_files(out_dir)
                 if not files:
@@ -2578,9 +2722,10 @@ self, owner_id: int, job_id: str) -> bool:
                     if isinstance(exc, DownloadToolUnavailable):
                         msg = raw_msg
                     elif url_info.get("is_youtube") and _is_rate_limit_error(raw_msg):
-                        logger.warning("download sleeping job=%s reason=rate_limit", job_id)
-                        self._record_youtube_rate_limit()
-                        self._sleep_for_rate_limit(owner_id, job_id, _parse_retry_after(raw_msg))
+                        kind = classify_youtube_limit(raw_msg)
+                        logger.warning("download sleeping job=%s reason=rate_limit kind=%s", job_id, kind)
+                        self._record_youtube_rate_limit(kind, _parse_retry_after(raw_msg))
+                        self._sleep_for_rate_limit(owner_id, job_id)
                         return
                     else:
                         msg = sanitize_ingest_error(raw_msg)[:240]
@@ -2595,13 +2740,20 @@ self, owner_id: int, job_id: str) -> bool:
                             elif "login" in low or "cookies" in low:
                                 category = "login"
                             if category:
-                                from .instagram_batch import _pause_instagram_jobs
+                                from .instagram_batch import _pause_instagram_jobs, sleep_instagram_jobs_for_limit
                                 from .instagram_limits import GATE
                                 from .instagram_listing import ERROR_MESSAGES
-                                GATE.note_block(category)
+                                wait = GATE.note_block(category)
                                 GATE.persist(self.settings)
+                                if category == "rate_limit":
+                                    # v1.7.3: rate limits rest and retry automatically after the backoff.
+                                    sleep_instagram_jobs_for_limit(self, job_id, wait)
+                                    self._ensure_wake_thread()
+                                    return
                                 _pause_instagram_jobs(self, category)
                                 msg = ERROR_MESSAGES[category]
+                                if category == "login":
+                                    msg = ERROR_MESSAGES["cookies_required"]
                     logger.warning("download failed job=%s reason=%s", job_id, classify_download_error(raw_msg))
                     self._update_job(
                         job_id,
@@ -2618,6 +2770,8 @@ self, owner_id: int, job_id: str) -> bool:
                     shutil.rmtree(job_tmpdir, ignore_errors=True)
                 if acquired_yt_sem:
                     self._yt_batch_sem.release()
+                if yt_paced:
+                    self._yt_pace.release()
                 if acquired_slot:
                     self._release_run_slot(owner_id, job_id)
                 with self._lock:

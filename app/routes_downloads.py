@@ -25,6 +25,7 @@ from .downloader_options import (
     detect_url_kind,
     get_user_cookies_status,
     save_user_cookies,
+    cookies_status_with_sites,
 )
 from .routes_media import NO_STORE_HEADERS
 
@@ -309,7 +310,9 @@ def get_cookies_status(
     response: Response,
     user: AuthenticatedUser = Depends(require_user),
 ) -> dict:
-    status = get_user_cookies_status(request.app.state.settings, user.id)
+    status = cookies_status_with_sites(
+        request.app.state.settings, getattr(request.app.state, "master_key", None), user.id
+    )
     response.headers.update(NO_STORE_HEADERS)
     return status
 
@@ -328,7 +331,8 @@ async def upload_cookies(
     master_key: bytes = request.app.state.master_key
     tmp_dir = Path(make_private_tempdir(settings, prefix="vp-ck-"))
     try:
-        status = save_user_cookies(settings, master_key, user.id, raw, tmp_dir)
+        save_user_cookies(settings, master_key, user.id, raw, tmp_dir)
+        status = cookies_status_with_sites(settings, master_key, user.id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     finally:

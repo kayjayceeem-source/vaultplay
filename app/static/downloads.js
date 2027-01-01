@@ -114,10 +114,11 @@
     if (job.status === "queued") return "대기 중";
     if (job.status === "paused") return "일시정지";
     if (job.status === "sleeping") {
+      if (job.pause_reason === "instagram_backoff" && job.error_message) return job.error_message;
       var remSec = sleepRemaining(job);
       if (!remSec && cooldownSec > 0) remSec = Math.ceil(cooldownSec);
-      if (remSec > 0) return "YouTube 요청 제한 — " + countdownText(remSec) + " 후 자동으로 다시 시도";
-      return "YouTube 요청 제한 — 곧 자동으로 다시 시도";
+      if (remSec > 0) return "YouTube가 잠시 막았어요, 약 " + countdownText(remSec) + " 뒤 다시 시도";
+      return "YouTube가 잠시 막았어요, 곧 다시 시도";
     }
     if (job.status === "downloading") return "받는 중";
     if (job.status === "ingesting") return "암호화 저장 중";
@@ -218,7 +219,7 @@
 
     var userKey = "anon";
     var popOpen = false;
-    var popPreset = "1080p";
+    var popPreset = "best"; // v1.7.3: quick popup defaults to Best (best video + audio)
     var tabPreset = "1080p";
     var pollTimer = 0;
     var ytCooldownSec = 0;
@@ -282,7 +283,7 @@
     if (popEl) {
       popEl.querySelectorAll("[data-dl-preset]").forEach(function (btn) {
         btn.addEventListener("click", function () {
-          popPreset = btn.getAttribute("data-dl-preset") || "1080p";
+          popPreset = btn.getAttribute("data-dl-preset") || "best";
           setActivePreset(popEl, popPreset);
         });
       });
@@ -575,10 +576,27 @@
     }
 
     // Cookies UI
+    function cookieSitesText(st) {
+      var sites = (st && Array.isArray(st.sites)) ? st.sites : [];
+      if (!sites.length) {
+        return "암호화 보관 중 (" + Math.max(1, Math.round(((st && st.size_bytes) || 0) / 1024)) + " KB)";
+      }
+      var names = sites.map(function (x) { return x.site; }).join(", ");
+      var expiries = sites.map(function (x) { return x.expires_at; }).filter(function (x) { return !!x; });
+      var tail = "";
+      if (expiries.length) {
+        var soonest = Math.min.apply(null, expiries);
+        var d = new Date(soonest * 1000);
+        tail = " · " + d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0") + "까지";
+        if (soonest * 1000 < Date.now()) tail = " · 만료됨";
+      }
+      return names + " 쿠키 저장됨" + tail;
+    }
+
     function renderCookiesStatus(st) {
       if (!tabCookiesStatus) return;
       if (st && st.has_cookies) {
-        tabCookiesStatus.textContent = "암호화 보관 중 (" + Math.max(1, Math.round((st.size_bytes || 0) / 1024)) + " KB)";
+        tabCookiesStatus.textContent = cookieSitesText(st);
         tabCookiesStatus.classList.add("is-ready");
         if (tabCookiesDeleteBtn) tabCookiesDeleteBtn.hidden = false;
       } else {
@@ -1806,9 +1824,10 @@
       Array.prototype.forEach.call(nodes, function (node) {
         var wake = Number(node.getAttribute("data-dl-countdown"));
         var remaining = Math.max(0, Math.ceil((wake - Date.now()) / 1000));
+        var who = node.getAttribute("data-dl-countdown-who") || "YouTube가 잠시 막았어요";
         var text = remaining > 0
-          ? "YouTube 요청 제한 — " + countdownText(remaining) + " 후 자동으로 다시 시도"
-          : "YouTube 요청 제한 — 곧 자동으로 다시 시도";
+          ? who + ", 약 " + countdownText(remaining) + " 뒤 다시 시도"
+          : who + ", 곧 다시 시도";
         if (node.textContent !== text) node.textContent = text;
       });
     }
@@ -1820,9 +1839,12 @@
       if (isNaN(wake)) wake = Date.now() + Math.max(0, ytCooldownSec) * 1000;
       node.setAttribute("data-dl-countdown", String(wake));
       var rem = Math.max(0, Math.ceil((wake - Date.now()) / 1000));
+      node.setAttribute("data-dl-countdown-who", job.pause_reason === "instagram_backoff" ? "인스타그램이 잠시 요청을 제한했어요" : "YouTube가 잠시 막았어요");
+      var igSleep = job.pause_reason === "instagram_backoff";
+      var who = igSleep ? "인스타그램이 잠시 요청을 제한했어요" : "YouTube가 잠시 막았어요";
       node.textContent = rem > 0
-        ? "YouTube 요청 제한 — " + countdownText(rem) + " 후 자동으로 다시 시도"
-        : "YouTube 요청 제한 — 곧 자동으로 다시 시도";
+        ? who + ", 약 " + countdownText(rem) + " 뒤 다시 시도"
+        : who + ", 곧 다시 시도";
       if (!countdownTimer) countdownTimer = window.setInterval(tickCountdowns, 1000);
       return node;
     }
