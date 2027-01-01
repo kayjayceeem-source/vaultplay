@@ -43,7 +43,7 @@ from .studio_projects import (
 )
 from .ram_staging import make_studio_export_staging_dir
 from .studio_warmup import compute_ffmpeg_threads, compute_segment_key, media_version_token
-from .studio_overlay_assets import resolve_user_overlay_png
+from .studio_overlay_assets import materialize_user_overlay_png, resolve_user_overlay_png
 from .studio_render import (
     MAX_CUT_RANGES_PER_CLIP,
     StudioRenderCanceled,
@@ -832,8 +832,15 @@ class StudioWorker:
                         }
                         if ov.kind == "image":
                             if ov.overlay_asset_id:
+                                ov_tmp = work_dir / f"ov_{ov.overlay_asset_id}.png"
                                 item["path"] = str(
-                                    resolve_user_overlay_png(self.settings.vault_dir, job.owner_id, ov.overlay_asset_id)
+                                    materialize_user_overlay_png(
+                                        self.settings.vault_dir,
+                                        job.owner_id,
+                                        ov.overlay_asset_id,
+                                        ov_tmp,
+                                        master_key=self.master_key,
+                                    )
                                 )
                             elif ov.media_id and ov.media_id in decrypted:
                                 item["path"] = str(decrypted[ov.media_id])

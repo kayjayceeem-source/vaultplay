@@ -1,15 +1,18 @@
-"""Per-user transparent PNG overlay asset storage and validation for Studio."""
+"""Per-user transparent PNG overlay asset storage and validation for Studio (LFMEv2 encrypted at rest)."""
 
 from __future__ import annotations
 
 import io
 import os
 import re
+import tempfile
 import uuid
 from pathlib import Path
 from typing import Any
 
 from PIL import Image, UnidentifiedImageError
+
+from .crypto import decrypt_all, encrypt_file
 
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 ASSET_ID_RE = re.compile(r"^[0-9a-f]{32}$")
@@ -41,16 +44,50 @@ def validate_overlay_asset_id(asset_id: str) -> str:
 
 
 def resolve_user_overlay_png(vault_dir: Path, owner_id: int, asset_id: str) -> Path:
-    """Return the verified path to an owner's PNG overlay asset, or raise LookupError."""
+    """Return the verified path to an owner's PNG overlay asset (.lfme2 preferred, legacy .png fallback)."""
     try:
         aid = validate_overlay_asset_id(asset_id)
     except OverlayAssetError as exc:
         raise LookupError(str(exc)) from exc
     user_dir = _user_overlay_dir(vault_dir, owner_id)
-    target = (user_dir / f"{aid}.png").resolve()
-    if not target.is_relative_to(user_dir) or not target.is_file():
-        raise LookupError("오버레이 이미지를 찾을 수 없습니다.")
-    return target
+    for ext in (".lfme2", ".png"):
+        target = (user_dir / f"{aid}{ext}").resolve()
+        if target.is_relative_to(user_dir) and target.is_file():
+            return target
+    raise LookupError("오버레이 이미지를 찾을 수 없습니다.")
+
+
+def read_user_overlay_png_bytes(
+    vault_dir: Path,
+    owner_id: int,
+    asset_id: str,
+    master_key: bytes | None = None,
+) -> bytes:
+    """Read and decrypt an owner's PNG overlay asset into bytes."""
+    path = resolve_user_overlay_png(vault_dir, owner_id, asset_id)
+    aid = validate_overlay_asset_id(asset_id)
+    if path.suffix == ".lfme2":
+        if not master_key:
+            raise LookupError("보관함 키가 없어 오버레이 이미지를 복호화할 수 없습니다.")
+        return decrypt_all(path, master_key, int(owner_id), f"ov_{aid}")
+    return path.read_bytes()
+
+
+def materialize_user_overlay_png(
+    vault_dir: Path,
+    owner_id: int,
+    asset_id: str,
+    dst_path: Path,
+    master_key: bytes | None = None,
+) -> Path:
+    """Decrypt an owner's PNG overlay into dst_path (inside private render work_dir) for ffmpeg."""
+    png_bytes = read_user_overlay_png_bytes(vault_dir, owner_id, asset_id, master_key=master_key)
+    dst_path.write_bytes(png_bytes)
+    try:
+        os.chmod(dst_path, 0o600)
+    except OSError:
+        pass
+    return dst_path
 
 
 def save_user_overlay_png(
@@ -58,8 +95,9 @@ def save_user_overlay_png(
     owner_id: int,
     raw_bytes: bytes,
     filename: str = "overlay.png",
+    master_key: bytes | None = None,
 ) -> dict[str, Any]:
-    """Validate a PNG upload (magic bytes, Pillow RGBA, size/dims) and store per-user."""
+    """Validate a PNG upload (magic bytes, Pillow RGBA, size/dims) and store encrypted per-user."""
     if not raw_bytes:
         raise OverlayAssetError("빈 파일은 업로드할 수 없습니다.")
     if len(raw_bytes) > MAX_OVERLAY_PNG_BYTES:
@@ -67,7 +105,6 @@ def save_user_overlay_png(
     if not raw_bytes.startswith(PNG_MAGIC):
         raise OverlayAssetError("PNG 형식 파일만 업로드할 수 있습니다.")
 
-    # Verify PNG integrity and dimensions without decompression bombs
     prev_max = Image.MAX_IMAGE_PIXELS
     Image.MAX_IMAGE_PIXELS = MAX_OVERLAY_PNG_PIXELS
     try:
@@ -95,21 +132,35 @@ def save_user_overlay_png(
         Image.MAX_IMAGE_PIXELS = prev_max
 
     user_dir = _user_overlay_dir(vault_dir, owner_id)
-    existing = list(user_dir.glob("*.png"))
+    existing = list(user_dir.glob("*.lfme2")) + list(user_dir.glob("*.png"))
     if len(existing) >= MAX_OVERLAY_ASSETS_PER_USER:
         raise OverlayAssetError(f"오버레이 PNG는 사용자당 최대 {MAX_OVERLAY_ASSETS_PER_USER}개까지 저장할 수 있습니다.")
 
     aid = uuid.uuid4().hex
-    dest = (user_dir / f"{aid}.png").resolve()
-    if not dest.is_relative_to(user_dir):
-        raise OverlayAssetError("잘못된 저장 경로입니다.")
-    tmp = user_dir / f".{aid}.tmp"
-    tmp.write_bytes(clean_png)
-    try:
-        os.chmod(tmp, 0o600)
-    except OSError:
-        pass
-    tmp.replace(dest)
+    if master_key:
+        dest = (user_dir / f"{aid}.lfme2").resolve()
+        if not dest.is_relative_to(user_dir):
+            raise OverlayAssetError("잘못된 저장 경로입니다.")
+        fd, tmp_name = tempfile.mkstemp(prefix=f".ov-{aid}-", suffix=".png", dir=str(user_dir))
+        tmp_plain = Path(tmp_name)
+        try:
+            os.close(fd)
+            os.chmod(tmp_plain, 0o600)
+            tmp_plain.write_bytes(clean_png)
+            encrypt_file(tmp_plain, dest, master_key, int(owner_id), f"ov_{aid}")
+        finally:
+            tmp_plain.unlink(missing_ok=True)
+    else:
+        dest = (user_dir / f"{aid}.png").resolve()
+        if not dest.is_relative_to(user_dir):
+            raise OverlayAssetError("잘못된 저장 경로입니다.")
+        tmp = user_dir / f".{aid}.tmp"
+        tmp.write_bytes(clean_png)
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+        tmp.replace(dest)
 
     safe_name = Path(filename or "overlay.png").name[:80]
     if not safe_name.lower().endswith(".png"):
@@ -125,29 +176,39 @@ def save_user_overlay_png(
     }
 
 
-def list_user_overlay_pngs(vault_dir: Path, owner_id: int) -> list[dict[str, Any]]:
+def list_user_overlay_pngs(
+    vault_dir: Path,
+    owner_id: int,
+    master_key: bytes | None = None,
+) -> list[dict[str, Any]]:
     user_dir = _user_overlay_dir(vault_dir, owner_id)
+    candidates = list(user_dir.glob("*.lfme2")) + list(user_dir.glob("*.png"))
     items: list[dict[str, Any]] = []
-    for p in sorted(user_dir.glob("*.png"), key=lambda x: x.stat().st_mtime, reverse=True):
+    seen: set[str] = set()
+    for p in sorted(candidates, key=lambda x: x.stat().st_mtime, reverse=True):
         aid = p.stem.lower()
-        if not ASSET_ID_RE.match(aid):
+        if not ASSET_ID_RE.match(aid) or aid in seen:
             continue
+        seen.add(aid)
         w = h = 0
+        size_bytes = 0
         try:
-            with Image.open(p) as im:
+            raw = read_user_overlay_png_bytes(vault_dir, owner_id, aid, master_key=master_key)
+            size_bytes = len(raw)
+            with Image.open(io.BytesIO(raw)) as im:
                 w, h = im.size
-        except OSError:
+        except Exception:
             continue
         items.append({
             "asset_id": aid,
             "width": w,
             "height": h,
-            "size_bytes": p.stat().st_size,
+            "size_bytes": size_bytes,
             "url": f"/api/v1/studio/overlays/png/{aid}",
         })
     return items
 
 
 def delete_user_overlay_png(vault_dir: Path, owner_id: int, asset_id: str) -> None:
-    target = resolve_user_overlay_png(vault_dir, owner_id, asset_id)
-    target.unlink(missing_ok=True)
+    path = resolve_user_overlay_png(vault_dir, owner_id, asset_id)
+    path.unlink(missing_ok=True)

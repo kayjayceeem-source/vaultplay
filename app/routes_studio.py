@@ -18,6 +18,7 @@ from .studio_overlay_assets import (
     OverlayAssetError,
     delete_user_overlay_png,
     list_user_overlay_pngs,
+    read_user_overlay_png_bytes,
     resolve_user_overlay_png,
     save_user_overlay_png,
 )
@@ -583,6 +584,7 @@ async def upload_studio_overlay_png(
             user.id,
             raw,
             filename=file.filename or "overlay.png",
+            master_key=getattr(request.app.state, "master_key", None),
         )
     except OverlayAssetError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -597,7 +599,7 @@ def list_studio_overlay_pngs(
     user: AuthenticatedUser = Depends(require_user),
 ) -> dict[str, Any]:
     """List the current user's uploaded PNG overlay assets."""
-    items = list_user_overlay_pngs(request.app.state.settings.vault_dir, user.id)
+    items = list_user_overlay_pngs(request.app.state.settings.vault_dir, user.id, master_key=getattr(request.app.state, "master_key", None))
     response.headers.update(NO_STORE_HEADERS)
     return {"items": items}
 
@@ -607,14 +609,19 @@ def get_studio_overlay_png(
     asset_id: str,
     request: Request,
     user: AuthenticatedUser = Depends(require_user),
-) -> FileResponse:
-    """Serve a user's own PNG overlay asset (never accessible to other users)."""
+) -> Response:
+    """Serve a user's own PNG overlay asset (encrypted at rest; never accessible to other users)."""
     try:
-        path = resolve_user_overlay_png(request.app.state.settings.vault_dir, user.id, asset_id)
+        png_bytes = read_user_overlay_png_bytes(
+            request.app.state.settings.vault_dir,
+            user.id,
+            asset_id,
+            master_key=getattr(request.app.state, "master_key", None),
+        )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    return FileResponse(
-        path=str(path),
+    return Response(
+        content=png_bytes,
         media_type="image/png",
         headers={
             "X-Content-Type-Options": "nosniff",
@@ -649,6 +656,8 @@ class DetectSilenceRequest(BaseModel):
 
 
 _SILENCE_SLOTS = __import__("threading").BoundedSemaphore(2)
+_SILENCE_MAX_PENDING = 8
+_SILENCE_PENDING = 0
 _SILENCE_LOCK = __import__("threading").Lock()
 _SILENCE_JOBS: dict[str, dict[str, Any]] = {}
 
@@ -754,6 +763,9 @@ def _run_silence_job(
         if tmpdir is not None:
             _shutil.rmtree(tmpdir, ignore_errors=True)
         _SILENCE_SLOTS.release()
+        with _SILENCE_LOCK:
+            global _SILENCE_PENDING
+            _SILENCE_PENDING = max(0, _SILENCE_PENDING - 1)
 
     with _SILENCE_LOCK:
         _SILENCE_JOBS[job_id] = {"owner_id": owner_id, **result}
@@ -787,6 +799,13 @@ def api_studio_detect_silence(
     settings = request.app.state.settings
     if getattr(request.app.state, "vault_locked", False):
         raise HTTPException(status_code=503, detail="보관함이 잠겨 있습니다.")
+    global _SILENCE_PENDING
+    with _SILENCE_LOCK:
+        if _SILENCE_PENDING >= _SILENCE_MAX_PENDING:
+            raise HTTPException(
+                status_code=429,
+                detail="무음 분석 대기열이 가득 찼습니다. 잠시 후 다시 시도해 주세요.",
+            )
 
     with db_conn(settings.db_path) as con:
         row = con.execute(
@@ -806,6 +825,12 @@ def api_studio_detect_silence(
     hi = min(dur, float(payload.out_sec)) if (payload.out_sec is not None and dur > 0) else (float(payload.out_sec) if payload.out_sec else dur)
     job_id = uuid.uuid4().hex
     with _SILENCE_LOCK:
+        if _SILENCE_PENDING >= _SILENCE_MAX_PENDING:
+            raise HTTPException(
+                status_code=429,
+                detail="무음 분석 대기열이 가득 찼습니다. 잠시 후 다시 시도해 주세요.",
+            )
+        _SILENCE_PENDING += 1
         _SILENCE_JOBS[job_id] = {"owner_id": user.id, "ok": True, "status": "running"}
 
     t = threading.Thread(

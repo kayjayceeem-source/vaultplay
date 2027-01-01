@@ -153,25 +153,36 @@ def _client_ip(request: Request) -> str:
     return parsed
 
 
-def _lockout_keys(ip: str, username: str) -> tuple[str, str]:
+_LOCKOUT_SLEEP = time.sleep
+
+
+def _lockout_key(ip: str, username: str) -> str:
     norm = username.strip().lower()
-    return (f"ip_user:{ip}:{norm}", f"user:{norm}")
+    return f"ip_user:{ip}:{norm}"
+
+
+def _recent_failure_count(db_path: Path, ip: str, username: str) -> int:
+    cutoff = time.time() - LOCKOUT_WINDOW_SEC
+    key = _lockout_key(ip, username)
+    with db_conn(db_path) as con:
+        row = con.execute(
+            "SELECT COUNT(*) AS cnt FROM login_attempts "
+            "WHERE key = ? AND attempted_at >= ? AND succeeded = 0",
+            (key, cutoff),
+        ).fetchone()
+    return int(row["cnt"]) if row else 0
+
+
+def progressive_lockout_delay_sec(failures: int) -> float:
+    """N1 progressive delay for repeated failed logins from the same (ip, user)."""
+    if failures < 2:
+        return 0.0
+    return min(2.0, 0.25 * (2 ** (failures - 2)))
 
 
 def is_locked_out(db_path: Path, ip: str, username: str) -> bool:
-    """Check whether (ip, username) or username exceeded failed login threshold."""
-    cutoff = time.time() - LOCKOUT_WINDOW_SEC
-    k1, k2 = _lockout_keys(ip, username)
-    with db_conn(db_path) as con:
-        for key in (k1, k2):
-            row = con.execute(
-                "SELECT COUNT(*) AS cnt FROM login_attempts "
-                "WHERE key = ? AND attempted_at >= ? AND succeeded = 0",
-                (key, cutoff),
-            ).fetchone()
-            if row and int(row["cnt"]) >= LOCKOUT_MAX_FAILURES:
-                return True
-    return False
+    """Check whether (ip, username) exceeded failed login threshold (N1: per user+IP)."""
+    return _recent_failure_count(db_path, ip, username) >= LOCKOUT_MAX_FAILURES
 
 
 def record_login_attempt(
@@ -183,23 +194,18 @@ def record_login_attempt(
 ) -> None:
     now_ts = time.time()
     cutoff = now_ts - LOCKOUT_WINDOW_SEC * 2
-    k1, k2 = _lockout_keys(ip, username)
+    key = _lockout_key(ip, username)
     with db_conn(db_path) as con:
         con.execute("DELETE FROM login_attempts WHERE attempted_at < ?", (cutoff,))
         if succeeded:
-            # Clear prior failed attempts for this user/ip pair on clean login.
             con.execute(
-                "DELETE FROM login_attempts WHERE key IN (?, ?) AND succeeded = 0",
-                (k1, k2),
+                "DELETE FROM login_attempts WHERE key = ? AND succeeded = 0",
+                (key,),
             )
         else:
             con.execute(
                 "INSERT INTO login_attempts (key, attempted_at, succeeded) VALUES (?, ?, 0)",
-                (k1, now_ts),
-            )
-            con.execute(
-                "INSERT INTO login_attempts (key, attempted_at, succeeded) VALUES (?, ?, 0)",
-                (k2, now_ts),
+                (key, now_ts),
             )
 
 
@@ -211,11 +217,15 @@ def authenticate_user(
 ) -> tuple[int, str, bool]:
     """Verify credentials with constant-time dummy fallback and lockout."""
     ip = _client_ip(request)
-    if is_locked_out(db_path, ip, username):
+    prior_fails = _recent_failure_count(db_path, ip, username)
+    if prior_fails >= LOCKOUT_MAX_FAILURES:
         raise HTTPException(
             status_code=429,
             detail="로그인 시도가 너무 많습니다. 15분 후 다시 시도해 주세요.",
         )
+    delay = progressive_lockout_delay_sec(prior_fails)
+    if delay > 0:
+        _LOCKOUT_SLEEP(delay)
 
     with db_conn(db_path) as con:
         row = con.execute(

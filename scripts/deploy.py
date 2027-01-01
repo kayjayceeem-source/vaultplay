@@ -328,15 +328,17 @@ def main(argv=None) -> int:
                     if expected != sha256_bytes(wheel.read_bytes()):
                         raise DeployError(f"Pillow wheel checksum mismatch: {wheel.name}")
                 pillow_wheels = str(WHEELS)
-                log("Pillow wheels ready", old_pillow, "->", a.pillow_target)
-                pillow_changed = True
-                run([app_py, "-m", "pip", "install", "--no-index", "--no-deps",
-                     "--find-links", pillow_wheels, "Pillow==" + a.pillow_target])
-                log("Pillow upgraded while service was running")
+                log("Pillow wheels verified", old_pillow, "->", a.pillow_target)
 
         svc("stop")
         stopped()
         log("stopped")
+
+        if pillow_wheels:
+            pillow_changed = True
+            run([app_py, "-m", "pip", "install", "--no-index", "--no-deps",
+                 "--find-links", pillow_wheels, "Pillow==" + a.pillow_target])
+            log("Pillow upgraded after service stopped (no ingest active)")
 
         ts = time.strftime("%Y%m%d-%H%M%S")
         backup = BACKUP_ROOT / f"pre-v{TO}-{ts}"
