@@ -11,6 +11,7 @@ from typing import Any, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 
+from .db import db_write_conn
 from .auth import AuthenticatedUser, require_user, require_destructive_confirm, utc_now_iso
 from .naming import MAX_NAME_LEN, validate_display_name
 
@@ -224,7 +225,7 @@ def empty_trash(
     response: Response,
     user: AuthenticatedUser = Depends(require_user),
 ) -> dict:
-    return store.empty_trash(request=request, response=response, user=user)
+    return store.empty_trash(request=request, response=response, user=user, write_conn_fn=db_write_conn)
 
 
 @router.get("/media/{media_id}/progress")

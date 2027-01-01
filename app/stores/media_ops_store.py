@@ -971,6 +971,7 @@ def empty_trash(
     request: Request,
     response: Response,
     user: AuthenticatedUser = Depends(require_user),
+    write_conn_fn=db_write_conn,
 ) -> dict:
     require_destructive_confirm(request)
     settings = request.app.state.settings
@@ -980,7 +981,7 @@ def empty_trash(
     # an item between the listing and the delete used to lose its OCR/AI rows while
     # the item itself survived. BEGIN IMMEDIATE blocks that restore until we commit,
     # and only rows actually deleted here get their derived data purged.
-    with db_write_conn(settings.db_path) as con:
+    with write_conn_fn(settings.db_path) as con:
         rows = con.execute(
             "SELECT id, video_asset_id, thumb_asset_id, preview_asset_id, proxy_relpath "
             "FROM media_items WHERE owner_id = ? AND deleted_at IS NOT NULL",

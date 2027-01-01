@@ -807,7 +807,7 @@ class StudioWorker:
                         decrypted[mid] = dst
                         self._raise_if_canceled(job_id)
 
-                    audio_specs, clip_specs = _run_job_part(cached_probes, decrypted, media_map, meta, mime, owner_id, req, self)
+                    audio_specs, clip_specs = _run_job_part(cached_probes, decrypted, media_map, owner_id, req, self)
 
                     out_mp4 = work_dir / "studio_export.mp4"
                     with self._lock:
@@ -1114,7 +1114,7 @@ def _finalize_studio_job_part(job_id, new_id, out_mp4, owner_id, req, self, ver,
 
 
 
-def _run_job_part(cached_probes, decrypted, media_map, meta, mime, owner_id, req, self):
+def _run_job_part(cached_probes, decrypted, media_map, owner_id, req, self):
     clip_specs: list[dict[str, Any]] = []
     for c in req.clips:
         meta = media_map[c.media_id]

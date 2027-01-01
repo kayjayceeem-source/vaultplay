@@ -524,7 +524,7 @@ def detect_and_store_faces_for_frames(
             max_distance=float(video_max_distance if video_max_distance is not None else dedup_max_distance),
         )
 
-    committed, old_assets, prepared = _detect_and_store_faces_for_frames_sub(cand, con, db_path, deduped, expected_asset_id, expected_reset_gen, master_key, media_id, only_if_unscanned, owner_id, tmp_dir, vault_dir)
+    committed, old_assets, prepared = _detect_and_store_faces_for_frames_sub(db_path, deduped, expected_asset_id, expected_reset_gen, master_key, media_id, only_if_unscanned, owner_id, tmp_dir, vault_dir)
 
     if not committed:
         return []
@@ -1059,7 +1059,7 @@ def _compute_merge_suggestions_uncached_step(centroids, distance_parts, left_par
 
 
 
-def _detect_and_store_faces_for_frames_sub(cand, con, db_path, deduped, expected_asset_id, expected_reset_gen, master_key, media_id, only_if_unscanned, owner_id, tmp_dir, vault_dir):
+def _detect_and_store_faces_for_frames_sub(db_path, deduped, expected_asset_id, expected_reset_gen, master_key, media_id, only_if_unscanned, owner_id, tmp_dir, vault_dir):
     now = utc_now_iso()
     prepared: list[dict[str, Any]] = []
     new_assets: list[str] = []

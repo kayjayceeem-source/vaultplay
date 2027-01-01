@@ -21,7 +21,7 @@ __all__ = [
 ]
 
 _SAFE_PREVIEW_ID = re.compile(r"^[A-Za-z0-9_-]{4,96}$")
-_PREVIEW_CACHE_PREFIX = {"sm": "pvsm_", "hd": "pvhd_"}
+_PREVIEW_CACHE_PREFIX = {"sm": "smv3_", "hd": "hdprv_"}
 
 
 def preview_cache_path(vault_dir: Path, kind: str, preview_asset_id: str) -> Path | None:
@@ -31,7 +31,7 @@ def preview_cache_path(vault_dir: Path, kind: str, preview_asset_id: str) -> Pat
     prefix = _PREVIEW_CACHE_PREFIX.get(kind)
     if not prefix:
         return None
-    path = vault_dir / f"{prefix}{preview_asset_id}.enc"
+    path = vault_dir / f"{prefix}{preview_asset_id}.lfme2"
     if path.parent.resolve() != vault_dir.resolve():
         return None
     return path

@@ -34,7 +34,7 @@
   var NOOP_METHODS = {
     close: true, closeModal: true, stop: true, stopPolling: true, pause: true,
     hide: true, reset: true, destroy: true, deactivate: true, clear: true,
-    onLeave: true, unmount: true, refreshBloatedBanner: true
+    onLeave: true, unmount: true
   };
   var FALSE_METHODS = {
     isOpen: true, isVisible: true, isActive: true, isPlaying: true,
