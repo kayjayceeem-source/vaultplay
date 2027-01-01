@@ -149,3 +149,35 @@ def test_key_file_permission_refused(tmp_path: Path) -> None:
         load_master_key(key_file=kf)
     os.chmod(kf, 0o600)
     assert load_master_key(key_file=kf) == key
+
+
+def test_encrypt_file_post_write_error_keeps_error_and_removes_tmp(tmp_path: Path, monkeypatch) -> None:
+    """M1: when read-back verify or the final replace fails, the original error
+    propagates (no EBADF from closing tmp_fd twice) and no .vp-enc-*.tmp remains."""
+    from app import crypto
+
+    src = tmp_path / "plain.bin"
+    src.write_bytes(b"synthetic-bytes" * 100)
+
+    def boom(*_a, **_kw):
+        raise crypto.VaultCryptoError("simulated failure")
+
+    monkeypatch.setattr(crypto, "verify_file", boom)
+    with pytest.raises(crypto.VaultCryptoError, match="simulated failure"):
+        crypto.encrypt_file(src, tmp_path / "a.lfme2", b"K" * 32, 1, "a" * 32)
+    assert list(tmp_path.glob(".vp-enc-*")) == []
+    monkeypatch.undo()
+
+    def boom_replace(*_a, **_kw):
+        raise OSError("simulated replace failure")
+
+    monkeypatch.setattr(crypto.os, "replace", boom_replace)
+    with pytest.raises(OSError, match="simulated replace failure"):
+        crypto.encrypt_file(src, tmp_path / "b.lfme2", b"K" * 32, 1, "b" * 32)
+    assert list(tmp_path.glob(".vp-enc-*")) == []
+    monkeypatch.undo()
+
+    # A rejected source fails before fdopen: the still-owned tmp fd is closed and removed.
+    with pytest.raises(crypto.VaultCryptoError):
+        crypto.encrypt_file(tmp_path / "missing.bin", tmp_path / "c.lfme2", b"K" * 32, 1, "c" * 32)
+    assert list(tmp_path.glob(".vp-enc-*")) == []

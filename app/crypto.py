@@ -263,11 +263,13 @@ def encrypt_file(
         dir=str(dst_path.parent),
     )
     tmp_path = Path(tmp_name)
-    tmp_owned = True  # False once fdopen takes ownership of tmp_fd
+    # Shared with _encrypt_file_step: [0] is False once fdopen owns tmp_fd. A list is
+    # used because the step can raise after fdopen, when a return value is lost.
+    tmp_owner = [True]
 
     try:
         # Open inside try so a rejected source still removes the temp output.
-        _encrypt_file_step(asset_id, chunk_log2, hasher, key_ver, master_key, owner_id, src_fd, src_path, tmp_fd)
+        _encrypt_file_step(asset_id, chunk_log2, hasher, key_ver, master_key, owner_id, src_fd, src_path, tmp_fd, tmp_owner)
 
         os.chmod(tmp_path, 0o600)
         # Mandatory full read-back ciphertext authentication before atomic commit.
@@ -278,7 +280,7 @@ def encrypt_file(
     except Exception:
         if src_fd >= 0:
             os.close(src_fd)
-        if tmp_owned:
+        if tmp_owner[0]:
             os.close(tmp_fd)
         try:
             tmp_path.unlink(missing_ok=True)
@@ -743,7 +745,7 @@ if __name__ == "__main__":
     raise SystemExit(_cli_main())
 
 
-def _encrypt_file_step(asset_id, chunk_log2, hasher, key_ver, master_key, owner_id, src_fd, src_path, tmp_fd):
+def _encrypt_file_step(asset_id, chunk_log2, hasher, key_ver, master_key, owner_id, src_fd, src_path, tmp_fd, tmp_owner):
     src_fd, src_st = open_regular_nofollow(src_path)
     plain_size = src_st.st_size
     salt = os.urandom(16)
@@ -767,7 +769,7 @@ def _encrypt_file_step(asset_id, chunk_log2, hasher, key_ver, master_key, owner_
     n_chunks = hdr.chunk_count
     
     out_fh = os.fdopen(tmp_fd, "wb")
-    tmp_owned = False  # out_fh now closes tmp_fd even if the source fdopen fails
+    tmp_owner[0] = False  # out_fh now closes tmp_fd even if the source fdopen fails
     with out_fh, os.fdopen(src_fd, "rb") as in_fh:
         src_fd = -1  # ownership moved to in_fh
         out_fh.write(raw_header)
