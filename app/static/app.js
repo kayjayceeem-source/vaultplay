@@ -3541,15 +3541,18 @@
       }
     }
 
-    // v1.7.3: Auto-collapse left sidebar in Studio below 1400px width (without overwriting user pref)
+    // v1.7.3: Auto-collapse left sidebar in Studio below 1400px width (instant, zero 220ms transition lag)
     if (nextView === "studio") {
       if (window.innerWidth > 768 && window.innerWidth < 1400 && !appShell.classList.contains("sidebar-collapsed")) {
         studioAutoCollapsedSidebar = true;
-        appShell.classList.add("sidebar-collapsed");
+        appShell.classList.add("studio-sidebar-instant", "sidebar-collapsed");
+        requestAnimationFrame(function () { appShell.classList.remove("studio-sidebar-instant"); });
       }
     } else if (studioAutoCollapsedSidebar) {
       studioAutoCollapsedSidebar = false;
+      appShell.classList.add("studio-sidebar-instant");
       appShell.classList.remove("sidebar-collapsed");
+      requestAnimationFrame(function () { appShell.classList.remove("studio-sidebar-instant"); });
     }
 
     appShell.classList.toggle("studio-mode", nextView === "studio");

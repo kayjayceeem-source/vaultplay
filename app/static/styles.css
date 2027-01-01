@@ -6709,3 +6709,8 @@ html[data-theme="light"] .ed-drag-time-badge { background: rgba(37, 99, 235, 0.1
   pointer-events: none;
 }
 #mediaGrid.kp-virtual > .media-card { content-visibility: visible; }
+
+/* v1.7.3: Hide mobile bottom nav on desktop (mobile.css loads only at <=768px, zero desktop render-block) */
+.mobile-bottom-nav { display: none; }
+/* v1.7.3: Instant sidebar auto-collapse/restore for Studio without 220ms transition lag on tab switch */
+.app-shell.studio-sidebar-instant .sidebar { transition: none !important; }
