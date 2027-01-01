@@ -25,10 +25,10 @@
     return loaded[url];
   }
 
+  // Start every download at once, in list order. Dynamic scripts with async=false
+  // run in insertion order, so later scripts still see earlier ones' globals.
   function loadSeq(urls) {
-    return urls.reduce(function (p, u) {
-      return p.then(function () { return loadOne(u); });
-    }, Promise.resolve());
+    return Promise.all(urls.map(loadOne));
   }
 
   var NOOP_METHODS = {
