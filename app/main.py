@@ -213,8 +213,6 @@ def create_app(
 
     @app.exception_handler(RequestValidationError)
     async def _validation_error(_request: Request, exc: RequestValidationError) -> JSONResponse:
-        errors = jsonable_encoder(exc.errors())
-
         def _scrub(value):
             if isinstance(value, float) and not math.isfinite(value):
                 return str(value)
@@ -224,7 +222,14 @@ def create_app(
                 return [_scrub(v) for v in value]
             return value
 
-        return JSONResponse(status_code=422, content={"detail": _scrub(errors)})
+        try:
+            errors = jsonable_encoder(exc.errors())
+            return JSONResponse(status_code=422, content={"detail": _scrub(errors)})
+        except RecursionError:
+            return JSONResponse(
+                status_code=400,
+                content={"detail": "요청 데이터의 중첩이 너무 깊습니다."},
+            )
 
     @app.get("/healthz")
     def healthz() -> dict:
