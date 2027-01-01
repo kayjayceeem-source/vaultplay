@@ -194,8 +194,10 @@ html[data-theme="dark"] {
   --uk-space-2: 8px;
   --uk-space-3: 12px;
   --uk-space-4: 16px;
-  --uk-space-5: 20px;
-  --uk-space-6: 24px;
+  --uk-space-20px: 20px;
+  --uk-space-24px: 24px;
+  --uk-space-5: 24px;   /* ui-kit 0.4.0 */
+  --uk-space-6: 32px;   /* ui-kit 0.4.0 */
   --uk-space-8: 32px;
   --uk-space-10: 40px;
   --uk-space-12: 48px;
@@ -223,7 +225,7 @@ html[data-theme="dark"] {
 
   /* Layout Grid & Margins per Width (Material 3 responsive layout grid) */
   --uk-grid-margin-phone: var(--uk-space-4);    /* 16px */
-  --uk-grid-margin-tablet: var(--uk-space-6);   /* 24px */
+  --uk-grid-margin-tablet: var(--uk-space-5);   /* 24px */
   --uk-grid-margin-desktop: var(--uk-space-8);  /* 32px */
   --uk-grid-gutter: var(--uk-space-4);          /* 16px */
 
@@ -232,4 +234,11 @@ html[data-theme="dark"] {
   --uk-elev-1: 0 1px 3px rgba(15, 23, 42, 0.08), 0 1px 2px rgba(15, 23, 42, 0.05);
   --uk-elev-2: 0 6px 16px rgba(15, 23, 42, 0.10), 0 2px 6px rgba(15, 23, 42, 0.06);
   --uk-elev-3: 0 18px 46px rgba(15, 23, 42, 0.14), 0 4px 12px rgba(15, 23, 42, 0.07);
+}
+
+
+/* v1.8 keyboard focus-visible ring (Web Interface Guidelines: visible keyboard focus, clean pointer clicks) */
+:where(button, a, input, select, textarea, [tabindex]:not([tabindex="-1"])):focus-visible {
+  outline: 2px solid var(--uk-accent, var(--theme, #3b82f6));
+  outline-offset: 2px;
 }

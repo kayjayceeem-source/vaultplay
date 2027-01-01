@@ -691,9 +691,22 @@
     // Bulk actions
     if (cancelActiveBtn) {
       cancelActiveBtn.addEventListener("click", function () {
-        window.VP_API.bulkDownloadAction("cancel-active")
-          .then(function () { showToast("진행 중인 다운로드를 모두 취소했습니다."); refresh(); })
-          .catch(function (err) { showToast(err.message || "취소 실패", true); });
+        var runCancel = function () {
+          window.VP_API.bulkDownloadAction("cancel-active")
+            .then(function () { showToast("진행 중인 다운로드를 모두 취소했습니다."); refresh(); })
+            .catch(function (err) { showToast(err.message || "취소 실패", true); });
+        };
+        if (window.UIKit && typeof window.UIKit.confirmDialog === "function") {
+          window.UIKit.confirmDialog({
+            title: "진행 중인 다운로드 모두 취소",
+            message: "진행 중이거나 대기 중인 모든 다운로드를 취소할까요?",
+            confirmLabel: "모두 취소",
+            danger: true,
+            onConfirm: runCancel,
+          });
+        } else if (window.confirm("진행 중이거나 대기 중인 모든 다운로드를 취소할까요?")) {
+          runCancel();
+        }
       });
     }
     if (retryFailedBtn) {

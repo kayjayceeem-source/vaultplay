@@ -2946,16 +2946,29 @@
         del.title = "메모 삭제";
         del.innerHTML = '<svg><use href="#i-x"/></svg>';
         del.addEventListener("click", function () {
-          var prev = currentNotes.slice();
-          currentNotes = currentNotes.filter(function (x) { return x.id !== n.id; });
-          renderNotes();
-          var session = captureQlSession();
-          window.VP_API.deleteComment(currentMedia.id, n.id).catch(function (err) {
-            if (!session()) return;
-            currentNotes = prev;
+          var runDeleteNote = function () {
+            var prev = currentNotes.slice();
+            currentNotes = currentNotes.filter(function (x) { return x.id !== n.id; });
             renderNotes();
-            if (typeof hooks.onToast === "function") hooks.onToast(err.message || "메모 삭제 실패", true);
-          });
+            var session = captureQlSession();
+            window.VP_API.deleteComment(currentMedia.id, n.id).catch(function (err) {
+              if (!session()) return;
+              currentNotes = prev;
+              renderNotes();
+              if (typeof hooks.onToast === "function") hooks.onToast(err.message || "메모 삭제 실패", true);
+            });
+          };
+          if (window.UIKit && typeof window.UIKit.confirmDialog === "function") {
+            window.UIKit.confirmDialog({
+              title: "메모 삭제",
+              message: "이 메모를 삭제할까요?",
+              confirmLabel: "삭제",
+              danger: true,
+              onConfirm: runDeleteNote,
+            });
+          } else if (window.confirm("이 메모를 삭제할까요?")) {
+            runDeleteNote();
+          }
         });
         top.appendChild(del);
         card.appendChild(top);
@@ -3827,14 +3840,27 @@
             label: "프레임 삭제",
             danger: true,
             action: function () {
-              var session = captureQlSession();
-              window.VP_API.deleteFrame(item.media_id, item.id).then(function () {
+              var runDeleteFrame = function () {
+                var session = captureQlSession();
+                window.VP_API.deleteFrame(item.media_id, item.id).then(function () {
                 if (!session()) return;
                 photoItems.splice(photoIdx, 1);
                 if (!photoItems.length) closeCompletely();
                 else { photoIdx = Math.min(photoIdx, photoItems.length - 1); renderPhoto(); }
                 if (typeof hooks.onFramesChanged === "function") hooks.onFramesChanged();
-              }).catch(function () {});
+                }).catch(function () {});
+              };
+              if (window.UIKit && typeof window.UIKit.confirmDialog === "function") {
+                window.UIKit.confirmDialog({
+                  title: "프레임 삭제",
+                  message: "저장된 프레임을 영구 삭제할까요?",
+                  confirmLabel: "삭제",
+                  danger: true,
+                  onConfirm: runDeleteFrame,
+                });
+              } else if (window.confirm("저장된 프레임을 영구 삭제할까요?")) {
+                runDeleteFrame();
+              }
             },
           });
         }

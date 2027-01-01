@@ -5871,7 +5871,7 @@ html[data-theme="dark"] .dl-fmt-badge.is-audio { color: #fbbf24; }
   position: absolute; pointer-events: none; z-index: 30;
   border: 2.5px solid #0a84ff; border-radius: 10px;
   box-shadow: 0 0 0 2px rgba(255,255,255,0.55), 0 4px 18px rgba(10,132,255,0.45);
-  transition: all 0.12s ease;
+  transition: opacity, transform, background-color, border-color, color 0.12s ease;
 }
 .ql-info-ocr-text {
   font-size: 12.5px; line-height: 1.5; color: var(--text-primary);
