@@ -288,9 +288,3 @@ def listing_env(work_dir: Path) -> dict[str, str]:
     return env
 
 
-def is_instagram_url(url: str) -> bool:
-    try:
-        host = (urllib.parse.urlsplit(url).hostname or "").lower()
-    except ValueError:
-        return False
-    return host in ("instagram.com", "www.instagram.com")

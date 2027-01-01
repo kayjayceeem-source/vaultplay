@@ -1,0 +1,38 @@
+{
+  "first_load_js_files": 31,
+  "first_load_js_bytes": 999435,
+  "first_load_css_files": 4,
+  "first_load_css_bytes": 244039,
+  "first_load_total_bytes": 1243474,
+  "total_js_files": 37,
+  "total_css_files": 8,
+  "largest_js_file": {
+    "file": "app/static/studio.js",
+    "lines": 7382,
+    "bytes": 300321
+  },
+  "longest_js_function": {
+    "file": "app/static/quicklook.js",
+    "name": "createQuickLook",
+    "lines": 4118,
+    "line": 187
+  },
+  "css_rule_count": 2498,
+  "exact_duplicate_rules": 8,
+  "duplicate_selector_names": 174,
+  "unused_static_candidates": [
+    {
+      "path": "app/static/editor-audio.js",
+      "bytes": 3180
+    },
+    {
+      "path": "app/static/ui-kit/README.md",
+      "bytes": 4702
+    },
+    {
+      "path": "app/static/vendor/wavesurfer/LICENSE",
+      "bytes": 1531
+    }
+  ],
+  "unused_python_module_candidates": []
+}

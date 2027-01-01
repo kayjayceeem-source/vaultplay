@@ -451,20 +451,6 @@ def edit_needs_reencode(params: EditParams, *, force_reencode: bool = False) -> 
     )
 
 
-def segments_need_reencode(params: EditParams) -> bool:
-    """Multi-segment cuts stream-copy only when lossless and no visual effect is applied."""
-    if not params.segments:
-        return False
-    has_visual_fx = (
-        params.flip_h
-        or params.flip_v
-        or params.crop is not None
-        or params.rotate != 0
-        or (params.color is not None and not is_neutral_color(params.color))
-        or bool(params.timed_blurs)
-        or params.quality != "original"
-    )
-    return not (params.trim_mode == "lossless" and not has_visual_fx)
 
 
 def output_ext_for_edit(src_ext: str, params: EditParams, *, force_reencode: bool = False) -> str:

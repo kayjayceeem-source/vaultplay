@@ -461,88 +461,8 @@ def incremental_update(
     return affected, rows, order, info
 
 
-def _dicts_from_rows(
-    rows: list[tuple[Any, ...]],
-    order: list[str],
-    info: dict[str, dict[str, Any]],
-) -> list[dict[str, Any]]:
-    """Turn stored pair tuples into suggestion dicts in triu order of the current person order."""
-    pos = {pid: i for i, pid in enumerate(order)}
-    items = []
-    for left, right, dist, lc, rc, lv, rv in rows:
-        if left not in pos or right not in pos:
-            continue
-        if pos[left] > pos[right]:
-            left, right = right, left
-            lc, rc, lv, rv = rc, lc, rv, lv
-        items.append((pos[left], pos[right], left, right, float(dist), lc, rc, lv, rv))
-    items.sort(key=lambda x: (x[0], x[1]))
-    out = []
-    for _pa, _pb, a, b, dist, ac, bc, av, bv in items:
-        na, nb = info[a]["name"], info[b]["name"]
-        if nb and not na:
-            t, sid, tn, sn, tc, sc, tv, sv = b, a, nb, na, bc, ac, bv, av
-        else:
-            t, sid, tn, sn, tc, sc, tv, sv = a, b, na, nb, ac, bc, av, bv
-        out.append({
-            "target_id": t, "target_name": tn, "target_count": int(tc),
-            "source_id": sid, "source_name": sn, "source_count": int(sc),
-            "distance": round(dist, 4),
-            "similarity": round(max(0.0, 1.0 - dist), 4),
-            "_distance": dist,
-            "_target_visible": int(tv), "_source_visible": int(sv),
-            "_left": a, "_right": b,
-        })
-    return out
 
 
-def _read_pairs(con: Any, owner_id: int) -> list[dict[str, Any]]:
-    """Stored pairs as suggestion dicts, in the same triu order as a full build."""
-    oid = int(owner_id)
-    order, info = _load_people(con, oid)
-    pos = {pid: i for i, pid in enumerate(order)}
-    rows = con.execute(
-        "SELECT left_id, right_id, distance, left_count, right_count, left_visible, right_visible "
-        "FROM people_suggestion_pairs WHERE owner_id = ?",
-        (oid,),
-    ).fetchall()
-    items = []
-    for r in rows:
-        a, b = str(r["left_id"]), str(r["right_id"])
-        if a not in pos or b not in pos:
-            continue
-        if pos[a] > pos[b]:
-            a, b = b, a
-            r_counts = (r["right_count"], r["left_count"], r["right_visible"], r["left_visible"])
-        else:
-            r_counts = (r["left_count"], r["right_count"], r["left_visible"], r["right_visible"])
-        items.append((pos[a], pos[b], a, b, float(r["distance"]), r_counts))
-    items.sort(key=lambda x: (x[0], x[1]))
-    out = []
-    for _pa, _pb, a, b, dist, (ac, bc, av, bv) in items:
-        na, nb = info[a]["name"], info[b]["name"]
-        if nb and not na:
-            t, sname, tc, sc, tv, sv = b, a, bc, ac, bv, av
-            tn, sn = nb, na
-        else:
-            t, sname, tc, sc, tv, sv = a, b, ac, bc, av, bv
-            tn, sn = na, nb
-        out.append({
-            "target_id": t,
-            "target_name": tn,
-            "target_count": int(tc),
-            "source_id": sname,
-            "source_name": sn,
-            "source_count": int(sc),
-            "distance": round(dist, 4),
-            "similarity": round(max(0.0, 1.0 - dist), 4),
-            "_distance": dist,
-            "_target_visible": int(tv),
-            "_source_visible": int(sv),
-            "_left": a,
-            "_right": b,
-        })
-    return out
 
 
 def full_build(db_path: Path, owner_id: int, max_distance: float) -> None:
@@ -615,84 +535,10 @@ def _load_pair_tuples(con: Any, owner_id: int) -> list[tuple[Any, ...]]:
     ]
 
 
-def _order_tuples(pairs: list[tuple[Any, ...]], order: list[str]) -> list[tuple[Any, ...]]:
-    pos = {pid: i for i, pid in enumerate(order)}
-    keyed = []
-    for left, right, dist, lc, rc, lv, rv in pairs:
-        if left not in pos or right not in pos:
-            continue
-        if pos[left] > pos[right]:
-            left, right = right, left
-            lc, rc, lv, rv = rc, lc, rv, lv
-        keyed.append((pos[left], pos[right], left, right, dist, lc, rc, lv, rv))
-    keyed.sort(key=lambda x: (x[0], x[1]))
-    return [(x[2], x[3], x[4], x[5], x[6], x[7], x[8]) for x in keyed]
 
 
-def _merge_ordered(
-    kept: list[tuple[Any, ...]],
-    new_rows: list[tuple[Any, ...]],
-    order: list[str],
-) -> list[tuple[Any, ...]] | None:
-    """Merge new pairs into an already triu-ordered list. None if kept is not ordered for this order."""
-    pos = {pid: i for i, pid in enumerate(order)}
-    def key(p: tuple[Any, ...]) -> tuple[int, int] | None:
-        if p[0] not in pos or p[1] not in pos:
-            return None
-        a, b = pos[p[0]], pos[p[1]]
-        return (a, b) if a < b else (b, a)
-    fresh = []
-    for left, right, dist, lc, rc, lv, rv in new_rows:
-        if left not in pos or right not in pos:
-            continue
-        if pos[left] > pos[right]:
-            left, right = right, left
-            lc, rc, lv, rv = rc, lc, rv, lv
-        fresh.append((left, right, dist, lc, rc, lv, rv))
-    fresh.sort(key=lambda p: (pos[p[0]], pos[p[1]]))
-    out = []
-    i = j = 0
-    while i < len(kept) and j < len(fresh):
-        if key(kept[i]) <= key(fresh[j]):
-            out.append(kept[i]); i += 1
-        else:
-            out.append(fresh[j]); j += 1
-    out.extend(kept[i:])
-    out.extend(fresh[j:])
-    return out
 
 
-def _select_tuples(
-    pairs: list[tuple[Any, ...]],
-    info: dict[str, dict[str, Any]],
-    limit: int,
-    min_visible: int,
-) -> list[dict[str, Any]]:
-    """Same selection as _select, but builds dicts only for the chosen pairs."""
-    from .face_engine import closest_merge_candidates as _closest_merge_candidates
-
-    if min_visible > 1:
-        pairs = [p for p in pairs if p[5] >= min_visible and p[6] >= min_visible]
-    if not pairs:
-        return []
-    distances = np.fromiter((p[2] for p in pairs), dtype=np.float64, count=len(pairs))
-    picked = [pairs[h] for h in _closest_merge_candidates(distances, limit)]
-    out = []
-    for left, right, dist, lc, rc, lv, rv in picked:
-        na = info[left]["name"] if left in info else ""
-        nb = info[right]["name"] if right in info else ""
-        if nb and not na:
-            t, sid, tn, sn, tc, sc = right, left, nb, na, rc, lc
-        else:
-            t, sid, tn, sn, tc, sc = left, right, na, nb, lc, rc
-        out.append({
-            "target_id": t, "target_name": tn, "target_count": int(tc),
-            "source_id": sid, "source_name": sn, "source_count": int(sc),
-            "distance": round(float(dist), 4),
-            "similarity": round(max(0.0, 1.0 - float(dist)), 4),
-        })
-    out.sort(key=lambda s: s["distance"])
-    return out[:limit]
 
 
 

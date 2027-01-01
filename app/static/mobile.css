@@ -144,7 +144,6 @@
     -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 26px), transparent 100%);
     mask-image: linear-gradient(to right, #000 calc(100% - 26px), transparent 100%);
   }
-  .filter-chips::-webkit-scrollbar { display: none; }
   .filter-bar button,
   .filter-bar select {
     min-height: 36px;

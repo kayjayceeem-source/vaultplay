@@ -758,11 +758,6 @@ def read_cpu_throttled() -> bool:
     return False
 
 
-def machine_ram_gb() -> float:
-    try:
-        return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / (1024 ** 3)
-    except (ValueError, OSError, AttributeError):
-        return 8.0
 
 
 def read_vram_total_gb() -> float | None:

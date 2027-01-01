@@ -64,20 +64,6 @@ def _normalize_py(vec: list[float] | tuple[float, ...]) -> tuple[float, ...] | N
     return tuple(x * inv for x in vec)
 
 
-def _cosine_similarity(a: tuple[float, ...] | list[float], b: tuple[float, ...] | list[float]) -> float:
-    if not a or len(a) != len(b):
-        return 0.0
-    dot = 0.0
-    na = 0.0
-    nb = 0.0
-    for x, y in zip(a, b):
-        dot += x * y
-        na += x * x
-        nb += y * y
-    denom = math.sqrt(na) * math.sqrt(nb)
-    if denom <= 1e-12:
-        return 0.0
-    return dot / denom
 
 
 def _default_http_post(

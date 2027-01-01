@@ -136,7 +136,7 @@
     "app.ytdlp_venv": 0,
     "app.zipstream": 0
   },
-  "lazy_imports_in_functions": 160,
+  "lazy_imports_in_functions": 159,
   "files_over_500": 32,
   "files_over_500_list": {
     "app/downloader.py": 2812,
@@ -144,24 +144,24 @@
     "app/ai_search.py": 1440,
     "app/ingest.py": 1293,
     "app/db.py": 1243,
-    "app/adaptive_controller.py": 1219,
+    "app/adaptive_controller.py": 1214,
     "app/studio.py": 1164,
     "app/face_engine.py": 1127,
     "app/editor.py": 1031,
     "app/downloader_engine.py": 971,
-    "app/people_suggestions.py": 904,
-    "app/editor_ffmpeg.py": 887,
+    "app/editor_ffmpeg.py": 873,
     "app/routes_studio.py": 844,
     "app/studio_warmup.py": 843,
-    "app/media_timeline_cache.py": 810,
+    "app/media_timeline_cache.py": 801,
     "app/studio_render.py": 796,
     "app/routes_extras.py": 793,
     "app/crypto.py": 788,
+    "app/people_suggestions.py": 750,
     "app/proxy.py": 742,
     "app/compress.py": 726,
     "app/routes_downloads.py": 685,
     "app/studio_projects.py": 684,
-    "app/semantic_search.py": 643,
+    "app/semantic_search.py": 629,
     "app/studio_render_overlays.py": 594,
     "app/routes_people.py": 585,
     "app/audio_extract.py": 559,
@@ -172,7 +172,7 @@
     "app/routes_media_helpers.py": 511,
     "app/downloader_options.py": 503
   },
-  "total_lines": 44353,
+  "total_lines": 44141,
   "functions_over_80": 74,
   "longest_function_lines": 593,
   "longest_functions": [
@@ -235,12 +235,12 @@
     "routes_system.py:13 from app.auth import _client_ip",
     "studio_smart_render.py:29 from app.studio_render_filters import _has_clip_transform"
   ],
-  "raw_sql_strings_outside_db": 626,
+  "raw_sql_strings_outside_db": 625,
   "raw_sql_strings_by_module": {
     "app.downloader": 83,
     "app.studio_projects": 45,
     "app.routes_media": 41,
-    "app.people_suggestions": 38,
+    "app.people_suggestions": 37,
     "app.face_engine": 34,
     "app.ai_search": 28,
     "app.video_face_backup": 26,
@@ -286,5 +286,5 @@
     "app.media_timeline_cache": 1,
     "app.routes_auth": 1
   },
-  "execute_calls_outside_db": 593
+  "execute_calls_outside_db": 592
 }

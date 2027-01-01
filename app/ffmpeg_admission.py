@@ -180,16 +180,6 @@ def _vram_low() -> bool:
     if v is not None:
         return bool(v)
     return False
-def _vram_low_unused() -> bool:
-    VRAM_MIN_FREE_RATIO = 0.15
-    read_vram_free_bytes = lambda: None
-    read_vram_free_ratio = lambda: None
-
-    ratio = read_vram_free_ratio()
-    if ratio is not None and ratio < VRAM_MIN_FREE_RATIO:
-        return True
-    free = read_vram_free_bytes()
-    return free is not None and free < NVENC_MIN_FREE_VRAM
 
 
 class _Ticket:

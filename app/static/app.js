@@ -1320,6 +1320,7 @@
       { file: "vendor/wavesurfer/wavesurfer.min.js", as: "script" },
       { file: "vendor/wavesurfer/regions.min.js", as: "script" },
       { file: "studio-overlay-box.js", as: "script" },
+      { file: "studio-helpers.js", as: "script" },
       { file: "studio.js", as: "script" },
     ];
     // v1.6.2: <link rel=preload> warned when Studio was never opened; fetch warms the HTTP cache quietly.
@@ -1362,6 +1363,7 @@
       "vendor/wavesurfer/wavesurfer.min.js",
       "vendor/wavesurfer/regions.min.js",
       "studio-overlay-box.js",
+      "studio-helpers.js",
       "studio.js",
       "studio-picker.js"
     ];

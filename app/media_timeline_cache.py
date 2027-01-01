@@ -223,15 +223,6 @@ def invalidate_media_timeline_cache(vault_dir: Path, owner_id: int, media_id: st
             shutil.rmtree(mdir, ignore_errors=True)
 
 
-def invalidate_owner_timeline_cache(vault_dir: Path, owner_id: int) -> None:
-    """Remove all cached timeline artifacts for an entire user."""
-    try:
-        root = timeline_cache_root(vault_dir)
-        odir = (root / str(int(owner_id))).resolve()
-        if odir.is_relative_to(root) and odir.exists():
-            shutil.rmtree(odir, ignore_errors=True)
-    except Exception:
-        pass
 
 
 def _probe_duration_sec(src_path: Path) -> float:
