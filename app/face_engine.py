@@ -941,9 +941,11 @@ def find_merge_suggestions(
     min_visible_faces > 1 hides pairs where either person has fewer visible faces
     (Immich hides people below Minimum recognized faces).
     """
-    from .people_suggestions import get_stored_merge_suggestions
-
-    return get_stored_merge_suggestions(
+    from .hooks import call_hook
+    fn = call_hook("get_stored_merge_suggestions")
+    if fn is None:
+        return []
+    return fn(
         db_path,
         owner_id,
         max_distance=max_distance,

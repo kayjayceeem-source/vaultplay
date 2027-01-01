@@ -78,9 +78,9 @@ class PriorityPermits:
 
 
 def _ffmpeg_limit() -> int:
-    from .adaptive_controller import CONTROLLER
+    from .hooks import call_hook
 
-    return CONTROLLER.ffmpeg_limit()
+    return int(call_hook("ffmpeg_limit", default=2))
 
 
 def nvenc_session_limit() -> int:
@@ -176,7 +176,15 @@ def nvenc_to_cpu(argv: list[str]) -> list[str]:
 
 
 def _vram_low() -> bool:
-    from .adaptive_controller import VRAM_MIN_FREE_RATIO, read_vram_free_bytes, read_vram_free_ratio
+    from .hooks import call_hook
+    v = call_hook("vram_low", default=None)
+    if v is not None:
+        return bool(v)
+    return False
+def _vram_low_unused() -> bool:
+    VRAM_MIN_FREE_RATIO = 0.15
+    read_vram_free_bytes = lambda: None
+    read_vram_free_ratio = lambda: None
 
     ratio = read_vram_free_ratio()
     if ratio is not None and ratio < VRAM_MIN_FREE_RATIO:

@@ -19,7 +19,7 @@ from .ffmpeg_bin import ffmpeg_bin, nvenc_gpu_args
 
 from pathlib import Path
 
-from .ingest import av1_input_decoder_args
+from .ffmpeg_bin import av1_input_decoder_args
 
 SHORT_EDGE = {"sm": 360, "hd": 480}  # short-edge targets locked by Kaycee (t3594u)
 SEGMENT_SEC = 2.5
@@ -90,3 +90,4 @@ def build_summary_preview_command(
         cmd += ["-c:v", "libx264", "-preset", "veryfast", "-crf", crf]
     cmd += ["-pix_fmt", "yuv420p", "-movflags", "+faststart", str(out_mp4)]
     return cmd
+

@@ -255,7 +255,7 @@ class IngestProcess:
                     self.channel.close()
                 tmp = self.settings.tmp_dir
                 from functools import partial
-                from .routes_events import notify_commit
+                from .db import _notify_events as notify_commit
                 self.channel = _Channel(
                     str(tmp) if tmp is not None else None,
                     on_commit=partial(notify_commit, self.settings.db_path),
@@ -265,13 +265,12 @@ class IngestProcess:
             media_id = channel.run(kwargs)
         finally:
             # Child-process commits do not wake the web process by themselves.
-            from .routes_events import notify_commit
+            from .db import _notify_events as notify_commit
             notify_commit(self.settings.db_path)
-        from .ai_search import notify_ai_media_changed
-        from .proxy import notify_proxy_workers
+        from .hooks import emit
 
-        notify_proxy_workers(media_id)
-        notify_ai_media_changed(kwargs["owner_id"])
+        emit("proxy_notify", media_id)
+        emit("ai_media_changed", kwargs["owner_id"])
         return media_id
 
     def stop(self) -> None:
@@ -396,3 +395,4 @@ def child_main() -> None:
 
 if __name__ == "__main__":
     child_main()
+

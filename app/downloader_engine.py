@@ -63,8 +63,12 @@ _TRACKING_PARAMS = {"si", "feature", "pp", "ab_channel", "themeRefresh"}
 
 
 def resolve_ytdlp_python(*args: Any, **kwargs: Any) -> Any:
-    from . import downloader as _dl_mod
-    return _dl_mod.resolve_ytdlp_python(*args, **kwargs)
+    from .hooks import call_hook
+    fn = call_hook("get_resolve_ytdlp_python")
+    if fn is not None:
+        return fn(*args, **kwargs)
+    import sys
+    return sys.executable
 
 
 def _env_floats(name: str, default: tuple[float, ...]) -> tuple[float, ...]:

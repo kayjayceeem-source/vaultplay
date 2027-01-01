@@ -341,7 +341,8 @@ def _encode_and_store_proxy(
     video_aid: str,
 ) -> str:
     """Encode the proxy from staged plaintext, encrypt and record it."""
-    from .editor import resolve_video_encoder
+    from .hooks import call_hook
+    resolve_video_encoder = call_hook("get_resolve_video_encoder") or (lambda _s: "libx264")
 
     threads = max(1, settings.ffmpeg_threads)
     timeout = max(1, settings.ffmpeg_timeout_sec)
@@ -731,3 +732,7 @@ def notify_proxy_workers(media_id: str | None = None) -> None:
         workers = list(_active_workers)
     for w in workers:
         w.notify(media_id)
+
+
+from .hooks import add_listener as _add_listener
+_add_listener("proxy_notify", notify_proxy_workers)

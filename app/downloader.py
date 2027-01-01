@@ -2811,3 +2811,8 @@ self, owner_id: int, job_id: str) -> bool:
                 except Exception:
                     logger.exception("R1 reschedule check failed for job %s", job_id)
 
+
+
+from .hooks import register_hook as _register_hook
+_register_hook("get_make_dedup_key", lambda: make_dedup_key)
+_register_hook("get_resolve_ytdlp_python", lambda: resolve_ytdlp_python)

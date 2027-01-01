@@ -227,7 +227,7 @@ def _edit_photo_locked(
 ) -> dict[str, Any]:
     """Do the photo edit; caller holds the per-item lock for overwrite saves."""
     from .ingest import asset_path
-    from .routes_media import _load_collections_map, _load_tags_map, _serialize_media
+    from .routes_media_helpers import _load_collections_map, _load_tags_map, _serialize_media
 
     with db_conn(settings.db_path) as con:
         src = con.execute(
@@ -387,8 +387,8 @@ def _edit_photo_locked(
                     p.unlink(missing_ok=True)
                 except OSError:
                     pass
-            from .ai_search import notify_ai_media_changed  # lazy: ai_search imports ingest
-            notify_ai_media_changed(owner_id)
+            from .hooks import emit
+            emit("ai_media_changed", owner_id)
             return _serialize_media(row, tags, cols)
 
         # save_mode == "copy"
@@ -426,8 +426,8 @@ def _edit_photo_locked(
             ).fetchone()
             tags = _load_tags_map(con, [new_id]).get(new_id, [])
             cols = _load_collections_map(con, [new_id]).get(new_id, [])
-        from .ai_search import notify_ai_media_changed  # lazy: ai_search imports ingest
-        notify_ai_media_changed(owner_id)
+        from .hooks import emit
+        emit("ai_media_changed", owner_id)
         return _serialize_media(row, tags, cols)
     except Exception:
         for p in written:
@@ -436,3 +436,7 @@ def _edit_photo_locked(
             except OSError:
                 pass
         raise
+
+
+from .hooks import register_hook as _register_hook
+_register_hook("get_probe_and_thumb_photo", lambda: probe_and_thumb_photo)

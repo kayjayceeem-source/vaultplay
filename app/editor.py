@@ -1025,3 +1025,7 @@ class EditWorker:
                     with self._lock:
                         self._futures.pop(job_id, None)
                         self._canceled.discard(job_id)
+
+
+from .hooks import register_hook as _register_hook
+_register_hook("get_resolve_video_encoder", lambda: resolve_video_encoder)

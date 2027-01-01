@@ -1434,3 +1434,7 @@ class AISearchEngine:
             "ocr_engine_available": ocr_ok,
             "engine_messages": messages,
         }
+
+
+from .hooks import add_listener as _add_listener
+_add_listener("ai_media_changed", notify_ai_media_changed)

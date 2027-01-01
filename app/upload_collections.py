@@ -203,3 +203,7 @@ def backfill_uploads_collection_once(con: sqlite3.Connection) -> None:
         "INSERT OR REPLACE INTO schema_meta (key, value) VALUES (?, '1')",
         (BACKFILL_FLAG,),
     )
+
+
+from .hooks import register_hook as _register_hook
+_register_hook("backfill_uploads_collection_once", backfill_uploads_collection_once)

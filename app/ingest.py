@@ -64,41 +64,7 @@ def is_image_ext(ext: str) -> bool:
 def is_audio_ext(ext: str) -> bool:
     return ext.lower() in AUDIO_EXTS
 
-_AV1_DECODER_LOCK = threading.Lock()
-_AV1_DECODER_NAME: str | None = None
-
-
-def detect_av1_decoder() -> str:
-    """Return software AV1 decoder ('libdav1d' or 'libaom-av1' or '') to avoid broken hwaccel."""
-    global _AV1_DECODER_NAME
-    with _AV1_DECODER_LOCK:
-        if _AV1_DECODER_NAME is not None:
-            return _AV1_DECODER_NAME
-        try:
-            proc = subprocess.run(
-                [ffmpeg_bin(), "-hide_banner", "-decoders"],
-                capture_output=True,
-                text=True,
-                timeout=10,
-            )
-            out = proc.stdout or ""
-            if "libdav1d" in out:
-                _AV1_DECODER_NAME = "libdav1d"
-            elif "libaom-av1" in out:
-                _AV1_DECODER_NAME = "libaom-av1"
-            else:
-                _AV1_DECODER_NAME = ""
-        except Exception:
-            _AV1_DECODER_NAME = ""
-        return _AV1_DECODER_NAME
-
-
-def av1_input_decoder_args(codec: str | None) -> list[str]:
-    """Return ['-c:v', 'libdav1d'] before -i for AV1 streams."""
-    if (codec or "").strip().lower() != "av1":
-        return []
-    dec = detect_av1_decoder()
-    return ["-c:v", dec] if dec else []
+from .ffmpeg_bin import av1_input_decoder_args, detect_av1_decoder  # noqa: F401
 
 
 @dataclass(frozen=True)
@@ -732,11 +698,11 @@ def encrypt_and_register_video(
             for p in written_assets:
                 p.unlink(missing_ok=True)
             return raced_dup
-        from .proxy import notify_proxy_workers  # lazy: proxy imports ingest
+        from .hooks import emit
 
-        notify_proxy_workers(media_id)
-        from .ai_search import notify_ai_media_changed  # lazy: ai_search imports ingest
-        notify_ai_media_changed(owner_id)
+        emit("proxy_notify", media_id)
+        from .hooks import emit
+        emit("ai_media_changed", owner_id)
         return media_id
     except Exception:
         for p in written_assets:
@@ -762,7 +728,8 @@ def _encrypt_and_register_image(
 ) -> str:
     """EXIF-safe probe, JPEG thumb, LFMEv2-encrypt, and register a photo item."""
     from .config import ensure_tmp_dir
-    from .photo_edit import probe_and_thumb_photo
+    from .hooks import call_hook
+    probe_and_thumb_photo = call_hook("get_probe_and_thumb_photo")
 
     written_assets: list[Path] = []
     try:
@@ -842,8 +809,8 @@ def _encrypt_and_register_image(
             for p in written_assets:
                 p.unlink(missing_ok=True)
             return raced_dup
-        from .ai_search import notify_ai_media_changed  # lazy: ai_search imports ingest
-        notify_ai_media_changed(owner_id)
+        from .hooks import emit
+        emit("ai_media_changed", owner_id)
         return media_id
     except Exception:
         for p in written_assets:
@@ -1023,8 +990,8 @@ def _encrypt_and_register_audio(
             for p in written_assets:
                 p.unlink(missing_ok=True)
             return raced_dup
-        from .ai_search import notify_ai_media_changed  # lazy: ai_search imports ingest
-        notify_ai_media_changed(owner_id)
+        from .hooks import emit
+        emit("ai_media_changed", owner_id)
         return media_id
     except Exception:
         for p in written_assets:

@@ -124,6 +124,7 @@ def list_media(
     if _media_cache_key is not None:
         _hit, _cached = READ_CACHE.get(db_path, "list_media", _media_cache_key)
         if _hit:
+            response.headers.update(NO_STORE_HEADERS)
             return _cached
     where = ["m.owner_id = ?"]
     params: list = [user.id]

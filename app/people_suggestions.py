@@ -898,3 +898,7 @@ def get_stored_merge_suggestions(
                 "applied_version": version if delta is not None else None,
             }
     return _select_map(pairs, info, order, limit, min_visible_faces)
+
+
+from .hooks import register_hook as _register_hook
+_register_hook("get_stored_merge_suggestions", get_stored_merge_suggestions)

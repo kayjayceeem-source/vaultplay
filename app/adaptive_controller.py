@@ -1213,3 +1213,7 @@ def load_ceiling_overrides(db_path) -> tuple[int | None, dict[str, int]]:
             if job in IMMICH_JOB_DEFAULTS and val is not None:
                 jobs[job] = val
     return overall, jobs
+
+
+from .hooks import register_hook as _register_hook
+_register_hook("ffmpeg_limit", lambda: CONTROLLER.ffmpeg_limit())

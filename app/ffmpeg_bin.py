@@ -132,3 +132,40 @@ def reset_nvenc_gpu_cache() -> None:
     with _GPU_LOCK:
         _GPU_CACHE_AT = 0.0
         _GPU_CACHE_VAL = None
+
+
+_AV1_DECODER_LOCK = threading.Lock()
+_AV1_DECODER_NAME: str | None = None
+
+
+def detect_av1_decoder() -> str:
+    """Return software AV1 decoder ('libdav1d' or 'libaom-av1' or '') to avoid broken hwaccel."""
+    global _AV1_DECODER_NAME
+    with _AV1_DECODER_LOCK:
+        if _AV1_DECODER_NAME is not None:
+            return _AV1_DECODER_NAME
+        try:
+            proc = subprocess.run(
+                [ffmpeg_bin(), "-hide_banner", "-decoders"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            out = proc.stdout or ""
+            if "libdav1d" in out:
+                _AV1_DECODER_NAME = "libdav1d"
+            elif "libaom-av1" in out:
+                _AV1_DECODER_NAME = "libaom-av1"
+            else:
+                _AV1_DECODER_NAME = ""
+        except Exception:
+            _AV1_DECODER_NAME = ""
+        return _AV1_DECODER_NAME
+
+
+def av1_input_decoder_args(codec: str | None) -> list[str]:
+    """Return ['-c:v', 'libdav1d'] before -i for AV1 streams."""
+    if (codec or "").strip().lower() != "av1":
+        return []
+    dec = detect_av1_decoder()
+    return ["-c:v", dec] if dec else []
