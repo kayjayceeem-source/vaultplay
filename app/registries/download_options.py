@@ -5,6 +5,8 @@ Normalization and engine argument generation run through this registry.
 """
 from __future__ import annotations
 
+import re
+
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -76,10 +78,26 @@ register_download_option(
     to_argv=lambda v: ["--write-subs", "--sub-langs", "ko,en"] if v else [],
     description="Download Korean/English subtitles when available",
 )
+# Same rule as app/downloader_options.py --limit-rate: digits, optional decimal, optional K/M/G.
+_RATE_LIMIT_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)?[KMGkmg]?$")
+
+
+def normalize_rate_limit(value: Any) -> str | None:
+    """Return a safe yt-dlp --limit-rate value, or raise ValueError (L5: no argument injection)."""
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text:
+        return None
+    if not _RATE_LIMIT_RE.fullmatch(text):
+        raise ValueError(f"invalid rate_limit: {text!r} (expected e.g. 500K, 5M, 1.5G)")
+    return text
+
+
 register_download_option(
     "rate_limit",
     default=None,
-    normalize=lambda v: str(v).strip() if v else None,
+    normalize=normalize_rate_limit,
     to_argv=lambda v: ["--limit-rate", str(v)] if v else [],
     description="Optional yt-dlp bandwidth cap (e.g. 5M)",
 )
