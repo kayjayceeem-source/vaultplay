@@ -4304,3 +4304,9 @@ body > .st-more-menu {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+.st-tool-modal-card {
+  background: var(--surface-card, #ffffff);
+  color: var(--ink, #111827);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.32);
+}

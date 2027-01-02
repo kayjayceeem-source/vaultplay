@@ -6831,7 +6831,7 @@
             uploadPngOverlayFile: uploadPngOverlayFile,
             nleRefs: nleRefs,
             playhead: playheadSec,
-            totalDuration: function () { return (timelineLayout().total || 5); },
+            totalDuration: function () { return Math.max(1, (project.clips || []).reduce(function (acc, c) { return acc + clipDuration(c); }, 0)); },
           });
         }
 

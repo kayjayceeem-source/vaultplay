@@ -67,7 +67,7 @@
     backdrop.setAttribute("data-testid", "st-video-overlay-modal");
 
     var card = document.createElement("div");
-    card.className = "uk-popover-dialog modal-card";
+    card.className = "uk-popover-dialog modal-card st-tool-modal-card";
     card.style.maxWidth = "420px";
     card.style.width = "min(420px, 92vw)";
 
@@ -262,7 +262,7 @@
     backdrop.setAttribute("data-testid", "st-layout-modal");
 
     var card = document.createElement("div");
-    card.className = "uk-popover-dialog modal-card";
+    card.className = "uk-popover-dialog modal-card st-tool-modal-card";
     card.style.maxWidth = "420px";
     card.style.width = "min(420px, 92vw)";
 
@@ -397,7 +397,7 @@
     backdrop.setAttribute("data-testid", "st-pen-modal");
 
     var card = document.createElement("div");
-    card.className = "uk-popover-dialog modal-card";
+    card.className = "uk-popover-dialog modal-card st-tool-modal-card";
     card.style.maxWidth = "640px";
     card.style.width = "min(640px, 94vw)";
 
@@ -575,7 +575,7 @@
     backdrop.setAttribute("data-testid", "st-template-modal");
 
     var card = document.createElement("div");
-    card.className = "uk-popover-dialog modal-card";
+    card.className = "uk-popover-dialog modal-card st-tool-modal-card";
     card.style.maxWidth = "420px";
     card.style.width = "min(420px, 92vw)";
 
@@ -710,7 +710,7 @@
   registerMenuItem({
     id: "template",
     testId: "st-ov-menu-template",
-    label: "⤓ 템플릿 저장·불러오기",
+    label: "⤓ 템플릿",
     title: "현재 편집 구성을 JSON 템플릿으로 내보내거나 가져옵니다",
     onClick: function (ctx) {
       ctx.closePopover();
@@ -747,7 +747,7 @@
     backdrop.setAttribute("data-testid", "st-overlay-anim-modal");
 
     var card = document.createElement("div");
-    card.className = "uk-popover-dialog modal-card";
+    card.className = "uk-popover-dialog modal-card st-tool-modal-card";
     card.style.maxWidth = "420px";
     card.style.width = "min(420px, 92vw)";
 
