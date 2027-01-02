@@ -4606,3 +4606,27 @@ body > .st-more-menu {
     overflow: visible;
   }
 }
+
+/* Keep the phone export dialog, including its actions, inside the screen. */
+@media (max-width: 768px) {
+  .st-modal-backdrop.st-anchored[data-st-modal="export"] .st-modal-card {
+    box-sizing: border-box;
+    left: 12px !important;
+    right: 12px !important;
+    width: auto;
+    max-width: calc(100vw - 24px);
+    max-height: calc(100dvh - 24px);
+  }
+  .st-modal-backdrop[data-st-modal="export"] .st-insp-sub {
+    color: #d1d5db;
+  }
+  .st-modal-backdrop[data-st-modal="export"] .st-modal-footer {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .st-modal-backdrop[data-st-modal="export"] .st-modal-footer .st-pill-btn {
+    box-sizing: border-box;
+    min-height: 44px;
+  }
+}
