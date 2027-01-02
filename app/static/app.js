@@ -188,7 +188,21 @@
       placeToastStack();
     });
   });
-  toastObserver.observe(document.body, { childList: true, subtree: true });
+  // Watch the document only while a toast is visible, so view switches do no observer work.
+  var toastObserverOn = false;
+  if (toastStack) {
+    new MutationObserver(function () { syncToastObserver(); }).observe(toastStack, { childList: true });
+  }
+  function syncToastObserver() {
+    var showing = !!(toastStack && toastStack.children.length);
+    if (showing && !toastObserverOn) {
+      toastObserver.observe(document.body, { childList: true, subtree: true });
+      toastObserverOn = true;
+    } else if (!showing && toastObserverOn) {
+      toastObserver.disconnect();
+      toastObserverOn = false;
+    }
+  }
   function showToast(text, isError, key) {
     // Folder drops finish many files together; keep one toast per identical message.
     // A key groups related messages (e.g. repeated "added to studio") into one updated toast.
@@ -1390,7 +1404,6 @@
       { file: "vendor/wavesurfer/regions.min.js", as: "script" },
       { file: "studio-overlay-box.js", as: "script" },
       { file: "studio-helpers.js", as: "script" },
-      { file: "studio-tools.js", as: "script" },
       { file: "studio.js", as: "script" },
     ];
     // v1.6.2: <link rel=preload> warned when Studio was never opened; fetch warms the HTTP cache quietly.
@@ -1428,13 +1441,21 @@
       l.setAttribute("data-studio-css", "1");
       document.head.appendChild(l);
     }
+    // Motion CSS is only for Studio (.uk-motion). Load the motion rules on Studio entry,
+    // not the full ui-kit bundle, and not on every other view.
+    if (!document.querySelector('link[data-studio-motion="1"]')) {
+      var m = document.createElement("link");
+      m.rel = "stylesheet";
+      m.href = studioAssetUrl("ui-kit/bundle/ui-kit-motion-only.css");
+      m.setAttribute("data-studio-motion", "1");
+      document.head.appendChild(m);
+    }
     // Download together; async=false (set by loadScriptOnce) preserves execution order.
     var studioScripts = [
       "vendor/wavesurfer/wavesurfer.min.js",
       "vendor/wavesurfer/regions.min.js",
       "studio-overlay-box.js",
       "studio-helpers.js",
-      "studio-tools.js",
       "studio.js",
       "studio-picker.js"
     ];

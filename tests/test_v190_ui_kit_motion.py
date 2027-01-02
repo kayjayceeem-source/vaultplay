@@ -40,7 +40,11 @@ def test_ui_kit_motion_bundle_installed_and_opted_in():
     assert js_bundle.is_file() and js_bundle.stat().st_size > 10_000
     _check_balanced_braces(css_bundle)
     index_html = (ROOT / "app" / "static" / "index.html").read_text(encoding="utf-8")
-    assert "/static/ui-kit/bundle/ui-kit-motion.css" in index_html
+    assert "/static/ui-kit/bundle/ui-kit-motion.css" not in index_html
+    app_js = (ROOT / "app" / "static" / "app.js").read_text(encoding="utf-8")
+    assert "ui-kit/bundle/ui-kit-motion-only.css" in app_js
+    motion_only = ROOT / "app" / "static" / "ui-kit" / "bundle" / "ui-kit-motion-only.css"
+    assert motion_only.is_file() and motion_only.stat().st_size < css_bundle.stat().st_size
     assert 'id="studioView" class="tab-view studio-view uk-motion"' in index_html
     lazy_js = (ROOT / "app" / "static" / "lazy-loader.js").read_text(encoding="utf-8")
     assert "/static/ui-kit/bundle/ui-kit-motion.js" in lazy_js

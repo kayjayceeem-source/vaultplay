@@ -2,6 +2,22 @@
 (function () {
   "use strict";
 
+  var studioToolsPromise = null;
+  function loadStudioToolsOnce() {
+    if (window.VP_STUDIO_TOOLS) return Promise.resolve(window.VP_STUDIO_TOOLS);
+    if (studioToolsPromise) return studioToolsPromise;
+    studioToolsPromise = new Promise(function (resolve, reject) {
+      var s = document.createElement("script");
+      s.src = "/static/studio-tools.js";
+      s.async = true;
+      s.onload = function () { resolve(window.VP_STUDIO_TOOLS); };
+      s.onerror = function () { studioToolsPromise = null; reject(new Error("studio-tools")); };
+      document.head.appendChild(s);
+    });
+    return studioToolsPromise;
+  }
+
+
   var MAX_UNDO = 40;
   var SPEEDS = [0.2, 0.5, 0.75, 1, 1.25, 1.5, 2, 4];
 
@@ -6834,8 +6850,10 @@
         row.appendChild(addImgB);
         pop.appendChild(pngInput);
         pop.appendChild(row);
-        if (window.VP_STUDIO_TOOLS && typeof window.VP_STUDIO_TOOLS.renderMenuSection === "function") {
-          window.VP_STUDIO_TOOLS.renderMenuSection(pop, {
+        var toolsSlot = document.createElement("div");
+        toolsSlot.setAttribute("data-studio-tools-slot", "1");
+        pop.appendChild(toolsSlot);
+        var toolsCtx = {
             project: project,
             selClip: selClip,
             selectedOverlayUid: selectedOverlayUid,
@@ -6850,7 +6868,18 @@
             nleRefs: nleRefs,
             playhead: playheadSec,
             totalDuration: function () { return Math.max(1, (project.clips || []).reduce(function (acc, c) { return acc + clipDuration(c); }, 0)); },
-          });
+        };
+        function paintStudioTools() {
+          if (window.VP_STUDIO_TOOLS && typeof window.VP_STUDIO_TOOLS.renderMenuSection === "function" && pop.isConnected) {
+            if (!toolsSlot.querySelector("[data-testid='studio-overlay-menu-tools']")) {
+              window.VP_STUDIO_TOOLS.renderMenuSection(toolsSlot, toolsCtx);
+            }
+          }
+        }
+        if (window.VP_STUDIO_TOOLS) {
+          paintStudioTools();
+        } else {
+          loadStudioToolsOnce().then(paintStudioTools).catch(function () {});
         }
 
         var emLbl = document.createElement("div");
