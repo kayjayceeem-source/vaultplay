@@ -164,6 +164,9 @@ class Env:
             p = self.live / name
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(text)
+        unit = self.root / "etc/systemd/system/vaultplay.service"
+        unit.parent.mkdir(parents=True, exist_ok=True)
+        unit.write_text("[Service]\nEnvironment=VAULTPLAY_TRUST_CF_IP=1\n")
         (self.live / ".env").write_text("FAKE_SECRET=not-real\n")
         (self.live / "ytdlp-venv/bin").mkdir(parents=True)
         pip = self.live / "ytdlp-venv/bin/pip"

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import fnmatch
 import gzip
 import hashlib
 import importlib.util
@@ -408,34 +409,45 @@ def check_listen_config(root: Path, managed_text: str | None = None) -> None:
                     "set it explicitly to 127.0.0.1")
 
 
-def _environment_of_file(path: Path, trust):
+def _environment_of_file(path: Path, trust, root: Path):
     """Track VAULTPLAY_TRUST_CF_IP through one unit or drop-in file."""
-    if not path.is_file():
-        return trust
-    for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
-        line = raw.strip()
-        if line.startswith("Environment="):
-            for token in re.findall(r'"[^"]*"|\S+', line[len("Environment="):]):
-                token = token.strip('"')
+    try:
+        text = read_systemd_file(root, path)
+    except DeployError as e:
+        raise DeployError(f"cannot verify {TRUST_VAR}: {e}") from e
+    for key, value in systemd_directives(text):
+        if key == "Environment":
+            if not value:
+                trust = False
+            try:
+                tokens = shlex.split(value, posix=True)
+            except ValueError as e:
+                raise DeployError(f"cannot verify {TRUST_VAR}: cannot parse Environment in {path}: {e}") from e
+            for token in tokens:
                 if token.startswith(TRUST_VAR + "="):
                     trust = token.split("=", 1)[1].strip().lower() in ("1", "true", "yes", "on")
-        elif line.startswith("UnsetEnvironment="):
-            if TRUST_VAR in line[len("UnsetEnvironment="):].replace('"', "").split():
-                trust = False
+        elif key == "UnsetEnvironment":
+            if not value:
+                continue
+            for token in value.replace('"', "").replace("'", "").split():
+                if token.split("=", 1)[0] == TRUST_VAR or fnmatch.fnmatchcase(TRUST_VAR, token):
+                    trust = False
     return trust
 
 
-def trust_cf_ip_enabled(root: Path):
+def trust_cf_ip_enabled(root: Path) -> bool:
     """Effective VAULTPLAY_TRUST_CF_IP from unit files under root, in systemd order.
-    None when no unit file is present (nothing to check)."""
+    A missing or unreadable unit file is an error; never skip this check."""
     unit = root / UNIT_REL
-    dropdir = root / Path(DROPIN_REL).parent
-    if not unit.is_file() and not dropdir.is_dir():
-        return None
-    trust = _environment_of_file(unit, None)
-    if dropdir.is_dir():
-        for conf in sorted(dropdir.glob("*.conf")):
-            trust = _environment_of_file(conf, trust)
+    trust = _environment_of_file(unit, None, root)
+    for conf in sorted((root / Path(DROPIN_REL).parent).glob("*.conf")):
+        trust = _environment_of_file(conf, trust, root)
+    # Drop-ins in other systemd locations must not silently turn the setting off.
+    primary = (root / Path(DROPIN_REL).parent)
+    for conf in systemd_dropins(root):
+        if conf.parent != primary:
+            if not _environment_of_file(conf, True, root):
+                raise DeployError(f"cannot verify {TRUST_VAR}: additional drop-in disables it: {conf}")
     return bool(trust)
 
 
@@ -756,9 +768,6 @@ def main(argv=None) -> int:
     def check_trust_cf_ip(when: str) -> None:
         """I2: behind the Cloudflare tunnel the per user+IP lockout needs VAULTPLAY_TRUST_CF_IP=1."""
         state = trust_cf_ip_enabled(root)
-        if state is None:
-            log("VAULTPLAY_TRUST_CF_IP: no unit files under", root, "(not checked)")
-            return
         if not state:
             raise DeployError(f"VAULTPLAY_TRUST_CF_IP is not enabled {when}; tunnel clients would share 127.0.0.1")
         log("VAULTPLAY_TRUST_CF_IP=1 confirmed", when)

@@ -268,3 +268,34 @@ def test_missing_main_dropin_does_not_allow_exposed_unit(env: Env):
     add_systemd(env, unit=UNIT_TRUST + "ExecStart=/x/uvicorn app --host [::]\n", dropin=None)
     record_stops(env)
     assert_refused_before_stop(env, "unsafe or unsupported listen address")
+
+
+# ---------------------------------------------------------------- R4
+
+@pytest.mark.parametrize("kind", ["missing", "missing-with-dropin", "unreadable", "directory", "unreadable-dropin"])
+def test_unverifiable_trust_cf_ip_refuses_deploy(env: Env, kind):
+    add_systemd(env)
+    record_stops(env)
+    unit = env.root / "etc/systemd/system/vaultplay.service"
+    restricted = None
+    if kind == "missing":
+        import shutil
+        unit.unlink()
+        shutil.rmtree(unit.parent / "vaultplay.service.d")
+    elif kind == "missing-with-dropin":
+        unit.unlink()
+        put(unit.parent / "vaultplay.service.d/50-trust.conf", b"[Service]\nEnvironment=VAULTPLAY_TRUST_CF_IP=1\n")
+    elif kind == "directory":
+        unit.unlink()
+        unit.mkdir()
+    else:
+        if os.geteuid() == 0:
+            pytest.skip("root can read files regardless of mode")
+        restricted = unit if kind == "unreadable" else put(
+            unit.parent / "vaultplay.service.d/50-other.conf", b"[Service]\nNice=1\n")
+        restricted.chmod(0)
+    try:
+        assert_refused_before_stop(env, "cannot verify VAULTPLAY_TRUST_CF_IP")
+    finally:
+        if restricted is not None:
+            restricted.chmod(0o644)

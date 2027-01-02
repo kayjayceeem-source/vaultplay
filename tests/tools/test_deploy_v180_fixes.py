@@ -103,7 +103,8 @@ def test_later_dropin_can_unset_trust_cf_ip(tmp_path):
     assert d.trust_cf_ip_enabled(tmp_path) is True
     (dropdir / "50-x.conf").write_text("[Service]\nUnsetEnvironment=VAULTPLAY_TRUST_CF_IP\n")
     assert d.trust_cf_ip_enabled(tmp_path) is False
-    assert d.trust_cf_ip_enabled(tmp_path / "nowhere") is None
+    with pytest.raises(d.DeployError, match="cannot verify VAULTPLAY_TRUST_CF_IP"):
+        d.trust_cf_ip_enabled(tmp_path / "nowhere")
 
 
 def test_dropin_rewrite_variants():
