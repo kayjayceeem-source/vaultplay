@@ -282,20 +282,100 @@ def is_preserved(name: str, preserve) -> bool:
             or top == ".env" or top.startswith(".env."))
 
 
-def remove_deleted_files(live: Path, names: list[str], preserve) -> list[str]:
-    """Delete release files removed since the previous release. Never touches preserved
-    paths, secrets, or anything reached through a symlinked parent directory."""
+# Only obsolete files under these release directories may be deleted.
+DELETABLE_PREFIXES = ("app", "scripts", "tools", "docs", "static", "deploy", "tests")
+PROTECTED_DIRS = {
+    "data", "userdata", "user-data", "user_data", "uploads", "vault", "vaults",
+    "db", "database", "databases", "inbox", "backups", "storage", ".git", "node_modules",
+}
+
+
+def is_venv_name(name: str) -> bool:
+    return (name in ("venv", ".venv", "virtualenv", ".virtualenvs", "env")
+            or name.startswith(("ytdlp-venv", ".venv."))
+            or name.endswith(("-venv", "_venv", ".venv")))
+
+
+def deletion_skip_reason(name: str, preserve) -> str | None:
+    """Why an old manifest entry must be kept, or None if it is deletable release code."""
+    parts = name.split("/")
+    if (chr(92) in name or chr(0) in name or any(part in ("", ".", "..") for part in parts)):
+        return "unsafe path"
+    if len(parts) < 2 or parts[0] not in DELETABLE_PREFIXES:
+        return "outside the deletable code directories"
+    if is_preserved(name, preserve):
+        return "preserved path"
+    for part in parts:
+        low = part.lower()
+        if (low in {x.lower() for x in preserve}
+                or is_venv_name(low) or low in PROTECTED_DIRS):
+            return "data directory or virtual environment"
+        if low == ".env" or low.startswith(".env.") or low == ".envrc" or low.endswith(".env"):
+            return "secret file"
+    leaf = parts[-1].lower()
+    if "sqlite" in leaf or re.search(r"\.db\d*(?:$|[-.])", leaf):
+        return "database file"
+    return None
+
+
+def remove_deleted_files(live: Path, names: list[str], preserve, secret_check=None) -> list[str]:
+    """Delete obsolete release code only. Open every directory without following symlinks,
+    then unlink relative to that directory, so a symlink can never redirect a deletion."""
+    import stat
+
     removed = []
-    live_real = live.resolve()
+    dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     for name in names:
-        if not safe_member(name) or is_preserved(name, preserve):
+        reason = deletion_skip_reason(name, preserve)
+        if reason:
+            log(f"kept {name!r}: {reason}")
             continue
-        target = live / name
-        if not target.parent.resolve().is_relative_to(live_real):
-            raise DeployError(f"refusing to delete through a symlinked directory: {name}")
-        if target.is_symlink() or target.is_file():
-            target.unlink()
+        parts = name.split("/")
+        # The install root itself is chosen by the operator and may be reached through a link.
+        fd = os.open(live.resolve(), dir_flags)
+        try:
+            missing = False
+            for part in parts[:-1]:
+                try:
+                    child = os.open(part, dir_flags, dir_fd=fd)
+                except FileNotFoundError:
+                    missing = True
+                    break
+                except OSError as e:
+                    raise DeployError(f"refusing to delete through a symlinked or invalid directory: {name}") from e
+                os.close(fd)
+                fd = child
+                try:
+                    os.stat("pyvenv.cfg", dir_fd=fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    pass
+                else:
+                    missing = True
+                    log(f"kept {name!r}: inside a virtual environment")
+                    break
+            if missing:
+                continue
+            leaf = parts[-1]
+            try:
+                st = os.stat(leaf, dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            if not (stat.S_ISREG(st.st_mode) or stat.S_ISLNK(st.st_mode)):
+                continue
+            if secret_check is not None and secret_check(live / name, Path(name)):
+                log(f"kept {name!r}: secret file")
+                continue
+            if stat.S_ISREG(st.st_mode):
+                header_fd = os.open(leaf, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+                with os.fdopen(header_fd, "rb") as fh:
+                    header = fh.read(16)
+                if header == b"SQLite format 3" + bytes([0]):
+                    log(f"kept {name!r}: database file")
+                    continue
+            os.unlink(leaf, dir_fd=fd)
             removed.append(name)
+        finally:
+            os.close(fd)
     return removed
 
 
@@ -644,7 +724,8 @@ def main(argv=None) -> int:
                 os.replace(tmp, old)
             finally:
                 tmp.unlink(missing_ok=True)
-        gone = remove_deleted_files(LIVE, removed_release_files(old_manifest, manifest), PRESERVE)
+        gone = remove_deleted_files(LIVE, removed_release_files(old_manifest, manifest), PRESERVE,
+                                    secret_check=getattr(predeploy_backup, "is_secret", None))
         log("removed files deleted since previous release:", len(gone), gone)
         check_manifest_in(LIVE, manifest)
         (STATE / "kp-deploy-installed-manifest.sha").write_bytes(data["manifest"])
