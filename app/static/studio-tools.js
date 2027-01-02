@@ -632,7 +632,7 @@
       fetch("/api/v1/studio/templates/export", {
         method: "POST",
         credentials: "same-origin",
-        headers: Object.assign({ "Content-Type": "application/json" }, (function () { var m = document.cookie.match(/(?:^|;\s*)vp_csrf=([^;]+)/); return m ? { "X-CSRF-Token": decodeURIComponent(m[1]) } : {}; })()),
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": window.VP_API.getCsrfToken() },
         body: JSON.stringify(payload),
       })
         .then(function (r) { if (!r.ok) throw new Error("내보내기 실패"); return r.json(); })
@@ -658,7 +658,7 @@
         return fetch("/api/v1/studio/templates/import", {
           method: "POST",
           credentials: "same-origin",
-          headers: Object.assign({ "Content-Type": "application/json" }, (function () { var m = document.cookie.match(/(?:^|;\s*)vp_csrf=([^;]+)/); return m ? { "X-CSRF-Token": decodeURIComponent(m[1]) } : {}; })()),
+          headers: { "Content-Type": "application/json", "X-CSRF-Token": window.VP_API.getCsrfToken() },
           body: txt,
         });
       })
