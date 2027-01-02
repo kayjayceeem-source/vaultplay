@@ -35,7 +35,12 @@ class StudioActions:
 
     def click(self, target: str) -> None:
         selector = target if target.startswith("#") else tid(target)
-        self.page.locator(selector).first.click(timeout=8000)
+        loc = self.page.locator(selector).first
+        # Narrow desktop moves toolbar buttons into the "⋯ 더보기" menu.
+        in_more = self.page.locator("#stToolbarMoreMenu " + selector).count() > 0
+        if in_more and not loc.is_visible():
+            self.page.locator("#stToolbarMoreBtn").click(timeout=8000)
+        loc.click(timeout=8000)
 
     def draft(self) -> dict:
         found = self.page.evaluate("""() => {
