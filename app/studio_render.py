@@ -20,6 +20,7 @@ from .studio_v19_filters import (
     build_text_overlay_animated_filters,
     build_video_overlay_filters,
     register_video_overlay_input,
+    resolve_xfade_name,
 )
 from .hardware import detect_hardware as _detect_hw
 def detect_nvenc_available() -> bool:
@@ -572,7 +573,7 @@ def _append_joins_and_overlays(clips, durs, overlay_entries, *, W, H, fps, graph
             cur_len = cur_len + durs[k]
         else:
             offset = max(0.0, cur_len - tr_dur)
-            xfade_name = "fadeblack" if tr_type == "fade_black" else "fade"
+            xfade_name = resolve_xfade_name(tr_type)
             graph.append(
                 f"{cur_v}[v{k}]xfade=transition={xfade_name}:duration={tr_dur:.6f}:offset={offset:.6f},fps={fps},settb=AVTB{nv}"
             )

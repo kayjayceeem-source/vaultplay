@@ -150,7 +150,7 @@ class StudioVideoClip(BaseModel):
     muted: bool = False
     photo_duration: float = Field(default=3.0, ge=1.0, le=30.0, allow_inf_nan=False)
     gentle_zoom: bool = False
-    transition: Literal["cut", "crossfade", "fade_black"] = "cut"
+    transition: Literal["cut", "crossfade", "fade_black", "fade_white", "wipe_left", "wipe_right", "slide_left", "slide_right", "dissolve"] = "cut"
     transition_duration: float = Field(default=0.6, ge=0.0, le=3.0, allow_inf_nan=False)
     subtitle: Optional[SubtitleOverlay] = None
     cut_ranges: list[CutRange] = Field(default_factory=list, max_length=MAX_CUT_RANGES_PER_CLIP)

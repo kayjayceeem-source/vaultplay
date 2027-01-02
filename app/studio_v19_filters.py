@@ -267,3 +267,28 @@ def build_text_overlay_animated_filters(
         f"enable='between(t,{st_s:.3f},{en_s:.3f})',fps={fps},format=yuv420p,settb=AVTB{nv}"
     )
     return [prep, comp]
+
+
+XFADE_TRANSITIONS: dict[str, str] = {
+    "crossfade": "fade",
+    "fade": "fade",
+    "fade_black": "fadeblack",
+    "fade_white": "fadewhite",
+    "wipe_left": "wipeleft",
+    "wipe_right": "wiperight",
+    "slide_left": "slideleft",
+    "slide_right": "slideright",
+    "dissolve": "dissolve",
+}
+
+
+def resolve_xfade_name(tr_type: str) -> str:
+    """Map a Studio transition ID to a safe FFmpeg xfade transition name."""
+    return XFADE_TRANSITIONS.get(str(tr_type or "cut").strip().lower(), "fade")
+
+
+def clamp_transition_duration(tr_dur: float, prev_dur: float, next_dur: float) -> float:
+    """Clamp transition duration to [0.0, 3.0] and at most 49% of either neighbor clip."""
+    req = max(0.0, min(3.0, float(tr_dur or 0.0)))
+    cap = max(0.0, min(float(prev_dur), float(next_dur)) * 0.49)
+    return min(req, cap)

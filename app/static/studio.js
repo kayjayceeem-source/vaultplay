@@ -6647,14 +6647,70 @@
           note.textContent = "클립이 2개 이상일 때 클립 사이에 전환 효과가 적용됩니다.";
           pop.appendChild(note);
         }
+        var curDur = (targetClip.transition && targetClip.transition !== "cut") ? Number(targetClip.transition_duration || 0.6) : 0.6;
+        var durRow = document.createElement("div");
+        durRow.className = "st-pop-opt-row";
+        durRow.style.margin = "6px 0";
+        var durLbl = document.createElement("span");
+        durLbl.className = "st-pop-opt-lbl";
+        durLbl.textContent = "전환 시간 (" + curDur.toFixed(2) + "초)";
+        var durInp = document.createElement("input");
+        durInp.type = "range";
+        durInp.min = "0.15";
+        durInp.max = "2.50";
+        durInp.step = "0.05";
+        durInp.value = String(curDur);
+        durInp.setAttribute("data-testid", "st-transition-duration-slider");
+        durInp.addEventListener("input", function () {
+          curDur = Number(durInp.value) || 0.6;
+          durLbl.textContent = "전환 시간 (" + curDur.toFixed(2) + "초)";
+          if (targetClip.transition && targetClip.transition !== "cut") {
+            targetClip.transition_duration = Number(curDur.toFixed(2));
+            persistDraft();
+          }
+        });
+        durRow.appendChild(durLbl);
+        durRow.appendChild(durInp);
+        pop.appendChild(durRow);
+
+        var presetRow = document.createElement("div");
+        presetRow.className = "st-pop-presets";
+        presetRow.style.marginBottom = "8px";
+        [0.3, 0.6, 1.0, 1.5, 2.0].forEach(function (sec) {
+          var pb = document.createElement("button");
+          pb.type = "button";
+          pb.className = "st-pop-chip" + (Math.abs(curDur - sec) < 0.03 ? " active" : "");
+          pb.setAttribute("data-testid", "st-trans-dur-" + String(sec).replace(".", "_"));
+          pb.textContent = sec + "초";
+          pb.addEventListener("click", function () {
+            curDur = sec;
+            durInp.value = String(sec);
+            durLbl.textContent = "전환 시간 (" + curDur.toFixed(2) + "초)";
+            if (targetClip.transition && targetClip.transition !== "cut") {
+              pushUndo();
+              targetClip.transition_duration = sec;
+              persistDraft();
+              render();
+            }
+          });
+          presetRow.appendChild(pb);
+        });
+        pop.appendChild(presetRow);
+
         [
           { id: "cut", title: "바로 전환", sub: "끊김 없이 바로 다음으로" },
-          { id: "crossfade", title: "부드럽게 이어짐", sub: "0.6초 동안 겹쳐서 전환" },
-          { id: "fade_black", title: "서서히 페이드", sub: "어두워졌다가 다시 나타남" },
+          { id: "crossfade", title: "부드럽게 이어짐", sub: "겹쳐서 자연스럽게 전환" },
+          { id: "fade_black", title: "블랙 페이드", sub: "어두워졌다가 다시 나타남" },
+          { id: "fade_white", title: "화이트 페이드", sub: "밝아졌다가 다시 나타남" },
+          { id: "wipe_left", title: "왼쪽 와이프", sub: "오른쪽에서 왼쪽으로 밀어내기" },
+          { id: "wipe_right", title: "오른쪽 와이프", sub: "왼쪽에서 오른쪽으로 밀어내기" },
+          { id: "slide_left", title: "슬라이드 전환", sub: "다음 클립이 미끄러져 진입" },
+          { id: "dissolve", title: "디졸브", sub: "픽셀이 녹아들며 전환" },
         ].forEach(function (opt) {
           var ob = document.createElement("button");
           ob.type = "button";
           ob.className = "st-trans-opt" + ((targetClip.transition || "cut") === opt.id ? " active" : "");
+          ob.setAttribute("data-testid", "st-trans-opt-" + opt.id);
           var st = document.createElement("strong");
           st.textContent = opt.title;
           var sp = document.createElement("span");
@@ -6664,7 +6720,7 @@
           ob.addEventListener("click", function () {
             pushUndo();
             targetClip.transition = opt.id;
-            targetClip.transition_duration = opt.id === "cut" ? 0 : 0.6;
+            targetClip.transition_duration = opt.id === "cut" ? 0 : Number(curDur.toFixed(2));
             closePopover();
             persistDraft();
             render();
