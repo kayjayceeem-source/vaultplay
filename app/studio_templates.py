@@ -14,8 +14,12 @@ TEMPLATE_SCHEMA = "keepplay.studio.template.v1"
 MAX_TEMPLATE_BYTES = 64 * 1024
 MAX_TEMPLATE_OVERLAYS = 30
 _ALLOWED_ASPECTS = {"auto", "source", "original", "16:9", "9:16", "1:1", "4:3"}
-_ALLOWED_FILLS = {"blur", "black", "cover"}
-_ALLOWED_TRANSITIONS = {"cut", "crossfade", "fade_black"}
+# Keep in sync with StudioRenderRequest and StudioOverlay.
+_ALLOWED_FILLS = {"blur", "letterbox", "cover"}
+_ALLOWED_TRANSITIONS = {
+    "cut", "crossfade", "fade_black", "fade_white", "wipe_left", "wipe_right",
+    "slide_left", "slide_right", "dissolve",
+}
 _ALLOWED_ANIMS = {"none", "fade", "slide_up", "slide_down", "slide_left", "slide_right", "pop", "zoom_in"}
 _HEX_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 
@@ -59,10 +63,15 @@ def _sanitize_overlay(ov: Any) -> dict[str, Any] | None:
     if not isinstance(ov, dict):
         return None
     kind = str(ov.get("kind") or "text").strip().lower()
-    if kind not in ("text", "subtitle", "layout"):
+    if kind == "subtitle":
+        kind = "text"  # older templates stored captions as separate subtitle overlays
+    if kind != "text":
         return None
     st = _clamp_f(ov.get("start_sec"), 0.0, 3600.0, 0.0)
     en = _clamp_f(ov.get("end_sec"), st + 0.1, 3600.0, st + 3.0)
+    # Rounding and the 3600 s ceiling must not collapse the interval.
+    if round(en, 3) <= round(st, 3) or round(en, 3) > 3600.0:
+        raise TemplateValidationError("오버레이 종료 시간은 시작 시간보다 커야 합니다.")
     color = str(ov.get("color") or "#ffffff").strip()
     if not _HEX_RE.match(color):
         color = "#ffffff"
@@ -96,6 +105,8 @@ def export_studio_template(project: dict[str, Any]) -> dict[str, Any]:
     if ar not in _ALLOWED_ASPECTS:
         ar = "16:9"
     fm = str(project.get("fill_mode") or "blur")
+    if fm == "black":  # legacy template value for black letterbox bars
+        fm = "letterbox"
     if fm not in _ALLOWED_FILLS:
         fm = "blur"
     tr = str(project.get("default_transition") or "cut")
@@ -124,4 +135,7 @@ def import_studio_template(payload: dict[str, Any]) -> dict[str, Any]:
     raw_ovs = payload.get("overlays", [])
     if not isinstance(raw_ovs, list) or len(raw_ovs) > MAX_TEMPLATE_OVERLAYS:
         raise TemplateValidationError(f"오버레이는 최대 {MAX_TEMPLATE_OVERLAYS}개까지 가져올 수 있습니다.")
+    for ov in raw_ovs:
+        if isinstance(ov, dict) and str(ov.get("kind") or "").strip().lower() == "layout":
+            raise TemplateValidationError("지원하지 않는 오버레이 종류입니다: layout")
     return export_studio_template(payload)

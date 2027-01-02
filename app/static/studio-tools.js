@@ -623,8 +623,9 @@
       var firstClip = (ctx.project.clips && ctx.project.clips[0]) || {};
       var payload = {
         name: (ctx.project.title || "KeepPlay 템플릿"),
-        aspect_ratio: ctx.project.aspect_ratio || "16:9",
-        fill_mode: ctx.project.fill_mode || "blur",
+        // The editor state uses camelCase; templates use the render request's names.
+        aspect_ratio: ctx.project.aspectRatio || ctx.project.aspect_ratio || "16:9",
+        fill_mode: ctx.project.fillMode || ctx.project.fill_mode || "blur",
         default_transition: firstClip.transition || "cut",
         default_transition_duration: Number(firstClip.transition_duration || 0),
         overlays: ctx.project.overlays || [],
@@ -665,8 +666,8 @@
         .then(function (r) { if (!r.ok) throw new Error("올바르지 않은 템플릿 파일입니다"); return r.json(); })
         .then(function (tpl) {
           ctx.pushUndo();
-          ctx.project.aspect_ratio = tpl.aspect_ratio || ctx.project.aspect_ratio;
-          ctx.project.fill_mode = tpl.fill_mode || ctx.project.fill_mode;
+          ctx.project.aspectRatio = tpl.aspect_ratio || ctx.project.aspectRatio;
+          ctx.project.fillMode = tpl.fill_mode || ctx.project.fillMode;
           if (tpl.default_transition && Array.isArray(ctx.project.clips)) {
             ctx.project.clips.forEach(function (c) {
               c.transition = tpl.default_transition;
