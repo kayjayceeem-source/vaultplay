@@ -643,6 +643,7 @@
   });
 
   var quickLook = window.VP_QUICKLOOK.create({
+    preload: "adjacent",
     onToggleFavorite: function (item) {
       if (!item || !item.id) return;
       optimisticToggleFavorite(item);

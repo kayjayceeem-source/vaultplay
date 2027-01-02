@@ -1642,7 +1642,14 @@
       if (el) el.hidden = true;
     }
 
-    // v1.3.0: bounded LRU image preloader for adjacent (±1, ±2) QuickLook items
+    // v1.9.0: configurable QuickView preload mode ('adjacent' default = ±1 only; 'none'; 'window' = ±1, ±2)
+    var VALID_PRELOAD_MODES = { none: true, adjacent: true, window: true };
+    var preloadMode = (hooks && VALID_PRELOAD_MODES[hooks.preload]) ? hooks.preload : "adjacent";
+    function preloadOffsetsForMode() {
+      if (preloadMode === "none") return [];
+      if (preloadMode === "window") return [1, -1, 2, -2];
+      return [1, -1];
+    }
     var preloadCache = new Map();
     var MAX_PRELOAD_CACHE = 12;
     function preloadImageUrl(url) {
@@ -1657,8 +1664,8 @@
       }
     }
     function preloadAdjacentPhotos() {
-      if (!photoItems || photoItems.length <= 1) return;
-      var offsets = [1, -1, 2, -2];
+      var offsets = preloadOffsetsForMode();
+      if (!offsets.length || !photoItems || photoItems.length <= 1) return;
       for (var i = 0; i < offsets.length; i++) {
         var idx = (photoIdx + offsets[i] + photoItems.length) % photoItems.length;
         if (idx === photoIdx) continue;
@@ -1668,12 +1675,12 @@
       }
     }
     function preloadAdjacentGridMedia(media) {
-      if (!media || !hooks || typeof hooks.getNavItems !== "function") return;
+      var offsets = preloadOffsetsForMode();
+      if (!offsets.length || !media || !hooks || typeof hooks.getNavItems !== "function") return;
       var list = hooks.getNavItems() || [];
       if (list.length <= 1) return;
       var idx = list.findIndex(function (m) { return m && m.id === media.id; });
       if (idx < 0) return;
-      var offsets = [1, -1, 2, -2];
       for (var i = 0; i < offsets.length; i++) {
         var ni = (idx + offsets[i] + list.length) % list.length;
         if (ni === idx) continue;
@@ -2041,16 +2048,22 @@
       var myOpenGen = ++qlOpenGen;
       var adjPreloaded = false;
       function warmNextVideoProxy() {
+        if (preloadMode === "none") return;
         if (myOpenGen !== qlOpenGen || !window.VP_MEDIA_CACHE || !hooks || typeof hooks.getNavItems !== "function") return;
         var list = hooks.getNavItems() || [];
         var idx = list.findIndex(function (it) { return it && it.id === media.id; });
-        if (idx < 0 || idx + 1 >= list.length) return;
-        var nxt = list[idx + 1];
-        if (!nxt || !nxt.stream_url) return;
-        var nxtIsVideo = nxt.media_kind === "video" || String(nxt.mime_type || "").indexOf("video/") === 0;
-        if (!nxtIsVideo) return;
-        var nxtUrl = (window.VP_MEDIA_CACHE && window.VP_MEDIA_CACHE.canonicalProxyUrl ? window.VP_MEDIA_CACHE.canonicalProxyUrl(nxt.stream_url, nxt.thumb_rev) : (nxt.stream_url + "?quality=proxy"));
-        window.VP_MEDIA_CACHE.warm(nxt.id, nxtUrl);
+        if (idx < 0) return;
+        var adjIndices = [idx + 1, idx - 1];
+        for (var ai = 0; ai < adjIndices.length; ai++) {
+          var targetIdx = adjIndices[ai];
+          if (targetIdx < 0 || targetIdx >= list.length) continue;
+          var nxt = list[targetIdx];
+          if (!nxt || !nxt.stream_url) continue;
+          var nxtIsVideo = nxt.media_kind === "video" || String(nxt.mime_type || "").indexOf("video/") === 0;
+          if (!nxtIsVideo) continue;
+          var nxtUrl = (window.VP_MEDIA_CACHE && window.VP_MEDIA_CACHE.canonicalProxyUrl ? window.VP_MEDIA_CACHE.canonicalProxyUrl(nxt.stream_url, nxt.thumb_rev) : (nxt.stream_url + "?quality=proxy"));
+          window.VP_MEDIA_CACHE.warm(nxt.id, nxtUrl);
+        }
       }
       function schedulePostReadyPreload() {
         if (adjPreloaded || myOpenGen !== qlOpenGen) return;
@@ -4326,6 +4339,8 @@
       listenOnceForSession: listenOnceForSession,
       closeInlineEdit: function () { if (inlineEdit) closeCompletely(); },
       computeLockedCropBox: computeLockedCropBox,
+      getPreloadMode: function () { return preloadMode; },
+      setPreloadMode: function (m) { if (VALID_PRELOAD_MODES[m]) preloadMode = m; return preloadMode; },
     };
   }
 
