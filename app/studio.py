@@ -406,6 +406,26 @@ class StudioWorker:
             job.download_file = None
         return evicted
 
+    def _verify_overlay_sources(self, owner_id: int, req: StudioRenderRequest, found: dict[str, dict[str, Any]]) -> None:
+        # Validate overlay sources before queueing, so bad requests never occupy a worker.
+        for o in req.overlays:
+            mime = str(found[o.media_id].get("mime_type") or "").lower() if o.media_id and o.media_id in found else ""
+            if o.kind in ("image", "pen"):
+                if o.media_id and not mime.startswith("image/"):
+                    if o.kind == "image":
+                        raise ValueError("Image overlay requires an image media item")
+                    raise ValueError("펜 오버레이에는 이미지 미디어가 필요합니다.")
+                if o.overlay_asset_id:
+                    try:
+                        resolve_user_overlay_png(self.settings.vault_dir, owner_id, o.overlay_asset_id)
+                    except LookupError as exc:
+                        if o.kind == "image":
+                            raise
+                        # Same response for missing and foreign assets; does not reveal other users' assets.
+                        raise StudioOverlayAccessError("오버레이 이미지를 찾을 수 없거나 접근 권한이 없습니다.") from exc
+            elif o.kind == "video" and o.media_id and not mime.startswith("video/"):
+                raise ValueError("비디오 오버레이에는 동영상 미디어가 필요합니다.")
+
     def _verify_media_ownership(
         self, owner_id: int, req: StudioRenderRequest
     ) -> dict[str, dict[str, Any]]:
@@ -434,24 +454,7 @@ class StudioWorker:
             mime = str(found[a.media_id].get("mime_type") or "")
             if mime.startswith("image/"):
                 raise ValueError("사진 파일은 오디오 트랙에 넣을 수 없습니다.")
-        # Validate overlay sources before queueing, so bad requests never occupy a worker.
-        for o in req.overlays:
-            mime = str(found[o.media_id].get("mime_type") or "").lower() if o.media_id and o.media_id in found else ""
-            if o.kind in ("image", "pen"):
-                if o.media_id and not mime.startswith("image/"):
-                    if o.kind == "image":
-                        raise ValueError("Image overlay requires an image media item")
-                    raise ValueError("펜 오버레이에는 이미지 미디어가 필요합니다.")
-                if o.overlay_asset_id:
-                    try:
-                        resolve_user_overlay_png(self.settings.vault_dir, owner_id, o.overlay_asset_id)
-                    except LookupError as exc:
-                        if o.kind == "image":
-                            raise
-                        # Same response for missing and foreign assets; does not reveal other users' assets.
-                        raise StudioOverlayAccessError("오버레이 이미지를 찾을 수 없거나 접근 권한이 없습니다.") from exc
-            elif o.kind == "video" and o.media_id and not mime.startswith("video/"):
-                raise ValueError("비디오 오버레이에는 동영상 미디어가 필요합니다.")
+        self._verify_overlay_sources(owner_id, req, found)
         # Ensure video clips aren't audio-only
         for c in req.clips:
             mime = str(found[c.media_id].get("mime_type") or "")
