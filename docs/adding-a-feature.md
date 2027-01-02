@@ -58,3 +58,9 @@ Create `app/routes_myfeature.py` exporting `router = APIRouter(prefix="/api")`, 
 python tools/affected_tests.py --run
 python scripts/make_patch.py --out /tmp/kp-patch
 ```
+
+## v1.9 Registry & Studio Extension Notes
+
+- `app/registries/studio_overlays.py` now powers `GET /api/v1/studio/overlay-types` via `serialize_overlay_types()`. Registering a type with `label`, `category`, and `default_props` exposes it to the Studio overlay menu automatically.
+- Frontend Studio tools plug into the unified overlay menu via `window.VP_STUDIO_TOOLS.registerMenuItem(...)` in `app/static/studio-tools.js` (loaded lazily with Studio, keeping first-load JS under 0.5 MB).
+- Pure FFmpeg filter builders for Studio live in `app/studio_v19_filters.py` so `app/studio_render.py` functions stay under the 80-line ratchet.

@@ -35,3 +35,10 @@ python scripts/make_patch.py --out /tmp/kp-patch
 ## Patch & Release Tooling Note
 
 Merged `bupum/kp-patchflow` (`6563400..d7d3545`): `tools/affected_tests.py`, `scripts/make_patch.py`, and `scripts/deploy.py` replace the earlier minimal `patch_check.py` / `build_release.py`.
+
+## v1.9 Additions
+
+- `app/studio_v19_filters.py`: Pure FFmpeg filter helpers (video overlay + chroma key, PiP/split layout presets, overlay fade/slide animations, timed xfade transitions). Zero DB/route imports.
+- `app/studio_templates.py`: Sanitized Studio template JSON export/import validation (strips all personal media refs).
+- `app/static/studio-tools.js`: Lazy-loaded Studio overlay menu & creative tool modals (video+chromakey, layouts, pen tool, templates, overlay animations).
+- `app/static/ui-kit/bundle/ui-kit-motion.{css,js}`: Shared ui-kit 0.5.0 motion bundle (opt-in via `.uk-motion`).
