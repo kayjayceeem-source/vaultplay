@@ -26,7 +26,9 @@ import importlib.util
 import io
 import json
 import os
+import ipaddress
 import re
+import shlex
 import shutil
 import sqlite3
 import subprocess
@@ -237,6 +239,173 @@ def dropin_binds_all_interfaces(text: str) -> bool:
         if re.match(r"Environment=\"?VAULTPLAY_(BIND_HOST|LISTEN|HOST)=(0\.0\.0\.0|::)\"?$", t):
             return True
     return False
+
+
+BIND_VARS = ("VAULTPLAY_BIND_HOST", "VAULTPLAY_LISTEN", "VAULTPLAY_HOST", "UVICORN_HOST")
+# Other locations from which systemd can load drop-ins for this service.
+OTHER_DROPIN_DIRS = (
+    "etc/systemd/system.control/vaultplay.service.d",
+    "run/systemd/system.control/vaultplay.service.d",
+    "run/systemd/transient/vaultplay.service.d",
+    "run/systemd/generator.early/vaultplay.service.d",
+    "run/systemd/system/vaultplay.service.d",
+    "run/systemd/generator/vaultplay.service.d",
+    "usr/local/lib/systemd/system/vaultplay.service.d",
+    "usr/lib/systemd/system/vaultplay.service.d",
+    "run/systemd/generator.late/vaultplay.service.d",
+    "etc/systemd/system/service.d",
+    "run/systemd/system/service.d",
+    "usr/local/lib/systemd/system/service.d",
+    "usr/lib/systemd/system/service.d",
+)
+
+
+def check_no_systemd_symlinks(root: Path, path: Path) -> None:
+    """Reject a symlink at path or in any parent between root and path."""
+    current = root
+    for part in path.relative_to(root).parts:
+        current = current / part
+        if current.is_symlink():
+            raise DeployError(f"refusing symlinked systemd configuration: {current}; use a regular file or directory")
+
+
+def read_systemd_file(root: Path, path: Path) -> str:
+    import stat
+    check_no_systemd_symlinks(root, path)
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "r", encoding="utf-8") as fh:
+            if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+                raise DeployError(f"systemd configuration is not a regular file: {path}")
+            return fh.read()
+    except (OSError, UnicodeError) as e:
+        raise DeployError(f"cannot read systemd configuration {path}: {e}") from e
+
+
+def systemd_directives(text: str) -> list[tuple[str, str]]:
+    """Logical systemd key/value lines, joining backslash continuations."""
+    out = []
+    pending = ""
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith(("#", ";")):
+            continue
+        pending += line
+        if pending.endswith(chr(92)):
+            pending = pending[:-1] + " "
+            continue
+        key, sep, value = pending.partition("=")
+        if sep:
+            out.append((key.strip(), value.strip()))
+        pending = ""
+    if pending:
+        key, sep, value = pending.partition("=")
+        if sep:
+            out.append((key.strip(), value.strip()))
+    return out
+
+
+def is_loopback_address(value: str) -> bool:
+    if value.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(value).is_loopback
+    except ValueError:
+        return False
+
+
+def listen_settings(text: str, path: Path) -> list[tuple[str, str]]:
+    """All listen-address settings as (setting, value). An empty value is unsafe."""
+    found = []
+    for key, value in systemd_directives(text):
+        if key == "Environment":
+            try:
+                tokens = shlex.split(value, posix=True)
+            except ValueError as e:
+                raise DeployError(f"cannot parse Environment in {path}: {e}") from e
+            if chr(92) in value or any("%" in t for t in tokens if t.split("=", 1)[0] in BIND_VARS):
+                raise DeployError(f"unsupported escape or specifier in Environment in {path}; write the setting explicitly")
+            for token in tokens:
+                name, _, val = token.partition("=")
+                if name in BIND_VARS:
+                    found.append((name, val))
+        elif key == "PassEnvironment":
+            for name in value.split():
+                if name in BIND_VARS:
+                    found.append((f"PassEnvironment {name}", "<inherited from systemd manager>"))
+        elif key in ("ExecStart", "ExecStartPre", "ExecStartPost", "ExecReload"):
+            try:
+                # shlex punctuation separates shell operators inside sh -c commands.
+                lexer = shlex.shlex(value, posix=True, punctuation_chars=";&|")
+                lexer.whitespace_split = True
+                lexer.commenters = ""
+                tokens = list(lexer)
+            except ValueError as e:
+                raise DeployError(f"cannot parse {key} in {path}: {e}") from e
+            if chr(92) in value:
+                raise DeployError(f"unsupported escape in {key} in {path}; write the command explicitly")
+            for i, token in enumerate(tokens):
+                option, sep, val = token.partition("=")
+                if len(option) >= 4 and ("--listen".startswith(option) or "--host".startswith(option)):
+                    if not sep:
+                        nxt = tokens[i + 1] if i + 1 < len(tokens) else ""
+                        val = "" if (not nxt or nxt.startswith("-")) else nxt
+                    found.append((option, val))
+                # A whole shell command may be one quoted argument to sh -c.
+                elif any(c.isspace() for c in token) and re.search(r"--(listen|host|li|ho)", token):
+                    nested = listen_settings("ExecStart=" + token, path)
+                    found.extend(nested)
+    return found
+
+
+def systemd_dropins(root: Path) -> list[Path]:
+    dirs = [str(Path(DROPIN_REL).parent), *OTHER_DROPIN_DIRS]
+    files = []
+    for rel in dirs:
+        d = root / rel
+        check_no_systemd_symlinks(root, d)
+        if not d.exists():
+            continue
+        if not d.is_dir():
+            raise DeployError(f"systemd drop-in directory is not a directory: {d}")
+        try:
+            entries = sorted(d.iterdir())
+        except OSError as e:
+            raise DeployError(f"cannot read systemd drop-in directory {d}: {e}") from e
+        for entry in entries:
+            if entry.name.endswith(".conf") or entry.is_symlink():
+                check_no_systemd_symlinks(root, entry)
+            if entry.name.endswith(".conf"):
+                files.append(entry)
+    return files
+
+
+def check_listen_config(root: Path, managed_text: str | None = None) -> None:
+    """R3: only 30-listen-lan.conf may control the listen address, and after its
+    rewrite every effective address must be loopback. Otherwise fail closed."""
+    managed = root / DROPIN_REL
+    unit = root / UNIT_REL
+    check_no_systemd_symlinks(root, managed)
+    check_no_systemd_symlinks(root, unit)
+    paths = ([unit] if unit.exists() else []) + systemd_dropins(root)
+    if managed.exists() and managed not in paths:
+        paths.append(managed)
+    for path in paths:
+        text = read_systemd_file(root, path)
+        if path == managed:
+            text = rewrite_dropin_loopback(text) if managed_text is None else managed_text
+        settings = listen_settings(text, path)
+        if path != managed and path != unit and settings:
+            names = ", ".join(name for name, _ in settings)
+            raise DeployError(
+                f"extra drop-in {path} sets the listen address ({names}); "
+                f"remove that setting or move it to {managed}")
+        for name, value in settings:
+            if not is_loopback_address(value):
+                shown = value if value else "<no address: all interfaces>"
+                raise DeployError(
+                    f"unsafe or unsupported listen address in {path}: {name}={shown!r}; "
+                    "set it explicitly to 127.0.0.1")
 
 
 def _environment_of_file(path: Path, trust):
@@ -546,6 +715,7 @@ def main(argv=None) -> int:
     def apply_loopback_dropin() -> None:
         """M2: rewrite 30-listen-lan.conf to bind 127.0.0.1 and reload systemd. Service is stopped."""
         nonlocal dropin_changed
+        check_listen_config(root)
         if not dropin.is_file():
             log("drop-in not present, bind stays as the unit file sets it:", dropin)
             return
@@ -563,6 +733,7 @@ def main(argv=None) -> int:
             log("drop-in rewritten to bind 127.0.0.1:", dropin)
         daemon_reload()
         log("daemon-reload done")
+        check_listen_config(root, managed_text=read_systemd_file(root, dropin))
         check_trust_cf_ip("after drop-in rewrite")
 
     def restore_dropin() -> None:
@@ -644,6 +815,7 @@ def main(argv=None) -> int:
                 raise DeployError(f"new release file already exists on live: {name}")
 
         check_trust_cf_ip("before deploy")
+        check_listen_config(root)
         dir_meta = record_dir_metadata(LIVE)
         if a.pillow_target:
             old_pillow = subprocess.run([app_py, "-c", "import importlib.metadata as m; print(m.version('pillow'))"],
@@ -835,6 +1007,8 @@ def recover_interrupted(a, root: Path, live: Path, backup_root: Path, sudo, svc,
     if journal.get("dir_meta"):
         restore_dir_metadata([(Path(pth), mode, at, mt) for pth, mode, at, mt in journal["dir_meta"]], live)
     check_manifest_in(live, old_manifest)
+    if saved_dropin.is_file():
+        check_no_systemd_symlinks(root, dropin)
     if saved_dropin.is_file() and dropin.parent.is_dir():
         import stat as _stat
         mode = _stat.S_IMODE(dropin.stat().st_mode) if dropin.exists() else 0o644

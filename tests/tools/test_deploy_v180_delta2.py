@@ -10,8 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from test_deploy import HELPER, RSYNC, RSYNC_DESC, Env, env, sha  # noqa: F401
-from test_deploy_v180_fixes import DROPIN_LAN, add_systemd, backups, load_deploy, svc_log
+from test_deploy import HELPER, RSYNC, RSYNC_DESC, Env, env, sha, snapshot  # noqa: F401
+from test_deploy_v180_fixes import DROPIN_LAN, UNIT_TRUST, add_systemd, backups, load_deploy, svc_log
 
 
 @pytest.fixture(autouse=True)
@@ -175,3 +175,96 @@ def test_unsafe_manifest_paths_and_venvs_are_kept(tmp_path):
     final_link.symlink_to(outside)
     d.remove_deleted_files(live, ["app/final-link.py"], ())
     assert outside.exists(), "removing an obsolete symlink must not delete its target"
+
+
+# ---------------------------------------------------------------- R3
+
+def record_stops(e: Env) -> None:
+    e.systemctl.write_text(e.systemctl.read_text().replace(
+        '  stop) echo inactive > "$S" ;;',
+        '  stop) echo inactive > "$S"; echo stopped >> "$(dirname "$0")/svc-log" ;;'))
+
+
+def assert_refused_before_stop(e: Env, message: str) -> None:
+    before = snapshot(e.live)
+    r = e.run()
+    assert r.returncode != 0, r.stdout + r.stderr
+    assert message in r.stdout, r.stdout + r.stderr
+    assert "stopped" not in svc_log(e).splitlines()
+    assert snapshot(e.live) == before
+    assert backups(e) == []
+    assert (e.bin / "svc-state").read_text().strip() == "active"
+
+
+@pytest.mark.parametrize("setting", [
+    "Environment=VAULTPLAY_BIND_HOST=0",
+    "Environment=VAULTPLAY_BIND_HOST=0.0.0.0/::",
+    "Environment=VAULTPLAY_BIND_HOST=[::]",
+    'Environment="A=1" "VAULTPLAY_BIND_HOST=0.0.0.0"',
+    "Environment=VAULTPLAY_LISTEN=::ffff:0.0.0.0",
+    "ExecStart=/x/python -m app --listen 0 --port 8095",
+    "ExecStart=/x/python -m app --listen=[::] --port 8095",
+    'ExecStart=/x/python -m app "--listen" --port 8095',
+    "ExecStart=/x/uvicorn app --host=0",
+    "ExecStart=/x/uvicorn app --host 0.0.0.0/::",
+    "Environment=VAULTPLAY_BIND_HOST=0.0.0.0:8095",
+])
+def test_unusual_listen_addresses_are_refused(env: Env, setting):
+    dropin = add_systemd(env, dropin="[Service]\n" + setting + "\n")
+    record_stops(env)
+    before = dropin.read_bytes()
+    assert_refused_before_stop(env, "unsafe or unsupported listen address")
+    assert dropin.read_bytes() == before
+
+
+@pytest.mark.parametrize("location,setting", [
+    ("etc/systemd/system/vaultplay.service.d/10-early.conf", "Environment=VAULTPLAY_BIND_HOST=0.0.0.0"),
+    ("etc/systemd/system/vaultplay.service.d/50-late.conf", "Environment=VAULTPLAY_HOST=127.0.0.1"),
+    ("etc/systemd/system/vaultplay.service.d/50-late.conf", "ExecStart=/x/python -m app --listen [::]"),
+    ("run/systemd/system/vaultplay.service.d/50-runtime.conf", "Environment=VAULTPLAY_LISTEN=0"),
+    ("etc/systemd/system/service.d/50-all.conf", "Environment=A=1 VAULTPLAY_BIND_HOST=0.0.0.0"),
+])
+def test_extra_dropins_setting_listen_address_are_refused(env: Env, location, setting):
+    dropin = add_systemd(env)
+    record_stops(env)
+    extra = put(env.root / location, ("[Service]\n" + setting + "\n").encode())
+    assert_refused_before_stop(env, "extra drop-in")
+    assert dropin.read_text() == DROPIN_LAN
+    assert extra.exists()
+
+
+def test_unrelated_extra_dropins_are_allowed(env: Env):
+    dropin = add_systemd(env)
+    put(dropin.parent / "10-other.conf", b"[Service]\nEnvironment=VAULTPLAY_BIND_PORT=8095\nEnvironment=A=1 B=2\n")
+    r = env.run()
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "--listen 127.0.0.1" in dropin.read_text()
+
+
+@pytest.mark.parametrize("kind", ["managed", "dangling", "extra", "directory"])
+def test_symlinked_dropins_are_refused(env: Env, tmp_path, kind):
+    dropin = add_systemd(env)
+    record_stops(env)
+    outside = put(tmp_path / "external.conf", DROPIN_LAN.encode())
+    if kind in ("managed", "dangling"):
+        dropin.unlink()
+        link = dropin
+        link.symlink_to(outside if kind == "managed" else tmp_path / "missing.conf")
+    elif kind == "extra":
+        link = dropin.parent / "50-extra.conf"
+        link.symlink_to(outside)
+    else:
+        moved = tmp_path / "external-dropins"
+        dropin.parent.rename(moved)
+        link = dropin.parent
+        link.symlink_to(moved, target_is_directory=True)
+    target = os.readlink(link)
+    assert_refused_before_stop(env, "refusing symlinked systemd configuration")
+    assert link.is_symlink() and os.readlink(link) == target
+    assert outside.read_text() == DROPIN_LAN
+
+
+def test_missing_main_dropin_does_not_allow_exposed_unit(env: Env):
+    add_systemd(env, unit=UNIT_TRUST + "ExecStart=/x/uvicorn app --host [::]\n", dropin=None)
+    record_stops(env)
+    assert_refused_before_stop(env, "unsafe or unsupported listen address")
