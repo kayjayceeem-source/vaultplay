@@ -4526,16 +4526,21 @@
     buildBodyFn(pop);
     document.body.appendChild(pop);
 
-    var r = anchorEl.getBoundingClientRect();
-    var pw = pop.offsetWidth || 260;
-    var ph = pop.offsetHeight || 120;
-    var left = Math.max(12, Math.min(window.innerWidth - pw - 12, r.left + r.width / 2 - pw / 2));
-    var top = (r.top - ph - 10 >= 12) ? (r.top - ph - 10) : Math.min(window.innerHeight - ph - 12, r.bottom + 10);
-    // Keep the whole popover inside the viewport even when it is taller than the space above the anchor.
-    var maxTop = Math.max(12, window.innerHeight - ph - 12);
-    top = Math.max(12, Math.min(top, maxTop));
-    pop.style.left = left + "px";
-    pop.style.top = top + "px";
+    function placePopover() {
+      var r = anchorEl.getBoundingClientRect();
+      var pw = pop.offsetWidth || 260;
+      var ph = pop.offsetHeight || 120;
+      var left = Math.max(12, Math.min(window.innerWidth - pw - 12, r.left + r.width / 2 - pw / 2));
+      var top = (r.top - ph - 10 >= 12) ? (r.top - ph - 10) : Math.min(window.innerHeight - ph - 12, r.bottom + 10);
+      // Keep the whole popover inside the viewport even when it is taller than the space above the anchor.
+      var maxTop = Math.max(12, window.innerHeight - ph - 12);
+      top = Math.max(12, Math.min(top, maxTop));
+      pop.style.left = left + "px";
+      pop.style.top = top + "px";
+    }
+    placePopover();
+    // Content loaded after opening (lazy overlay tools) changes the height; keep the popover in view.
+    pop.addEventListener("vp:popover-resized", placePopover);
     activePopover = pop;
     activePopKind = kind;
   }
@@ -6879,7 +6884,12 @@
         if (window.VP_STUDIO_TOOLS) {
           paintStudioTools();
         } else {
-          loadStudioToolsOnce().then(paintStudioTools).catch(function () {});
+          loadStudioToolsOnce().then(function () {
+            paintStudioTools();
+            if (pop.isConnected) {
+              pop.dispatchEvent(new Event("vp:popover-resized"));
+            }
+          }).catch(function () {});
         }
 
         var emLbl = document.createElement("div");

@@ -213,3 +213,32 @@ def test_studio_preview_transitions_phone_layout_and_toasts(studio_server):
             assert trans["popBottom"] <= trans["vh"] + 1, (label, trans)
             ctx.close()
         browser.close()
+
+
+def test_first_open_of_lazy_overlay_menu_stays_in_viewport(studio_server):
+    base, tmp = studio_server
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(executable_path="/usr/bin/google-chrome" if Path("/usr/bin/google-chrome").exists() else None)
+        ctx = browser.new_context(viewport={"width": 1280, "height": 800})
+        _login_and_seed(ctx, base, tmp)
+        page = ctx.new_page()
+        _open_studio(page, base)
+
+        for attempt in ("first", "reopen"):
+            page.click("#stOverlayPopBtn")
+            page.wait_for_selector('[data-testid="studio-overlay-menu-tools"]', timeout=6000)
+            page.wait_for_timeout(300)
+            rect = page.evaluate("""() => {
+              const r = document.querySelector('[data-testid="studio-overlay-menu"]').getBoundingClientRect();
+              return {top: r.top, bottom: r.bottom, left: r.left, right: r.right,
+                      vw: window.innerWidth, vh: window.innerHeight};
+            }""")
+            assert rect["top"] >= 0 and rect["bottom"] <= rect["vh"] + 1, (attempt, rect)
+            assert rect["left"] >= 0 and rect["right"] <= rect["vw"] + 1, (attempt, rect)
+            if attempt == "first":
+                page.click("#stOverlayPopBtn")
+                page.wait_for_selector('[data-testid="studio-overlay-menu"]', state="detached", timeout=5000)
+
+        page.click('[data-testid="st-emoji-sticker-fire"]', timeout=5000)
+        page.wait_for_selector('[data-testid="studio-image-overlay-box"]', timeout=8000)
+        browser.close()
