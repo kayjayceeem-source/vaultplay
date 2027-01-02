@@ -630,7 +630,11 @@
 
     function positionActivity() {
       if (!activityOpen || !activityPanel || !activityButton) return;
-      var rect = activityButton.getBoundingClientRect();
+      var anchor = activityButton;
+      if (activityButton.closest(".st-topbar") && activityButton.getBoundingClientRect().width === 0) {
+        anchor = document.getElementById("stProjectMoreBtn") || activityButton;
+      }
+      var rect = anchor.getBoundingClientRect();
       var width = Math.min(360, window.innerWidth - 16);
       activityPanel.style.width = width + "px";
       activityPanel.style.top = Math.round(rect.bottom + 8) + "px";

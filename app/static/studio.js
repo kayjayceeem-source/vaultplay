@@ -4513,6 +4513,10 @@
   // ===== Main Render =====
   // Floating macOS/iOS 2026 popover opening cleanly ABOVE its anchor button
   function openAbovePopover(anchorEl, kind, buildBodyFn) {
+    // Secondary header controls opened from the overflow menu anchor to that menu button.
+    if (anchorEl && anchorEl.classList.contains("st-header-collapsed")) {
+      anchorEl = document.getElementById("stProjectMoreBtn") || anchorEl;
+    }
     var wasSame = activePopKind === kind && activePopover;
     closePopover();
     activePopKind = null;
@@ -4754,6 +4758,128 @@
     containerEl.appendChild(wrap);
   }
 
+  // One-row Studio header. Phone moves every secondary control into the project menu;
+  // narrow desktop moves only as many as needed, keeping frequent actions one click away.
+  function installCompactStudioHeader(topbar, moreBtn, moreMenu, delProjBtn, closeMoreMenu, hasProject) {
+    var secondary = [
+      ["stShortcutsBtn", "단축키 안내"],
+      ["stExportDownloadBtn", "MP4 다운로드"],
+      ["stExportOptsBtn", "내보내기 설정"],
+      ["stRecentProjectsBtn", "최근 프로젝트"],
+      ["stNewProjectBtn", "새 편집"]
+    ];
+    var title = topbar.querySelector(".st-title-input");
+    var auto = topbar.querySelector(".st-autosave-dot");
+    var right = topbar.querySelector(".st-topbar-right");
+
+    function setLabel(btn, full, short, accessible) {
+      btn.textContent = "";
+      var fullEl = document.createElement("span");
+      fullEl.className = "st-label-full";
+      fullEl.textContent = full;
+      var shortEl = document.createElement("span");
+      shortEl.className = "st-label-short";
+      shortEl.textContent = short;
+      btn.appendChild(fullEl);
+      btn.appendChild(shortEl);
+      btn.setAttribute("aria-label", accessible);
+      btn.title = accessible;
+    }
+    setLabel(topbar.querySelector("#stBackToProjectsBtn"), "← 프로젝트", "←", "프로젝트 목록으로 돌아가기");
+    setLabel(topbar.querySelector("#stExportSaveBtn"), "보관함에 내보내기", "내보내기", "보관함에 내보내기");
+    title.title = title.value;
+    title.addEventListener("input", function () { title.title = title.value; });
+    topbar.querySelector("#stUndoBtn").setAttribute("aria-label", "되돌리기");
+    topbar.querySelector("#stRedoBtn").setAttribute("aria-label", "다시 실행");
+
+    function overflowing() {
+      var box = topbar.getBoundingClientRect();
+      var style = getComputedStyle(topbar);
+      var end = box.right - (parseFloat(style.paddingRight) || 0) - (parseFloat(style.borderRightWidth) || 0);
+      return Array.prototype.some.call(topbar.querySelectorAll(".st-topbar-left > *, .st-topbar-right > *"), function (el) {
+        var r = el.getBoundingClientRect();
+        return r.width > 0 && r.right > end + 1;
+      });
+    }
+
+    function fit() {
+      var phone = window.innerWidth <= 768;
+      var narrow = window.innerWidth <= 1180;
+      secondary.forEach(function (item) {
+        var el = topbar.querySelector("#" + item[0]);
+        if (el) el.classList.toggle("st-header-collapsed", phone);
+      });
+      auto.classList.toggle("st-header-collapsed", phone);
+      moreBtn.hidden = !hasProject && !phone;
+      if (phone) return;
+      if (narrow && topbar.isConnected && topbar.getBoundingClientRect().width > 0) {
+        // Prefer to shrink the title before giving up direct access to secondary actions.
+        if (overflowing()) {
+          auto.classList.add("st-header-collapsed");
+        }
+        for (var i = 0; i < secondary.length && overflowing(); i++) {
+          var el = topbar.querySelector("#" + secondary[i][0]);
+          if (el) el.classList.add("st-header-collapsed");
+        }
+      }
+      var anyCollapsed = !!topbar.querySelector(".st-header-collapsed");
+      moreBtn.hidden = !hasProject && !anyCollapsed;
+    }
+
+    function fillMenu() {
+      fit();
+      moreMenu.querySelectorAll(".st-more-extra").forEach(function (el) { el.remove(); });
+      var items = [secondary[3], secondary[4], secondary[2], secondary[1], secondary[0]];
+      var added = false;
+      function addItem(source, label) {
+        var item = document.createElement("button");
+        item.type = "button";
+        item.className = "st-ghost-btn st-more-extra";
+        item.setAttribute("role", "menuitem");
+        item.setAttribute("data-target", source.id);
+        item.textContent = label;
+        item.disabled = !!source.disabled;
+        item.addEventListener("click", function (ev) {
+          ev.stopPropagation();
+          closeMoreMenu();
+          source.click();
+        });
+        moreMenu.insertBefore(item, delProjBtn);
+        added = true;
+      }
+      items.forEach(function (entry) {
+        var source = topbar.querySelector("#" + entry[0]);
+        if (source && source.classList.contains("st-header-collapsed")) addItem(source, entry[1]);
+      });
+      var activity = topbar.querySelector("#activityBtn");
+      if (activity && window.innerWidth <= 768) addItem(activity, "작업 활동");
+      if (auto.classList.contains("st-header-collapsed")) {
+        var status = document.createElement("div");
+        status.className = "st-more-extra st-more-save-status";
+        status.textContent = auto.textContent;
+        moreMenu.insertBefore(status, delProjBtn);
+      }
+      delProjBtn.classList.toggle("st-more-separated", added);
+    }
+
+    if (window._stHeaderFitCleanup) window._stHeaderFitCleanup();
+    var observer = window.ResizeObserver ? new ResizeObserver(function () { fit(); }) : null;
+    if (observer) observer.observe(topbar);
+    var mutations = new MutationObserver(function () { fit(); });
+    mutations.observe(right, { childList: true });
+    window.addEventListener("resize", fit);
+    window._stHeaderFitCleanup = function () {
+      if (observer) observer.disconnect();
+      mutations.disconnect();
+      window.removeEventListener("resize", fit);
+    };
+    fit();
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(function () { if (topbar.isConnected) fit(); });
+    }
+    return fillMenu;
+  }
+
   function render() {
     closePopover();
     if (studioSubView === "projects") { renderProjectsListDom(); return; }
@@ -4943,6 +5069,7 @@
     moreMenu.hidden = true;
     delProjBtn.setAttribute("role", "menuitem");
     moreMenu.appendChild(delProjBtn);
+    var fillCompactMenu = null;
     function closeMoreMenu() {
       moreMenu.hidden = true;
       if (moreMenu.parentNode === document.body) moreWrap.appendChild(moreMenu);
@@ -4971,6 +5098,7 @@
       var open = moreMenu.hidden;
       closeMoreMenuToWrap();
       if (open) {
+        if (fillCompactMenu) fillCompactMenu();
         document.body.appendChild(moreMenu);
         moreMenu.hidden = false;
         placeMoreMenu();
@@ -5196,6 +5324,7 @@
     topbar.appendChild(tLeft);
     topbar.appendChild(tRight);
     containerEl.appendChild(topbar);
+    fillCompactMenu = installCompactStudioHeader(topbar, moreBtn, moreMenu, delProjBtn, closeMoreMenu, !!activeProjectId);
 
     // 2. ONE Unified Centered NLE Frame (Wide Preview + Seamless Timeline + Bottom Icon Toolbar; ZERO right sidebar!)
     var shell = document.createElement("div");
@@ -6796,7 +6925,7 @@
     ovBtn.type = "button";
     ovBtn.id = "stOverlayPopBtn";
     ovBtn.className = "st-nle-tb-btn" + (project.overlays && project.overlays.length ? " active" : "");
-    ovBtn.textContent = "⧉ 오버레이";
+    ovBtn.innerHTML = '<svg class="st-tool-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="#i-pip"/></svg><span>오버레이</span>';
     ovBtn.title = "텍스트 · 이미지 오버레이 레이어";
     ovBtn.disabled = !project.clips.length;
     ovBtn.addEventListener("click", function (ev) {

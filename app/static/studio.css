@@ -4398,3 +4398,211 @@ body > .st-more-menu {
     white-space: nowrap;
   }
 }
+
+
+/* v1.9.1: compact, single-row Studio header and horizontally scrollable phone tools. */
+.st-label-short { display: none; }
+.studio-view .st-topbar .st-header-collapsed { display: none !important; }
+.st-nle-tb-btn svg.st-tool-icon {
+  width: 15px;
+  height: 15px;
+  flex: 0 0 auto;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.st-more-menu .st-ghost-btn.st-more-extra {
+  color: #f3f4f6;
+  text-align: left;
+  white-space: nowrap;
+}
+.st-more-menu .st-ghost-btn.st-more-extra:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.1);
+}
+.st-more-menu .st-ghost-btn.st-more-extra:disabled { opacity: 0.4; }
+.st-more-save-status {
+  padding: 8px 11px;
+  color: #c4c8d0;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.st-more-menu .st-more-separated {
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 0 0 8px 8px;
+  margin-top: 4px;
+}
+.st-more-menu [hidden] { display: none !important; }
+.st-more-menu {
+  max-height: calc(100dvh - 120px);
+  overflow-y: auto;
+}
+
+@media (max-width: 1180px) {
+  .st-label-full { display: none; }
+  .st-label-short { display: inline; }
+  .studio-view .st-topbar {
+    position: relative;
+    z-index: 20;
+    display: flex;
+    flex-wrap: nowrap !important;
+    justify-content: flex-start;
+    overflow: visible !important;
+    height: auto;
+    gap: 4px;
+    padding-left: 8px !important;
+    padding-right: 8px !important;
+  }
+  .studio-view .st-topbar-left,
+  .studio-view .st-topbar-right {
+    display: contents;
+  }
+  .studio-view .st-topbar-left > *,
+  .studio-view .st-topbar-right > * {
+    flex: 0 0 auto;
+    max-width: 100%;
+  }
+  .studio-view .st-topbar .st-title-input {
+    flex: 1 1 0;
+    width: 0;
+    min-width: 100px;
+    max-width: none;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .studio-view .st-topbar button { white-space: nowrap; }
+  .studio-view .st-topbar .st-ghost-btn,
+  .studio-view .st-topbar .st-primary-btn { padding: 0 7px; }
+  .studio-view .st-topbar .st-ghost-btn.icon,
+  .studio-view .st-topbar #stBackToProjectsBtn {
+    width: 32px;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+}
+
+@media (max-width: 768px) {
+  .studio-view .st-topbar {
+    gap: 2px;
+    padding: 4px !important;
+  }
+  .studio-view .st-topbar #activityBtn { display: none !important; }
+  .studio-view .st-topbar button {
+    box-sizing: border-box;
+    min-width: 44px;
+    min-height: 44px;
+    height: 44px;
+    padding: 0 4px;
+    font-size: 13px;
+  }
+  .studio-view .st-topbar #stBackToProjectsBtn,
+  .studio-view .st-topbar .st-ghost-btn.icon {
+    width: 44px;
+    padding: 0;
+    font-size: 18px;
+  }
+  .studio-view .st-topbar #stBackToProjectsBtn { order: 1; }
+  .studio-view .st-topbar .st-title-input {
+    order: 2;
+    box-sizing: border-box;
+    height: 44px;
+    min-width: 0;
+    padding: 0 4px;
+    font-size: 16px;
+  }
+  .studio-view .st-topbar #stUndoBtn { order: 3; }
+  .studio-view .st-topbar #stRedoBtn { order: 4; }
+  .studio-view .st-topbar #stExportSaveBtn { order: 5; padding: 0 8px; }
+  .studio-view .st-topbar .st-more-wrap { order: 6; }
+  .studio-view .st-topbar .st-projects-wrap { display: contents; }
+  .studio-view .st-topbar .st-projects-panel {
+    position: absolute;
+    top: calc(100% + 4px);
+    left: 8px;
+    right: 8px;
+    width: auto;
+    box-sizing: border-box;
+    z-index: 100;
+  }
+  .st-more-menu .st-ghost-btn {
+    min-height: 44px;
+    font-size: 14px;
+  }
+  .studio-view .st-projects-panel .st-project-row { min-height: 44px; }
+
+  .studio-view .st-nle-toolbar {
+    display: flex;
+    flex: 0 0 auto;
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+    align-items: center;
+    gap: 6px;
+    height: auto;
+    min-height: 54px;
+    padding: 4px 8px;
+    box-sizing: border-box;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scroll-snap-type: x proximity;
+    scroll-padding-inline: 8px;
+    overscroll-behavior-x: contain;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: thin;
+  }
+  .studio-view .st-nle-toolbar > .st-nle-tb-group { display: contents; }
+  .studio-view .st-nle-toolbar > .st-nle-tb-group > *,
+  .studio-view .st-nle-toolbar > button {
+    flex: 0 0 auto;
+    scroll-snap-align: start;
+  }
+  .studio-view .st-nle-toolbar button {
+    box-sizing: border-box;
+    height: 44px;
+    min-height: 44px;
+    min-width: 44px;
+    white-space: nowrap;
+  }
+
+  .studio-view .st-nle-preview-wrap {
+    flex: 1 1 0;
+    min-height: 0;
+    max-height: none;
+  }
+  .studio-view .st-nle-stage {
+    flex: 1 1 0;
+    min-height: min(220px, 35dvh);
+    max-height: none;
+  }
+  .studio-view .st-nle-timeline {
+    flex: 0 0 auto;
+    max-height: min(240px, 30dvh);
+  }
+}
+
+/* The wide Studio header clips overflow; keep the recent-projects panel visible below it. */
+@media (min-width: 769px) {
+  .studio-view .st-topbar:has(.st-projects-panel) {
+    position: relative;
+    z-index: 20;
+  }
+  .studio-view .st-topbar .st-projects-wrap {
+    display: contents;
+  }
+  .studio-view .st-topbar .st-projects-panel {
+    left: auto;
+    right: 8px;
+    top: calc(100% + 4px);
+    max-height: calc(100dvh - 100px);
+    overflow-y: auto;
+    box-sizing: border-box;
+  }
+}
+@media (min-width: 1181px) {
+  .studio-view .st-topbar:has(.st-projects-panel) {
+    overflow: visible;
+  }
+}
