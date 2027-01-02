@@ -4306,9 +4306,29 @@ body > .st-more-menu {
 }
 
 .st-tool-modal-card {
-  background: var(--surface-card, #ffffff);
+  background: var(--surface-solid, #ffffff) !important;
   color: var(--ink, #111827);
+  opacity: 1 !important;
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.32);
+}
+[data-theme="dark"] .st-tool-modal-card {
+  background: #1c1f27 !important;
+  color: #f3f4f6;
+}
+.st-tool-modal-card .st-pop-chip {
+  color: #1f2937;
+  background: #f3f4f6;
+  border: 1px solid #d1d5db;
+}
+[data-theme="dark"] .st-tool-modal-card .st-pop-chip {
+  color: #e5e7eb;
+  background: #2a2f3a;
+  border: 1px solid #3f4654;
+}
+.st-tool-modal-card .st-pop-chip.active {
+  color: #ffffff;
+  background: var(--accent, #2563eb);
+  border-color: transparent;
 }
 
 /* Keep Studio toolbar popovers inside short viewports (e.g. 960x540@DPR2 & phone) */
