@@ -206,6 +206,7 @@ def test_make_patch_outputs_layout_and_hashes(mock_repo: Path, tmp_path: Path):
     names = sorted(p.name for p in out.iterdir())
     assert names == sorted([
         "deploy.py",
+        "predeploy_backup.py",
         "keepplay-v1.7.3.tar.gz", "keepplay-v1.7.3-src.tar", "keepplay-v1.7.3.tar.gz.sha256",
         "keepplay-v1.7.3-src.tar.sha256", "SHA256SUMS", "kp173-stage-manifest.sha", "kp173-deploy.json"])
     pkg = (out / "keepplay-v1.7.3.tar.gz").read_bytes()
@@ -225,6 +226,9 @@ def test_make_patch_outputs_layout_and_hashes(mock_repo: Path, tmp_path: Path):
     assert cfg["archive_sha256"] == hashlib.sha256(raw).hexdigest()
     assert cfg["manifest_sha256"] == hashlib.sha256((out / "kp173-stage-manifest.sha").read_bytes()).hexdigest()
     assert cfg["manifest"] == "kp173-stage-manifest.sha"
+    helper = out / "predeploy_backup.py"
+    assert cfg["backup_helper"] == "predeploy_backup.py"
+    assert cfg["backup_helper_sha256"] == hashlib.sha256(helper.read_bytes()).hexdigest()
 
 
 def test_make_patch_is_deterministic_and_matches_git_archive(mock_repo: Path, tmp_path: Path):
