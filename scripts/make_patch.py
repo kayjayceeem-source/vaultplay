@@ -417,6 +417,15 @@ def main(argv: list[str] | None = None) -> int:
             cfg_path.write_text(json.dumps(stored, indent=2, sort_keys=True) + "\n", encoding="utf-8")
             config["deploy_script"] = "deploy.py"
             config["deploy_script_sha256"] = stored["deploy_script_sha256"]
+        helper_src = Path(__file__).resolve().parent.parent / "deploy" / "predeploy_backup.py"
+        if helper_src.is_file():
+            helper_dst = out / "predeploy_backup.py"
+            shutil.copy2(helper_src, helper_dst)
+            cfg_path = out / config["config"]
+            stored = json.loads(cfg_path.read_text(encoding="utf-8"))
+            stored["backup_helper"] = "predeploy_backup.py"
+            stored["backup_helper_sha256"] = sha256_file(helper_dst)
+            cfg_path.write_text(json.dumps(stored, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         verify_outputs(out, config)
         timings["package"] = time.perf_counter() - t
     except StepError as e:
