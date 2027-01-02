@@ -86,7 +86,12 @@ AUDIT_JS = r'''window.__kpAudit = function () {
     const onScreen = cx >= 0 && cy >= 0 && cx < innerWidth && cy < innerHeight;
     const reachable = onScreen && painted(b, cx, cy);
     if (!reachable) continue; // covered by an overlay or offscreen: not part of this screen's controls
-    if (r.right > innerWidth + 1 || r.left < -1 || r.bottom > innerHeight + 1 || r.top < -1) out.clippedControls.push(desc(b) + ' "' + label.slice(0, 16) + '" outside viewport');
+    // v1.9.1: the phone Studio toolbar intentionally peeks at the next tool; it scrolls horizontally.
+    const toolRow = innerWidth <= 768 ? b.closest('#stNleToolbar') : null;
+    const scrollsHorizontally = !!toolRow && toolRow.scrollWidth > toolRow.clientWidth + 1 &&
+      /(auto|scroll)/.test(getComputedStyle(toolRow).overflowX);
+    const outsideX = !scrollsHorizontally && (r.right > innerWidth + 1 || r.left < -1);
+    if (outsideX || r.bottom > innerHeight + 1 || r.top < -1) out.clippedControls.push(desc(b) + ' "' + label.slice(0, 16) + '" outside viewport');
     for (let p = b.parentElement; p && p !== document.body; p = p.parentElement) {
       const pc = getComputedStyle(p);
       const ox = pc.overflowX, oy = pc.overflowY;
@@ -239,6 +244,27 @@ def test_layout_rules_across_viewports(live_server):
             _back_to_library(page, live_server["url"])
             _open_studio(page, mobile)
             check("studio")
+            if mobile:
+                unreachable = page.evaluate('''() => {
+                  const bar = document.getElementById('stNleToolbar');
+                  const previous = bar.scrollLeft;
+                  const bad = [];
+                  for (const button of bar.querySelectorAll('button')) {
+                    if (button.hidden || !button.getClientRects().length) continue;
+                    const before = button.getBoundingClientRect();
+                    const row = bar.getBoundingClientRect();
+                    bar.scrollTo({left: bar.scrollLeft + before.left - row.left - (row.width - before.width) / 2, behavior: 'instant'});
+                    const r = button.getBoundingClientRect();
+                    const br = bar.getBoundingClientRect();
+                    if (r.left < br.left - 1 || r.right > br.right + 1 || r.top < br.top - 1 || r.bottom > br.bottom + 1) {
+                      bad.push(button.textContent.trim());
+                    }
+                  }
+                  bar.scrollTo({left: previous, behavior: 'instant'});
+                  return bad;
+                }''')
+                if unreachable:
+                    failures.append(f"{tag}/studio: toolbar tools unreachable by scrolling: {unreachable}")
             metrics[tag + "/studio"] = page.evaluate("""() => {
                 const s = document.querySelector('.st-nle-stage').getBoundingClientRect();
                 const t = document.querySelector('.st-nle-timeline').getBoundingClientRect();
