@@ -4310,3 +4310,10 @@ body > .st-more-menu {
   color: var(--ink, #111827);
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.32);
 }
+
+/* Keep Studio toolbar popovers inside short viewports (e.g. 960x540@DPR2 & phone) */
+#stNlePopover,
+.st-nle-popover {
+  max-height: min(74vh, 440px);
+  overflow-y: auto;
+}
