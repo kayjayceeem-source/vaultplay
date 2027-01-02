@@ -563,6 +563,161 @@
     },
   });
 
+
+  /* Feature 5: Template Export & Import */
+  function openTemplateModal(ctx) {
+    var existing = document.getElementById("stTemplateModal");
+    if (existing) existing.remove();
+
+    var backdrop = document.createElement("div");
+    backdrop.id = "stTemplateModal";
+    backdrop.className = "uk-modal-layer modal-layer";
+    backdrop.setAttribute("data-testid", "st-template-modal");
+
+    var card = document.createElement("div");
+    card.className = "uk-popover-dialog modal-card";
+    card.style.maxWidth = "420px";
+    card.style.width = "min(420px, 92vw)";
+
+    var title = document.createElement("h3");
+    title.className = "uk-popover-title modal-title";
+    title.textContent = "템플릿 내보내기 · 가져오기";
+    card.appendChild(title);
+
+    var desc = document.createElement("p");
+    desc.className = "uk-popover-sub modal-sub";
+    desc.textContent = "화면 비율, 전환, 텍스트·애니메이션 오버레이 구성을 JSON 파일로 저장하거나 불러옵니다. 개인 미디어 정보는 포함되지 않습니다.";
+    card.appendChild(desc);
+
+    var row = document.createElement("div");
+    row.className = "st-ov-menu-grid";
+    row.style.marginTop = "10px";
+
+    var expB = document.createElement("button");
+    expB.type = "button";
+    expB.className = "uk-btn uk-btn-primary";
+    expB.setAttribute("data-testid", "st-template-export-btn");
+    expB.textContent = "JSON 내보내기";
+
+    var impB = document.createElement("button");
+    impB.type = "button";
+    impB.className = "uk-btn";
+    impB.setAttribute("data-testid", "st-template-import-btn");
+    impB.textContent = "JSON 가져오기";
+
+    var fileInp = document.createElement("input");
+    fileInp.type = "file";
+    fileInp.accept = "application/json,.json";
+    fileInp.hidden = true;
+    fileInp.setAttribute("data-testid", "st-template-file-input");
+
+    function closeModal() {
+      document.removeEventListener("keydown", onKey);
+      backdrop.remove();
+    }
+    function onKey(ev) { if (ev.key === "Escape") closeModal(); }
+    document.addEventListener("keydown", onKey);
+    backdrop.addEventListener("click", function (ev) { if (ev.target === backdrop) closeModal(); });
+
+    expB.addEventListener("click", function () {
+      var firstClip = (ctx.project.clips && ctx.project.clips[0]) || {};
+      var payload = {
+        name: (ctx.project.title || "KeepPlay 템플릿"),
+        aspect_ratio: ctx.project.aspect_ratio || "16:9",
+        fill_mode: ctx.project.fill_mode || "blur",
+        default_transition: firstClip.transition || "cut",
+        default_transition_duration: Number(firstClip.transition_duration || 0),
+        overlays: ctx.project.overlays || [],
+      };
+      fetch("/api/v1/studio/templates/export", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: Object.assign({ "Content-Type": "application/json" }, (function () { var m = document.cookie.match(/(?:^|;\s*)vp_csrf=([^;]+)/); return m ? { "X-CSRF-Token": decodeURIComponent(m[1]) } : {}; })()),
+        body: JSON.stringify(payload),
+      })
+        .then(function (r) { if (!r.ok) throw new Error("내보내기 실패"); return r.json(); })
+        .then(function (tpl) {
+          var blob = new Blob([JSON.stringify(tpl, null, 2)], { type: "application/json" });
+          var a = document.createElement("a");
+          a.href = URL.createObjectURL(blob);
+          a.download = "keepplay-studio-template.json";
+          a.click();
+          setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+          closeModal();
+          ctx.toast("템플릿을 내보냈습니다");
+        })
+        .catch(function (e) { ctx.toast((e && e.message) || "템플릿 내보내기 실패", true); });
+    });
+
+    impB.addEventListener("click", function () { fileInp.click(); });
+    fileInp.addEventListener("change", function () {
+      var f = fileInp.files && fileInp.files[0];
+      fileInp.value = "";
+      if (!f) return;
+      f.text().then(function (txt) {
+        return fetch("/api/v1/studio/templates/import", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: Object.assign({ "Content-Type": "application/json" }, (function () { var m = document.cookie.match(/(?:^|;\s*)vp_csrf=([^;]+)/); return m ? { "X-CSRF-Token": decodeURIComponent(m[1]) } : {}; })()),
+          body: txt,
+        });
+      })
+        .then(function (r) { if (!r.ok) throw new Error("올바르지 않은 템플릿 파일입니다"); return r.json(); })
+        .then(function (tpl) {
+          ctx.pushUndo();
+          ctx.project.aspect_ratio = tpl.aspect_ratio || ctx.project.aspect_ratio;
+          ctx.project.fill_mode = tpl.fill_mode || ctx.project.fill_mode;
+          if (tpl.default_transition && Array.isArray(ctx.project.clips)) {
+            ctx.project.clips.forEach(function (c) {
+              c.transition = tpl.default_transition;
+              c.transition_duration = tpl.default_transition === "cut" ? 0 : (tpl.default_transition_duration || 0.6);
+            });
+          }
+          ctx.project.overlays = ctx.project.overlays || [];
+          (tpl.overlays || []).forEach(function (ov, idx) {
+            ctx.project.overlays.push(Object.assign({}, ov, {
+              uid: "ov_tpl_" + Date.now() + "_" + idx,
+            }));
+          });
+          ctx.persistDraft();
+          closeModal();
+          ctx.render();
+          ctx.toast("템플릿을 적용했습니다 (" + (tpl.overlays || []).length + "개 오버레이)");
+        })
+        .catch(function (e) { ctx.toast((e && e.message) || "템플릿 가져오기 실패", true); });
+    });
+
+    row.appendChild(expB);
+    row.appendChild(impB);
+    card.appendChild(fileInp);
+    card.appendChild(row);
+
+    var actions = document.createElement("div");
+    actions.className = "uk-popover-actions modal-actions";
+    actions.style.marginTop = "12px";
+    var closeB = document.createElement("button");
+    closeB.type = "button";
+    closeB.className = "uk-btn uk-btn-ghost";
+    closeB.textContent = "닫기";
+    closeB.addEventListener("click", closeModal);
+    actions.appendChild(closeB);
+    card.appendChild(actions);
+
+    backdrop.appendChild(card);
+    document.body.appendChild(backdrop);
+  }
+
+  registerMenuItem({
+    id: "template",
+    testId: "st-ov-menu-template",
+    label: "⤓ 템플릿 저장·불러오기",
+    title: "현재 편집 구성을 JSON 템플릿으로 내보내거나 가져옵니다",
+    onClick: function (ctx) {
+      ctx.closePopover();
+      openTemplateModal(ctx);
+    },
+  });
+
   window.VP_STUDIO_TOOLS = {
     registerMenuItem: registerMenuItem,
     getMenuItems: function () { return menuItems.slice(); },

@@ -14,6 +14,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from .color_blur import reject_bool
 from .registries.studio_overlays import serialize_overlay_types
+from .studio_templates import MAX_TEMPLATE_BYTES, TemplateValidationError, export_studio_template, import_studio_template
 from .studio_overlay_assets import (
     MAX_OVERLAY_PNG_BYTES,
     OverlayAssetError,
@@ -574,6 +575,44 @@ def get_studio_overlay_types(
     """Return registered Studio overlay types for the Studio overlay menu."""
     response.headers.update(NO_STORE_HEADERS)
     return {"items": serialize_overlay_types()}
+
+
+@router.post("/api/v1/studio/templates/export")
+async def export_studio_template_route(
+    request: Request,
+    response: Response,
+    _user: AuthenticatedUser = Depends(require_user),
+) -> dict[str, Any]:
+    """Export a portable, media-free Studio template JSON."""
+    raw = await request.body()
+    if len(raw) > MAX_TEMPLATE_BYTES:
+        raise HTTPException(status_code=413, detail="템플릿 크기가 너무 큽니다.")
+    try:
+        body = await request.json()
+        tpl = export_studio_template(body)
+    except (TemplateValidationError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    response.headers.update(NO_STORE_HEADERS)
+    return tpl
+
+
+@router.post("/api/v1/studio/templates/import")
+async def import_studio_template_route(
+    request: Request,
+    response: Response,
+    _user: AuthenticatedUser = Depends(require_user),
+) -> dict[str, Any]:
+    """Validate and normalize an imported Studio template JSON."""
+    raw = await request.body()
+    if len(raw) > MAX_TEMPLATE_BYTES:
+        raise HTTPException(status_code=413, detail="템플릿 크기가 64KB를 초과합니다.")
+    try:
+        body = await request.json()
+        tpl = import_studio_template(body)
+    except (TemplateValidationError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    response.headers.update(NO_STORE_HEADERS)
+    return tpl
 
 
 @router.post("/api/v1/studio/overlays/png", status_code=201)
