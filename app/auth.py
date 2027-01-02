@@ -454,6 +454,10 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
             if not any(d.lower() == "no-transform" for d in directives):
                 directives.append("no-transform")
             response.headers["Cache-Control"] = ", ".join(directives)
+        path = request.url.path
+        # Apply centrally so authentication and authorization errors are not cached either.
+        if path == "/api/admin" or path.startswith("/api/admin/"):
+            response.headers["Cache-Control"] = "no-store"
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "no-referrer")
