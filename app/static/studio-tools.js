@@ -53,6 +53,192 @@
     pop.appendChild(wrap);
   }
 
+
+  /* Feature 2: Video Overlay + Chroma Key */
+  function openVideoOverlayModal(ctx) {
+    var clips = (ctx.project && ctx.project.clips) || [];
+    var videoClips = clips.filter(function (c) { return c && c.media_id && !c.is_photo; });
+    var existing = document.getElementById("stVideoOverlayModal");
+    if (existing) existing.remove();
+
+    var backdrop = document.createElement("div");
+    backdrop.id = "stVideoOverlayModal";
+    backdrop.className = "uk-modal-layer modal-layer";
+    backdrop.setAttribute("data-testid", "st-video-overlay-modal");
+
+    var card = document.createElement("div");
+    card.className = "uk-popover-dialog modal-card";
+    card.style.maxWidth = "420px";
+    card.style.width = "min(420px, 92vw)";
+
+    var title = document.createElement("h3");
+    title.className = "uk-popover-title modal-title";
+    title.textContent = "비디오 오버레이 · 크로마키";
+    card.appendChild(title);
+
+    var selLbl = document.createElement("label");
+    selLbl.className = "st-pop-opt-lbl";
+    selLbl.textContent = "오버레이 비디오 선택";
+    card.appendChild(selLbl);
+
+    var sel = document.createElement("select");
+    sel.className = "uk-input";
+    sel.setAttribute("data-testid", "st-video-ov-select");
+    sel.style.width = "100%";
+    sel.style.margin = "4px 0 10px";
+    videoClips.forEach(function (c, i) {
+      var opt = document.createElement("option");
+      opt.value = c.media_id;
+      opt.textContent = (c.title || ("클립 " + (i + 1)));
+      sel.appendChild(opt);
+    });
+    if (!videoClips.length) {
+      var emptyOpt = document.createElement("option");
+      emptyOpt.value = "";
+      emptyOpt.textContent = "프로젝트에 비디오 클립을 먼저 추가하세요";
+      sel.appendChild(emptyOpt);
+    }
+    card.appendChild(sel);
+
+    var ckRow = document.createElement("label");
+    ckRow.className = "st-pop-opt-row";
+    ckRow.style.cursor = "pointer";
+    var ckCb = document.createElement("input");
+    ckCb.type = "checkbox";
+    ckCb.checked = true;
+    ckCb.setAttribute("data-testid", "st-chromakey-toggle");
+    var ckText = document.createElement("span");
+    ckText.textContent = "크로마키 배경 제거 켜기";
+    ckRow.appendChild(ckText);
+    ckRow.appendChild(ckCb);
+    card.appendChild(ckRow);
+
+    var colorRow = document.createElement("div");
+    colorRow.className = "st-pop-opt-row";
+    colorRow.style.marginTop = "8px";
+    var colorLbl = document.createElement("span");
+    colorLbl.textContent = "키 색상";
+    var colorInp = document.createElement("input");
+    colorInp.type = "color";
+    colorInp.value = "#00ff00";
+    colorInp.setAttribute("data-testid", "st-chromakey-color");
+    colorRow.appendChild(colorLbl);
+    colorRow.appendChild(colorInp);
+    card.appendChild(colorRow);
+
+    var simRow = document.createElement("div");
+    simRow.className = "st-pop-opt-row";
+    simRow.style.marginTop = "6px";
+    var simLbl = document.createElement("span");
+    simLbl.textContent = "유사도 (0.25)";
+    var simInp = document.createElement("input");
+    simInp.type = "range";
+    simInp.min = "0.05";
+    simInp.max = "0.80";
+    simInp.step = "0.01";
+    simInp.value = "0.25";
+    simInp.setAttribute("data-testid", "st-chromakey-sim");
+    simInp.addEventListener("input", function () { simLbl.textContent = "유사도 (" + Number(simInp.value).toFixed(2) + ")"; });
+    simRow.appendChild(simLbl);
+    simRow.appendChild(simInp);
+    card.appendChild(simRow);
+
+    var blendRow = document.createElement("div");
+    blendRow.className = "st-pop-opt-row";
+    blendRow.style.marginTop = "6px";
+    var blendLbl = document.createElement("span");
+    blendLbl.textContent = "경계 부드러움 (0.08)";
+    var blendInp = document.createElement("input");
+    blendInp.type = "range";
+    blendInp.min = "0.00";
+    blendInp.max = "0.50";
+    blendInp.step = "0.01";
+    blendInp.value = "0.08";
+    blendInp.setAttribute("data-testid", "st-chromakey-blend");
+    blendInp.addEventListener("input", function () { blendLbl.textContent = "경계 부드러움 (" + Number(blendInp.value).toFixed(2) + ")"; });
+    blendRow.appendChild(blendLbl);
+    blendRow.appendChild(blendInp);
+    card.appendChild(blendRow);
+
+    var actions = document.createElement("div");
+    actions.className = "uk-popover-actions modal-actions";
+    actions.style.marginTop = "12px";
+
+    function closeModal() {
+      document.removeEventListener("keydown", onKey);
+      backdrop.remove();
+    }
+    function onKey(ev) { if (ev.key === "Escape") closeModal(); }
+    document.addEventListener("keydown", onKey);
+    backdrop.addEventListener("click", function (ev) { if (ev.target === backdrop) closeModal(); });
+
+    var cancelB = document.createElement("button");
+    cancelB.type = "button";
+    cancelB.className = "uk-btn uk-btn-ghost";
+    cancelB.textContent = "취소";
+    cancelB.addEventListener("click", closeModal);
+
+    var addB = document.createElement("button");
+    addB.type = "button";
+    addB.className = "uk-btn uk-btn-primary";
+    addB.setAttribute("data-testid", "st-video-ov-confirm");
+    addB.textContent = "오버레이 추가";
+    addB.disabled = !videoClips.length;
+    addB.addEventListener("click", function () {
+      var mid = sel.value;
+      if (!mid) return;
+      ctx.pushUndo();
+      var start = Math.max(0, Number(ctx.playhead) || 0);
+      var total = typeof ctx.totalDuration === "function" ? ctx.totalDuration() : 5;
+      var end = Math.min(Math.max(start + 3, 1), Math.max(total, start + 1));
+      var uid = "ov_" + Date.now() + "_" + Math.floor(Math.random() * 1000);
+      ctx.project.overlays = ctx.project.overlays || [];
+      ctx.project.overlays.push({
+        uid: uid,
+        kind: "video",
+        media_id: mid,
+        title: (sel.options[sel.selectedIndex] && sel.options[sel.selectedIndex].textContent) || "비디오 오버레이",
+        start_sec: Number(start.toFixed(2)),
+        end_sec: Number(end.toFixed(2)),
+        x: 0.72,
+        y: 0.28,
+        w: 0.32,
+        h: 0.32,
+        scale: 1.0,
+        opacity: 1.0,
+        z_index: ctx.project.overlays.length + 1,
+        chroma_key: {
+          enabled: !!ckCb.checked,
+          color: colorInp.value || "#00ff00",
+          similarity: Number(simInp.value) || 0.25,
+          blend: Number(blendInp.value) || 0.08,
+        },
+      });
+      ctx.setSelectedOverlayUid(uid);
+      ctx.persistDraft();
+      closeModal();
+      ctx.render();
+      ctx.toast("비디오 오버레이를 추가했습니다");
+    });
+
+    actions.appendChild(cancelB);
+    actions.appendChild(addB);
+    card.appendChild(actions);
+    backdrop.appendChild(card);
+    document.body.appendChild(backdrop);
+  }
+
+  registerMenuItem({
+    id: "video-chromakey",
+    testId: "st-ov-menu-video",
+    label: "+ 비디오 · 크로마키",
+    title: "영상 위에 비디오 오버레이와 크로마키 배경 제거를 추가합니다",
+    onClick: function (ctx) {
+      ctx.closePopover();
+      openVideoOverlayModal(ctx);
+    },
+  });
+
   window.VP_STUDIO_TOOLS = {
     registerMenuItem: registerMenuItem,
     getMenuItems: function () { return menuItems.slice(); },

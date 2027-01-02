@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from .color_blur import build_ffmpeg_color_filters, build_ffmpeg_timed_blur_chain, is_neutral_color
+from .studio_v19_filters import build_video_overlay_filters, register_video_overlay_input
 from .hardware import detect_hardware as _detect_hw
 def detect_nvenc_available() -> bool:
     return _detect_hw().has_nvenc
@@ -427,6 +428,13 @@ def _register_overlay_inputs(overlays, *, W, H, work_dir, inputs, input_idx):
                 "opacity": max(0.05, min(1.0, float(ov.get("opacity") if ov.get("opacity") is not None else 1.0))),
             })
             input_idx += 1
+        elif kind == "video" and ov.get("path"):
+            ve, input_idx = register_video_overlay_input(
+                ov, ov_i, st_sec=st_sec, en_sec=en_sec, ox=ox, oy=oy, oscale=oscale,
+                inputs=inputs, input_idx=input_idx,
+            )
+            if ve is not None:
+                overlay_entries.append(ve)
 
     return overlay_entries, input_idx
 
@@ -579,6 +587,8 @@ def _append_joins_and_overlays(clips, durs, overlay_entries, *, W, H, fps, graph
                 f"{cur_v}[{oi}:v]overlay=0:0:format=auto:eof_action=repeat:"
                 f"enable='between(t,{st_s:.3f},{en_s:.3f})',fps={fps},format=yuv420p,settb=AVTB{nv}"
             )
+        elif oe["kind"] == "video":
+            graph.extend(build_video_overlay_filters(ov_k=ov_k, oe=oe, cur_v=cur_v, W=W, H=H, fps=fps, st_s=st_s, en_s=en_s, nv=nv))
         else:
             img_op = max(0.05, min(1.0, float(oe.get("opacity", 1.0))))
             op_filter = f",colorchannelmixer=aa={img_op:.3f}" if img_op < 0.999 else ""

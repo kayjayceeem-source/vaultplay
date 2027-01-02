@@ -1,0 +1,133 @@
+"""FFmpeg filter helpers for KeepPlay v1.9 Studio features:
+- Video overlays + chroma key (colorkey)
+- Multi-clip layouts (PiP, side-by-side split, top-bottom split)
+- Overlay fades & animations (fade in/out, slide, zoom/pop)
+- Timed transitions
+"""
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import Any
+
+_HEX_COLOR_RE = re.compile(r"^#?[0-9a-fA-F]{6}$")
+
+
+def normalize_chroma_key(raw: Any) -> dict[str, Any]:
+    """Validate and clamp chroma key settings to safe FFmpeg colorkey values."""
+    if not isinstance(raw, dict):
+        return {"enabled": False, "color": "#00ff00", "similarity": 0.25, "blend": 0.08}
+    enabled = bool(raw.get("enabled", False))
+    color_str = str(raw.get("color") or "#00ff00").strip()
+    if not _HEX_COLOR_RE.match(color_str):
+        color_str = "#00ff00"
+    if not color_str.startswith("#"):
+        color_str = "#" + color_str
+    try:
+        sim = float(raw.get("similarity", 0.25))
+    except (TypeError, ValueError):
+        sim = 0.25
+    try:
+        blend = float(raw.get("blend", 0.08))
+    except (TypeError, ValueError):
+        blend = 0.08
+    return {
+        "enabled": enabled,
+        "color": color_str.lower(),
+        "similarity": max(0.01, min(1.0, sim)),
+        "blend": max(0.0, min(1.0, blend)),
+    }
+
+
+def build_chroma_key_filter(chroma_cfg: Any) -> str:
+    """Return ',colorkey=0xRRGGBB:sim:blend' when enabled, else ''."""
+    ck = normalize_chroma_key(chroma_cfg)
+    if not ck["enabled"]:
+        return ""
+    hex_val = "0x" + ck["color"].lstrip("#")
+    return f",colorkey={hex_val}:{ck['similarity']:.3f}:{ck['blend']:.3f}"
+
+
+def build_video_overlay_filters(
+    *,
+    ov_k: int,
+    oe: dict[str, Any],
+    cur_v: str,
+    W: int,
+    H: int,
+    fps: int,
+    st_s: float,
+    en_s: float,
+    nv: str,
+    extra_pre_filter: str = "",
+    xy_expr: tuple[str, str] | None = None,
+) -> list[str]:
+    """Build FFmpeg filter_complex lines for a video overlay (with optional chroma key & fade/anim)."""
+    oi = int(oe["idx"])
+    op = max(0.05, min(1.0, float(oe.get("opacity", 1.0))))
+    op_flt = f",colorchannelmixer=aa={op:.3f}" if op < 0.999 else ""
+    ck_flt = build_chroma_key_filter(oe.get("chroma_key"))
+    dur = max(0.05, en_s - st_s)
+
+    if oe.get("w") is not None and oe.get("h") is not None:
+        tw = max(2, min(W, int(round(float(oe["w"]) * W))))
+        th = max(2, min(H, int(round(float(oe["h"]) * H))))
+        ox_px = max(-tw + 2, min(W - 2, int(round((float(oe["x"]) - float(oe["w"]) / 2.0) * W))))
+        oy_px = max(-th + 2, min(H - 2, int(round((float(oe["y"]) - float(oe["h"]) / 2.0) * H))))
+        scale_flt = f"scale={tw}:{th}:flags=lanczos"
+        x_s, y_s = xy_expr if xy_expr else (str(ox_px), str(oy_px))
+    else:
+        tw = max(32, min(W, int(round(W * 0.30 * float(oe.get("scale", 1.0))))))
+        tw = tw - (tw % 2)
+        ox_px = int(round(float(oe.get("x", 0.5)) * W))
+        oy_px = int(round(float(oe.get("y", 0.5)) * H))
+        scale_flt = f"scale={tw}:-2:force_original_aspect_ratio=decrease"
+        x_s, y_s = xy_expr if xy_expr else (f"'{ox_px}-w/2'", f"'{oy_px}-h/2'")
+
+    lbl = f"[ovvid_{ov_k}]"
+    prep = (
+        f"[{oi}:v]trim=duration={dur:.3f},setpts=PTS-STARTPTS+{st_s:.3f}/TB,"
+        f"fps={fps},format=rgba,{scale_flt}{ck_flt}{op_flt}{extra_pre_filter}{lbl}"
+    )
+    comp = (
+        f"{cur_v}{lbl}overlay=x={x_s}:y={y_s}:format=auto:eof_action=pass:"
+        f"enable='between(t,{st_s:.3f},{en_s:.3f})',fps={fps},format=yuv420p,settb=AVTB{nv}"
+    )
+    return [prep, comp]
+
+
+def register_video_overlay_input(
+    ov: dict[str, Any],
+    ov_i: int,
+    *,
+    st_sec: float,
+    en_sec: float,
+    ox: float,
+    oy: float,
+    oscale: float,
+    inputs: list[str],
+    input_idx: int,
+) -> tuple[dict[str, Any] | None, int]:
+    """Register a video overlay FFmpeg input and return (entry, next_input_idx)."""
+    ov_path = Path(str(ov.get("path") or ""))
+    if not ov_path.is_file():
+        return None, input_idx
+    ow = float(ov["w"]) if ov.get("w") is not None else None
+    oh = float(ov["h"]) if ov.get("h") is not None else None
+    inputs.extend(["-stream_loop", "-1", "-i", str(ov_path)])
+    entry = {
+        "kind": "video",
+        "idx": input_idx,
+        "order": ov_i,
+        "z_index": int(ov.get("z_index") or 0),
+        "start": st_sec,
+        "end": en_sec,
+        "x": ox,
+        "y": oy,
+        "w": max(0.05, min(1.0, ow)) if ow is not None else None,
+        "h": max(0.05, min(1.0, oh)) if oh is not None else None,
+        "scale": oscale,
+        "opacity": max(0.05, min(1.0, float(ov.get("opacity") if ov.get("opacity") is not None else 1.0))),
+        "chroma_key": normalize_chroma_key(ov.get("chroma_key")),
+    }
+    return entry, input_idx + 1

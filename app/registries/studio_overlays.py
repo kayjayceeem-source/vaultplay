@@ -91,3 +91,29 @@ register_overlay_type("text", validate=_passthrough_validator, label="텍스트"
 register_overlay_type("subtitle", validate=_passthrough_validator, label="자막", category="basic", description="Timed subtitle/caption overlay")
 register_overlay_type("image", validate=_passthrough_validator, label="이미지·스티커", category="basic", description="PNG/image sticker overlay")
 register_overlay_type("blur", validate=_passthrough_validator, label="블러", category="basic", description="Timed rectangular blur region")
+
+def _validate_video_overlay(item: dict[str, Any]) -> dict[str, Any]:
+    out = dict(item)
+    out["kind"] = "video"
+    ck = out.get("chroma_key")
+    if isinstance(ck, dict):
+        col = str(ck.get("color") or "#00ff00").strip()
+        if not col.startswith("#") or len(col) != 7:
+            col = "#00ff00"
+        out["chroma_key"] = {
+            "enabled": bool(ck.get("enabled", False)),
+            "color": col.lower(),
+            "similarity": max(0.01, min(1.0, float(ck.get("similarity", 0.25)))),
+            "blend": max(0.0, min(1.0, float(ck.get("blend", 0.08)))),
+        }
+    return out
+
+
+register_overlay_type(
+    "video",
+    validate=_validate_video_overlay,
+    label="비디오 · 크로마키",
+    category="advanced",
+    description="Video-in-video overlay with optional chroma key",
+    default_props={"w": 0.32, "h": 0.32, "chroma_key": {"enabled": False, "color": "#00ff00", "similarity": 0.25, "blend": 0.08}},
+)
