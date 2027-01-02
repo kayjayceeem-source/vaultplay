@@ -6870,7 +6870,7 @@
             totalDuration: function () { return Math.max(1, (project.clips || []).reduce(function (acc, c) { return acc + clipDuration(c); }, 0)); },
         };
         function paintStudioTools() {
-          if (window.VP_STUDIO_TOOLS && typeof window.VP_STUDIO_TOOLS.renderMenuSection === "function" && pop.isConnected) {
+          if (window.VP_STUDIO_TOOLS && typeof window.VP_STUDIO_TOOLS.renderMenuSection === "function") {
             if (!toolsSlot.querySelector("[data-testid='studio-overlay-menu-tools']")) {
               window.VP_STUDIO_TOOLS.renderMenuSection(toolsSlot, toolsCtx);
             }
