@@ -179,5 +179,10 @@
   makeLazyControllerGlobal("VP_AI_SETTINGS", "createAiSettingsPanel", ["/static/ai-settings.js"]);
   makeLazyDirectGlobal("VaultPlayCompressUI", ["/static/compress-ui.js"]);
 
-  window.VP_LAZY = { loadOne: loadOne, loadSeq: loadSeq };
+  makeLazyDirectGlobal("UIKitMotion", ["/static/ui-kit/bundle/ui-kit-motion.js"]);
+  window.VP_LAZY = {
+    loadOne: loadOne,
+    loadSeq: loadSeq,
+    ensureMotion: function () { return loadOne("/static/ui-kit/bundle/ui-kit-motion.js"); }
+  };
 })();

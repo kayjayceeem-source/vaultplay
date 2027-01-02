@@ -6727,3 +6727,9 @@ html[data-theme="light"] .ed-drag-time-badge { background: rgba(37, 99, 235, 0.1
     height: min(94vh, 1960px);
   }
 }
+
+/* ui-kit 0.5.0 B1: confirm dialog (#modalLayer) must always sit above .uk-ix-sheet on phone */
+#modalLayer,
+.modal-layer.uk-modal-layer {
+  z-index: calc(var(--uk-z-popover, 90) + 30);
+}
