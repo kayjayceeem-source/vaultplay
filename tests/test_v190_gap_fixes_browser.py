@@ -3,7 +3,7 @@
 - Studio preview loads a clip saved without stream_url (it used to stay black).
 - The Shorts nav (the sidebar/bottom item; there is no separate "sources" view) opens Shorts.
 - Every timed-transition option is fully visible without scrolling at 3 viewports.
-- On the phone the Studio title is not cut, the preview has a real height, and a toast
+- On the phone the Studio title keeps its full value and ellipsis, the preview has a real height, and a toast
   does not overlap any visible control.
 """
 from __future__ import annotations
@@ -166,11 +166,16 @@ def test_studio_preview_transitions_phone_layout_and_toasts(studio_server):
                   const toolbar = document.querySelector('.st-nle-toolbar').getBoundingClientRect();
                   const nav = document.querySelector('.mobile-nav, #mobileNav');
                   const navTop = nav ? nav.getBoundingClientRect().top : window.innerHeight;
-                  return {titleCut: t.scrollWidth > t.clientWidth + 1, stageH: stage.height,
+                  return {title: t.value, titleTooltip: t.title, titleWidth: t.getBoundingClientRect().width,
+                              titleOverflow: getComputedStyle(t).textOverflow, stageH: stage.height,
                           timelineH: timeline.height, toolbarBottom: toolbar.bottom, navTop: navTop};
                 }""")
-                assert not layout["titleCut"], layout
-                assert layout["stageH"] >= 120, layout
+                # v1.9.1 puts the phone title in one row with the controls; long titles end in an ellipsis.
+                assert layout["title"] == "Synthetic v1.9 Test", layout
+                assert layout["titleTooltip"] == "Synthetic v1.9 Test", layout
+                assert layout["titleWidth"] >= 100, layout
+                assert layout["titleOverflow"] == "ellipsis", layout
+                assert layout["stageH"] >= 220, layout
                 assert layout["timelineH"] >= 120, layout
                 assert layout["toolbarBottom"] <= layout["navTop"] + 1, layout
 
