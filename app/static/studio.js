@@ -6830,8 +6830,8 @@
             openStudioPickerWindow: openStudioPickerWindow,
             uploadPngOverlayFile: uploadPngOverlayFile,
             nleRefs: nleRefs,
-            playhead: playhead,
-            totalDuration: totalDuration,
+            playhead: playheadSec,
+            totalDuration: function () { return (timelineLayout().total || 5); },
           });
         }
 
