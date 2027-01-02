@@ -439,7 +439,9 @@ class StudioWorker:
             mime = str(found[o.media_id].get("mime_type") or "").lower() if o.media_id and o.media_id in found else ""
             if o.kind in ("image", "pen"):
                 if o.media_id and not mime.startswith("image/"):
-                    raise ValueError("이미지/펜 오버레이에는 이미지 미디어가 필요합니다.")
+                    if o.kind == "image":
+                        raise ValueError("Image overlay requires an image media item")
+                    raise ValueError("펜 오버레이에는 이미지 미디어가 필요합니다.")
                 if o.overlay_asset_id:
                     try:
                         resolve_user_overlay_png(self.settings.vault_dir, owner_id, o.overlay_asset_id)
