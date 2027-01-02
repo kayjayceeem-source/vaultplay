@@ -857,7 +857,7 @@ class StudioWorker:
                                 item["path"] = str(
                                     materialize_user_overlay_png(
                                         self.settings.vault_dir,
-                                        job.owner_id,
+                                        owner_id,
                                         ov.overlay_asset_id,
                                         ov_tmp,
                                         master_key=self.master_key,
