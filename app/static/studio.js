@@ -6708,9 +6708,10 @@
       ev.stopPropagation();
       openAbovePopover(ovBtn, "overlay", function (pop) {
         pop.id = "stNlePopover";
+        pop.setAttribute("data-testid", "studio-overlay-menu");
         var hdr = document.createElement("div");
         hdr.className = "st-pop-head";
-        hdr.textContent = "오버레이 레이어";
+        hdr.textContent = "오버레이 메뉴";
         pop.appendChild(hdr);
 
         var row = document.createElement("div");
@@ -6759,6 +6760,24 @@
         row.appendChild(addImgB);
         pop.appendChild(pngInput);
         pop.appendChild(row);
+        if (window.VP_STUDIO_TOOLS && typeof window.VP_STUDIO_TOOLS.renderMenuSection === "function") {
+          window.VP_STUDIO_TOOLS.renderMenuSection(pop, {
+            project: project,
+            selClip: selClip,
+            selectedOverlayUid: selectedOverlayUid,
+            setSelectedOverlayUid: function (uid) { selectedOverlayUid = uid; },
+            pushUndo: pushUndo,
+            persistDraft: persistDraft,
+            render: render,
+            closePopover: closePopover,
+            toast: toast,
+            openStudioPickerWindow: openStudioPickerWindow,
+            uploadPngOverlayFile: uploadPngOverlayFile,
+            nleRefs: nleRefs,
+            playhead: playhead,
+            totalDuration: totalDuration,
+          });
+        }
 
         var emLbl = document.createElement("div");
         emLbl.className = "st-pop-opt-lbl";

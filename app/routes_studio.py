@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Res
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from .color_blur import reject_bool
+from .registries.studio_overlays import serialize_overlay_types
 from .studio_overlay_assets import (
     MAX_OVERLAY_PNG_BYTES,
     OverlayAssetError,
@@ -563,6 +564,16 @@ def api_studio_estimate_size(
         quality=payload.quality,
         has_audio=payload.has_audio,
     )
+
+
+@router.get("/api/v1/studio/overlay-types")
+def get_studio_overlay_types(
+    response: Response,
+    _user: AuthenticatedUser = Depends(require_user),
+) -> dict[str, Any]:
+    """Return registered Studio overlay types for the Studio overlay menu."""
+    response.headers.update(NO_STORE_HEADERS)
+    return {"items": serialize_overlay_types()}
 
 
 @router.post("/api/v1/studio/overlays/png", status_code=201)

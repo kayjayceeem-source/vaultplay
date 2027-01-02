@@ -1,11 +1,11 @@
-"""Registry for Studio overlay types (text, subtitle, image, blur, etc.).
+"""Registry for Studio overlay types (text, subtitle, image, blur, video, pen, layout, etc.).
 
 To add a new Studio overlay type, call `register_overlay_type(...)` with a
-validator and optional render/filter hooks.
+validator, UI label/category, and optional render/filter hooks.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable
 
 
@@ -16,6 +16,9 @@ class StudioOverlaySpec:
     render_asset: Callable[..., Any] | None = None
     build_filter: Callable[..., str] | None = None
     description: str = ""
+    label: str = ""
+    category: str = "basic"
+    default_props: dict[str, Any] = field(default_factory=dict)
 
 
 _OVERLAYS: dict[str, StudioOverlaySpec] = {}
@@ -28,6 +31,9 @@ def register_overlay_type(
     render_asset: Callable[..., Any] | None = None,
     build_filter: Callable[..., str] | None = None,
     description: str = "",
+    label: str = "",
+    category: str = "basic",
+    default_props: dict[str, Any] | None = None,
 ) -> StudioOverlaySpec:
     key = kind.strip().lower()
     spec = StudioOverlaySpec(
@@ -36,6 +42,9 @@ def register_overlay_type(
         render_asset=render_asset,
         build_filter=build_filter,
         description=description,
+        label=label or key,
+        category=category or "basic",
+        default_props=dict(default_props or {}),
     )
     _OVERLAYS[key] = spec
     return spec
@@ -49,12 +58,36 @@ def list_overlay_types() -> list[StudioOverlaySpec]:
     return list(_OVERLAYS.values())
 
 
+def validate_overlay_item(item: dict[str, Any]) -> dict[str, Any]:
+    """Validate an overlay dict through its registered spec (falls back to shallow copy)."""
+    if not isinstance(item, dict):
+        raise ValueError("overlay item must be a dict")
+    spec = get_overlay_spec(str(item.get("kind") or "text"))
+    if spec is None:
+        return dict(item)
+    return spec.validate(item)
+
+
+def serialize_overlay_types() -> list[dict[str, Any]]:
+    """Return UI-safe metadata for the Studio overlay menu."""
+    return [
+        {
+            "kind": s.kind,
+            "label": s.label,
+            "category": s.category,
+            "description": s.description,
+            "default_props": dict(s.default_props),
+        }
+        for s in _OVERLAYS.values()
+    ]
+
+
 def _passthrough_validator(item: dict[str, Any]) -> dict[str, Any]:
     return dict(item)
 
 
 # Built-in Studio overlay types
-register_overlay_type("text", validate=_passthrough_validator, description="Styled text box overlay")
-register_overlay_type("subtitle", validate=_passthrough_validator, description="Timed subtitle/caption overlay")
-register_overlay_type("image", validate=_passthrough_validator, description="PNG/image sticker overlay")
-register_overlay_type("blur", validate=_passthrough_validator, description="Timed rectangular blur region")
+register_overlay_type("text", validate=_passthrough_validator, label="텍스트", category="basic", description="Styled text box overlay")
+register_overlay_type("subtitle", validate=_passthrough_validator, label="자막", category="basic", description="Timed subtitle/caption overlay")
+register_overlay_type("image", validate=_passthrough_validator, label="이미지·스티커", category="basic", description="PNG/image sticker overlay")
+register_overlay_type("blur", validate=_passthrough_validator, label="블러", category="basic", description="Timed rectangular blur region")
