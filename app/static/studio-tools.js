@@ -718,6 +718,152 @@
     },
   });
 
+
+  /* Feature 6: Overlay Fades & Animations */
+  var OVERLAY_ANIMS = [
+    { id: "none", label: "없음" },
+    { id: "fade", label: "페이드" },
+    { id: "slide_up", label: "위로 슬라이드" },
+    { id: "slide_down", label: "아래로 슬라이드" },
+    { id: "slide_left", label: "왼쪽에서" },
+    { id: "slide_right", label: "오른쪽에서" },
+    { id: "pop", label: "팝" },
+    { id: "zoom_in", label: "줌인" },
+  ];
+
+  function openOverlayAnimModal(ctx) {
+    var ovs = (ctx.project && ctx.project.overlays) || [];
+    var target = ovs.find(function (o) { return o && o.uid === ctx.selectedOverlayUid; }) || ovs[ovs.length - 1];
+    if (!target) {
+      ctx.toast("먼저 오버레이를 하나 추가해 주세요", true);
+      return;
+    }
+    var existing = document.getElementById("stOverlayAnimModal");
+    if (existing) existing.remove();
+
+    var backdrop = document.createElement("div");
+    backdrop.id = "stOverlayAnimModal";
+    backdrop.className = "uk-modal-layer modal-layer";
+    backdrop.setAttribute("data-testid", "st-overlay-anim-modal");
+
+    var card = document.createElement("div");
+    card.className = "uk-popover-dialog modal-card";
+    card.style.maxWidth = "420px";
+    card.style.width = "min(420px, 92vw)";
+
+    var title = document.createElement("h3");
+    title.className = "uk-popover-title modal-title";
+    title.textContent = "오버레이 페이드 · 애니메이션";
+    card.appendChild(title);
+
+    var grid = document.createElement("div");
+    grid.className = "st-ov-menu-grid";
+    grid.setAttribute("data-testid", "st-anim-preset-grid");
+    var chosenAnim = target.animation || "none";
+    var btns = [];
+    OVERLAY_ANIMS.forEach(function (a) {
+      var b = document.createElement("button");
+      b.type = "button";
+      b.className = "st-pop-chip st-ov-menu-item" + (a.id === chosenAnim ? " active" : "");
+      b.setAttribute("data-testid", "st-anim-" + a.id);
+      b.textContent = a.label;
+      b.addEventListener("click", function () {
+        chosenAnim = a.id;
+        btns.forEach(function (x) { x.classList.toggle("active", x === b); });
+      });
+      btns.push(b);
+      grid.appendChild(b);
+    });
+    card.appendChild(grid);
+
+    var fiVal = Number(target.fade_in || 0);
+    var fiRow = document.createElement("div");
+    fiRow.className = "st-pop-opt-row";
+    fiRow.style.marginTop = "10px";
+    var fiLbl = document.createElement("span");
+    fiLbl.textContent = "페이드 인 (" + fiVal.toFixed(2) + "초)";
+    var fiInp = document.createElement("input");
+    fiInp.type = "range";
+    fiInp.min = "0";
+    fiInp.max = "2";
+    fiInp.step = "0.05";
+    fiInp.value = String(fiVal);
+    fiInp.setAttribute("data-testid", "st-anim-fade-in");
+    fiInp.addEventListener("input", function () { fiLbl.textContent = "페이드 인 (" + Number(fiInp.value).toFixed(2) + "초)"; });
+    fiRow.appendChild(fiLbl);
+    fiRow.appendChild(fiInp);
+    card.appendChild(fiRow);
+
+    var foVal = Number(target.fade_out || 0);
+    var foRow = document.createElement("div");
+    foRow.className = "st-pop-opt-row";
+    foRow.style.marginTop = "6px";
+    var foLbl = document.createElement("span");
+    foLbl.textContent = "페이드 아웃 (" + foVal.toFixed(2) + "초)";
+    var foInp = document.createElement("input");
+    foInp.type = "range";
+    foInp.min = "0";
+    foInp.max = "2";
+    foInp.step = "0.05";
+    foInp.value = String(foVal);
+    foInp.setAttribute("data-testid", "st-anim-fade-out");
+    foInp.addEventListener("input", function () { foLbl.textContent = "페이드 아웃 (" + Number(foInp.value).toFixed(2) + "초)"; });
+    foRow.appendChild(foLbl);
+    foRow.appendChild(foInp);
+    card.appendChild(foRow);
+
+    function closeModal() {
+      document.removeEventListener("keydown", onKey);
+      backdrop.remove();
+    }
+    function onKey(ev) { if (ev.key === "Escape") closeModal(); }
+    document.addEventListener("keydown", onKey);
+    backdrop.addEventListener("click", function (ev) { if (ev.target === backdrop) closeModal(); });
+
+    var actions = document.createElement("div");
+    actions.className = "uk-popover-actions modal-actions";
+    actions.style.marginTop = "12px";
+
+    var cancelB = document.createElement("button");
+    cancelB.type = "button";
+    cancelB.className = "uk-btn uk-btn-ghost";
+    cancelB.textContent = "취소";
+    cancelB.addEventListener("click", closeModal);
+
+    var applyB = document.createElement("button");
+    applyB.type = "button";
+    applyB.className = "uk-btn uk-btn-primary";
+    applyB.setAttribute("data-testid", "st-anim-apply");
+    applyB.textContent = "적용";
+    applyB.addEventListener("click", function () {
+      ctx.pushUndo();
+      target.animation = chosenAnim;
+      target.fade_in = Number(Number(fiInp.value).toFixed(2));
+      target.fade_out = Number(Number(foInp.value).toFixed(2));
+      ctx.persistDraft();
+      closeModal();
+      ctx.render();
+      ctx.toast("오버레이 애니메이션을 적용했습니다");
+    });
+
+    actions.appendChild(cancelB);
+    actions.appendChild(applyB);
+    card.appendChild(actions);
+    backdrop.appendChild(card);
+    document.body.appendChild(backdrop);
+  }
+
+  registerMenuItem({
+    id: "overlay-anim",
+    testId: "st-ov-menu-anim",
+    label: "✦ 페이드 · 애니메이션",
+    title: "선택한 오버레이에 페이드 인/아웃과 슬라이드 애니메이션을 설정합니다",
+    onClick: function (ctx) {
+      ctx.closePopover();
+      openOverlayAnimModal(ctx);
+    },
+  });
+
   window.VP_STUDIO_TOOLS = {
     registerMenuItem: registerMenuItem,
     getMenuItems: function () { return menuItems.slice(); },

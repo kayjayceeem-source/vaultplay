@@ -124,6 +124,9 @@ class StudioOverlay(BaseModel):
     color: str = Field(default="#ffffff", pattern=r"^#[0-9a-fA-F]{6}$")
     opacity: float = Field(default=1.0, ge=0.05, le=1.0, allow_inf_nan=False)
     chroma_key: Optional[dict[str, Any]] = Field(default=None)
+    fade_in: float = Field(default=0.0, ge=0.0, le=5.0, allow_inf_nan=False)
+    fade_out: float = Field(default=0.0, ge=0.0, le=5.0, allow_inf_nan=False)
+    animation: Literal["none", "fade", "slide_up", "slide_down", "slide_left", "slide_right", "pop", "zoom_in"] = "none"
 
     @model_validator(mode="after")
     def _check_overlay(self) -> "StudioOverlay":
@@ -832,6 +835,9 @@ class StudioWorker:
                             "keep_aspect": ov.keep_aspect,
                             "color": ov.color,
                             "opacity": ov.opacity,
+                            "fade_in": ov.fade_in,
+                            "fade_out": ov.fade_out,
+                            "animation": ov.animation,
                         }
                         if ov.kind in ("image", "pen"):
                             if ov.overlay_asset_id:

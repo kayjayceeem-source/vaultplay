@@ -14,7 +14,13 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from .color_blur import build_ffmpeg_color_filters, build_ffmpeg_timed_blur_chain, is_neutral_color
-from .studio_v19_filters import build_video_overlay_filters, register_video_overlay_input
+from .studio_v19_filters import (
+    build_overlay_anim_xy,
+    build_overlay_fade_filter,
+    build_text_overlay_animated_filters,
+    build_video_overlay_filters,
+    register_video_overlay_input,
+)
 from .hardware import detect_hardware as _detect_hw
 def detect_nvenc_available() -> bool:
     return _detect_hw().has_nvenc
@@ -362,6 +368,10 @@ def _register_clip_audio_sub_inputs(clips, probes, audio_clips, *, W, H, fps, wo
     return clip_input_indices, durs, frames_list, bgm_input_indices, bgm_probes, sub_input_indices, input_idx
 
 
+def _ov_anim(ov: dict[str, Any]) -> dict[str, Any]:
+    return {"fade_in": float(ov.get("fade_in") or 0.0), "fade_out": float(ov.get("fade_out") or 0.0), "animation": str(ov.get("animation") or "none")}
+
+
 def _register_overlay_inputs(overlays, *, W, H, work_dir, inputs, input_idx):
     # 3b. Render/register timeline Overlay Layers (text PNGs + image overlays)
     overlay_entries: list[dict[str, Any]] = []
@@ -401,7 +411,7 @@ def _register_overlay_inputs(overlays, *, W, H, work_dir, inputs, input_idx):
                 "end": en_sec,
                 "x": ox,
                 "y": oy,
-                "scale": oscale,
+                "scale": oscale, **_ov_anim(ov),
             })
             input_idx += 1
         elif kind in ("image", "pen") and ov.get("path"):
@@ -425,7 +435,7 @@ def _register_overlay_inputs(overlays, *, W, H, work_dir, inputs, input_idx):
                 "h": max(0.02, min(1.0, oh)) if oh is not None else None,
                 "keep_aspect": bool(ov.get("keep_aspect", True)),
                 "scale": oscale,
-                "opacity": max(0.05, min(1.0, float(ov.get("opacity") if ov.get("opacity") is not None else 1.0))),
+                "opacity": max(0.05, min(1.0, float(ov.get("opacity") if ov.get("opacity") is not None else 1.0))), **_ov_anim(ov),
             })
             input_idx += 1
         elif kind == "video" and ov.get("path"):
@@ -583,12 +593,10 @@ def _append_joins_and_overlays(clips, durs, overlay_entries, *, W, H, fps, graph
         en_s = max(st_s + 0.05, min(total_dur + 0.05, float(oe["end"])))
         nv = f"[vov_{ov_k}]"
         if oe["kind"] == "text":
-            graph.append(
-                f"{cur_v}[{oi}:v]overlay=0:0:format=auto:eof_action=repeat:"
-                f"enable='between(t,{st_s:.3f},{en_s:.3f})',fps={fps},format=yuv420p,settb=AVTB{nv}"
-            )
+            graph.extend(build_text_overlay_animated_filters(ov_k=ov_k, oe=oe, cur_v=cur_v, W=W, H=H, fps=fps, st_s=st_s, en_s=en_s, nv=nv))
         elif oe["kind"] == "video":
-            graph.extend(build_video_overlay_filters(ov_k=ov_k, oe=oe, cur_v=cur_v, W=W, H=H, fps=fps, st_s=st_s, en_s=en_s, nv=nv))
+            _vf = build_overlay_fade_filter(st_s, en_s, oe.get("fade_in", 0), oe.get("fade_out", 0), oe.get("animation", "none"))
+            graph.extend(build_video_overlay_filters(ov_k=ov_k, oe=oe, cur_v=cur_v, W=W, H=H, fps=fps, st_s=st_s, en_s=en_s, nv=nv, extra_pre_filter=_vf))
         else:
             img_op = max(0.05, min(1.0, float(oe.get("opacity", 1.0))))
             op_filter = f",colorchannelmixer=aa={img_op:.3f}" if img_op < 0.999 else ""

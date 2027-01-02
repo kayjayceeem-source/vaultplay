@@ -129,6 +129,9 @@ def register_video_overlay_input(
         "scale": oscale,
         "opacity": max(0.05, min(1.0, float(ov.get("opacity") if ov.get("opacity") is not None else 1.0))),
         "chroma_key": normalize_chroma_key(ov.get("chroma_key")),
+        "fade_in": float(ov.get("fade_in") or 0.0),
+        "fade_out": float(ov.get("fade_out") or 0.0),
+        "animation": str(ov.get("animation") or "none"),
     }
     return entry, input_idx + 1
 
@@ -172,3 +175,95 @@ def build_layout_overlay(
         "opacity": 1.0,
         "z_index": int(z_index),
     }
+
+
+OVERLAY_ANIMATIONS = ("none", "fade", "slide_up", "slide_down", "slide_left", "slide_right", "pop", "zoom_in")
+
+
+def build_overlay_fade_filter(
+    st_s: float,
+    en_s: float,
+    fade_in: float = 0.0,
+    fade_out: float = 0.0,
+    animation: str = "none",
+    *,
+    is_still: bool = True,
+) -> str:
+    """Return FFmpeg alpha fade filter chain for an overlay."""
+    dur = max(0.05, en_s - st_s)
+    anim = str(animation or "none").strip().lower()
+    fi = max(0.0, min(dur * 0.5, float(fade_in or 0.0)))
+    fo = max(0.0, min(dur * 0.5, float(fade_out or 0.0)))
+    if anim in ("fade", "pop", "zoom_in") and fi <= 0.001 and fo <= 0.001:
+        fi = min(0.35, dur * 0.35)
+        fo = min(0.35, dur * 0.35)
+    parts: list[str] = []
+    if fi > 0.01:
+        parts.append(f"fade=t=in:st={st_s:.3f}:d={fi:.3f}:alpha=1")
+    if fo > 0.01:
+        fo_st = max(st_s, en_s - fo)
+        parts.append(f"fade=t=out:st={fo_st:.3f}:d={fo:.3f}:alpha=1")
+    return ("," + ",".join(parts)) if parts else ""
+
+
+def build_overlay_anim_xy(
+    base_x: str,
+    base_y: str,
+    st_s: float,
+    animation: str,
+    W: int,
+    H: int,
+    anim_dur: float = 0.40,
+) -> tuple[str, str]:
+    """Return FFmpeg overlay (x, y) expressions implementing smooth slide animations."""
+    anim = str(animation or "none").strip().lower()
+    d = max(0.05, float(anim_dur))
+    prog = f"min(1\\,max(0\\,(t-{st_s:.3f})/{d:.3f}))"
+    rem = f"(1-{prog})"
+    dx = max(24, int(round(W * 0.12)))
+    dy = max(24, int(round(H * 0.12)))
+    bx = base_x.strip("'")
+    by = base_y.strip("'")
+    if anim == "slide_up":
+        return f"'{bx}'", f"'{by}+{dy}*{rem}'"
+    if anim == "slide_down":
+        return f"'{bx}'", f"'{by}-{dy}*{rem}'"
+    if anim == "slide_left":
+        return f"'{bx}+{dx}*{rem}'", f"'{by}'"
+    if anim == "slide_right":
+        return f"'{bx}-{dx}*{rem}'", f"'{by}'"
+    return base_x, base_y
+
+
+def build_text_overlay_animated_filters(
+    *,
+    ov_k: int,
+    oe: dict[str, Any],
+    cur_v: str,
+    W: int,
+    H: int,
+    fps: int,
+    st_s: float,
+    en_s: float,
+    nv: str,
+) -> list[str]:
+    """Build FFmpeg filters for a text overlay with optional fade in/out and slide animation."""
+    oi = int(oe["idx"])
+    fi = float(oe.get("fade_in") or 0.0)
+    fo = float(oe.get("fade_out") or 0.0)
+    anim = str(oe.get("animation") or "none").lower()
+    fade_flt = build_overlay_fade_filter(st_s, en_s, fi, fo, anim)
+    x_e, y_e = build_overlay_anim_xy("0", "0", st_s, anim, W, H)
+    if not fade_flt and anim in ("none", ""):
+        return [
+            f"{cur_v}[{oi}:v]overlay=0:0:format=auto:eof_action=repeat:"
+            f"enable='between(t,{st_s:.3f},{en_s:.3f})',fps={fps},format=yuv420p,settb=AVTB{nv}"
+        ]
+    dur = max(0.05, en_s - st_s)
+    lbl = f"[ovtxt_{ov_k}]"
+    prep = f"[{oi}:v]loop=loop=-1:size=1:start=0,fps={fps},trim=duration={en_s + 0.1:.3f},format=rgba{fade_flt}{lbl}"
+    comp = (
+        f"{cur_v}{lbl}overlay=x={x_e}:y={y_e}:format=auto:eof_action=pass:"
+        f"enable='between(t,{st_s:.3f},{en_s:.3f})',fps={fps},format=yuv420p,settb=AVTB{nv}"
+    )
+    return [prep, comp]
