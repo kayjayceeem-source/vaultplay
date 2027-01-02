@@ -1,0 +1,3 @@
+# Test-only files stay in the source repository and are omitted from release archives.
+/tests export-ignore
+/tools/hands_on_studio.py export-ignore

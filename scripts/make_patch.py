@@ -4,7 +4,7 @@
     python scripts/make_patch.py --out /tmp/kp-patch [--base REF] [--previous-manifest FILE]
 
 Steps (stops at the first failure):
-  1. gates: pip-audit ignore-list format, gitleaks (packaged tree), pip-audit
+  1. gates: pip-audit ignore-list format, gitleaks (source tree), pip-audit
      (deploy/pip-audit-gate.sh rules and ignore list)
   2. related tests: tools/affected_tests.py
   3. package, byte-compatible with the v1.7.3 release process:
@@ -15,6 +15,9 @@ Steps (stops at the first failure):
        SHA256SUMS                        package sha256 and raw-archive sha256 ("two sha256")
        kp<VER>-deploy.json               deploy config: hashes + manifest paths (hacker D1)
   4. self-check: re-hash every output and compare the manifest with the package
+
+Files marked export-ignore in .gitattributes (tests and the hands-on checker)
+remain in git but are omitted from both release archives and the install manifest.
 
 The packaged content is the working tree (tracked + untracked, .gitignore
 respected), written through a temporary git index, so an uncommitted fix is
@@ -125,9 +128,9 @@ def _gitleaks(args: list[str], what: str) -> None:
 
 
 def run_gitleaks(src_dir: Path) -> None:
-    """Scan the packaged tree (catches uncommitted content)."""
+    """Scan the full source snapshot (catches uncommitted content)."""
     _gitleaks(["detect", "--no-git", "--source", str(src_dir)], "packaged tree")
-    log("gitleaks clean (packaged tree)")
+    log("gitleaks clean (source tree)")
 
 
 def run_gitleaks_history(root: Path, base: str | None) -> None:
@@ -380,9 +383,11 @@ def main(argv: list[str] | None = None) -> int:
         else:
             stage = Path(tempfile.mkdtemp(prefix="kp-patch-scan-"))
             try:
-                raw = archive(root, snap, "tar")
-                with tarfile.open(fileobj=io.BytesIO(raw)) as tf:
-                    tf.extractall(stage, filter="data")
+                # Scan the whole snapshot, including test files excluded from releases.
+                with tempfile.TemporaryDirectory(prefix="kp-patch-scan-index-") as index_dir:
+                    env = dict(os.environ, GIT_INDEX_FILE=str(Path(index_dir) / "index"))
+                    git(root, "read-tree", snap["tree"], env=env)
+                    git(root, "checkout-index", "-a", f"--prefix={stage.as_posix()}/", env=env)
                 run_gitleaks(stage)
             finally:
                 shutil.rmtree(stage, ignore_errors=True)

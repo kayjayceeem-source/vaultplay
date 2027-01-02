@@ -356,3 +356,39 @@ def test_real_release_reproduction_if_available(tmp_path: Path):
             assert (out / "kp173-stage-manifest.sha").read_bytes() == man.read_bytes()
     finally:
         subprocess.run(["git", "-C", str(REPO), "worktree", "remove", "--force", str(src)], check=False)
+
+
+@pytest.mark.parametrize("dirty", [False, True])
+def test_release_excludes_test_only_files(mock_repo: Path, tmp_path: Path, dirty: bool):
+    shutil.copyfile(REPO / ".gitattributes", mock_repo / ".gitattributes")
+    write(mock_repo, {
+        "tests/layout_checks.py": "",
+        "tools/hands_on_studio.py": "",
+        "tools/install_ai.py": "",
+        "app/tests/keep.txt": "nested directory with the same name is runtime content",
+    })
+    previous = tmp_path / "previous.sha"
+    previous.write_bytes(b"0" * 64 + b"  tests/conftest.py" + bytes([10]))
+    git(mock_repo, "add", "-A")
+    git(mock_repo, "commit", "-q", "-m", "release rules")
+    if dirty:
+        write(mock_repo, {"app/core.py": "VALUE = 2"})
+
+    out = tmp_path / "out"
+    result = run_patch(mock_repo, out, "--skip-tests", "--previous-manifest", str(previous))
+    assert result.returncode == 0, result.stdout + result.stderr
+
+    manifest = {line.split("  ", 1)[1] for line in (out / "kp173-stage-manifest.sha").read_text().splitlines()}
+    packages = []
+    for name in ("keepplay-v1.7.3.tar.gz", "keepplay-v1.7.3-src.tar"):
+        with tarfile.open(out / name) as archive:
+            packages.append({m.name for m in archive.getmembers() if m.isfile()})
+    packages.append({line for line in (out / "kp173-new-files.txt").read_text().splitlines()})
+
+    for files in [manifest, *packages]:
+        assert not any(name.startswith("tests/") for name in files)
+        assert "tools/hands_on_studio.py" not in files
+        assert {"VERSION", "app/core.py", "tools/install_ai.py", "app/tests/keep.txt"} <= files
+    assert manifest == packages[0] == packages[1]
+    assert json.loads((out / "kp173-deploy.json").read_text())["files"] == len(manifest)
+    assert (mock_repo / "tests/layout_checks.py").is_file()
