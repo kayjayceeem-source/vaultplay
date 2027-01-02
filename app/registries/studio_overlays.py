@@ -126,3 +126,12 @@ register_overlay_type(
     description="Picture-in-picture and split-screen layout presets",
     default_props={"preset": "pip_br"},
 )
+
+register_overlay_type(
+    "pen",
+    validate=_passthrough_validator,
+    label="펜 그리기",
+    category="advanced",
+    description="Freehand pen drawing overlay saved as transparent PNG",
+    default_props={"x": 0.5, "y": 0.5, "w": 1.0, "h": 1.0},
+)

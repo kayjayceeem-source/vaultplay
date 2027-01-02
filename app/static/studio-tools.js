@@ -385,6 +385,184 @@
     },
   });
 
+
+  /* Feature 4: Pen Tool (Freehand Draw on Frame -> Encrypted Transparent PNG Overlay) */
+  function openPenToolModal(ctx) {
+    var existing = document.getElementById("stPenModal");
+    if (existing) existing.remove();
+
+    var backdrop = document.createElement("div");
+    backdrop.id = "stPenModal";
+    backdrop.className = "uk-modal-layer modal-layer";
+    backdrop.setAttribute("data-testid", "st-pen-modal");
+
+    var card = document.createElement("div");
+    card.className = "uk-popover-dialog modal-card";
+    card.style.maxWidth = "640px";
+    card.style.width = "min(640px, 94vw)";
+
+    var title = document.createElement("h3");
+    title.className = "uk-popover-title modal-title";
+    title.textContent = "펜 그리기 · 프레임 위에 직접 그리기";
+    card.appendChild(title);
+
+    var bar = document.createElement("div");
+    bar.className = "st-pop-presets";
+    bar.style.margin = "8px 0";
+
+    var colInp = document.createElement("input");
+    colInp.type = "color";
+    colInp.value = "#ff3b30";
+    colInp.setAttribute("data-testid", "st-pen-color");
+    colInp.title = "펜 색상";
+
+    var sizeInp = document.createElement("input");
+    sizeInp.type = "range";
+    sizeInp.min = "2";
+    sizeInp.max = "24";
+    sizeInp.value = "6";
+    sizeInp.setAttribute("data-testid", "st-pen-size");
+    sizeInp.title = "펜 굵기";
+
+    var sizeLbl = document.createElement("span");
+    sizeLbl.className = "st-pop-opt-lbl";
+    sizeLbl.textContent = "굵기 6px";
+    sizeInp.addEventListener("input", function () { sizeLbl.textContent = "굵기 " + sizeInp.value + "px"; });
+
+    var undoB = document.createElement("button");
+    undoB.type = "button";
+    undoB.className = "st-pop-chip";
+    undoB.setAttribute("data-testid", "st-pen-undo");
+    undoB.textContent = "되돌리기";
+
+    var clearB = document.createElement("button");
+    clearB.type = "button";
+    clearB.className = "st-pop-chip";
+    clearB.setAttribute("data-testid", "st-pen-clear");
+    clearB.textContent = "모두 지우기";
+
+    bar.appendChild(colInp);
+    bar.appendChild(sizeLbl);
+    bar.appendChild(sizeInp);
+    bar.appendChild(undoB);
+    bar.appendChild(clearB);
+    card.appendChild(bar);
+
+    var canvas = document.createElement("canvas");
+    canvas.width = 640;
+    canvas.height = 360;
+    canvas.setAttribute("data-testid", "st-pen-canvas");
+    canvas.style.width = "100%";
+    canvas.style.aspectRatio = "16 / 9";
+    canvas.style.background = "repeating-conic-gradient(#262a34 0% 25%, #1c1f27 0% 50%) 50% / 16px 16px";
+    canvas.style.borderRadius = "10px";
+    canvas.style.touchAction = "none";
+    canvas.style.cursor = "crosshair";
+    card.appendChild(canvas);
+
+    var g = canvas.getContext("2d");
+    var strokes = [];
+    var currentStroke = null;
+
+    function redraw() {
+      g.clearRect(0, 0, canvas.width, canvas.height);
+      strokes.forEach(function (st) {
+        if (!st.pts.length) return;
+        g.strokeStyle = st.color;
+        g.lineWidth = st.size;
+        g.lineCap = "round";
+        g.lineJoin = "round";
+        g.beginPath();
+        g.moveTo(st.pts[0].x, st.pts[0].y);
+        for (var i = 1; i < st.pts.length; i++) g.lineTo(st.pts[i].x, st.pts[i].y);
+        if (st.pts.length === 1) g.lineTo(st.pts[0].x + 0.1, st.pts[0].y + 0.1);
+        g.stroke();
+      });
+    }
+
+    function ptFromEvent(ev) {
+      var r = canvas.getBoundingClientRect();
+      return {
+        x: ((ev.clientX - r.left) / Math.max(1, r.width)) * canvas.width,
+        y: ((ev.clientY - r.top) / Math.max(1, r.height)) * canvas.height,
+      };
+    }
+
+    canvas.addEventListener("pointerdown", function (ev) {
+      canvas.setPointerCapture(ev.pointerId);
+      currentStroke = { color: colInp.value || "#ff3b30", size: Number(sizeInp.value) || 6, pts: [ptFromEvent(ev)] };
+      strokes.push(currentStroke);
+      redraw();
+    });
+    canvas.addEventListener("pointermove", function (ev) {
+      if (!currentStroke) return;
+      currentStroke.pts.push(ptFromEvent(ev));
+      redraw();
+    });
+    function endStroke() { currentStroke = null; }
+    canvas.addEventListener("pointerup", endStroke);
+    canvas.addEventListener("pointercancel", endStroke);
+
+    undoB.addEventListener("click", function () { strokes.pop(); redraw(); });
+    clearB.addEventListener("click", function () { strokes = []; redraw(); });
+
+    function closeModal() {
+      document.removeEventListener("keydown", onKey);
+      backdrop.remove();
+    }
+    function onKey(ev) { if (ev.key === "Escape") closeModal(); }
+    document.addEventListener("keydown", onKey);
+    backdrop.addEventListener("click", function (ev) { if (ev.target === backdrop) closeModal(); });
+
+    var actions = document.createElement("div");
+    actions.className = "uk-popover-actions modal-actions";
+    actions.style.marginTop = "12px";
+
+    var cancelB = document.createElement("button");
+    cancelB.type = "button";
+    cancelB.className = "uk-btn uk-btn-ghost";
+    cancelB.textContent = "취소";
+    cancelB.addEventListener("click", closeModal);
+
+    var saveB = document.createElement("button");
+    saveB.type = "button";
+    saveB.className = "uk-btn uk-btn-primary";
+    saveB.setAttribute("data-testid", "st-pen-save");
+    saveB.textContent = "프레임에 적용";
+    saveB.addEventListener("click", function () {
+      if (!strokes.length) {
+        ctx.toast("먼저 화면에 선을 그려 주세요", true);
+        return;
+      }
+      saveB.disabled = true;
+      canvas.toBlob(function (blob) {
+        if (!blob) { saveB.disabled = false; return; }
+        var file = new File([blob], "pen-drawing.png", { type: "image/png" });
+        closeModal();
+        if (typeof ctx.uploadPngOverlayFile === "function") {
+          ctx.uploadPngOverlayFile(file);
+        }
+      }, "image/png");
+    });
+
+    actions.appendChild(cancelB);
+    actions.appendChild(saveB);
+    card.appendChild(actions);
+    backdrop.appendChild(card);
+    document.body.appendChild(backdrop);
+  }
+
+  registerMenuItem({
+    id: "pen-tool",
+    testId: "st-ov-menu-pen",
+    label: "✎ 펜 그리기",
+    title: "프레임 위에 손글씨나 표시를 직접 그려 오버레이로 올립니다",
+    onClick: function (ctx) {
+      ctx.closePopover();
+      openPenToolModal(ctx);
+    },
+  });
+
   window.VP_STUDIO_TOOLS = {
     registerMenuItem: registerMenuItem,
     getMenuItems: function () { return menuItems.slice(); },

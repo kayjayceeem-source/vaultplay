@@ -404,7 +404,7 @@ def _register_overlay_inputs(overlays, *, W, H, work_dir, inputs, input_idx):
                 "scale": oscale,
             })
             input_idx += 1
-        elif kind == "image" and ov.get("path"):
+        elif kind in ("image", "pen") and ov.get("path"):
             ov_path = Path(str(ov["path"]))
             if not ov_path.is_file():
                 continue
