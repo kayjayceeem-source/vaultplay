@@ -495,7 +495,7 @@ def admin_get_counts(request: Request, response: Response, _admin: Authenticated
             ("users", "SELECT COUNT(*) FROM users"),
             ("media_items", "SELECT COUNT(*) FROM media_items WHERE deleted_at IS NULL"),
             ("trash_items", "SELECT COUNT(*) FROM media_items WHERE deleted_at IS NOT NULL"),
-            ("edited_items", "SELECT COUNT(*) FROM media_items WHERE deleted_at IS NULL AND is_edited = 1"),
+            ("edited_items", "SELECT COUNT(*) FROM media_items WHERE deleted_at IS NULL AND (parent_media_id IS NOT NULL OR edited_at IS NOT NULL)"),
             ("people", "SELECT COUNT(*) FROM people"),
             ("downloads", "SELECT COUNT(*) FROM download_jobs"),
             ("collections", "SELECT COUNT(*) FROM collections"),
