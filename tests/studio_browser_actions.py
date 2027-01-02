@@ -36,6 +36,12 @@ class StudioActions:
     def click(self, target: str) -> None:
         selector = target if target.startswith("#") else tid(target)
         loc = self.page.locator(selector).first
+        # Compact Studio headers move secondary controls into the project menu.
+        if loc.count() and not loc.is_visible() and loc.evaluate("(el) => el.classList.contains('st-header-collapsed')"):
+            source_id = loc.get_attribute("id")
+            self.page.locator("#stProjectMoreBtn").click(timeout=8000)
+            self.page.locator(f'#stProjectMoreMenu [data-target="{source_id}"]').click(timeout=8000)
+            return
         # Narrow desktop moves toolbar buttons into the "⋯ 더보기" menu.
         in_more = self.page.locator("#stToolbarMoreMenu " + selector).count() > 0
         if in_more and not loc.is_visible():
