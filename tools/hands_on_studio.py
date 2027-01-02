@@ -3,6 +3,7 @@ Isolated temp DB/vault/cookies/yt-dlp. Synthetic media only. Never touches live.
 """
 from __future__ import annotations
 
+from dataclasses import fields
 import json
 import os
 import shutil
@@ -22,6 +23,32 @@ REPO = Path(os.environ.get("KP_REPO", str(Path(__file__).resolve().parents[1])))
 RUN = os.environ.get("KP_RUN", "after")
 OUT_DIR = Path(os.environ.get("KP_HANDSON_OUT", str(Path(tempfile.gettempdir()) / "keepplay-hands-on")))
 SHOTS = OUT_DIR / RUN
+PRODUCTION_ROOT = Path("/opt/vaultplay")
+
+
+def refuse_production_paths(**paths) -> None:
+    # Check before creating files: this checker must only run from a separate source copy.
+    production = (PRODUCTION_ROOT, PRODUCTION_ROOT.resolve())
+    for name, value in paths.items():
+        if value is None:
+            continue
+        path = Path(value)
+        for candidate in (Path(os.path.abspath(path)), path.resolve()):
+            if any(candidate == root or root in candidate.parents for root in production):
+                raise SystemExit(f"hands-on check refused: {name} is under production path {PRODUCTION_ROOT}: {path}")
+
+
+def check_output_paths() -> None:
+    refuse_production_paths(
+        repo=REPO,
+        checker=Path(__file__),
+        output=OUT_DIR,
+        screenshots=SHOTS,
+        results=OUT_DIR / f"{RUN}-results.json",
+    )
+
+
+check_output_paths()
 SHOTS.mkdir(parents=True, exist_ok=True)
 sys.path.insert(0, str(REPO))
 
@@ -36,6 +63,30 @@ from tests.layout_checks import layout_probe, layout_errors
 from tests.test_v190_gap_fixes_browser import _open_studio
 
 VIEWS = ["library", "shorts", "edited", "studio", "shorts", "people", "downloads", "jobs", "trash"]
+
+
+def isolated_settings(tmp: Path) -> Settings:
+    # Settings.tmp_dir defaults to the vault's parent; use the checker's own temp directory.
+    return Settings(
+        db_path=tmp / "db" / "vaultplay.db",
+        vault_dir=tmp / "vault",
+        inbox_dir=tmp / "inbox",
+        tmp_dir=tmp / "tmp",
+        ytdlp_python=tmp / "ytdlp-venv" / "bin" / "python",
+        poll_interval_sec=60.0,
+        stable_checks=2,
+        cookie_secure=False,
+        enable_worker=False,
+    )
+
+
+def check_isolated_settings(settings: Settings) -> None:
+    from app.downloader import resolve_ytdlp_python
+
+    paths = {f.name: getattr(settings, f.name) for f in fields(settings)
+             if isinstance(getattr(settings, f.name), (Path, os.PathLike))}
+    paths["resolved_ytdlp_python"] = resolve_ytdlp_python(settings)[0]
+    refuse_production_paths(**paths)
 
 
 def _free_port() -> int:
@@ -205,27 +256,26 @@ def check_populated_header(page):
 
 
 def main() -> int:
+    check_output_paths()
+    import app as app_package
+    refuse_production_paths(
+        temp_root=tempfile.gettempdir(),
+        app=app_package.__file__,
+    )
     tmp = Path(tempfile.mkdtemp(prefix="kp19-handson2-"))
     results: dict = {"viewports": {}, "errors": []}
     try:
-        db_path = tmp / "db" / "vaultplay.db"
-        vault_dir = tmp / "vault"
-        inbox_dir = tmp / "inbox"
-        tmp_dir = tmp / "tmp"
-        for d in (db_path.parent, vault_dir, inbox_dir, tmp_dir, tmp / "cookies", tmp / "ytdlp-venv"):
+        settings = isolated_settings(tmp)
+        refuse_production_paths(temp=tmp)
+        check_isolated_settings(settings)
+        db_path = settings.db_path
+        vault_dir = settings.vault_dir
+        inbox_dir = settings.inbox_dir
+        tmp_dir = settings.tmp_dir
+        for d in (db_path.parent, vault_dir, inbox_dir, tmp_dir, tmp / "ytdlp-venv"):
             d.mkdir(parents=True, exist_ok=True)
-        os.environ["VAULTPLAY_COOKIES_DIR"] = str(tmp / "cookies")
-        os.environ["VAULTPLAY_YTDLP_VENV"] = str(tmp / "ytdlp-venv")
+        os.environ["VAULTPLAY_YTDLP_PYTHON"] = str(settings.ytdlp_python)
         os.environ["VAULTPLAY_TMP_DIR"] = str(tmp_dir)
-        settings = Settings(
-            db_path=db_path,
-            vault_dir=vault_dir,
-            inbox_dir=inbox_dir,
-            poll_interval_sec=60.0,
-            stable_checks=2,
-            cookie_secure=False,
-            enable_worker=False,
-        )
         init_db(db_path)
         create_user(db_path, "testadmin", "TestPassword123!", is_admin=True)
         app = create_app(settings=settings, master_key=generate_master_key())
