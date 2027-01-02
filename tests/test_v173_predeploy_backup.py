@@ -33,10 +33,6 @@ def tree(tmp_path):
         con.execute("CREATE TABLE sample (value TEXT)")
         con.execute("INSERT INTO sample VALUES ('saved')")
     os.chmod(db, 0o644)
-    for suffix in ("-wal", "-shm", "-journal"):
-        p = put(db.parent, db.name + suffix, ("synthetic" + suffix).encode())
-        os.chmod(p, 0o644)
-
     kept = {
         "VERSION": b"1.7.2.1\n",
         "app/main.py": b"print('app')\n",
@@ -93,13 +89,14 @@ def test_backup_is_private_and_excludes_secrets(tree, precreated):
     assert not (backup / ".venv").exists()
     assert (backup / "ytdlp-venv/bin/python3").is_symlink()
     assert os.readlink(backup / "ytdlp-venv/bin/python3") == "activate"
-    for suffix in ("", "-wal", "-shm", "-journal"):
-        src = Path(str(db) + suffix)
-        dst = backup / src.name
-        assert dst.read_bytes() == src.read_bytes()
-        assert mode(dst) == 0o600
-        assert mode(src) == 0o644
-
+    copied = backup / db.name
+    with sqlite3.connect(copied) as con:
+        assert con.execute("SELECT value FROM sample").fetchall() == [("saved",)]
+        assert con.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+    assert mode(copied) == 0o600
+    assert mode(db) == 0o644
+    for suffix in ("-wal", "-shm", "-journal"):
+        assert not (backup / (db.name + suffix)).exists()
 
 def test_rollback_excludes_live_secrets_omitted_from_backup(tree):
     live, db, backup = tree["live"], tree["db"], tree["backup"]
@@ -111,3 +108,35 @@ def test_rollback_excludes_live_secrets_omitted_from_backup(tree):
         assert excludes & candidates, name
     for name in tree["kept"]:
         assert "--exclude=/" + name not in excludes, name
+
+def test_backup_includes_committed_wal_data_while_connection_is_open(tree):
+    live, db, backup = tree["live"], tree["db"], tree["backup"]
+    con = sqlite3.connect(db)
+    try:
+        con.execute("PRAGMA journal_mode=WAL")
+        con.execute("PRAGMA wal_autocheckpoint=0")
+        con.execute("INSERT INTO sample VALUES ('in wal')")
+        con.commit()
+        con.execute("INSERT INTO sample VALUES ('uncommitted')")
+        assert Path(str(db) + "-wal").stat().st_size > 0
+
+        backup_mod.create_backup(live, db, backup)
+
+        copied = sqlite3.connect((backup / db.name).resolve().as_uri() + "?mode=ro", uri=True)
+        try:
+            assert copied.execute("SELECT value FROM sample ORDER BY rowid").fetchall() == [("saved",), ("in wal",)]
+            assert copied.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+        finally:
+            copied.close()
+    finally:
+        con.rollback()
+        con.close()
+
+
+def test_backup_rejects_corrupt_database_and_removes_partial_copy(tree):
+    live, db, backup = tree["live"], tree["db"], tree["backup"]
+    db.write_bytes(b"not a sqlite database" * 100)
+    with pytest.raises(sqlite3.DatabaseError):
+        backup_mod.create_backup(live, db, backup)
+    assert not (backup / db.name).exists()
+    assert db.read_bytes() == b"not a sqlite database" * 100

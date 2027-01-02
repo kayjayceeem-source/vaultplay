@@ -10,6 +10,7 @@ from __future__ import annotations
 import fnmatch
 import os
 import shutil
+import sqlite3
 import stat
 import subprocess
 from pathlib import Path
@@ -97,6 +98,38 @@ def prepare_with_sudo(backup: Path, owner: str = "accel:accel") -> None:
     )
 
 
+def backup_database(db: Path, dst: Path) -> None:
+    """Create a consistent, self-contained SQLite snapshot, including committed WAL data."""
+    for suffix in DB_SUFFIXES:
+        old = dst.parent / (dst.name + suffix)
+        if old.exists() or old.is_symlink():
+            old.unlink()
+    fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    os.close(fd)
+    try:
+        src = sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)
+        try:
+            target = sqlite3.connect(dst)
+            try:
+                src.backup(target)
+                # A single database file is easier to verify and restore.
+                target.execute("PRAGMA journal_mode=DELETE").fetchall()
+                integrity = target.execute("PRAGMA integrity_check").fetchall()
+                if integrity != [("ok",)]:
+                    raise RuntimeError(f"backup database integrity check failed: {integrity}")
+            finally:
+                target.close()
+        finally:
+            src.close()
+        os.chmod(dst, 0o600)
+    except BaseException:
+        for suffix in DB_SUFFIXES:
+            partial = dst.parent / (dst.name + suffix)
+            if partial.exists():
+                partial.unlink()
+        raise
+
+
 def create_backup(live: Path, db: Path, backup: Path) -> None:
     """Back up app, engine and DB without changing permissions of the source files."""
     live, db, backup = Path(live), Path(db), Path(backup)
@@ -113,14 +146,7 @@ def create_backup(live: Path, db: Path, backup: Path) -> None:
                 copy_entry(child, backup / child.name, Path(child.name))
         if not db.is_file():
             raise FileNotFoundError(f"database not found: {db}")
-        for suffix in DB_SUFFIXES:
-            src = Path(str(db) + suffix)
-            if src.exists():
-                dst = backup / src.name
-                if dst.exists() or dst.is_symlink():
-                    dst.unlink()
-                shutil.copyfile(src, dst)
-                os.chmod(dst, 0o600)
+        backup_database(db, backup / db.name)
     finally:
         os.umask(previous)
 

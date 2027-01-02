@@ -928,7 +928,9 @@ def main(argv=None) -> int:
         (backup / "ytdlp-venv-freeze.txt").write_text(freeze.stdout)
         (backup / "ytdlp-venv-state.json").write_text(json.dumps(before_venv, indent=2) + "\n")
         check_manifest_in(backup, old_manifest)
-        if not (backup / "vaultplay.db").exists() or (backup / "vaultplay.db").stat().st_size != DB.stat().st_size:
+        # SQLite's backup API merges WAL pages, so the snapshot size may differ from the source file.
+        # Completeness is verified by PRAGMA integrity_check below.
+        if not (backup / "vaultplay.db").exists() or (backup / "vaultplay.db").stat().st_size == 0:
             raise DeployError("database backup incomplete")
         backup_db = backup / "vaultplay.db"
         assert backup_db.resolve() != DB.resolve()
