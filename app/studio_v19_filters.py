@@ -131,3 +131,44 @@ def register_video_overlay_input(
         "chroma_key": normalize_chroma_key(ov.get("chroma_key")),
     }
     return entry, input_idx + 1
+
+
+LAYOUT_PRESETS: dict[str, dict[str, Any]] = {
+    "pip_tr": {"label": "PiP 우상단", "x": 0.78, "y": 0.22, "w": 0.34, "h": 0.34},
+    "pip_br": {"label": "PiP 우하단", "x": 0.78, "y": 0.78, "w": 0.34, "h": 0.34},
+    "pip_tl": {"label": "PiP 좌상단", "x": 0.22, "y": 0.22, "w": 0.34, "h": 0.34},
+    "pip_bl": {"label": "PiP 좌하단", "x": 0.22, "y": 0.78, "w": 0.34, "h": 0.34},
+    "split_lr": {"label": "좌우 분할", "x": 0.75, "y": 0.50, "w": 0.50, "h": 1.00},
+    "split_tb": {"label": "상하 분할", "x": 0.50, "y": 0.75, "w": 1.00, "h": 0.50},
+}
+
+
+def build_layout_overlay(
+    preset_id: str,
+    *,
+    media_id: str,
+    start_sec: float = 0.0,
+    end_sec: float = 3.0,
+    z_index: int = 1,
+) -> dict[str, Any]:
+    """Build a normalized video overlay spec for a named PiP or split layout preset."""
+    key = (preset_id or "").strip().lower()
+    if key not in LAYOUT_PRESETS:
+        raise ValueError(f"Unknown layout preset: {preset_id}")
+    p = LAYOUT_PRESETS[key]
+    st = max(0.0, float(start_sec))
+    en = max(st + 0.1, float(end_sec))
+    return {
+        "kind": "video",
+        "layout": key,
+        "media_id": media_id,
+        "start_sec": st,
+        "end_sec": en,
+        "x": p["x"],
+        "y": p["y"],
+        "w": p["w"],
+        "h": p["h"],
+        "scale": 1.0,
+        "opacity": 1.0,
+        "z_index": int(z_index),
+    }

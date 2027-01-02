@@ -117,3 +117,12 @@ register_overlay_type(
     description="Video-in-video overlay with optional chroma key",
     default_props={"w": 0.32, "h": 0.32, "chroma_key": {"enabled": False, "color": "#00ff00", "similarity": 0.25, "blend": 0.08}},
 )
+
+register_overlay_type(
+    "layout",
+    validate=_passthrough_validator,
+    label="레이아웃 (PiP·분할)",
+    category="advanced",
+    description="Picture-in-picture and split-screen layout presets",
+    default_props={"preset": "pip_br"},
+)
