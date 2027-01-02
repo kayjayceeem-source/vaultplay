@@ -469,3 +469,56 @@ def test_recovery_rollback_removes_empty_dirs_created_by_deploy(env: Env):
     assert "RECOVERY ROLLBACK OK" in r2.stdout
     assert not (env.live / "app/static/ui-kit").exists()
     assert_rolled_back(before, snapshot(env.live))
+
+
+def _load_module(path: Path, name: str):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_rollback_dir_removal_does_not_follow_intermediate_symlink(tmp_path: Path):
+    deploy = _load_module(DEPLOY, "deploy_symlink_test")
+    live = tmp_path / "live"
+    backup = tmp_path / "backup"
+    outside = tmp_path / "outside"
+    for d in (live, backup, outside / "sub", live / "normal" / "sub"):
+        d.mkdir(parents=True, exist_ok=True)
+    (live / "symparent").symlink_to(outside, target_is_directory=True)
+
+    removed = deploy.remove_dirs_created_by_deploy(
+        live, backup, ["symparent/sub/a.js", "normal/sub/b.js"]
+    )
+    assert (outside / "sub").is_dir()
+    assert (live / "symparent").is_symlink()
+    assert removed == ["normal/sub", "normal"]
+
+
+@pytest.mark.parametrize("recovery", [False, True])
+def test_backup_helper_hash_must_match_deploy_config(env: Env, recovery: bool):
+    cfg_path = env.pkgdir / "kp101-deploy.json"
+    extra = []
+    if recovery:
+        r = env.run()
+        assert r.returncode == 0, r.stdout + r.stderr
+        backups = sorted((env.root / "opt/vaultplay-backups").glob("pre-v*"))
+        extra = ["--rollback", str(backups[-1])]
+    cfg = json.loads(cfg_path.read_text())
+    cfg["backup_helper_sha256"] = "0" * 64
+    cfg_path.write_text(json.dumps(cfg, indent=2))
+    before = snapshot(env.live)
+    r = env.run(*extra)
+    assert r.returncode != 0
+    assert "differs from the deploy config" in r.stdout + r.stderr
+    assert snapshot(env.live) == before
+
+
+def test_matching_backup_helper_hash_in_config_allows_deploy(env: Env):
+    cfg_path = env.pkgdir / "kp101-deploy.json"
+    cfg = json.loads(cfg_path.read_text())
+    cfg["backup_helper_sha256"] = hashlib.sha256(HELPER.read_bytes()).hexdigest()
+    cfg_path.write_text(json.dumps(cfg, indent=2))
+    r = env.run()
+    assert r.returncode == 0, r.stdout + r.stderr

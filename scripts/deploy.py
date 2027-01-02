@@ -32,6 +32,7 @@ import re
 import shlex
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import tarfile
@@ -503,6 +504,17 @@ def deletion_skip_reason(name: str, preserve) -> str | None:
 
 
 
+def _has_symlink_component(base: Path, rel: Path) -> bool:
+    cur = base
+    if cur.is_symlink():
+        return True
+    for part in rel.parts:
+        cur = cur / part
+        if cur.is_symlink():
+            return True
+    return False
+
+
 def remove_dirs_created_by_deploy(live: Path, backup: Path, new_files: list[str]) -> list[str]:
     """After rollback deletes the new release files, drop directories that deploy created.
 
@@ -520,13 +532,28 @@ def remove_dirs_created_by_deploy(live: Path, backup: Path, new_files: list[str]
             parent = parent.parent
     removed = []
     for rel in sorted(candidates, key=lambda x: -len(x.parts)):
-        target = live / rel
-        if (backup / rel).exists() or target.is_symlink() or not target.is_dir():
+        # Never follow a symlink in any component, in either the live tree or the backup.
+        if _has_symlink_component(live, rel) or _has_symlink_component(backup, rel):
             continue
+        if (backup / rel).exists():
+            continue
+        fd = None
         try:
-            target.rmdir()
+            flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+            fd = os.open(live, flags)
+            for part in rel.parts[:-1]:
+                nxt = os.open(part, flags, dir_fd=fd)
+                os.close(fd)
+                fd = nxt
+            leaf = os.stat(rel.name, dir_fd=fd, follow_symlinks=False)
+            if not stat.S_ISDIR(leaf.st_mode):
+                continue
+            os.rmdir(rel.name, dir_fd=fd)
         except OSError:
             continue
+        finally:
+            if fd is not None:
+                os.close(fd)
         removed.append(rel.as_posix())
     if removed:
         log("removed empty directories created by deploy:", len(removed), removed)
@@ -661,6 +688,10 @@ def main(argv=None) -> int:
     helper = Path(a.backup_helper)
     if sha256_bytes(helper.read_bytes()) != a.backup_helper_sha256:
         raise RuntimeError("predeploy backup helper checksum mismatch")
+    # Check before importing the helper. Older packages without this field still use the CLI hash.
+    recorded = _load_config_json(Path(a.config))
+    if "backup_helper_sha256" in recorded and recorded["backup_helper_sha256"] != a.backup_helper_sha256:
+        raise DeployError("predeploy backup helper checksum differs from the deploy config")
     spec = importlib.util.spec_from_file_location("predeploy_backup", helper)
     predeploy_backup = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(predeploy_backup)
