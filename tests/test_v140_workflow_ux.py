@@ -345,6 +345,7 @@ function extractFn(src, name) {
 const fnNames = [
   "clearSlotListeners",
   "setSlotListeners",
+  "clipStreamUrl",
   "clipPlaySourceUrl",
   "resolveClipPlayUrl",
   "isVideoTimeBuffered",
