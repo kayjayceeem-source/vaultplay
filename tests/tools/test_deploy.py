@@ -422,3 +422,50 @@ def test_rollback_restores_same_size_file_with_same_mtime(env: Env):
     root_after = env.live.stat()
     assert stat.S_IMODE(root_after.st_mode) == stat.S_IMODE(root_before.st_mode)
     assert root_after.st_mtime_ns == root_before.st_mtime_ns
+
+
+def test_rollback_removes_empty_dirs_created_by_deploy(env: Env):
+    """A new file in a new directory must not leave that directory behind after rollback."""
+    kept_empty = env.live / "app/kept-empty"
+    kept_empty.mkdir()
+    files = dict(NEW, **{"app/static/ui-kit/bundle/ui-kit-motion.css": "/* motion */\n"})
+    env.write_package(files)
+    (env.pkgdir / "kp101-new-files.txt").write_text("app/new.py\napp/static/ui-kit/bundle/ui-kit-motion.css\n")
+    cfg_path = env.pkgdir / "kp101-deploy.json"
+    import json, hashlib
+    cfg = json.loads(cfg_path.read_text())
+    cfg["new_files_sha256"] = hashlib.sha256((env.pkgdir / "kp101-new-files.txt").read_bytes()).hexdigest()
+    cfg_path.write_text(json.dumps(cfg, indent=2))
+    (env.live / ".health-bad").write_text("")
+    set_old_mtimes(env.live)
+    before = snapshot(env.live)
+    r = env.run()
+    assert r.returncode != 0
+    assert "ROLLBACK OK" in r.stdout, r.stdout + r.stderr
+    assert not (env.live / "app/static/ui-kit/bundle").exists()
+    assert not (env.live / "app/static/ui-kit").exists()
+    assert kept_empty.is_dir()
+    assert_rolled_back(before, snapshot(env.live))
+
+
+def test_recovery_rollback_removes_empty_dirs_created_by_deploy(env: Env):
+    import hashlib
+    import json
+    files = dict(NEW, **{"app/static/ui-kit/bundle/ui-kit-motion.css": "/* motion */\n"})
+    env.write_package(files)
+    nf = env.pkgdir / "kp101-new-files.txt"
+    nf.write_text("app/new.py\napp/static/ui-kit/bundle/ui-kit-motion.css\n")
+    cfg_path = env.pkgdir / "kp101-deploy.json"
+    cfg = json.loads(cfg_path.read_text())
+    cfg["new_files_sha256"] = hashlib.sha256(nf.read_bytes()).hexdigest()
+    cfg_path.write_text(json.dumps(cfg, indent=2))
+    before = snapshot(env.live)
+    r = env.run()
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert (env.live / "app/static/ui-kit/bundle").is_dir()
+    backups = sorted((env.root / "opt/vaultplay-backups").glob("pre-v*"))
+    r2 = env.run("--rollback", str(backups[-1]))
+    assert r2.returncode == 0, r2.stdout + r2.stderr
+    assert "RECOVERY ROLLBACK OK" in r2.stdout
+    assert not (env.live / "app/static/ui-kit").exists()
+    assert_rolled_back(before, snapshot(env.live))

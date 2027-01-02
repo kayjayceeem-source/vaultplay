@@ -502,6 +502,37 @@ def deletion_skip_reason(name: str, preserve) -> str | None:
     return None
 
 
+
+def remove_dirs_created_by_deploy(live: Path, backup: Path, new_files: list[str]) -> list[str]:
+    """After rollback deletes the new release files, drop directories that deploy created.
+
+    Only a directory that is empty, is not a symlink, and did not exist in the backup
+    is removed. Parents are checked after their children, so a chain of new empty
+    directories goes away, while a directory that existed before the deploy stays.
+    """
+    candidates: set[Path] = set()
+    for name in new_files:
+        if not safe_member(name):
+            continue
+        parent = Path(name).parent
+        while parent != Path("."):
+            candidates.add(parent)
+            parent = parent.parent
+    removed = []
+    for rel in sorted(candidates, key=lambda x: -len(x.parts)):
+        target = live / rel
+        if (backup / rel).exists() or target.is_symlink() or not target.is_dir():
+            continue
+        try:
+            target.rmdir()
+        except OSError:
+            continue
+        removed.append(rel.as_posix())
+    if removed:
+        log("removed empty directories created by deploy:", len(removed), removed)
+    return removed
+
+
 def remove_deleted_files(live: Path, names: list[str], preserve, secret_check=None) -> list[str]:
     """Delete obsolete release code only. Open every directory without following symlinks,
     then unlink relative to that directory, so a symlink can never redirect a deletion."""
@@ -953,6 +984,7 @@ def main(argv=None) -> int:
                 for nf in new_files:
                     if not (backup / nf).exists() and (LIVE / nf).exists():
                         (LIVE / nf).unlink()
+                remove_dirs_created_by_deploy(LIVE, backup, new_files)
                 restore_dir_metadata(dir_meta, LIVE)
                 check_manifest_in(LIVE, old_manifest)
                 restore_dropin()
@@ -1016,6 +1048,7 @@ def recover_interrupted(a, root: Path, live: Path, backup_root: Path, sudo, svc,
         target = live / nf
         if safe_member(nf) and not (backup / nf).exists() and (target.is_file() or target.is_symlink()):
             target.unlink()
+    remove_dirs_created_by_deploy(live, backup, new_files)
     if journal.get("dir_meta"):
         restore_dir_metadata([(Path(pth), mode, at, mt) for pth, mode, at, mt in journal["dir_meta"]], live)
     check_manifest_in(live, old_manifest)
