@@ -683,9 +683,11 @@ html.sidebar-collapsed-init .sidebar {
   z-index: 3;
   display: flex;
   align-items: center;
-  justify-content: flex-end;
+  justify-content: safe flex-end;
   gap: 4px;
   height: 20px;
+  min-width: 0;
+  overflow: hidden;
   pointer-events: none;
 }
 

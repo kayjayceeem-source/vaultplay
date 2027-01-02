@@ -177,6 +177,21 @@
     aspect-ratio: 1 / 1 !important;
     border-radius: 8px;
   }
+  /* Prevent leftmost "편집" badge from clipping on narrow 3-col phone cards */
+  .media-grid .card-badges {
+    left: 4px;
+    right: 4px;
+    bottom: 4px;
+    gap: 3px;
+    justify-content: safe flex-end;
+    overflow: hidden;
+  }
+  .media-grid .card-badge {
+    padding: 0 5px;
+  }
+  .media-grid .card-badge.proxy-pill {
+    display: none;
+  }
   .media-grid .media-title {
     font-size: 12px;
     line-height: 1.25;

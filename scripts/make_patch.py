@@ -406,6 +406,17 @@ def main(argv: list[str] | None = None) -> int:
             stored["checks_skipped"] = skipped
             cfg_path.write_text(json.dumps(stored, indent=2, sort_keys=True) + "\n", encoding="utf-8")
             log("!!! WARNING: checks skipped:", skipped, "- deploy.py will refuse this package")
+        deploy_src = Path(__file__).resolve().parent / "deploy.py"
+        if deploy_src.is_file():
+            deploy_dst = out / "deploy.py"
+            shutil.copy2(deploy_src, deploy_dst)
+            cfg_path = out / config["config"]
+            stored = json.loads(cfg_path.read_text(encoding="utf-8"))
+            stored["deploy_script"] = "deploy.py"
+            stored["deploy_script_sha256"] = sha256_file(deploy_dst)
+            cfg_path.write_text(json.dumps(stored, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+            config["deploy_script"] = "deploy.py"
+            config["deploy_script_sha256"] = stored["deploy_script_sha256"]
         verify_outputs(out, config)
         timings["package"] = time.perf_counter() - t
     except StepError as e:

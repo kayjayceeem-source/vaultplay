@@ -484,3 +484,25 @@ def _admin_patch_user_step(admin, payload, revoke_sessions, settings, uid):
         revoke_user_sessions(settings.db_path, uid)
     return user_out
 
+
+def admin_get_counts(request: Request, response: Response, _admin: AuthenticatedUser) -> dict[str, Any]:
+    """Read-only table counts for post-deploy verification without stopping the service."""
+    response.headers.update(NO_STORE_HEADERS)
+    settings = request.app.state.settings
+    counts: dict[str, int] = {}
+    with db_conn(settings.db_path) as con:
+        for key, sql in (
+            ("users", "SELECT COUNT(*) FROM users"),
+            ("media_items", "SELECT COUNT(*) FROM media_items WHERE deleted_at IS NULL"),
+            ("trash_items", "SELECT COUNT(*) FROM media_items WHERE deleted_at IS NOT NULL"),
+            ("edited_items", "SELECT COUNT(*) FROM media_items WHERE deleted_at IS NULL AND is_edited = 1"),
+            ("people", "SELECT COUNT(*) FROM people"),
+            ("downloads", "SELECT COUNT(*) FROM download_jobs"),
+            ("collections", "SELECT COUNT(*) FROM collections"),
+            ("studio_projects", "SELECT COUNT(*) FROM studio_projects"),
+        ):
+            try:
+                counts[key] = int(con.execute(sql).fetchone()[0])
+            except sqlite3.OperationalError:
+                counts[key] = 0
+    return {"counts": counts, "read_only": True}

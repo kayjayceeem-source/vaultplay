@@ -203,3 +203,12 @@ def admin_put_adaptive_concurrency(
     _admin: AuthenticatedUser = Depends(require_admin),
 ) -> dict[str, Any]:
     return store.admin_put_adaptive_concurrency(payload=payload, request=request, _admin=_admin)
+
+
+@router.get("/counts")
+def admin_get_counts(
+    request: Request,
+    response: Response,
+    _admin: AuthenticatedUser = Depends(require_admin),
+) -> dict[str, Any]:
+    return store.admin_get_counts(request=request, response=response, _admin=_admin)

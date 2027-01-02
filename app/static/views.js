@@ -485,7 +485,7 @@
       }
       if (item.has_proxy) {
         var qPill = document.createElement("span");
-        qPill.className = "card-badge";
+        qPill.className = "card-badge proxy-pill";
         // F084: this marks that a lighter proxy exists; "720p" read as the video's resolution.
         qPill.textContent = "프록시";
         qPill.title = "가벼운 재생용 사본(프록시)이 있습니다";

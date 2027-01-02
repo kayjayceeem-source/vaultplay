@@ -205,6 +205,7 @@ def test_make_patch_outputs_layout_and_hashes(mock_repo: Path, tmp_path: Path):
     assert r.returncode == 0, r.stdout + r.stderr
     names = sorted(p.name for p in out.iterdir())
     assert names == sorted([
+        "deploy.py",
         "keepplay-v1.7.3.tar.gz", "keepplay-v1.7.3-src.tar", "keepplay-v1.7.3.tar.gz.sha256",
         "keepplay-v1.7.3-src.tar.sha256", "SHA256SUMS", "kp173-stage-manifest.sha", "kp173-deploy.json"])
     pkg = (out / "keepplay-v1.7.3.tar.gz").read_bytes()

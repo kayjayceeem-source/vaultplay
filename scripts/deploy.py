@@ -43,11 +43,18 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 
 
-def _load_make_patch():
-    spec = importlib.util.spec_from_file_location("make_patch", HERE / "make_patch.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+def _load_config_json(config_path: Path) -> dict:
+    """Self-contained config loader (no dependency on make_patch.py)."""
+    p = Path(config_path)
+    if p.is_symlink() or not p.is_file():
+        raise DeployError(f"deploy config missing or symlink: {p}")
+    try:
+        cfg = json.loads(p.read_text(encoding="utf-8"))
+    except Exception as e:
+        raise DeployError(f"deploy config invalid JSON: {e}") from e
+    if not isinstance(cfg, dict):
+        raise DeployError("deploy config must be a JSON object")
+    return cfg
 
 
 class DeployError(RuntimeError):
@@ -69,13 +76,9 @@ def run(cmd, **kw):
 # ------------------------------------------------------------------ config
 
 def read_config(config_path: Path) -> tuple[dict, dict[str, bytes]]:
-    """Load the config through make_patch.load_deploy_config, then read every
-    referenced file once and verify the bytes that will actually be used."""
-    mp = _load_make_patch()
-    try:
-        cfg = mp.load_deploy_config(config_path)
-    except Exception as e:  # StepError or JSON errors
-        raise DeployError(f"deploy config rejected: {e}")
+    """Load the config self-contained, then read every referenced file once
+    and verify the bytes that will actually be used."""
+    cfg = _load_config_json(config_path)
     base = Path(config_path).resolve().parent
     data: dict[str, bytes] = {}
     required = [("package", "package_sha256"), ("manifest", "manifest_sha256")]

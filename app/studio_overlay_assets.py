@@ -184,14 +184,14 @@ def save_user_overlay_png(
     }
 
 
-# List metadata (width, height, plaintext size) per stored file. Keyed by path and
+# List metadata (width, height) per stored file. Keyed by path and
 # file identity (inode, mtime, ctime, size), so a replaced file is read again.
-# Only dimensions and sizes are kept in memory, never image bytes.
-_LIST_META_CACHE: dict[str, tuple[tuple[int, int, int, int], tuple[int, int, int]]] = {}
+# Plaintext size_bytes is intentionally omitted from the cache (R5).
+_LIST_META_CACHE: dict[str, tuple[tuple[int, int, int, int], tuple[int, int]]] = {}
 _LIST_META_CACHE_MAX = 4096
 
 
-def _overlay_list_metadata(p, st, vault_dir, owner_id, aid, master_key) -> tuple[int, int, int]:
+def _overlay_list_metadata(p, st, vault_dir, owner_id, aid, master_key) -> tuple[int, int]:
     ident = (st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
     key = str(p)
     hit = _LIST_META_CACHE.get(key)
@@ -200,7 +200,7 @@ def _overlay_list_metadata(p, st, vault_dir, owner_id, aid, master_key) -> tuple
     raw = read_user_overlay_png_bytes(vault_dir, owner_id, aid, master_key=master_key)
     with Image.open(io.BytesIO(raw)) as im:
         w, h = im.size
-    meta = (w, h, len(raw))
+    meta = (w, h)
     if len(_LIST_META_CACHE) >= _LIST_META_CACHE_MAX:
         _LIST_META_CACHE.clear()
     _LIST_META_CACHE[key] = (ident, meta)
@@ -228,14 +228,13 @@ def list_user_overlay_pngs(
             continue
         seen.add(aid)
         try:
-            w, h, size_bytes = _overlay_list_metadata(p, st, vault_dir, owner_id, aid, master_key)
+            w, h = _overlay_list_metadata(p, st, vault_dir, owner_id, aid, master_key)
         except Exception:
             continue
         items.append({
             "asset_id": aid,
             "width": w,
             "height": h,
-            "size_bytes": size_bytes,
             "url": f"/api/v1/studio/overlays/png/{aid}",
         })
     return items
@@ -243,4 +242,5 @@ def list_user_overlay_pngs(
 
 def delete_user_overlay_png(vault_dir: Path, owner_id: int, asset_id: str) -> None:
     path = resolve_user_overlay_png(vault_dir, owner_id, asset_id)
+    _LIST_META_CACHE.pop(str(path), None)
     path.unlink(missing_ok=True)
