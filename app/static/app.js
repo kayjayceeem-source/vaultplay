@@ -123,6 +123,72 @@
   };
 
   // ===== TOASTS =====
+  // Toasts must never cover controls. If the default top position overlaps a visible
+  // control, move the stack to the first vertical slot (preferring the Studio preview)
+  // that overlaps none. Runs only when a toast is shown or the window resizes.
+  var TOAST_CONTROL_SEL = "button, input, select, textarea, a[href], [role='button'], [role='tab'], [contenteditable='true']";
+
+  function toastOverlapsControl(rect, controls) {
+    for (var i = 0; i < controls.length; i++) {
+      var c = controls[i];
+      if (rect.left < c.right && rect.right > c.left && rect.top < c.bottom && rect.bottom > c.top) return true;
+    }
+    return false;
+  }
+
+  function visibleControlRects() {
+    var out = [];
+    var els = document.querySelectorAll(TOAST_CONTROL_SEL);
+    for (var i = 0; i < els.length; i++) {
+      var el = els[i];
+      if (toastStack.contains(el)) continue;
+      var r = el.getBoundingClientRect();
+      if (r.width < 2 || r.height < 2) continue;
+      var cs = getComputedStyle(el);
+      if (cs.visibility === "hidden" || cs.display === "none") continue;
+      out.push(r);
+    }
+    return out;
+  }
+
+  function placeToastStack() {
+    if (!toastStack || !toastStack.children.length) return;
+    toastStack.style.top = "";
+    var controls = visibleControlRects();
+    var rect = toastStack.getBoundingClientRect();
+    if (!toastOverlapsControl(rect, controls)) return;
+    var h = rect.height;
+    var candidates = [];
+    var stage = document.querySelector(".studio-view:not([hidden]) .st-nle-stage");
+    if (stage) {
+      var sr = stage.getBoundingClientRect();
+      candidates.push(sr.top + Math.max(4, (sr.height - h) / 2));
+    }
+    for (var y = 8; y + h <= window.innerHeight - 8; y += 6) candidates.push(y);
+    for (var k = 0; k < candidates.length; k++) {
+      var top = Math.round(candidates[k]);
+      var trial = { left: rect.left, right: rect.right, top: top, bottom: top + h };
+      if (top >= 4 && !toastOverlapsControl(trial, controls)) {
+        toastStack.style.top = top + "px";
+        return;
+      }
+    }
+  }
+
+  window.addEventListener("resize", placeToastStack);
+
+  // Popovers and modals can open while a toast is still showing; re-place the toast then.
+  // The observer only watches child lists, and placement writes style, so it cannot loop.
+  var toastPlaceQueued = false;
+  var toastObserver = new MutationObserver(function () {
+    if (!toastStack.children.length || toastPlaceQueued) return;
+    toastPlaceQueued = true;
+    requestAnimationFrame(function () {
+      toastPlaceQueued = false;
+      placeToastStack();
+    });
+  });
+  toastObserver.observe(document.body, { childList: true, subtree: true });
   function showToast(text, isError, key) {
     // Folder drops finish many files together; keep one toast per identical message.
     // A key groups related messages (e.g. repeated "added to studio") into one updated toast.
@@ -143,6 +209,7 @@
     if (key) el.dataset.toastKey = key;
     el.textContent = text;
     toastStack.appendChild(el);
+    placeToastStack();
     scheduleToastRemoval(el, isError);
   }
 
@@ -169,6 +236,7 @@
     span.textContent = text;
     el.appendChild(span);
     toastStack.appendChild(el);
+    placeToastStack();
     setTimeout(function () { el.remove(); }, 2800);
   }
 
