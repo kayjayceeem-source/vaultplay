@@ -488,6 +488,10 @@ def main(argv=None) -> int:
     def restore_dropin() -> None:
         """Put back the drop-in saved in the backup, then reload systemd."""
         nonlocal dropin_changed
+        # R1: before a backup exists the drop-in has not been changed; leave it as it is
+        # so the caller can still restore Pillow and restart the old service.
+        if backup is None or not dropin_changed:
+            return
         saved = backup / DROPIN_BACKUP_NAME
         if not dropin_changed or not saved.is_file():
             return
