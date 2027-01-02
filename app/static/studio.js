@@ -102,16 +102,26 @@
     };
   }
 
+  // Saved or imported projects can hold a clip with media_id but no stream_url.
+  // Derive the stream URL so the preview does not stay black.
+  function clipStreamUrl(clip) {
+    if (!clip) return "";
+    if (clip.stream_url) return clip.stream_url;
+    if (clip.media_id) return "/api/media/" + encodeURIComponent(clip.media_id) + "/stream";
+    return "";
+  }
+
   function clipPlaySourceUrl(clip) {
-    if (!clip || !clip.stream_url) return "";
+    var streamUrl = clipStreamUrl(clip);
+    if (!streamUrl) return "";
     if (window.VP_MEDIA_CACHE && typeof window.VP_MEDIA_CACHE.canonicalProxyUrl === "function") {
-      return window.VP_MEDIA_CACHE.canonicalProxyUrl(clip.stream_url, clip.thumb_rev);
+      return window.VP_MEDIA_CACHE.canonicalProxyUrl(streamUrl, clip.thumb_rev);
     }
-    return clip.stream_url;
+    return streamUrl;
   }
 
   function resolveClipPlayUrl(clip) {
-    if (!clip || !clip.stream_url) return "";
+    if (!clipStreamUrl(clip)) return "";
     var playUrl = clipPlaySourceUrl(clip);
     if (window.VP_MEDIA_CACHE && typeof window.VP_MEDIA_CACHE.getUrl === "function") {
       var cached = window.VP_MEDIA_CACHE.getUrl(clip.media_id, playUrl, clip.thumb_rev);
@@ -4505,6 +4515,9 @@
     var ph = pop.offsetHeight || 120;
     var left = Math.max(12, Math.min(window.innerWidth - pw - 12, r.left + r.width / 2 - pw / 2));
     var top = (r.top - ph - 10 >= 12) ? (r.top - ph - 10) : Math.min(window.innerHeight - ph - 12, r.bottom + 10);
+    // Keep the whole popover inside the viewport even when it is taller than the space above the anchor.
+    var maxTop = Math.max(12, window.innerHeight - ph - 12);
+    top = Math.max(12, Math.min(top, maxTop));
     pop.style.left = left + "px";
     pop.style.top = top + "px";
     activePopover = pop;
@@ -6637,6 +6650,7 @@
       if (!targetClip) return;
       openAbovePopover(transBtn, "transition", function (pop) {
         pop.id = "stNlePopover";
+        pop.classList.add("st-trans-popover");
         var hdr = document.createElement("div");
         hdr.className = "st-pop-head";
         hdr.textContent = "전환 효과";
@@ -6697,6 +6711,10 @@
         });
         pop.appendChild(presetRow);
 
+        var transGrid = document.createElement("div");
+        transGrid.className = "st-trans-grid";
+        transGrid.setAttribute("data-testid", "st-transition-options");
+        pop.appendChild(transGrid);
         [
           { id: "cut", title: "바로 전환", sub: "끊김 없이 바로 다음으로" },
           { id: "crossfade", title: "부드럽게 이어짐", sub: "겹쳐서 자연스럽게 전환" },
@@ -6725,7 +6743,7 @@
             persistDraft();
             render();
           });
-          pop.appendChild(ob);
+          transGrid.appendChild(ob);
         });
         var applyAllTransBtn = document.createElement("button");
         applyAllTransBtn.type = "button";
