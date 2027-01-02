@@ -6,6 +6,7 @@ Privacy & security:
 """
 from __future__ import annotations
 
+import math
 import re
 from typing import Any
 
@@ -26,11 +27,32 @@ class TemplateValidationError(ValueError):
 def _clamp_f(val: Any, lo: float, hi: float, default: float) -> float:
     try:
         n = float(val)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
     if n != n or n == float("inf") or n == float("-inf"):
         return default
     return max(lo, min(hi, n))
+
+
+def _z_index(val: Any) -> int:
+    if val is None:
+        return 0
+    error = TemplateValidationError("z_index는 유한한 숫자여야 합니다.")
+    if isinstance(val, bool) or not isinstance(val, (int, float, str)):
+        raise error
+    try:
+        if isinstance(val, int):
+            n = val
+        else:
+            if isinstance(val, str) and not val.strip():
+                raise error
+            f = float(val)
+            if not math.isfinite(f):
+                raise error
+            n = int(f)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise error from exc
+    return max(0, min(100, n))
 
 
 def _sanitize_overlay(ov: Any) -> dict[str, Any] | None:
@@ -59,7 +81,7 @@ def _sanitize_overlay(ov: Any) -> dict[str, Any] | None:
         "scale": round(_clamp_f(ov.get("scale"), 0.15, 3.5, 1.0), 3),
         "opacity": round(_clamp_f(ov.get("opacity"), 0.05, 1.0, 1.0), 3),
         "color": color.lower(),
-        "z_index": max(0, min(100, int(ov.get("z_index") or 0))),
+        "z_index": _z_index(ov.get("z_index")),
         "fade_in": round(_clamp_f(ov.get("fade_in"), 0.0, 5.0, 0.0), 3),
         "fade_out": round(_clamp_f(ov.get("fade_out"), 0.0, 5.0, 0.0), 3),
         "animation": anim,
