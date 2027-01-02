@@ -4337,3 +4337,64 @@ body > .st-more-menu {
   max-height: min(74vh, 440px);
   overflow-y: auto;
 }
+
+/* v1.9.0 fix: every transition option stays fully visible, no scrolling, at phone / 960x540 / 4K.
+   Two columns halve the height; the popover is no longer capped at 440px. */
+.st-float-popover.st-trans-popover {
+  max-width: min(520px, calc(100vw - 24px));
+  width: min(520px, calc(100vw - 24px));
+  max-height: none;
+  overflow: visible;
+}
+.st-trans-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.st-trans-grid .st-trans-opt {
+  min-width: 0;
+  padding: 7px 10px;
+}
+.st-trans-grid .st-trans-opt span {
+  white-space: normal;
+}
+
+/* v1.9.0 fix: phone Studio title gets its own full-width row instead of being cut to "… T". */
+@media (max-width: 768px) {
+  .studio-view .st-topbar-left {
+    flex: 1 1 100%;
+    width: 100%;
+  }
+  .studio-view .st-title-input {
+    flex: 1 1 auto;
+    width: auto;
+    max-width: none;
+    min-width: 0;
+  }
+  /* Phone preview keeps a real 16:9-ish height instead of collapsing to a thin strip. */
+  .studio-view .st-nle-preview-wrap {
+    flex: 1 1 auto;
+    min-height: 132px;
+    max-height: 36dvh;
+  }
+  .studio-view .st-nle-stage {
+    min-height: 132px;
+  }
+  /* The timeline must not be squeezed to nothing by the taller preview. */
+  .studio-view .st-nle-timeline {
+    flex: 0 0 auto;
+    min-height: 0 !important;
+    max-height: 160px;
+  }
+}
+
+@media (max-width: 768px) {
+  /* Title and the autosave dot share one row, so the taller preview does not push the toolbar off screen. */
+  .studio-view .st-topbar-left {
+    flex-wrap: nowrap;
+  }
+  .studio-view .st-autosave-dot {
+    flex: 0 0 auto;
+    white-space: nowrap;
+  }
+}
