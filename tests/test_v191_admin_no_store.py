@@ -41,3 +41,28 @@ def test_admin_responses_are_no_store_for_every_access_level(vp_env):
             assert locked.headers.get("cache-control") == "no-store"
         finally:
             app.state.vault_locked = False
+
+
+def test_unhandled_admin_500_is_no_store(vp_env, monkeypatch):
+    from app.stores import admin_store
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("synthetic unhandled error")
+
+    with TestClient(vp_env["app"], raise_server_exceptions=False) as client:
+        login_client(client)
+        monkeypatch.setattr(admin_store, "db_conn", fail)
+        response = client.get("/api/admin/counts")
+        assert_no_store(response, 500)
+        assert response.text == "Internal Server Error"
+
+        # Other endpoints keep the same generic error response.
+        app = vp_env["app"]
+
+        @app.get("/api/test-unhandled")
+        def other_failure():
+            raise RuntimeError("synthetic unhandled error")
+
+        other = client.get("/api/test-unhandled")
+        assert other.status_code == 500
+        assert other.text == "Internal Server Error"

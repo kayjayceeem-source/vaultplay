@@ -10,7 +10,7 @@ from pathlib import Path
 from fastapi import FastAPI, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import HTMLResponse, JSONResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
 
 from . import __version__
 from .auth import SecurityHeadersMiddleware, configure_verify_concurrency, read_session_token
@@ -215,6 +215,15 @@ def create_app(
                 status_code=400,
                 content={"detail": "요청 데이터의 중첩이 너무 깊습니다."},
             )
+
+    @app.exception_handler(Exception)
+    async def _unhandled_error(request: Request, _exc: Exception) -> PlainTextResponse:
+        # Unhandled errors are generated outside SecurityHeadersMiddleware.
+        path = request.url.path
+        headers = None
+        if path == "/api/admin" or path.startswith("/api/admin/"):
+            headers = {"Cache-Control": "no-store"}
+        return PlainTextResponse("Internal Server Error", status_code=500, headers=headers)
 
     @app.get("/healthz")
     def healthz() -> dict:
