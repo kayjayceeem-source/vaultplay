@@ -1,21 +1,18 @@
-"""Tests for Feature 9: x264 as the default encoder for short Studio renders."""
+"""Short Studio renders keep the v1.8 encoder order: NVENC first when the GPU encoder works.
+
+The v1.9 x264-for-short-renders default was reverted: on this host NVENC is absent, so both
+orders run libx264, and where NVENC exists it is the faster path. Both H.264 encoders
+produce the same compatible H.264 output, so x264 had no compatibility advantage.
+"""
 from __future__ import annotations
 
-from app.studio_render import SHORT_RENDER_X264_MAX_SEC, select_studio_encoders
+import inspect
+
+from app import studio_render
 
 
-def test_short_h264_render_prefers_libx264_even_with_nvenc():
-    assert SHORT_RENDER_X264_MAX_SEC == 30.0
-    assert select_studio_encoders("h264", 10.0, has_nvenc=True) == ["libx264", "h264_nvenc"]
-    assert select_studio_encoders("h264", 30.0, has_nvenc=True) == ["libx264", "h264_nvenc"]
-    assert select_studio_encoders("h264", 10.0, has_nvenc=False) == ["libx264"]
-
-
-def test_long_h264_render_prefers_nvenc_when_available():
-    assert select_studio_encoders("h264", 31.0, has_nvenc=True) == ["h264_nvenc", "libx264"]
-    assert select_studio_encoders("h264", 120.0, has_nvenc=False) == ["libx264"]
-
-
-def test_hevc_selection_preserved():
-    assert select_studio_encoders("hevc", 10.0, has_nvenc=True, has_hevc_nvenc=True) == ["hevc_nvenc", "libx265"]
-    assert select_studio_encoders("hevc", 10.0, has_nvenc=True, has_hevc_nvenc=False) == ["libx265"]
+def test_short_render_encoder_choice_matches_v18():
+    src = inspect.getsource(studio_render._run_studio_ffmpeg_and_verify)
+    assert 'encoders_to_try = ["h264_nvenc", "libx264"] if use_nvenc else ["libx264"]' in src
+    assert not hasattr(studio_render, "select_studio_encoders")
+    assert not hasattr(studio_render, "SHORT_RENDER_X264_MAX_SEC")

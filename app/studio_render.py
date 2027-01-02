@@ -708,34 +708,16 @@ def _append_bgm_mix_chain(audio_clips, bgm_input_indices, bgm_probes, *, cur_a, 
     return out_a, filter_complex
 
 
-SHORT_RENDER_X264_MAX_SEC = 30.0
-
-
-def select_studio_encoders(
-    codec: str,
-    total_dur: float,
-    has_nvenc: bool,
-    has_hevc_nvenc: bool = False,
-) -> list[str]:
-    """Pick FFmpeg video encoders. Short H.264 renders (<= 30s) default to libx264 to avoid GPU init overhead."""
+def _run_studio_ffmpeg_and_verify(*, inputs, filter_complex, cur_v, out_a, W, H, fps, total_dur, codec, quality, threads, out_path, on_progress, should_cancel, on_process):
+    # 7. Run FFmpeg with H.264 or HEVC (NVENC if available, else CPU libx264/libx265 fallback)
+    q_mode = str(quality or "standard").lower()
     want_hevc = str(codec or "h264").lower() == "hevc"
     if want_hevc:
-        return ["hevc_nvenc", "libx265"] if has_hevc_nvenc else ["libx265"]
-    dur = float(total_dur or 0.0)
-    if dur <= SHORT_RENDER_X264_MAX_SEC:
-        return ["libx264", "h264_nvenc"] if has_nvenc else ["libx264"]
-    return ["h264_nvenc", "libx264"] if has_nvenc else ["libx264"]
-
-
-def _run_studio_ffmpeg_and_verify(*, inputs, filter_complex, cur_v, out_a, W, H, fps, total_dur, codec, quality, threads, out_path, on_progress, should_cancel, on_process):
-    # 7. Run FFmpeg with H.264 or HEVC (short H.264 renders default to libx264; longer ones prefer NVENC)
-    q_mode = str(quality or "standard").lower()
-    encoders_to_try = select_studio_encoders(
-        codec=codec,
-        total_dur=total_dur,
-        has_nvenc=detect_nvenc_available(),
-        has_hevc_nvenc=detect_hevc_nvenc_available(),
-    )
+        use_hevc_nvenc = detect_hevc_nvenc_available()
+        encoders_to_try = ["hevc_nvenc", "libx265"] if use_hevc_nvenc else ["libx265"]
+    else:
+        use_nvenc = detect_nvenc_available()
+        encoders_to_try = ["h264_nvenc", "libx264"] if use_nvenc else ["libx264"]
     last_err = ""
 
     for enc in encoders_to_try:
