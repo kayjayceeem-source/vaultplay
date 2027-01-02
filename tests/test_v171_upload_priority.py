@@ -7,7 +7,7 @@ import pytest
 
 from app import ingest, proxy
 from app.db import db_conn
-from conftest import login_client, make_synthetic_video
+from tests.conftest import login_client, make_synthetic_video
 from test_v163_face_scan_race import EmptyOcr, FaceBackend
 
 

@@ -467,7 +467,7 @@ def test_single_retry_rolls_back_on_request_error_and_can_be_retried(tmp_path, m
 
 def test_retry_status_is_scoped_to_owner(vp_env):
     from app.auth import create_user
-    from conftest import login_client
+    from tests.conftest import login_client
 
     app = vp_env["app"]
     other = create_user(vp_env["settings"].db_path, "other", "Password123!", is_admin=False)
@@ -488,7 +488,7 @@ def test_retry_status_is_scoped_to_owner(vp_env):
 
 
 def test_retry_status_rejects_overlong_id(vp_env):
-    from conftest import login_client
+    from tests.conftest import login_client
 
     csrf = login_client(vp_env["client"])
     ok = vp_env["client"].post(
