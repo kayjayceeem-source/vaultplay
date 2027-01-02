@@ -35,6 +35,7 @@ from .studio_projects import ProjectGone
 from .studio import (
     ClipCrop,
     CutRange,
+    StudioOverlayAccessError,
     StudioQueueFull,
     StudioRenderRequest,
     StudioValidationError,
@@ -93,6 +94,8 @@ def create_studio_render(
     worker = request.app.state.studio_worker
     try:
         job = worker.submit_render(user.id, payload)
+    except StudioOverlayAccessError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except StudioQueueFull as exc:
