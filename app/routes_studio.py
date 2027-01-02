@@ -7,6 +7,7 @@ from .ffmpeg_bin import ffmpeg_bin
 from .crypto import decrypt_range, read_header
 from .config import make_private_tempdir
 
+import json
 from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
@@ -580,6 +581,37 @@ def get_studio_overlay_types(
     return {"items": serialize_overlay_types()}
 
 
+async def _read_template_body(request: Request, too_large: str) -> Any:
+    """Read at most MAX_TEMPLATE_BYTES, rejecting oversized bodies before buffering them."""
+    declared = request.headers.get("content-length")
+    if declared is not None:
+        if not declared.isascii() or not declared.isdigit():
+            raise HTTPException(status_code=400, detail="잘못된 Content-Length입니다.")
+        # Compare digit counts first: int() rejects extremely long numeric strings.
+        digits = declared.lstrip("0") or "0"
+        if len(digits) > 10 or int(digits) > MAX_TEMPLATE_BYTES:
+            raise HTTPException(status_code=413, detail=too_large)
+    raw = bytearray()
+    async for chunk in request.stream():
+        if len(raw) + len(chunk) > MAX_TEMPLATE_BYTES:
+            raise HTTPException(status_code=413, detail=too_large)
+        raw.extend(chunk)
+    try:
+        return json.loads(raw)
+    except (ValueError, RecursionError) as exc:
+        raise HTTPException(status_code=400, detail="템플릿 JSON을 읽을 수 없습니다.") from exc
+
+
+async def _template_result(request: Request, response: Response, convert, too_large: str) -> dict[str, Any]:
+    body = await _read_template_body(request, too_large)
+    try:
+        tpl = convert(body)
+    except (TemplateValidationError, ValueError, TypeError, OverflowError, RecursionError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    response.headers.update(NO_STORE_HEADERS)
+    return tpl
+
+
 @router.post("/api/v1/studio/templates/export")
 async def export_studio_template_route(
     request: Request,
@@ -587,16 +619,7 @@ async def export_studio_template_route(
     _user: AuthenticatedUser = Depends(require_user),
 ) -> dict[str, Any]:
     """Export a portable, media-free Studio template JSON."""
-    raw = await request.body()
-    if len(raw) > MAX_TEMPLATE_BYTES:
-        raise HTTPException(status_code=413, detail="템플릿 크기가 너무 큽니다.")
-    try:
-        body = await request.json()
-        tpl = export_studio_template(body)
-    except (TemplateValidationError, ValueError) as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    response.headers.update(NO_STORE_HEADERS)
-    return tpl
+    return await _template_result(request, response, export_studio_template, "템플릿 크기가 너무 큽니다.")
 
 
 @router.post("/api/v1/studio/templates/import")
@@ -606,16 +629,7 @@ async def import_studio_template_route(
     _user: AuthenticatedUser = Depends(require_user),
 ) -> dict[str, Any]:
     """Validate and normalize an imported Studio template JSON."""
-    raw = await request.body()
-    if len(raw) > MAX_TEMPLATE_BYTES:
-        raise HTTPException(status_code=413, detail="템플릿 크기가 64KB를 초과합니다.")
-    try:
-        body = await request.json()
-        tpl = import_studio_template(body)
-    except (TemplateValidationError, ValueError) as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    response.headers.update(NO_STORE_HEADERS)
-    return tpl
+    return await _template_result(request, response, import_studio_template, "템플릿 크기가 64KB를 초과합니다.")
 
 
 @router.post("/api/v1/studio/overlays/png", status_code=201)

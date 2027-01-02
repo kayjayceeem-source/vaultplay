@@ -463,6 +463,14 @@
     var g = canvas.getContext("2d");
     var strokes = [];
     var currentStroke = null;
+    var MAX_PEN_STROKES = 500;
+    var MAX_PEN_POINTS = 2000;
+    var penLimit = document.createElement("div");
+    penLimit.setAttribute("role", "status");
+    penLimit.setAttribute("data-testid", "st-pen-limit");
+    penLimit.style.fontSize = "13px";
+    penLimit.style.marginTop = "6px";
+    card.appendChild(penLimit);
 
     function redraw() {
       g.clearRect(0, 0, canvas.width, canvas.height);
@@ -489,6 +497,12 @@
     }
 
     canvas.addEventListener("pointerdown", function (ev) {
+      if (strokes.length >= MAX_PEN_STROKES) {
+        currentStroke = null;
+        penLimit.textContent = "선은 최대 500개까지 그릴 수 있습니다. 되돌리거나 모두 지운 뒤 다시 그려 주세요.";
+        return;
+      }
+      penLimit.textContent = "";
       canvas.setPointerCapture(ev.pointerId);
       currentStroke = { color: colInp.value || "#ff3b30", size: Number(sizeInp.value) || 6, pts: [ptFromEvent(ev)] };
       strokes.push(currentStroke);
@@ -496,6 +510,10 @@
     });
     canvas.addEventListener("pointermove", function (ev) {
       if (!currentStroke) return;
+      if (currentStroke.pts.length >= MAX_PEN_POINTS) {
+        penLimit.textContent = "한 선이 너무 깁니다 (최대 2000개 점). 펜을 떼고 새 선으로 이어서 그려 주세요.";
+        return;
+      }
       currentStroke.pts.push(ptFromEvent(ev));
       redraw();
     });
@@ -503,8 +521,18 @@
     canvas.addEventListener("pointerup", endStroke);
     canvas.addEventListener("pointercancel", endStroke);
 
-    undoB.addEventListener("click", function () { strokes.pop(); redraw(); });
-    clearB.addEventListener("click", function () { strokes = []; redraw(); });
+    undoB.addEventListener("click", function () {
+      strokes.pop();
+      currentStroke = null;
+      penLimit.textContent = "";
+      redraw();
+    });
+    clearB.addEventListener("click", function () {
+      strokes = [];
+      currentStroke = null;
+      penLimit.textContent = "";
+      redraw();
+    });
 
     function closeModal() {
       document.removeEventListener("keydown", onKey);
@@ -638,7 +666,10 @@
       })
         .then(function (r) { if (!r.ok) throw new Error("내보내기 실패"); return r.json(); })
         .then(function (tpl) {
-          var blob = new Blob([JSON.stringify(tpl, null, 2)], { type: "application/json" });
+          // Keep the downloaded file small enough for the same import limit.
+          var text = JSON.stringify(tpl, null, 2);
+          if (new Blob([text]).size > 64 * 1024) text = JSON.stringify(tpl);
+          var blob = new Blob([text], { type: "application/json" });
           var a = document.createElement("a");
           a.href = URL.createObjectURL(blob);
           a.download = "keepplay-studio-template.json";
@@ -655,6 +686,10 @@
       var f = fileInp.files && fileInp.files[0];
       fileInp.value = "";
       if (!f) return;
+      if (f.size > 64 * 1024) {
+        ctx.toast("템플릿 파일이 너무 큽니다. 64KB 이하의 JSON 파일을 선택해 주세요.", true);
+        return;
+      }
       f.text().then(function (txt) {
         return fetch("/api/v1/studio/templates/import", {
           method: "POST",
